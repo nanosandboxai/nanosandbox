@@ -27,4 +27,4 @@ The issue stays open until E is done.
 - **A shared volume that cannot be mounted fails the start.** Other mounts keep giving a notice.
 - **First use.** The guest copies what the image has at the mount point into an empty volume. An attribute on its root that only root can set shows an unfinished copy, which starts again at the next boot.
 - **Owner.** A volume whose root belongs to another user id than the workload user fails the start when it is that user's home.
-- **Only on a disk root.** On a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) it is refused until nanosandboxai/cloud#273.
+- **Only on a disk root.** On a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) it is refused until nanosandboxai/cloud#273 (superseded: `exec-agent boot --folder` mounts it there).

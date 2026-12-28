@@ -145,6 +145,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::FsWriteRelay,
         Capability::HostVolumes,
         Capability::SharedVolumes,
+        Capability::RequiredDisks,
         Capability::StartEnv,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
