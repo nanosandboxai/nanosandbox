@@ -374,6 +374,7 @@ fn user_images(config: &SandboxConfig) -> Vec<super::disk_locks::Image> {
             path: r.path.as_ref()?.into(),
             format: r.format.clone().unwrap_or_else(|| "raw".into()),
             readonly: r.read_only,
+            volume: None,
         })
     });
     config
