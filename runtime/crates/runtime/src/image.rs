@@ -4,7 +4,7 @@
 //! and extracting them to create container rootfs.
 
 use crate::auth::CredentialStore;
-use crate::blob_download;
+use crate::blob_download::{self, NoManifest};
 use crate::config::{PullPolicy, RegistryConfig};
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
@@ -1388,7 +1388,7 @@ impl ImageManager {
             let limit = blob_download::ASK;
             let ask = self.manifest(&mut client, &image_ref, &auth, 1);
             let got = tokio::time::timeout(limit, ask).await;
-            got.unwrap_or_else(|_| Err(format!("no answer within {} s", limit.as_secs())))
+            got.unwrap_or_else(|_| Err(format!("no answer within {} s", limit.as_secs()).into()))
         } else {
             let tries = blob_download::TRIES;
             self.manifest(&mut client, &image_ref, &auth, tries).await
@@ -1396,7 +1396,7 @@ impl ImageManager {
         let client = &client;
         let (manifest, manifest_digest) = match got {
             Ok(got) => got,
-            Err(why) => {
+            Err(NoManifest { why, nobody }) => {
                 let msg = match self.sign_in_notice() {
                     Some(notice) => format!("{why}. {notice}"),
                     None => why.clone(),
@@ -1404,12 +1404,17 @@ impl ImageManager {
                 // Registry unreachable or the reference is gone: an image that is
                 // whole here can still start.
                 if let Some(cached) = self.whole(&image_ref) {
-                    if for_start {
+                    let confirmed = self.confirmed(&image_ref);
+                    let age = confirmed.and_then(|at| at.elapsed().ok());
+                    let lately = age.is_some_and(|age| age < blob_download::OFFLINE);
+                    if for_start && !(nobody && lately) {
+                        let day = confirmed.map(chrono::DateTime::<chrono::Utc>::from);
+                        let day = day.map(|at| at.format("%Y-%m-%d").to_string());
                         self.goes_on_with_the_older(format!(
                             "The registry could not be asked for a newer {image} ({why}). The sandbox started with \
                              the one that is here, which the registry last confirmed on {}. `nanosb pull {image}` \
                              gets a newer one.",
-                            self.confirmed_on(&image_ref)
+                            day.as_deref().unwrap_or("an unknown day")
                         ));
                     }
                     warn!(
@@ -1566,15 +1571,11 @@ impl ImageManager {
         *self.older.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
     }
 
-    /// The day of the last pull of the image that is here, also of one that found
-    /// nothing newer.
-    fn confirmed_on(&self, image_ref: &ImageRef) -> String {
+    /// When the registry last confirmed the image that is here: each pull writes its
+    /// record, also one that finds nothing newer.
+    fn confirmed(&self, image_ref: &ImageRef) -> Option<std::time::SystemTime> {
         let record = self.manifest_dir(image_ref).join(&image_ref.tag);
-        let info = fs::read_to_string(record).ok();
-        let info = info.and_then(|i| serde_json::from_str::<ImageInfo>(&i).ok());
-        info.map_or("an unknown day".into(), |i| {
-            i.pulled_at.format("%Y-%m-%d").to_string()
-        })
+        fs::metadata(record).ok()?.modified().ok()
     }
 
     /// What the registry has for `image_ref`, asked with the user's sign-in for it
@@ -1585,7 +1586,7 @@ impl ImageManager {
         image_ref: &ImageRef,
         auth: &RegistryAuth,
         tries: u32,
-    ) -> std::result::Result<(OciImageManifest, String), String> {
+    ) -> std::result::Result<(OciImageManifest, String), NoManifest> {
         let registry = &image_ref.registry;
         let reference = image_ref.to_reference().map_err(|e| e.to_string())?;
         match auth {
@@ -1675,14 +1676,7 @@ impl ImageManager {
         image_ref: &ImageRef,
         max_age: std::time::Duration,
     ) -> Option<PulledImage> {
-        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
-        let age = fs::metadata(manifest_path)
-            .ok()?
-            .modified()
-            .ok()?
-            .elapsed()
-            .ok()?;
-        if age >= max_age {
+        if self.confirmed(image_ref)?.elapsed().ok()? >= max_age {
             return None;
         }
         self.whole(image_ref)

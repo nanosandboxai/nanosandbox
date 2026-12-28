@@ -560,8 +560,12 @@ fn record(home: &Path) -> std::path::PathBuf {
 
 /// As if the registry had confirmed what is here long ago, and not a moment.
 fn long_ago(home: &Path) {
+    confirmed(home, std::time::UNIX_EPOCH);
+}
+
+fn confirmed(home: &Path, at: std::time::SystemTime) {
     let file = std::fs::File::options().write(true).open(record(home));
-    file.unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    file.unwrap().set_modified(at).unwrap();
 }
 
 /// A start waits a few seconds for a registry when the image is here already.
@@ -588,7 +592,7 @@ async fn a_start_does_not_wait_long_for_what_is_here() {
         "no answer within 1 s",
         "nanosb pull",
         &image,
-        "last confirmed on 20",
+        "last confirmed on 1970-01-01",
     ] {
         assert!(notice.contains(part), "no {part:?} in: {notice}");
     }
@@ -743,6 +747,77 @@ async fn a_start_looks_at_the_cache_when_no_removal_runs() {
         drop(used);
         manager.prune(true).unwrap();
     }
+}
+
+/// Somebody offline knows it: once a day is enough. A registry that is there and says no
+/// is told at every start.
+#[tokio::test]
+async fn nobody_there_is_told_once_the_image_is_a_day_old() {
+    let hours = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 3600);
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = free.local_addr().unwrap().to_string();
+    drop(free);
+    for (refuses, age, told) in [
+        (false, 2, false),
+        (false, 23, false),
+        (false, 25, true),
+        (true, 2, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::BreaksOnce, true, false);
+        let image = format!("{}/test/image:v1", r.host);
+        manager(&r, home.path(), false).pull(&image).await.unwrap();
+        // The same image, of another registry.
+        let mut other = registry(How::Manifest(403, usize::MAX, "no"), true, false);
+        if !refuses {
+            other.host = nobody.clone();
+        }
+        let dir = |host: &str| match cfg!(windows) {
+            true => home.path().join("manifests").join(host.replace(':', "_")),
+            false => home.path().join("manifests").join(host),
+        };
+        std::fs::rename(dir(&r.host), dir(&other.host)).unwrap();
+        confirmed(home.path(), hours(age));
+
+        let manager = manager(&other, home.path(), false);
+        let image = format!("{}/test/image:v1", other.host);
+        let start = manager.pull_for_start(&image, PullPolicy::Always).await;
+        start.unwrap();
+        let notice = manager.older_notice();
+        assert_eq!(notice.is_some(), told, "{refuses} {age}: {notice:?}");
+    }
+}
+
+/// A removal between the pull and the root would take the layers away.
+#[tokio::test]
+async fn a_start_keeps_the_cache_until_its_root_is_made() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let store = Arc::new(manager(&r, home.path(), false));
+    let config = crate::config::SandboxConfig::builder()
+        .name("t")
+        .image(format!("{}/test/image:v1", r.host))
+        .build();
+    // As `nanosb cache prune --all` of another process.
+    let other = manager(&r, home.path(), false);
+    let steps: Arc<Mutex<Vec<_>>> = Arc::default();
+    let seen = steps.clone();
+    let step = move |said: &str| {
+        let pruned = other.prune(true).map(drop).map_err(|e| e.to_string());
+        seen.lock().unwrap().push((said.to_string(), pruned));
+    };
+    // (The layer here is no archive, so this ends with the root.)
+    let made = crate::Sandbox::create_with_manager_progress(config, store, Some(&step)).await;
+    made.map(drop).unwrap_err();
+    let steps = steps.lock().unwrap().clone();
+    assert!(
+        steps.iter().any(|(s, _)| s.starts_with("Preparing")),
+        "{steps:?}"
+    );
+    for (step, pruned) in steps {
+        assert!(pruned.unwrap_err().contains("busy"), "{step}");
+    }
+    manager(&r, home.path(), false).prune(true).unwrap();
 }
 
 /// The registry has a newer image, and its layer does not come.
