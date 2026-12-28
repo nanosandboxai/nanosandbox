@@ -221,6 +221,19 @@ struct Running {
 /// A kill of a pane, until it is dropped.
 pub struct Killing<'a>(&'a Discards, u32);
 
+/// The end of a sandbox and of the panes it has, until it is dropped: see
+/// [`Discards::killing`].
+pub struct Ending<'a> {
+    panes: Vec<u32>,
+    _killing: Vec<Killing<'a>>,
+}
+
+impl Ending<'_> {
+    pub fn panes(&self) -> &[u32] {
+        &self.panes
+    }
+}
+
 /// One of them, until it is dropped.
 struct Discarding<'a>(&'a Discards, String);
 
@@ -249,6 +262,16 @@ impl Discards {
     pub fn killing(&self, id: u32) -> Killing<'_> {
         self.now().killed.push(id);
         Killing(self, id)
+    }
+
+    /// [`Discards::killing`] for all panes of the sandbox `name`, which is removed.
+    pub fn ending(&self, ws: &Workspace, name: &str) -> Ending<'_> {
+        let panes = ws.panes().into_iter().filter(|p| p.sandbox == name);
+        let panes: Vec<u32> = panes.map(|p| p.id).collect();
+        Ending {
+            _killing: panes.iter().map(|id| self.killing(*id)).collect(),
+            panes,
+        }
     }
 
     fn killed(&self, id: u32) -> bool {
@@ -999,6 +1022,21 @@ mod tests {
         drop(kill);
         discard(&ws, id, &discards, |_, _| Guest::NotAsked).unwrap();
         assert!(!clone.join("agent.txt").exists());
+
+        // Nor does Stop and remove on the Sandboxes page.
+        commit(&clone, "agent.txt");
+        let name = ws.sandbox_of(id).unwrap();
+        assert!(discards.ending(&ws, "another").panes().is_empty());
+        let mut remove = None;
+        let cut_off = |_: &str, _: &[&str]| {
+            remove = Some(discards.ending(&ws, &name));
+            Guest::Failed
+        };
+        discard(&ws, id, &discards, cut_off).unwrap();
+        assert!(discards.killed(id));
+        assert_eq!(remove.as_ref().unwrap().panes(), [id]);
+        drop(remove);
+        assert!(!discards.killed(id) && !clone.join("agent.txt").exists());
     }
 
     #[test]

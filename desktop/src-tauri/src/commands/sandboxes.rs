@@ -863,12 +863,10 @@ pub(crate) fn remove_sandbox(
     };
     crate::commands::logs::check_sandbox_name(name)?;
     let ws = app.state::<Workspace>();
-    let pane_ids: Vec<u32> = ws
-        .panes()
-        .iter()
-        .filter(|p| p.sandbox == name)
-        .map(|p| p.id)
-        .collect();
+    let discards = app.state::<super::workflow::Discards>();
+    // Before the stop, which cuts a `/discard` in its guest off.
+    let ending = discards.ending(&ws, name);
+    let pane_ids = ending.panes();
     let rows = rows_from_infos(&client.list(true)?);
     let saves = has_project_work(&ws, &rows, name);
     let label_project = rows
@@ -888,10 +886,7 @@ pub(crate) fn remove_sandbox(
             }));
         };
         if keep_clones {
-            keep(
-                ws.keep_clones(&pane_ids).map_err(|e| e.message)?,
-                &mut notes,
-            );
+            keep(ws.keep_clones(pane_ids).map_err(|e| e.message)?, &mut notes);
         } else {
             // Its disk may have what its project lacks (Windows), whatever the
             // last save came to: only the user decides to remove it anyway.
@@ -910,7 +905,7 @@ pub(crate) fn remove_sandbox(
             save_pane_work(
                 &ws,
                 &nanosb_host::supervisor::sandboxes_root(),
-                &pane_ids,
+                pane_ids,
                 &mut notes,
             )?;
         }
@@ -963,7 +958,7 @@ pub(crate) fn remove_sandbox(
         super::app::notify(app, notice);
     }
     removed?;
-    for &id in &pane_ids {
+    for &id in pane_ids {
         app.state::<super::pty::PtyPanes>().close(id);
         ws.drop_pane(id);
     }
