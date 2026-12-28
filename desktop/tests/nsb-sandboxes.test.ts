@@ -69,7 +69,7 @@ function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow>
     agent: null,
     model: null,
     state,
-    overdue: false, saving_bytes: null,
+    overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
     project: null,
@@ -509,6 +509,45 @@ describe("nsb-sandboxes", () => {
     el2.remove();
   });
 
+  // Sketch 2c⁗⁗: a sandbox of v0.3.0 has its disk only while it runs.
+  it("each_action_that_ends_a_run_says_which_files_end_with_it", async () => {
+    const ends = "An older nanosb runs 'web', and its files end with that run.";
+    const note = (el: Element) => (confirmDialog(el)?.querySelector("nsb-ends-note") as { ends: string[] } | null)?.ends ?? null;
+    ipc.actions.length = 0;
+    const el = await mount([row("new", "running"), row("web", "running", { ends_with_run: ends })]);
+    for (const [action, title, label] of [
+      ["stop", "Stop web?", "Stop"],
+      ["restart", "Restart web?", "Restart"],
+      ["kill", "Kill web?", "Kill"],
+      ["remove", "Remove web?", "Stop and remove"]
+    ] as const) {
+      el.requestAction("web", action);
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+      await el.updateComplete;
+      expect([confirmDialog(el)?.heading, note(el)]).toEqual([title, [ends]]);
+      expect(confirmDialog(el)?.querySelector("nsb-button[solid]")?.textContent?.trim()).toBe(label);
+      expect(ipc.actions).toEqual([]);
+      confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    }
+    // Several: a note for each that has something to say.
+    el.picked = ["new", "web"];
+    await el.requestBulkDelete();
+    await el.updateComplete;
+    expect([confirmDialog(el)?.heading, note(el)]).toEqual(["Delete 2 sandboxes?", [ends]]);
+    confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    // Any other is stopped and restarted without a question, and its confirms have no note.
+    el.requestAction("new", "stop");
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["new", "stop"]]));
+    await vi.waitFor(() => expect(el.renderRoot.querySelector("nsb-progress")).toBeNull());
+    el.requestAction("new", "kill");
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Kill new?"));
+    await el.updateComplete;
+    expect(note(el)).toBeNull();
+    el.remove();
+  });
+
   it("remove_offers_to_keep_a_clone_it_cannot_save", async () => {
     ipc.actions.length = 0;
     ipc.fail = "web:save";
@@ -631,6 +670,51 @@ describe("nsb-sandboxes", () => {
     expect(el.usage.a?.map((u) => u.cpu)).toEqual([12]);
     el.remove();
   });
+
+  // The button that asked goes with the kill. Whatever comes last, the dialog's end (which
+  // gives the focus back to it) or the row's new state, the row has the focus then.
+  for (const first of ["the_row", "the_dialog"] as const) {
+    it(`after_a_kill_the_row_has_the_focus_when_${first}_changes_first`, async () => {
+      const el = await mount([row("a", "running"), row("b", "running")]);
+      const focused = () => el.shadowRoot?.activeElement;
+      const kill = el.shadowRoot!.querySelector<HTMLElement>('.rowact button[aria-label="Kill a"]')!;
+      kill.focus();
+      kill.click();
+      await el.updateComplete;
+      const native = confirmDialog(el)!.shadowRoot!.querySelector("dialog")!;
+      await vi.waitFor(() => expect(native.open).toBe(true));
+      const stopping = async () => {
+        el.applyPatch({ upserted: [row("a", "stopping")], removed: [] });
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelector('tr[data-name="a"] .rowact button')).toBeNull();
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        confirmDialog(el)!.querySelector<HTMLElement>('[data-close="confirm"]')!.click();
+        await el.updateComplete;
+        if (first === "the_row") {
+          await stopping();
+          // A busy page: the dialog's end comes late.
+          expect(native.open).toBe(true);
+          vi.advanceTimersByTime(10_000);
+        } else {
+          vi.advanceTimersByTime(10_000);
+          expect(native.open).toBe(false);
+          await stopping();
+        }
+        await el.updateComplete;
+        expect(native.open).toBe(false);
+        expect((focused() as HTMLElement | null)?.dataset.name).toBe("a");
+      } finally {
+        vi.useRealTimers();
+      }
+      // The row that is removed hands it to the one now at its place.
+      el.applyPatch({ upserted: [], removed: ["a"] });
+      await el.updateComplete;
+      expect((focused() as HTMLElement | null)?.dataset.name).toBe("b");
+      el.remove();
+    });
+  }
 
   it("esc_closes_the_drawer_and_focuses_its_row", async () => {
     const el = await mount([row("web", "running")]);

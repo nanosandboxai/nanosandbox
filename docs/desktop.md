@@ -850,6 +850,18 @@ helper) needs attention at once. A helper that accepts connections but never
 answers `hello` is not restarted automatically (it may be another client's,
 busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
 
+**Quit and `/discard`.** A `/discard` that runs is waited for first, up to 30 s
+(`commands::workflow::discards_end`, on `RunEvent::ExitRequested`, `RunEvent::Exit` and
+before the updater's restart): one that is cut off leaves half of the files reset, and
+git's lock in a sandbox that goes on. The window stays meanwhile and says what the app
+waits for (`discards_hold`; closing it asks `discards_run` first); when macOS itself
+ends the app (the Dock's Quit, logging out), it is hidden.
+`$NANOSB_HOME/desktop/discard-cut-off.json` names the panes from before the wait until
+all have ended, so a forced quit leaves it too: the next launch says what was cut off,
+and one while the app still waits says that. Kill (and `/destroy`, a remove on the
+Sandboxes page and a recreate) of a pane cuts its reset in the guest off as well: the host finishes it
+once the sandbox is down, before the kill saves the clone.
+
 **Quit (decision R1).** When the app exits (⌘Q, closing the window, any
 exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
 helper is stopped only if **all** of these hold; otherwise it keeps running
@@ -4555,6 +4567,21 @@ discards it. The sandbox runs meanwhile and its pane only has the
 the copy (`SandboxInfo.held`, row state `held`, shown as *snapshotting* too):
 only then the pane says *Taking a snapshot* over its terminal, which takes no
 input until the copy is done, and what the guest answers is refused.
+
+**Files that end with the run.** nanosb v0.3.0 has the disk of a sandbox only
+while it runs. For one that it started and that still runs, the row carries
+`SandboxRow.ends_with_run`: the text of `nanosb_host::agent::ends_with_run`, the
+same as the CLI's and the TUI's, with the `cp` command that copies the files
+(looked for once in each run, `watchers.rs` `with_ends`). Every confirm that ends
+the run has it as a note with *Copy command* (`nsb-ends-note`, `Confirm.ends`,
+sketch 2c⁗⁗): Stop, Kill, Remove, Recreate, Apply and recreate, and the bulk
+delete, one note for each such sandbox. Stop asks only for such a sandbox (the
+Workspace's Stop always asks). Restart asks too: it goes on in the same run and
+keeps the files, but they are lost if it can't start again, and the confirm says
+just that; so do *Restart now* and *Delete and restart*. The palette's `/stop` and
+`/restart` answer `CommandOutcome::EndsWithRun` instead of running, and the
+Workspace asks. Any sandbox this version started has a disk of its own, and no
+note.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,

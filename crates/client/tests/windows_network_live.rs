@@ -10,6 +10,9 @@
 //! internet access (image pull, `apk add socat`).
 #![cfg(windows)]
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -68,7 +71,11 @@ fn start_daemon_in(dir: PathBuf, env: &[(&str, &Path)]) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {

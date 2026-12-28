@@ -171,7 +171,7 @@ pub async fn sandboxes_list(app: AppHandle) -> Result<SandboxList, ApiError> {
         let (client, _) = connect(&app)?;
         let watchers = app.state::<Watchers>();
         let start = watchers.begin_list();
-        let rows = rows_from_infos(&client.list(true)?);
+        let rows = watchers.with_ends(rows_from_infos(&client.list(true)?));
         Ok(watchers.set_baseline(rows, start))
     })
     .await
@@ -340,6 +340,12 @@ pub async fn sandbox_action(
     .await
 }
 
+/// The refusal of a restart before anything is stopped, as the app shows it.
+fn can_restart(sandbox_dir: &std::path::Path) -> Result<(), ApiError> {
+    nanosb_host::agent::check_restart(sandbox_dir)
+        .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))
+}
+
 /// One lifecycle action on `name` (blocking); also used by the Workspace's
 /// `/stop`, `/restart`, `/pause`, `/resume`.
 pub(crate) fn run_action(
@@ -389,11 +395,10 @@ pub(crate) fn run_action(
         SandboxAction::Pause => with_activity(app, name, Activity::Pause, || Ok(sb.pause()?))?,
         SandboxAction::Resume => with_activity(app, name, Activity::Resume, || Ok(sb.resume()?))?,
         SandboxAction::Restart => {
-            // A restart re-uses the saved mounts: refuse up front when the
-            // project clone (or another mounted path) is gone.
+            // Refused up front when the project clone (or another mounted
+            // path) is gone, or its supervisor can't start it again.
             let dir = nanosb_host::supervisor::sandbox_dir(name);
-            nanosb_host::agent::check_restart_mounts(&dir)
-                .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
+            can_restart(&dir)?;
             // The panes show Restarting (the session's end is not an
             // error), then reattach once it runs again (crate::restart). The
             // reply comes after the reboot and the guest wait: a longer
@@ -858,12 +863,10 @@ pub(crate) fn remove_sandbox(
     };
     crate::commands::logs::check_sandbox_name(name)?;
     let ws = app.state::<Workspace>();
-    let pane_ids: Vec<u32> = ws
-        .panes()
-        .iter()
-        .filter(|p| p.sandbox == name)
-        .map(|p| p.id)
-        .collect();
+    let discards = app.state::<super::workflow::Discards>();
+    // Before the stop, which cuts a `/discard` in its guest off.
+    let ending = discards.ending(&ws, name);
+    let pane_ids = ending.panes();
     let rows = rows_from_infos(&client.list(true)?);
     let saves = has_project_work(&ws, &rows, name);
     let label_project = rows
@@ -883,10 +886,7 @@ pub(crate) fn remove_sandbox(
             }));
         };
         if keep_clones {
-            keep(
-                ws.keep_clones(&pane_ids).map_err(|e| e.message)?,
-                &mut notes,
-            );
+            keep(ws.keep_clones(pane_ids).map_err(|e| e.message)?, &mut notes);
         } else {
             // Its disk may have what its project lacks (Windows), whatever the
             // last save came to: only the user decides to remove it anyway.
@@ -905,31 +905,32 @@ pub(crate) fn remove_sandbox(
             save_pane_work(
                 &ws,
                 &nanosb_host::supervisor::sandboxes_root(),
-                &pane_ids,
+                pane_ids,
                 &mut notes,
             )?;
         }
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
         let referenced = ws.referenced_clones();
-        // Under every clones root (`$NANOSB_HOME/clones`, and the older
-        // `~/.nanosandbox/clones`).
-        for i in 0..sandbox::project::clones_roots().len() {
-            let clones_dir =
-                |source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone();
-            let scan = CloneScan {
-                sandboxes_root: &home.join("sandboxes"),
-                projects: &projects,
-                referenced: &referenced,
-                clones_dir: &clones_dir,
-                sessions: &crate::reconcile::tui_session_clones,
-            };
-            if keep_clones {
-                keep(keep_config_clones(&scan, name)?, &mut notes);
-            } else {
-                save_config_clones(&scan, name, &mut notes)?;
-            }
+        let scan = CloneScan {
+            sandboxes_root: &home.join("sandboxes"),
+            projects: &projects,
+            referenced: &referenced,
+            clones_dir: &sandbox::project::clones_dir,
+            sessions: &crate::reconcile::tui_session_clones,
+        };
+        if keep_clones {
+            keep(keep_config_clones(&scan, name)?, &mut notes);
+        } else {
+            save_config_clones(&scan, name, &mut notes)?;
         }
+        // One of another home stays, and the user knows where.
+        let dir = nanosb_host::supervisor::sandbox_dir(name);
+        let clones = nanosb_host::clone_ops::clones_of(&dir);
+        let theirs = clones
+            .iter()
+            .filter_map(|c| sandbox::project::in_other_home(c));
+        notes.extend(theirs);
         Ok(())
     };
     let ops = ProtocolOps {
@@ -957,7 +958,7 @@ pub(crate) fn remove_sandbox(
         super::app::notify(app, notice);
     }
     removed?;
-    for &id in &pane_ids {
+    for &id in pane_ids {
         app.state::<super::pty::PtyPanes>().close(id);
         ws.drop_pane(id);
     }
@@ -1026,16 +1027,14 @@ fn has_project_work(
         .find(|r| r.name == name)
         .and_then(|r| r.project.clone());
     let projects = scan_projects(ws, label.as_deref());
-    (0..sandbox::project::clones_roots().len()).any(|i| {
-        crate::remove::clones_of_sandbox(
-            &root,
-            name,
-            &projects,
-            &referenced,
-            &|source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone(),
-        )
-        .map_or(true, |c| !c.is_empty())
-    })
+    crate::remove::clones_of_sandbox(
+        &root,
+        name,
+        &projects,
+        &referenced,
+        &sandbox::project::clones_dir,
+    )
+    .map_or(true, |c| !c.is_empty())
 }
 
 /// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].
@@ -1102,6 +1101,29 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// A fork that v0.3.0 has running is not stopped, and the user reads what to do.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_that_an_older_run_can_not_do_is_refused_with_the_way_out() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("fork");
+        std::fs::create_dir_all(&dir).unwrap();
+        let channel = root.path().join("source/exec.sock");
+        let config = serde_json::json!({ "name": "source", "vsock_socket": channel });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let state = serde_json::json!({
+            "sandbox_name": "fork", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "2026-01-01T00:00:00Z", "config_hash": "h",
+            "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let refused = can_restart(&dir).unwrap_err();
+        assert_eq!(refused.code, ApiErrorCode::Conflict);
+        for part in ["Nothing was stopped", "`nanosb stop fork`"] {
+            assert!(refused.message.contains(part), "{}", refused.message);
+        }
+    }
 
     /// After a Recreate that gave the work up and failed there is nothing to save
     /// any more: a remove does not offer it.
@@ -1233,6 +1255,7 @@ mod tests {
             state,
             overdue: false,
             saving_bytes: None,
+            ends_with_run: None,
             exit_code: None,
             ports: Vec::new(),
             project: None,

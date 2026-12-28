@@ -9,10 +9,16 @@
 //! internet access (image pull).
 #![cfg(windows)]
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+#[path = "live_common/hub.rs"]
+mod hub;
+use hub::hub;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 use nanosb_protocol::RootfsPatch;
 
@@ -63,11 +69,15 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
 }
 
 fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {

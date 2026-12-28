@@ -74,6 +74,8 @@ export interface QuitDeps {
   dirty: () => boolean;
   /** Save / Discard / Cancel; whether to go on. */
   ask: () => Promise<boolean>;
+  /** Whether a `/discard` runs, which the app waits for before it goes (`discards_run`). */
+  waits: () => Promise<boolean>;
   /** Quit the app (`app_quit`). */
   quit: () => Promise<void>;
 }
@@ -81,9 +83,14 @@ export interface QuitDeps {
 /**
  * Close of the window: held while the user is asked, cancelled by Cancel
  * (Tauri destroys the window after the handler unless it was prevented).
+ * While a `/discard` runs the app quits with the window still there: the
+ * core waits for it, says so in the window, and goes then.
  */
 export async function onClose(event: { preventDefault(): void }, deps: QuitDeps): Promise<void> {
-  if (!(await mayLeave(deps.dirty(), deps.ask))) event.preventDefault();
+  if (!(await mayLeave(deps.dirty(), deps.ask))) return event.preventDefault();
+  if (!(await deps.waits())) return;
+  event.preventDefault();
+  await deps.quit();
 }
 
 /** ⌘Q with unsaved edits (`app://quit-asked`): quit after Save or Discard. */
@@ -103,6 +110,11 @@ export async function installQuitGuard(deps: QuitDeps): Promise<() => void> {
   return () => {
     for (const u of un) u();
   };
+}
+
+/** Whether a `/discard` runs (`discards_run`); a core that can't say so holds no window. */
+export function discardsRun(): Promise<boolean> {
+  return call<boolean>("discards_run").catch(() => false);
 }
 
 /** Quit now (`app_quit`): after the edits were saved or discarded. */

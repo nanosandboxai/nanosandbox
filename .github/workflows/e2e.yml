@@ -156,13 +156,13 @@ jobs:
       - name: Live conformance (Epic 1 AC5/AC6/AC9)
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
-          NANOSB_TEST_IMAGE: library/alpine:latest
+          NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
         run: cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture
 
       - name: Epic 5 live assertions (S1-S9)
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
-          NANOSB_TEST_IMAGE: library/alpine:latest
+          NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
         run: cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
 
   # ==========================================================================

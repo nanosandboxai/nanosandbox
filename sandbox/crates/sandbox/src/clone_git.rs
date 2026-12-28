@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::big_blob;
 use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
+use crate::guest_end::{guests_of, Guests};
 use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -299,6 +300,80 @@ pub(crate) fn slashes(p: &Path) -> String {
     } else {
         s.into_owned()
     }
+}
+
+/// The VM of the sandbox that a clone is of, for who writes to its `.git`.
+#[derive(Debug, Clone, Copy)]
+pub enum Vm {
+    /// It may run: a lock file that is there is its git's.
+    Runs,
+    /// It is down, since then where that is known.
+    Down(Option<std::time::SystemTime>),
+}
+
+impl Vm {
+    /// That of `clone`, whose sandbox is down. A fork may still run in it.
+    pub(crate) fn of(clone: &Path) -> Self {
+        let homes = [
+            Some(nanosb_platform::sys::nanosb_home()),
+            crate::project::other_home(),
+        ];
+        let homes = homes.into_iter().flatten();
+        let guests = homes.map(|home| guests_of(&home.join("sandboxes"), clone));
+        guests.max().unwrap_or(Guests::Unknown).into()
+    }
+}
+
+impl From<Guests> for Vm {
+    fn from(guests: Guests) -> Self {
+        match guests {
+            Guests::Unknown => Self::Down(None),
+            Guests::Ended(end) => Self::Down(Some(end)),
+            Guests::Run => Self::Runs,
+        }
+    }
+}
+
+const INDEX_LOCK: &str = "index.lock";
+
+/// Take git's lock `name` in `dir`, which is at `at`.
+fn lock(dir: &Dir, at: &Path, name: &str, bytes: &[u8], vm: Vm) -> Result<(), String> {
+    free(dir, at, name, vm)?;
+    dir.create(name, bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return held(at, name);
+        }
+        // (A full disk: what is left of ours would hold git up.)
+        let _ = dir.remove(name);
+        format!("writing to its .git: {e}")
+    })
+}
+
+/// `Err`: somebody has the lock `name`. One that a guest left goes: it is not newer than
+/// the end of its VM. A newer one is the user's own git's, which may be at work in the
+/// clone, or waits for an editor; and where the end is not known nobody can tell.
+fn free(dir: &Dir, at: &Path, name: &str, vm: Vm) -> Result<(), String> {
+    let made = match dir.file(name).and_then(|f| f.metadata()) {
+        Ok(m) => m.modified().ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // (A link, or a folder: no git makes those.)
+        Err(_) => Some(std::time::SystemTime::UNIX_EPOCH),
+    };
+    let left = match (vm, made) {
+        (Vm::Down(Some(end)), Some(made)) => made <= end,
+        _ => false,
+    };
+    if left && dir.remove(name).is_ok() {
+        return Ok(());
+    }
+    Err(held(at, name))
+}
+
+fn held(at: &Path, name: &str) -> String {
+    format!(
+        "git is at work there, or was cut short: {} is there. If no git runs in it, delete that file and try again",
+        at.join(name).display()
+    )
 }
 
 impl CloneGit {
@@ -1423,16 +1498,16 @@ impl CloneGit {
     }
 
     /// [`CloneGit::write_back_with`] where no file was committed.
-    pub fn write_back(&self, down: bool) -> Result<(), String> {
-        self.write_back_with(down, None)
+    pub fn write_back(&self, vm: Vm) -> Result<(), String> {
+        self.write_back_with(vm, None)
     }
 
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
-    /// was read, so nothing the agent did since is lost. `down`: its VM is
-    /// gone, so a lock file that is there is stale.
+    /// was read, so nothing the agent did since is lost. `vm`: whether a
+    /// lock file that is there can be one its guest left.
     /// `lfs`: the project's store, which has the contents of new files in Git LFS.
-    pub(crate) fn write_back_with(&self, down: bool, lfs: Option<&Store>) -> Result<(), String> {
+    pub(crate) fn write_back_with(&self, vm: Vm, lfs: Option<&Store>) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let Some(new) = self.host_head() else {
             return Ok(());
@@ -1468,29 +1543,35 @@ impl CloneGit {
         // or after it was, nothing is changed. (A worktree has one of its own.)
         let own = self.own.as_ref().unwrap_or(&self.git);
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        const LOCK: &str = "index.lock";
-        if down {
-            let _ = own.remove(LOCK);
-        }
-        own.create(LOCK, &index).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                let at = self.own_path.join(LOCK);
-                return format!(
-                    "git is at work there, or was cut short: {} is there. If no git runs in it, delete that file and try again",
-                    at.display()
-                );
-            }
-            // (A full disk: what is left of ours would hold git up.)
-            let _ = own.remove(LOCK);
-            e(err)
-        })?;
+        lock(own, &self.own_path, INDEX_LOCK, &index, vm)?;
         let done = self
-            .move_head(new, down)
-            .and_then(|()| own.rename(LOCK, "index").map_err(e));
+            .move_head(new, vm)
+            .and_then(|()| own.rename(INDEX_LOCK, "index").map_err(e));
         if done.is_err() {
-            let _ = own.remove(LOCK);
+            let _ = own.remove(INDEX_LOCK);
         }
         done
+    }
+
+    /// Whether nobody's git holds what [`CloneGit::write_back`] writes: for who changes
+    /// the files first.
+    pub fn is_free(&self, vm: Vm) -> Result<(), String> {
+        let own = self.own.as_ref().unwrap_or(&self.git);
+        free(own, &self.own_path, INDEX_LOCK, vm)?;
+        let Some(name) = self.head.strip_prefix("ref: ") else {
+            return free(own, &self.own_path, "HEAD.lock", vm);
+        };
+        let (folder, last) = name.rsplit_once('/').unwrap_or(("", name));
+        match self.git.walk(Path::new(folder)) {
+            Ok(dir) => free(
+                &dir,
+                &self.git_path.join(folder),
+                &format!("{last}.lock"),
+                vm,
+            ),
+            // (Its ref is packed.)
+            Err(_) => Ok(()),
+        }
     }
 
     /// After git on the host wrote files into the working tree (a reset): have
@@ -1524,7 +1605,7 @@ impl CloneGit {
 
     /// Have the clone's branch, or its detached HEAD, hold `new`, if it is as it
     /// was read, while the agent runs its index too.
-    fn move_head(&self, new: Oid, down: bool) -> Result<(), String> {
+    fn move_head(&self, new: Oid, vm: Vm) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let own = self.own.as_ref().unwrap_or(&self.git);
         // (What git notes in the index of files it looked at is no change.)
@@ -1532,26 +1613,22 @@ impl CloneGit {
             let now = own.read("HEAD", SMALL).unwrap_or_default();
             let now = String::from_utf8_lossy(&now).trim().to_string();
             now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
-                && (down || self.index_is_as_read(own))
+                && (matches!(vm, Vm::Down(_)) || self.index_is_as_read(own))
         };
-        let locked = |dir: &Dir, name: &str, same: &dyn Fn() -> bool| {
-            let lock = format!("{name}.lock");
-            if down {
-                let _ = dir.remove(&lock);
-            }
-            dir.create(&lock, format!("{new}\n").as_bytes())
-                .map_err(e)?;
+        let locked = |dir: &Dir, at: &Path, name: &str, same: &dyn Fn() -> bool| {
+            let file = format!("{name}.lock");
+            lock(dir, at, &file, format!("{new}\n").as_bytes(), vm)?;
             let done = match same() {
-                true => dir.rename(&lock, name).map_err(e),
+                true => dir.rename(&file, name).map_err(e),
                 false => Err("the agent changed it meanwhile".to_string()),
             };
             if done.is_err() {
-                let _ = dir.remove(&lock);
+                let _ = dir.remove(&file);
             }
             done
         };
         let Some(name) = self.head.strip_prefix("ref: ") else {
-            return locked(own, "HEAD", &head_same);
+            return locked(own, &self.own_path, "HEAD", &head_same);
         };
         let mut dir = self.git.walk(Path::new("")).map_err(e)?;
         let parts: Vec<&str> = name.split('/').collect();
@@ -1559,7 +1636,8 @@ impl CloneGit {
         for f in folders {
             dir = dir.make_dir(f).map_err(e)?;
         }
-        locked(&dir, last, &|| {
+        let at = self.git_path.join(folders.join("/"));
+        locked(&dir, &at, last, &|| {
             head_same()
                 && read_refs(&self.git, &Budget::save())
                     .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))

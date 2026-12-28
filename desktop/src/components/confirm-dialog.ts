@@ -3,11 +3,14 @@ import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
+import { endsNote } from "./nsb-ends-note";
 
 /** A destructive action waiting for the user's OK. */
 export interface Confirm {
   title: string;
   body: string;
+  /** The files that end with the runs this ends, and how to copy them first (`endsWith` in `sandboxes.ts`). */
+  ends?: readonly string[];
   /** The confirm button's label (e.g. "Kill"). */
   label: string;
   /** `progress` (only with `stay`) updates the dialog's status line. */
@@ -81,12 +84,14 @@ const shown = new WeakMap<object, Confirm>();
  * itself) and keep it in the tree (`live`: the dialog may have closed itself
  * since the last render). While it fades out after `c` was cleared it keeps
  * showing the owner's last confirm, so the text never blanks mid-fade.
+ * `left` is called once it is gone and the focus went back to what asked.
  */
 export function renderConfirmDialog(
   owner: object,
   c: Confirm | null,
   closed: (confirmed: boolean, value: string) => void,
-  run: ConfirmRun = CONFIRM_IDLE
+  run: ConfirmRun = CONFIRM_IDLE,
+  left: () => void = () => {}
 ) {
   if (c) shown.set(owner, c);
   const last = c ?? shown.get(owner) ?? null;
@@ -100,9 +105,10 @@ export function renderConfirmDialog(
     heading=${last?.title ?? ""}
     ?persistent=${busy}
     .open=${live(c !== null)}
+    @closed=${(e: Event) => e.target === e.currentTarget && left()}
     @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm", e.detail.value)}
   >
-    ${last?.body ?? ""}
+    ${last?.body ?? ""} ${endsNote(last?.ends)}
     ${busy || run.error
       ? html`<div slot="body">
           ${busy ? html`<div class="confirm-status" role="status">${run.busy}</div>` : nothing}

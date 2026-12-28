@@ -413,6 +413,42 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
+  // `/stop` and `/restart` of a sandbox whose files end with its run (sketch 2c⁗⁗), and Kill.
+  it("a_command_that_ends_files_asks_and_runs_after_a_yes", async () => {
+    ipc.calls = [];
+    const el = await mount(snap(1));
+    const sandbox = snap(1).panes[0].sandbox;
+    const ends = "An older nanosb runs it, and its files end with that run.";
+    const dialog = () => el.renderRoot.querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.confirm")!;
+    const note = () => (dialog().querySelector("nsb-ends-note") as { ends: string[] } | null)?.ends;
+    for (const [action, title] of [
+      ["stop", `Stop ${sandbox}?`],
+      ["restart", `Restart ${sandbox}?`]
+    ] as const) {
+      const ran = `sandboxAction(${JSON.stringify(sandbox)},${JSON.stringify(action)})`;
+      for (const answer of ["cancel", "confirm"]) {
+        ipc.outcome = { kind: "EndsWithRun", sandbox, action, ends };
+        await el.run(`/${action}`);
+        await el.updateComplete;
+        expect([dialog().open, dialog().heading, note()]).toEqual([true, title, [ends]]);
+        expect(ipc.calls).not.toContain(ran);
+        dialog().querySelector<HTMLElement>(`nsb-button[data-close="${answer}"]`)!.click();
+        await vi.waitFor(() => expect(dialog().open).toBe(false));
+      }
+      await vi.waitFor(() => expect(ipc.calls.filter((c) => c === ran)).toHaveLength(1));
+    }
+    el.sandboxes = [{ name: sandbox, state: "running", ends_with_run: ends } as SandboxRow];
+    ipc.outcome = { kind: "ConfirmKill", pane_id: 1, label: "claude", keep_clone: false };
+    await el.run("/kill");
+    await el.updateComplete;
+    expect([dialog().heading, note()]).toEqual(["Kill claude?", [ends]]);
+    dialog().querySelector<HTMLElement>('nsb-button[data-close="cancel"]')!.click();
+    await vi.waitFor(() => expect(dialog().open).toBe(false));
+    // (happy-dom trips over a focus that a closed dialog left behind.)
+    (document.activeElement as HTMLElement | null)?.blur();
+    el.remove();
+  });
+
   // The palette runs slash commands through `run` (the Workspace has no command line).
   it("runs_palette_commands_and_acts_on_the_outcome", async () => {
     ipc.calls = [];

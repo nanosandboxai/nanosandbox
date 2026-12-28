@@ -16,6 +16,9 @@
 //! agent and internet access (image pull). Runs on Linux, macOS and Windows;
 //! where they differ, each scenario expects the system's documented behaviour.
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -940,6 +943,7 @@ fn all_protocol_scenarios_against_the_real_helper() {
     let only = std::env::var("NANOSB_SCENARIO").ok();
     let d = start_daemon("main", &[]);
     let client = SandboxClient::connect(&d.socket).unwrap();
+    images::pull_once(&image(), |i| client.image_pull(i, |_| ()));
     let pid = std::process::id();
     let tmp = d.dir.join("work");
     std::fs::create_dir_all(&tmp).unwrap();

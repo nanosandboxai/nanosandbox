@@ -13,6 +13,7 @@ fn row(state: S, run: Option<u64>) -> SandboxRow {
         state,
         overdue: false,
         saving_bytes: None,
+        ends_with_run: None,
         exit_code: None,
         ports: Vec::new(),
         project: None,

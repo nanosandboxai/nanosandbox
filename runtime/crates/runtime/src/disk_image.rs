@@ -197,25 +197,41 @@ mod build {
         let b = ImageBuilder::create(&tmp, writable_options(bytes))
             .map_err(|e| ext4_err("create disk", e))?;
         b.finish().map_err(|e| ext4_err("create disk", e))?;
-        std::fs::rename(&tmp, path)?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            Error::SandboxCreationFailed(format!(
+                "put the new disk {} in place: {e}",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     /// Move the spare empty writable disk of `bytes` from `spare_dir` to
-    /// `path`. False when there is none (or it is not on `path`'s volume):
-    /// the caller builds the disk itself.
+    /// `path`. False when there is none (or it is not on `path`'s volume, or
+    /// another start takes it): the caller builds the disk itself.
     pub fn take_spare_writable_disk(spare_dir: &Path, bytes: u64, path: &Path) -> bool {
         let spare = super::spare_writable_disk_path(spare_dir, bytes);
         if !std::fs::metadata(&spare).is_ok_and(|m| m.len() == bytes) {
             return false;
         }
         // No guest has had it: a spare leaves `spare_dir` when it is taken.
-        if !nanosb_ext4::has_journal(&spare).unwrap_or(false) {
-            // Made by an earlier version.
-            let _ = std::fs::remove_file(&spare);
-            return false;
+        match nanosb_ext4::has_journal(&spare) {
+            Ok(true) => {}
+            Ok(false) => {
+                // Made by an earlier version.
+                let _ = std::fs::remove_file(&spare);
+                return false;
+            }
+            // Another start takes it: not ours to delete.
+            Err(e) => {
+                info!("spare disk {} not taken: {e}", spare.display());
+                return false;
+            }
         }
-        std::fs::rename(&spare, path).is_ok()
+        // Each start has a disk of its own, also when many take it at once.
+        nanosb_platform::fs::take_file(&spare, path)
+            .inspect_err(|e| info!("spare disk {} not taken: {e}", spare.display()))
+            .is_ok()
     }
 
     /// Build the spare empty writable disk of `bytes` in `spare_dir` if
@@ -459,6 +475,29 @@ mod tests {
         let big = initial_base_size(1 << 30);
         assert!(big >= 6 << 30);
         assert_eq!(big % (1 << 20), 0);
+    }
+
+    /// One that can't be read now is another start's, just being taken: it is not
+    /// deleted as one without a journal is.
+    #[test]
+    fn a_spare_that_cannot_be_read_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("rw.ext4");
+        let spare = spare_writable_disk_path(dir.path(), 100);
+        // Too short for the look at its journal.
+        std::fs::write(&spare, [0; 100]).unwrap();
+        assert!(!take_spare_writable_disk(dir.path(), 100, &to) && spare.exists());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut alone = std::fs::OpenOptions::new();
+            let taking = alone.read(true).share_mode(0).open(&spare).unwrap();
+            assert!(!take_spare_writable_disk(dir.path(), 100, &to));
+            drop(taking);
+            assert!(spare.exists());
+        }
+        std::fs::write(&spare, [0; 4096]).unwrap();
+        assert!(!take_spare_writable_disk(dir.path(), 4096, &to) && !spare.exists());
     }
 
     #[test]

@@ -11,6 +11,9 @@
 //!   cargo build -p nanosb-cli --bin nanosb-runtime --no-default-features --features runtime-host
 //!   cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -71,6 +74,7 @@ fn epic5_advanced_surface_live() {
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let pid = std::process::id();
     let name = format!("e5-{pid}");
 

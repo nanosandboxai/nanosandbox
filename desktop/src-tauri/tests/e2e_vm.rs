@@ -88,6 +88,7 @@ use std::time::{Duration, Instant};
 use nanosb_desktop::activity::Activity;
 use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use nanosb_desktop::commands::pty::pane_command;
+use nanosb_desktop::commands::workflow::Discards;
 use nanosb_desktop::commands::workspace::Workspace;
 use nanosb_desktop::dto::SandboxRowState as Row;
 use nanosb_desktop::entry_store::EntryPicks;
@@ -105,7 +106,7 @@ use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
 use vm_common::{
-    create, create_shell, file_url, for_git, helper, listed, recreate, run_and_expect,
+    create, create_shell, file_url, for_git, helper, hub, listed, recreate, run_and_expect,
     shell_command, type_and_expect, wait_for, KillOnDrop,
 };
 
@@ -131,7 +132,7 @@ fn desktop_vm_end_to_end() {
         !nanosb_desktop::commands::images::list(&client, &caps)
             .expect("images")
             .iter()
-            .any(|i| i.name == "alpine" && i.tag == "latest")
+            .any(|i| i.reference.ends_with("/library/alpine:latest"))
     };
     let state = tempfile::tempdir().unwrap();
     let ws = Workspace::default();
@@ -418,7 +419,7 @@ fn a_pane_runs_as_the_workload_user_and_starts_bring_the_agent() {
     // An agent's mounts (its `state/` folders) on a small image.
     let req = NewAgentReq {
         agent: "opencode".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(1),
         memory_mb: Some(512),
         timeout_secs: Some(900),
@@ -960,7 +961,7 @@ fn the_meters_say_what_a_sandbox_uses() {
     let state = tempfile::tempdir().unwrap();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(2),
         memory_mb: Some(1024),
         timeout_secs: Some(600),
@@ -1245,8 +1246,8 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     assert!(shown.contains("last-Two"), "{shown:?}");
 
     // Discard by the host: not while it runs.
-    let never = |_: &str, _: &[&str]| false;
-    let e = workflow::discard(&ws, pane, never).unwrap_err();
+    let never = |_: &str, _: &[&str]| nanosb_host::clone_ops::Guest::NotAsked;
+    let e = workflow::discard(&ws, pane, &workflow::Discards::default(), never).unwrap_err();
     assert!(
         e.message.contains("did not reset its clone"),
         "{}",
@@ -1254,7 +1255,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     );
     client.sandbox(name.clone()).stop(false).unwrap();
     assert!(down(&name));
-    workflow::discard(&ws, pane, never).unwrap();
+    workflow::discard(&ws, pane, &workflow::Discards::default(), never).unwrap();
     assert!(!clone.join("d1/new.txt").exists() && clone.join("d3/f3").exists());
     client.sandbox(name.clone()).start().unwrap();
     ask(
@@ -1299,7 +1300,8 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
         p.branch.clone().unwrap()
     };
-    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    ws.stop_for_recreate(&Discards::default(), pane, &killer)
+        .expect("save the work");
     let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     for (r, n) in [(&a, "a"), (&b, "b")] {
         assert_eq!(git(r, &["show", &format!("{review}:of-{n}")]), n);
@@ -1361,7 +1363,7 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
     let mut req = NewAgentReq {
         agent: "opencode".into(),
         project: Some(src.clone()),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(1),
         memory_mb: Some(512),
         timeout_secs: Some(900),
@@ -1422,7 +1424,8 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
         let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
         shown.branch.clone().expect("a branch")
     };
-    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    ws.stop_for_recreate(&Discards::default(), pane, &killer)
+        .expect("save the work");
     let saved = format!(
         "refs/nanosb/{}:work.txt",
         branch.trim_start_matches("nanosb/")
@@ -1745,7 +1748,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some(image.into()),
+            image: Some(hub(image)),
             cpus: Some(1),
             memory_mb: Some(512),
             timeout_secs: Some(900),
@@ -1929,7 +1932,7 @@ fn two_repositories_each_push_their_own_branch() {
     let ws = Workspace::default();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         project: Some(shop.clone()),
         cpus: Some(1),
         memory_mb: Some(512),
@@ -2024,7 +2027,7 @@ fn folders_with_and_without_git() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some("alpine:latest".into()),
+            image: Some(hub("alpine:latest")),
             project: Some(folder.clone()),
             project_mode: ProjectMode::Folder,
             cpus: Some(1),
@@ -2126,7 +2129,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
     let ws = Workspace::default();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         project: Some(folder.clone()),
         project_mode: ProjectMode::Folder,
         cpus: Some(1),
@@ -2192,7 +2195,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some(image.into()),
+            image: Some(hub(image)),
             cpus: Some(1),
             memory_mb: Some(512),
             timeout_secs: Some(900),

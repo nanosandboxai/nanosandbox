@@ -188,6 +188,8 @@ class FakeHelper : IDisposable {
         thread.Start();
     }
 
+    private volatile Exception? broken;
+
     public String Path() { return path; }
 
     public void pushScript(String frame) {
@@ -228,7 +230,9 @@ class FakeHelper : IDisposable {
                 }
                 Send(conn, resp);
             }
-        } catch { } finally {
+        } catch (Exception e) {
+            if (e is not (IOException or ObjectDisposedException)) broken = e;
+        } finally {
             try { conn.Dispose(); } catch { }
         }
     }
@@ -253,5 +257,7 @@ class FakeHelper : IDisposable {
     public void Dispose() {
         running = false;
         listener.Dispose();
+        // A test that failed did so for that.
+        Assert.IsNull(broken, "the fake helper broke: " + broken);
     }
 }

@@ -824,12 +824,38 @@ impl WhpRuntime {
         Ok(())
     }
 
+    /// Before a start: a run that was killed may have the sandbox's ports for a moment
+    /// more. Not while the other sandboxes wait for the lock.
+    fn wait_for_ports(&self, id: &str) -> Result<()> {
+        let (network, ports) = {
+            let mut map = lock(&self.sandboxes);
+            // (The start itself says what is wrong with one that is not there, or runs.)
+            let Some(sb) = map.get_mut(id) else {
+                return Ok(());
+            };
+            if sb.vm.is_some() && Self::refresh(sb).is_none() {
+                return Ok(());
+            }
+            let asked = match sb.config.network.enabled {
+                true => &sb.config.network.port_mappings[..],
+                false => &[],
+            };
+            let ports = super::ports_to_publish(asked)?;
+            (sb.network.take(), ports)
+        };
+        // Its own last run's goes first.
+        drop(network);
+        super::wait_for_ports(&ports, super::PUBLISH_WITHIN);
+        Ok(())
+    }
+
     fn start_impl(
         &self,
         id: &str,
         console: Option<ConsoleSpec>,
         extra_mounts: Vec<ExtraMount>,
     ) -> Result<()> {
+        self.wait_for_ports(id)?;
         let mut map = lock(&self.sandboxes);
         let sb = map
             .get_mut(id)

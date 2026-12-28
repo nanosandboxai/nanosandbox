@@ -10,7 +10,8 @@ import type { CatalogList } from "../ipc/bindings/CatalogList";
 import type { CatalogSourceEntry } from "../ipc/bindings/CatalogSourceEntry";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import type { SkillDeleteResult } from "../ipc/bindings/SkillDeleteResult";
-import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody } from "../store-restart";
+import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody, usersEnds } from "../store-restart";
+import { restartEnds } from "../sandboxes";
 import { bulkNotice, count, keepShown, runBulk, shortList } from "../bulk";
 import { SKILL, SKILLS_SOURCE, sourceChip } from "../skills";
 import "@nanosandbox/ui/button";
@@ -376,9 +377,11 @@ export class NsbSkills extends LitElement {
       };
       return;
     }
+    const ends = await usersEnds(users);
     this.confirm = {
       title,
-      body: usedDeleteBody(skill.name, users),
+      body: `${usedDeleteBody(skill.name, users)}${restartEnds(ends)}`,
+      ends,
       label: DELETE_AND_RESTART,
       stay: true,
       run: async (progress = () => undefined) => {
@@ -430,9 +433,11 @@ export class NsbSkills extends LitElement {
       };
       return;
     }
+    const ends = await usersEnds([...users]);
     this.confirm = {
       title,
-      body: `${usedDeleteBody(names, [...users])}${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+      body: `${usedDeleteBody(names, [...users])}${unknown ? ` ${USAGE_UNKNOWN}` : ""}${restartEnds(ends)}`,
+      ends,
       label: DELETE_AND_RESTART,
       stay: true,
       run: async (progress = () => undefined) => {

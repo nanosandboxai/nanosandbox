@@ -17,7 +17,7 @@ use std::process::Command;
 use tracing::warn;
 
 use crate::bring::{bring, bring_but, complete, Written};
-use crate::clone_git::{self, CloneGit};
+use crate::clone_git::{self, CloneGit, Vm};
 use crate::clone_worker::{self, Answer, Job, Problem};
 use crate::folder_repo::Agreed;
 use crate::lfs::{self, Store};
@@ -1198,18 +1198,76 @@ fn state_home() -> PathBuf {
     nanosb_platform::sys::nanosb_home()
 }
 
-/// `$HOME/.nanosandbox`, where clones lived before they followed
-/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+/// `$HOME/.nanosandbox`, where clones, sessions, the projects list and the
+/// settings files lived before they followed `NANOSB_HOME` (up to v0.3.0). Windows
+/// never had them there, so it is the state root.
 #[cfg(unix)]
-fn legacy_state_home() -> PathBuf {
+pub(crate) fn legacy_state_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())).join(".nanosandbox")
 }
 
-/// `$HOME/.nanosandbox`, where clones lived before they followed
-/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+/// See above.
 #[cfg(not(unix))]
-fn legacy_state_home() -> PathBuf {
+pub(crate) fn legacy_state_home() -> PathBuf {
     state_home()
+}
+
+/// Whether `a` and `b` are the same place, also when it has two paths.
+pub fn same_place(a: &Path, b: &Path) -> bool {
+    a == b || real_path(a) == real_path(b)
+}
+
+/// `path` without the links in it, also when its end is not there (any more).
+pub fn real_path(path: &Path) -> PathBuf {
+    let mut above = path.ancestors();
+    let found = above.find_map(|dir| Some((dir, dir.canonicalize().ok()?)));
+    match found {
+        Some((dir, real)) => match path.strip_prefix(dir) {
+            Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+            _ => real,
+        },
+        None => path.to_path_buf(),
+    }
+}
+
+/// Whether `path` is `dir` or in it, by whatever links either is written with.
+pub fn is_within(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir) || real_path(path).starts_with(real_path(dir))
+}
+
+/// `~/.nanosandbox` when `NANOSB_HOME` is another folder. v0.3.0 had clones,
+/// sessions and settings there all the same, so they are looked up there. It is
+/// only ever read: it is the home of a nanosb without `NANOSB_HOME`, whose
+/// sandboxes this one does not see. Nothing in it is written, removed or started
+/// from.
+pub fn other_home() -> Option<PathBuf> {
+    let other = legacy_state_home();
+    (!same_place(&state_home(), &other)).then_some(other)
+}
+
+/// Why `path` is left alone, and what to do: it is in a project clone of
+/// [`other_home`]. `None`: it is not.
+pub fn in_other_home(path: &Path) -> Option<String> {
+    let clones = other_home()?.join(nanosb_platform::sys::home_dirs::CLONES);
+    is_within(path, &clones).then(|| {
+        format!(
+            "the clone {} belongs to {}, not to this NANOSB_HOME, which only reads it. `{}` saves its work and removes it",
+            path.display(),
+            clones.parent().unwrap_or(&clones).display(),
+            cleanup_command(&path.to_string_lossy())
+        )
+    })
+}
+
+/// The settings file `name` of the state root; where it is not there, the one of
+/// [`other_home`], if that has it. Written is always the first.
+pub(crate) fn file_to_read(name: &str) -> PathBuf {
+    let own = state_home().join(name);
+    let other = other_home().map(|home| home.join(name));
+    match other.filter(|other| !own.exists() && other.exists()) {
+        Some(other) => other,
+        None => own,
+    }
 }
 
 /// Which of the commits `ids` no ref of the user's repository at `path` has: one that
@@ -1287,10 +1345,10 @@ pub fn clones_root() -> PathBuf {
     state_home().join(nanosb_platform::sys::home_dirs::CLONES)
 }
 
-/// Every directory clones may be under: [`clones_root`], then
-/// `~/.nanosandbox/clones` when `NANOSB_HOME` points elsewhere (clones made
-/// before they followed `NANOSB_HOME` stay there; cleanup, gc and the
-/// desktop's remove and reconcile look in both).
+/// Every directory clones may be under, to know one by its path: [`clones_root`],
+/// then `~/.nanosandbox/clones` when `NANOSB_HOME` points elsewhere (clones made
+/// before they followed `NANOSB_HOME` stay there). What changes or removes clones
+/// takes only the first ([`other_home`]).
 pub fn clones_roots() -> Vec<PathBuf> {
     let mut roots = vec![clones_root()];
     let legacy = legacy_state_home().join(nanosb_platform::sys::home_dirs::CLONES);
@@ -1316,8 +1374,8 @@ pub fn clones_dir(source_path: &Path) -> PathBuf {
     clones_root().join(clones_hash(source_path))
 }
 
-/// `source_path`'s clone directories under every [`clones_roots`] entry
-/// (where existing clones are looked up).
+/// `source_path`'s clone directories under every [`clones_roots`] entry, to look
+/// at. (What may be changed is in [`clones_dir`].)
 pub fn clones_dirs(source_path: &Path) -> Vec<PathBuf> {
     let hash = clones_hash(source_path);
     clones_roots().into_iter().map(|r| r.join(&hash)).collect()
@@ -1586,7 +1644,7 @@ pub(crate) fn commit_and_sync(
         save_base(&source, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
-        if let Err(e) = git.write_back_with(true, Some(&Store::of(&source))) {
+        if let Err(e) = git.write_back_with(Vm::of(clone_path), Some(&Store::of(&source))) {
             warn!("auto_commit_and_sync: {}: {e}", clone_path.display());
         }
         Ok(())
@@ -1639,12 +1697,201 @@ fn kept_marker(clone: &Path) -> PathBuf {
 /// saved. From then on nothing removes it (no `nanosb gc`, no desktop launch,
 /// no Remove) but `nanosb cleanup`, which saves it first.
 pub fn keep_clone(clone: &Path) -> std::io::Result<()> {
+    if in_other_home(clone).is_some() {
+        // Nothing here removes it.
+        return Ok(());
+    }
     std::fs::write(kept_marker(clone), b"")
 }
 
 /// Whether the user chose to keep `clone` ([`keep_clone`]).
 pub fn is_kept_clone(clone: &Path) -> bool {
     kept_marker(clone).exists()
+}
+
+/// Held while clones of a project are copied into this home ([`import_clone`]), and
+/// until the session that goes on in them is saved: nothing names them before that.
+pub(crate) struct Importing {
+    /// By the clones folder of a project.
+    locks: std::collections::BTreeMap<PathBuf, std::fs::File>,
+}
+
+impl Importing {
+    /// Begin to copy clones of `project`. Another one who does so is waited for.
+    pub(crate) fn of(project: &Path) -> std::io::Result<Self> {
+        let mut held = Self {
+            locks: Default::default(),
+        };
+        held.cover(&clones_dir(project))?;
+        Ok(held)
+    }
+
+    fn cover(&mut self, dir: &Path) -> std::io::Result<()> {
+        if !self.locks.contains_key(dir) {
+            std::fs::create_dir_all(dir.parent().unwrap_or(dir))?;
+            let lock = nanosb_platform::sys::lock_exclusive(&import_lock(dir))?;
+            self.locks.insert(dir.to_path_buf(), lock);
+        }
+        Ok(())
+    }
+}
+
+/// Beside the clones folder `dir` of a project: locked while [`Importing`] is held.
+fn import_lock(dir: &Path) -> PathBuf {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    dir.with_file_name(format!(".import-{name}.lock"))
+}
+
+/// Why `clone` stays for now: a session of its project is being copied into this
+/// home, and may be about to name it.
+pub fn being_imported(clone: &Path) -> Option<String> {
+    let lock = import_lock(clone.parent()?);
+    nanosb_platform::sys::is_locked(&lock)
+        .unwrap_or(true)
+        .then(|| "a saved session is being copied into this home now".to_string())
+}
+
+/// Prefix of the name that a clone has while it is copied into this home. What a copy
+/// that was cut short left is of no use: the original is whole.
+const IMPORT_PREFIX: &str = ".importing-";
+
+/// A copy of `clone`, a project clone of [`other_home`], among this home's own.
+/// Made whole or not at all; `clone` is only read. The caller knows that no sandbox
+/// writes to it, and holds [`Importing`] until something names the copy.
+pub(crate) fn import_clone(clone: &Path, held: &mut Importing) -> Result<PathBuf, String> {
+    let other = other_home().map(|home| real_path(&home.join("clones")));
+    let of_project = other
+        .and_then(|other| {
+            let clone = real_path(clone);
+            Some(clone.strip_prefix(other).ok()?.parent()?.to_path_buf())
+        })
+        .filter(|dir| dir.components().count() == 1)
+        .ok_or_else(|| format!("{} is no project clone", clone.display()))?;
+    let failed = |e: std::io::Error| format!("{} can't be copied: {e}", clone.display());
+    // By a program of that home.
+    if removal_under_way(clone) || reset_under_way(clone) || save_under_way(clone) {
+        return Err(format!(
+            "{} is just being saved, reset or removed. Try again in a moment",
+            clone.display()
+        ));
+    }
+    let dir = clones_root().join(of_project);
+    held.cover(&dir).map_err(failed)?;
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let id = clone.file_name().unwrap_or_default().to_string_lossy();
+    let part = dir.join(format!("{IMPORT_PREFIX}{id}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&part);
+    let copied = tree_of(clone)
+        .and_then(|before| {
+            copy_whole(clone, &part)?;
+            // What is not there was not said: the folder was changed meanwhile, or
+            // somebody removed files of the copy.
+            if before != tree_of(clone)? {
+                return Err(std::io::Error::other("it was changed meanwhile"));
+            }
+            match tree_of(&part)?.first_difference(&before) {
+                Some(path) => Err(std::io::Error::other(format!(
+                    "{} is not the same in the copy",
+                    path.display()
+                ))),
+                None => Ok(free_dir(&dir, &id)),
+            }
+        })
+        .and_then(|to| std::fs::rename(&part, &to).map(|()| to));
+    copied.map_err(|e| {
+        let _ = std::fs::remove_dir_all(&part);
+        failed(e)
+    })
+}
+
+/// What is in a folder: of each path below it the kind, the size of a file (and when
+/// it was written) or the target of a link.
+#[derive(Debug, PartialEq, Eq)]
+struct Tree(std::collections::BTreeMap<PathBuf, (Entry, Option<std::time::SystemTime>)>);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    Dir,
+    File(u64),
+    Link(PathBuf),
+}
+
+impl Tree {
+    /// The first path that `other` has in another way, whenever it was written.
+    fn first_difference(&self, other: &Tree) -> Option<PathBuf> {
+        let what = |tree: &Tree, path: &PathBuf| match tree.0.get(path)? {
+            (Entry::Dir, _) => Some("dir".to_string()),
+            (Entry::File(size), _) => Some(size.to_string()),
+            (Entry::Link(to), _) => Some(format!("-> {}", to.display())),
+        };
+        let mut paths = self.0.keys().chain(other.0.keys());
+        paths.find(|p| what(self, p) != what(other, p)).cloned()
+    }
+}
+
+/// See [`Tree`]. Sockets and pipes are left out, as [`copy_whole`] does.
+fn tree_of(top: &Path) -> std::io::Result<Tree> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(top.join(&dir))? {
+            let entry = entry?;
+            let (path, meta) = (dir.join(entry.file_name()), entry.metadata()?);
+            let kind = meta.file_type();
+            let what = if kind.is_dir() {
+                dirs.push(path.clone());
+                (Entry::Dir, None)
+            } else if kind.is_file() {
+                (Entry::File(meta.len()), meta.modified().ok())
+            } else if kind.is_symlink() {
+                (Entry::Link(std::fs::read_link(entry.path())?), None)
+            } else {
+                continue;
+            };
+            found.insert(path, what);
+        }
+    }
+    Ok(Tree(found))
+}
+
+/// Copy the folder `from` to `to`, which is not there: files, folders and links as
+/// links.
+fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let (entry, kind) = entry.and_then(|e| e.file_type().map(|kind| (e, kind)))?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_whole(&from, &to)?;
+        } else if kind.is_file() {
+            std::fs::copy(&from, &to)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
+        }
+    }
+    // Last: a folder may be read-only.
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+}
+
+/// Remove what copies that were cut short left in the clones folder `dir`, unless one
+/// is being made now.
+fn sweep_imports(dir: &Path) {
+    let left = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().starts_with(IMPORT_PREFIX);
+    let mut left = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(left)
+        .peekable();
+    if left.peek().is_none() {
+        return;
+    }
+    if let Ok(Some(_held)) = nanosb_platform::sys::try_lock_exclusive(&import_lock(dir)) {
+        for entry in left {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Where the clone for `short_id` goes in `clones`: `<short_id>`, or the
@@ -1657,6 +1904,11 @@ fn free_clone_dir(clones: &Path, short_id: &str, source: &Path) -> PathBuf {
         clones.join(SOURCE_FILE),
         source.to_string_lossy().as_bytes(),
     );
+    free_dir(clones, short_id)
+}
+
+/// See [`free_clone_dir`].
+fn free_dir(clones: &Path, short_id: &str) -> PathBuf {
     let first = clones.join(short_id);
     let taken = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok() || is_kept_clone(p);
     if !taken(&first) {
@@ -1724,12 +1976,14 @@ const REMOVED_PREFIX: &str = ".removed-";
 const ASIDE_PREFIX: &str = ".aside-";
 
 /// Whether `dir` is a clone that was being deleted when that was cut short, or
-/// about to be ([`remove_clone`]): what is left of it must never be taken for the
-/// clone (it would read as deletions).
+/// about to be ([`remove_clone`]), or a copy that is not whole yet ([`import_clone`]):
+/// what is there of it must never be taken for the clone (it would read as deletions).
 pub fn is_removed_clone(dir: &Path) -> bool {
     dir.file_name().is_some_and(|n| {
         let n = n.to_string_lossy();
-        n.starts_with(REMOVED_PREFIX) || n.starts_with(ASIDE_PREFIX)
+        [REMOVED_PREFIX, ASIDE_PREFIX, IMPORT_PREFIX]
+            .iter()
+            .any(|prefix| n.starts_with(prefix))
     })
 }
 
@@ -1777,6 +2031,9 @@ fn put_back(aside: &Path, clone: &Path) -> Result<(), String> {
 /// Give `clone` its name back if a removal that was cut short, or that could not,
 /// left it aside.
 pub fn restore_clone(clone: &Path) -> Result<(), String> {
+    if in_other_home(clone).is_some() {
+        return Ok(());
+    }
     aside_of(clone).map_or(Ok(()), |aside| put_back(&aside, clone))
 }
 
@@ -1802,6 +2059,7 @@ const ASIDE_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 /// name back whose removal was cut short before it was decided. What is returned
 /// says where those are that can't get it back, or don't yet.
 pub fn sweep_removed(clones: &Path) -> Vec<String> {
+    sweep_imports(clones);
     drop_old_markers(clones);
     let mut stay = Vec::new();
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
@@ -2029,6 +2287,13 @@ pub fn reset_under_way(path: &Path) -> bool {
         let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
         nanosb_platform::sys::is_locked(&marker).unwrap_or(false)
     })
+}
+
+/// Whether another program saves `clone` now ([`Alone`]).
+fn save_under_way(clone: &Path) -> bool {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    let marker = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
+    nanosb_platform::sys::is_locked(&marker).unwrap_or(false)
 }
 
 /// Remove the [`removing_marker`]s and those of [`Alone`] and [`Resetting`] in `clones` of
@@ -2756,7 +3021,7 @@ pub(crate) fn commit_here(
     };
     let store = Store::of(&source.open()?);
     give_committed_lfs(&git, &store)?;
-    git.write_back_with(false, Some(&store))
+    git.write_back_with(Vm::Runs, Some(&store))
         .map_err(|e| format!("the clone could not take the commit: {e}"))?;
     Ok(Some(id.to_string()))
 }
@@ -2846,7 +3111,7 @@ pub(crate) fn publish_here(
     // The agent goes on from that commit. If it changed the branch meanwhile
     // its own stands: what is pushed is in the project's repository.
     if committed {
-        if let Err(e) = git.write_back_with(false, Some(&Store::of(&source))) {
+        if let Err(e) = git.write_back_with(Vm::Runs, Some(&Store::of(&source))) {
             warn!("the clone was not told of the commit: {e}");
         }
     }
@@ -3031,8 +3296,13 @@ fn save_in_place(
 /// The command that saves and removes one clone that was kept, to paste into a
 /// shell.
 pub fn cleanup_command(clone: &str) -> String {
+    let theirs = |home: PathBuf| is_within(Path::new(clone), &home.join("clones"));
+    let home = match other_home().is_some_and(theirs) {
+        true => "env -u NANOSB_HOME ",
+        false => "",
+    };
     let path = nanosb_platform::shell::word_or(clone, "path");
-    format!("nanosb cleanup --clone {path}")
+    format!("{home}nanosb cleanup --clone {path}")
 }
 
 /// What to do about `problems`, for which `clone` was kept (`over_a_limit`: one
@@ -3208,7 +3478,7 @@ pub(crate) fn save_clone(
         // again, and work that is done in it until then, build on it.
         if !problems.is_empty() {
             let store = Store::of(&source_repo);
-            if let Err(e) = git.write_back_with(true, Some(&store)) {
+            if let Err(e) = git.write_back_with(Vm::of(clone), Some(&store)) {
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
@@ -4481,7 +4751,7 @@ pub(crate) mod tests {
     /// write into the real `~/.nanosandbox`. Restores both vars on drop.
     pub(crate) struct TestHome {
         _lock: std::sync::MutexGuard<'static, ()>,
-        dir: TempDir,
+        pub(crate) dir: TempDir,
         old_home: Option<std::ffi::OsString>,
         old_nanosb: Option<std::ffi::OsString>,
     }
@@ -5091,8 +5361,45 @@ pub(crate) mod tests {
         pm.teardown().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn clones_follow_nanosb_home_and_the_old_place_is_still_looked_in() {
+    fn a_copy_that_lacks_something_is_not_whole() {
+        let tmp = TempDir::new().unwrap();
+        let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+        std::fs::create_dir_all(from.join("src/empty")).unwrap();
+        std::fs::write(from.join("src/work"), "work").unwrap();
+        std::os::unix::fs::symlink("work", from.join("src/link")).unwrap();
+        let whole = tree_of(&from).unwrap();
+        let differs = || tree_of(&to).unwrap().first_difference(&whole);
+        copy_whole(&from, &to).unwrap();
+        assert_eq!(differs(), None);
+        std::fs::write(to.join("src/work"), "wor").unwrap();
+        assert_eq!(differs(), Some("src/work".into()));
+        std::fs::write(to.join("src/work"), "work").unwrap();
+        std::fs::remove_dir(to.join("src/empty")).unwrap();
+        assert_eq!(differs(), Some("src/empty".into()));
+        std::fs::create_dir(to.join("src/empty")).unwrap();
+        std::fs::remove_file(to.join("src/link")).unwrap();
+        std::fs::write(to.join("src/link"), "work").unwrap();
+        assert_eq!(differs(), Some("src/link".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_known_through_links_also_when_its_end_is_gone() {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(top.join("a")).unwrap();
+        std::os::unix::fs::symlink("a", top.join("b")).unwrap();
+        assert_eq!(real_path(&top.join("b/x/y")), top.join("a/x/y"));
+        assert_eq!(real_path(&top.join("b")), top.join("a"));
+        assert!(is_within(&top.join("b/x"), &top.join("a")));
+        assert!(!is_within(&top.join("ab"), &top.join("a")));
+        assert!(same_place(&top.join("b/x"), &top.join("a/x")));
+    }
+
+    #[test]
+    fn clones_follow_nanosb_home_and_the_old_place_is_only_read() {
         let home = TestHome::new();
         let src = home.dir.path().join("proj");
         // NANOSB_HOME is HOME/.nanosandbox here: one place.
@@ -5117,6 +5424,18 @@ pub(crate) mod tests {
             );
             assert_eq!(dirs[1].file_name(), clones_dir(&src).file_name());
             assert!(dirs[1].starts_with(home.dir.path().join(".nanosandbox/clones")));
+            // Nothing is changed there: it is named, with the way to do it there.
+            let theirs = dirs[1].join("a1");
+            std::fs::create_dir_all(&theirs).unwrap();
+            let why = in_other_home(&theirs).unwrap();
+            let how = format!(
+                "`env -u NANOSB_HOME nanosb cleanup --clone {}`",
+                theirs.display()
+            );
+            assert!(why.contains(&how), "{why}");
+            keep_clone(&theirs).unwrap();
+            assert!(!is_kept_clone(&theirs));
+            assert_eq!(in_other_home(&dirs[0].join("a1")), None);
         }
         // Windows never had clones under the user's home: one place.
         #[cfg(not(unix))]

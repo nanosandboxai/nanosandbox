@@ -701,7 +701,7 @@ fn recreate(app: &AppHandle, sandbox: &str, discard: Option<&str>) -> Result<u32
                         Some(_) => &gives_up,
                         None => &taken,
                     };
-                    ws.stop_for_recreate(p.id, killer)
+                    ws.stop_for_recreate(&app.state::<super::workflow::Discards>(), p.id, killer)
                 },
             )?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
