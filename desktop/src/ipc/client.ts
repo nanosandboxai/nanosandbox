@@ -53,6 +53,8 @@ import type { ImportPreview } from "./bindings/ImportPreview";
 import type { ImportResult } from "./bindings/ImportResult";
 import type { ImagePullEvent } from "./bindings/ImagePullEvent";
 import type { ImageRow } from "./bindings/ImageRow";
+import type { HomeChoice } from "./bindings/HomeChoice";
+import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
 import type { ProjectPill } from "./bindings/ProjectPill";
 import type { SettingsPath } from "./bindings/SettingsPath";
@@ -73,6 +75,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "UnsavedWork",
   "UnsavedWorkStuck",
   "SavedWork",
+  "HomeInUse",
   "Unsupported",
   "InvalidInput",
   "Internal"
@@ -432,8 +435,9 @@ export function paneResumeSession(id: number, sessionId: string): Promise<void> 
 }
 
 /** Retry pane `id`'s failed create in place (its kept request, the same sandbox name and branch). */
-export function paneRetry(id: number): Promise<void> {
-  return call<void>("pane_retry", { id });
+/** Create a failed pane's sandbox again; `home`: the answer when the home it would get was in use. */
+export function paneRetry(id: number, home: HomeChoice | null = null): Promise<void> {
+  return call<void>("pane_retry", { id, home });
 }
 
 export function paneKill(id: number, keepClone = false): Promise<PaneKilled> {
@@ -637,6 +641,30 @@ export function volumeCreate(name: string, quotaBytes: number | null, dir: strin
 
 export function volumeRemove(name: string): Promise<void> {
   return call<void>("volume_remove", { name });
+}
+
+/** Create a shared volume with a disk of `sizeGb`. */
+export function volumeCreateShared(name: string, sizeGb: number): Promise<void> {
+  return call<void>("volume_create_shared", { name, sizeGb });
+}
+
+/** Save a version of a shared volume; a running sandbox goes on. */
+export function volumeSave(name: string): Promise<VolumeVersion> {
+  return call<VolumeVersion>("volume_save", { name });
+}
+
+/** The saved versions of a shared volume, newest first. */
+export function volumeVersions(name: string): Promise<VolumeVersion[]> {
+  return call<VolumeVersion[]>("volume_versions", { name });
+}
+
+/** Go back to `version`; the present content is saved first. */
+export function volumeRestore(name: string, version: string): Promise<void> {
+  return call<void>("volume_restore", { name, version });
+}
+
+export function volumeCopy(name: string, newName: string): Promise<void> {
+  return call<void>("volume_copy", { name, newName });
 }
 
 /** Reveal the volume's backing directory in the file manager. */

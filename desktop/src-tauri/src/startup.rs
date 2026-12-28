@@ -61,6 +61,11 @@ pub struct StartupStep {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct StartupProgress {
     pub steps: Vec<StartupStep>,
+    /// The create stopped because the home it would get is in use: the pane asks
+    /// how to go on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub home_in_use: Option<crate::home_volume::HomeInUse>,
 }
 
 fn step(id: &str, label: &str) -> StartupStep {
@@ -77,6 +82,13 @@ fn step(id: &str, label: &str) -> StartupStep {
 }
 
 impl StartupProgress {
+    pub fn of(steps: Vec<StartupStep>) -> Self {
+        Self {
+            steps,
+            home_in_use: None,
+        }
+    }
+
     /// The steps of a create (`cloning`: a project is set; `interactive`:
     /// the agent runs on an exec PTY), the first one active at `now_ms`.
     pub fn new(cloning: bool, interactive: bool, now_ms: u64) -> Self {
@@ -92,7 +104,7 @@ impl StartupProgress {
             steps.push(step(AGENT, "Starting agent"));
         }
         steps.push(step(ATTACH, ATTACH_STEP));
-        let mut sp = Self { steps };
+        let mut sp = Self::of(steps);
         let first = sp.steps[0].id.clone();
         sp.advance(&first, None, None, now_ms);
         sp
@@ -110,7 +122,7 @@ impl StartupProgress {
             steps.push(step(AGENT, "Starting agent"));
         }
         steps.push(step(ATTACH, ATTACH_STEP));
-        let mut sp = Self { steps };
+        let mut sp = Self::of(steps);
         sp.advance(boot::ADMISSION, None, None, now_ms);
         sp
     }

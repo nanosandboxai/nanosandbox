@@ -5,6 +5,8 @@ import { shortcut } from "../keymap";
 import { KeyHints, keyHint, withHint } from "../key-hints";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
+import type { HomeChoice } from "../ipc/bindings/HomeChoice";
+import type { HomeInUse } from "../ipc/bindings/HomeInUse";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
@@ -17,6 +19,7 @@ import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import {
   canFollowLogs,
   canOpenTerminal,
+  asksHome,
   createFailed,
   isAttaching,
   isRestarting,
@@ -95,6 +98,7 @@ export class NsbPane extends LitElement {
   static properties = {
     pane: { attribute: false },
     row: { attribute: false },
+    homePane: { type: Boolean },
     focused: { type: Boolean, reflect: true },
     zoomed: { type: Boolean, reflect: true },
     // In the Tabs layout the tab names the pane, so its header doesn't repeat it.
@@ -115,6 +119,8 @@ export class NsbPane extends LitElement {
   };
 
   pane: Pane | null = null;
+  /** The sandbox that uses the home this one would get has a pane too ({@link asksHome}). */
+  homePane = false;
   /** The pane's sandbox as the core shows it (the Sandboxes row); null when it is not listed. */
   row: SandboxRow | null = null;
   focused = false;
@@ -699,13 +705,13 @@ export class NsbPane extends LitElement {
     }
   }
 
-  /** Retry a failed create: remove what it left and create it again from its request, in this pane. */
-  private async retry(): Promise<void> {
+  /** Retry a failed create: remove what it left and create it again from its request, in this pane; `home`: the answer to {@link renderHomeQuestion}. */
+  private async retry(home: HomeChoice | null = null): Promise<void> {
     const pane = this.pane;
     if (!pane || !createFailed(pane) || this.busy) return;
     this.busy = true;
     try {
-      await paneRetry(pane.id);
+      await paneRetry(pane.id, home);
     } catch (err) {
       notifyError(`Could not retry ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -1038,6 +1044,8 @@ export class NsbPane extends LitElement {
     // Short state words only; the detail is in the body and the chip's tooltip.
     if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status)))
       return html`<span class="chip state" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`;
+    // It waits for the user, nothing failed.
+    if (asksHome(pane)) return html`${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}<span class="chip state">Waiting for you</span>`;
     // A headless pane shows its exit in the output; an interactive one in the header.
     const failed = pane.status.kind === "Error" || (pane.status.kind === "Stopped" && pane.status.failed);
     const status =
@@ -1129,6 +1137,27 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
+  /** The home this sandbox would get is in use: who uses it, and the ways to go on. Nothing failed, so no steps and no log. */
+  private renderHomeQuestion(pane: Pane, home: HomeInUse) {
+    const by = home.by;
+    const off = this.ending();
+    const disabled = this.busy || off !== null;
+    return html`<div class="loading centred" role="status">
+      <div class="steps startup bare">
+        <div class="head" role="heading" aria-level="3">${stateHeadline(pane)}</div>
+        <div class="msg plain">${by ?? "Another sandbox"} is using it. Only one sandbox can use it at a time. A copy has the same files, and what changes there stays in the copy.</div>
+        <div class="foot home">
+          <nsb-button variant="filled" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("copy")}>Start with a copy</nsb-button>
+          <nsb-button variant="outline" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("off")}>Start with an empty home</nsb-button>
+          ${by && this.homePane
+            ? html`<nsb-button variant="outline" size="sm" @click=${() => this.dispatchEvent(new CustomEvent<string>("nsb-open-pane", { detail: by, bubbles: true, composed: true }))}>Open ${by}</nsb-button>`
+            : nothing}
+          <nsb-button variant="ghost" size="sm" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => this.act("kill")}>Close pane</nsb-button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   /**
    * The start-up steps (done ones, the running one; steps still to come are
    * not listed) and, for a failed create or a stopped sandbox, what
@@ -1138,6 +1167,8 @@ export class NsbPane extends LitElement {
    * without moving it.
    */
   private renderStartup(pane: Pane) {
+    const home = asksHome(pane);
+    if (home) return this.renderHomeQuestion(pane, home);
     const steps = visibleSteps(pane.startup?.steps ?? []);
     const log = this.bootLog;
     const stateView = showsStateView(pane);
@@ -1282,7 +1313,7 @@ export class NsbPane extends LitElement {
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
         ${this.tabbed
           ? nothing
-          : html`<span class="dot ${paused || this.held ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
+          : html`<span class="dot ${paused || this.held || asksHome(pane) ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
               <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)}

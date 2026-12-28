@@ -196,6 +196,18 @@ export const newAgentStyles = css`
     font-size: 11.5px;
     color: var(--text-muted);
   }
+  /* Who uses the project's home, with Open at the right end of the line. */
+  .form > .home-used {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 0;
+    color: var(--warn);
+  }
+  .home-used nsb-button {
+    flex: none;
+  }
   .grp > .help {
     margin: 0 0 8px;
     font-size: 11.5px;

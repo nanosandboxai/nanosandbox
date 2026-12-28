@@ -338,6 +338,11 @@ without its auth menu.
 When you pick a project, the Skills, MCP servers and Secrets & variables
 groups start ticked as the last sandbox of that project had them (the line
 under Project says so); this setup is kept after you kill or remove a sandbox.
+
+A new sandbox starts with the home of the project: the files and tools that the last sandbox left there. Only one sandbox can use
+the home at a time. If another one uses it, the sheet says which, and asks whether to **Start with a copy** or **Start with an
+empty home**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
+
 Every field checks what you type: a number field takes only digits, a value
 out of range (vCPUs above this computer's CPUs, memory above its RAM or not
 in 0.5 GB steps) shows the reason under the field, and **Create** stays
@@ -651,12 +656,21 @@ unused** ask first. Removal is refused for an image a running sandbox uses. See
 **Volumes** lists, creates, removes and browses the host's volumes
 (`$NANOSB_HOME/volumes`); no sandbox needs to be running. **Create volume**
 opens a dialog: a name (letters, digits, `.`, `_`, `-`) and the backing —
-*Managed* (the runtime keeps the folder) or *Existing folder* (pick a folder
+*Shared* (a disk with saved versions; you choose its size),
+*Managed* (the runtime keeps the folder) or *My folder* (pick a folder
 with **Choose folder**; removing the volume leaves that folder in place).
 Quotas are not supported yet. Removing a volume a running sandbox mounts is
 refused, and the reason shows in the Remove dialog: stop that sandbox first.
 If the app reuses an older runtime helper, the page shows a warning asking you
 to restart the helper.
+
+A **shared volume** shows whose home it is, which sandbox writes to it and when it was last saved. Its ••• menu has:
+
+- **Save a version**: saves the files as they are now. The sandbox goes on.
+- **Versions**: lists the saved versions. **Restore** goes back to one. The present files are saved first. Stop the sandbox that writes to the volume before you restore.
+- **Copy**: makes a new volume with the same files.
+
+When you remove a shared volume, its versions are removed too. See [Volumes](https://nanosandboxai.github.io/docs/cli/volumes).
 
 ## Secrets
 

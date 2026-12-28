@@ -42,7 +42,7 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
   await openScreen(page, "vol");
   const view = page.locator("nsb-volumes");
   await expect(view.getByRole("heading", { name: "Volumes" })).toBeVisible();
-  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("5 volumes · 6.1 GB");
   await expect(view.getByRole("row", { name: /pg-data/ })).toContainText("1.8 GB / 10 GB");
   await view.getByRole("button", { name: "Remove scratch" }).click();
   await expect(view.getByRole("alertdialog", { name: "Remove volume scratch?" })).toBeVisible();
@@ -64,27 +64,27 @@ test("volumes_remove_of_a_mounted_volume_is_refused_in_the_dialog", async ({ pag
 test("volumes_create_and_remove_with_no_running_sandbox", async ({ page }) => {
   await openScreen(page, "vol-idle");
   const view = page.locator("nsb-volumes");
-  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("5 volumes · 6.1 GB");
   await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
-  const dialog = view.locator("nsb-dialog.create");
+  const dialog = view.locator("nsb-dialog.create:not(.copy)");
   await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
   const name = dialog.getByRole("textbox").first();
   await name.fill("scratch");
   await expect(dialog).toContainText("A volume named scratch already exists");
   await name.fill("build-cache");
-  await dialog.getByRole("radio", { name: "Existing folder" }).click();
+  await dialog.getByRole("radio", { name: "My folder" }).click();
   await dialog.getByRole("button", { name: "Choose folder" }).click();
   await expect(dialog.getByRole("textbox").nth(1)).toHaveValue("/Users/me/code/new-project");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect(view.getByRole("dialog", { name: "Create volume" })).toBeHidden();
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Volume build-cache created");
   await expect(view.getByRole("row", { name: /build-cache/ })).toBeVisible();
-  await expect(view.locator(".sub")).toHaveText("4 volumes · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("6 volumes · 6.1 GB");
 
   await view.getByRole("button", { name: "Remove build-cache" }).click();
   await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
   await expect(view.getByRole("row", { name: /build-cache/ })).toHaveCount(0);
-  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("5 volumes · 6.1 GB");
 });
 
 test("volumes_empty_state_offers_create_volume", async ({ page }) => {
@@ -115,7 +115,7 @@ test("volumes_older_helper_shows_a_warning_banner", async ({ page }) => {
 test("volumes_list_with_no_running_sandbox", async ({ page }) => {
   await openScreen(page, "vol-idle");
   const view = page.locator("nsb-volumes");
-  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("5 volumes · 6.1 GB");
   await expect(view.getByRole("row", { name: /scratch/ })).toBeVisible();
   await expect(view).not.toContainText("running sandbox");
 });
@@ -180,4 +180,78 @@ test("panel_env_opens_from_the_actions_bar_with_the_keyboard", async ({ page }) 
   await env.focus();
   await page.keyboard.press("Space");
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+});
+
+// A helper with volumes but from before shared ones: the others still work, and
+// the page says what is missing.
+test("volumes_without_shared_volumes_say_so", async ({ page }) => {
+  await openScreen(page, "vol-unshared");
+  const view = page.locator("nsb-volumes");
+  await expect(view.getByRole("status")).toContainText("has no shared volumes");
+  await expect(view.locator("tbody tr")).toHaveCount(3);
+});
+
+test("shared_volume_versions_save_and_restore", async ({ page }) => {
+  await openScreen(page, "vol");
+  const view = page.locator("nsb-volumes");
+  const home = view.getByRole("row", { name: /^Select nanosandbox/ });
+  await expect(home).toContainText("Home of nanosandbox");
+  await expect(home).toContainText("claude-a3f9c1 writes to it");
+  await expect(home).toContainText("2h ago");
+
+  // In use: a version can be saved, none restored.
+  await view.getByRole("button", { name: "More for nanosandbox" }).click();
+  await page.getByRole("menuitem", { name: "Versions" }).click();
+  // (Slotted content is found from the host.)
+  await expect(view.getByRole("dialog", { name: "Versions of nanosandbox" })).toBeVisible();
+  const sheet = view.locator("nsb-sheet");
+  await expect(sheet).toContainText("Stop it to restore a version.");
+  await expect(sheet.getByRole("button", { name: /^Restore the version/ })).toHaveCount(3);
+  await expect(sheet.getByRole("button", { name: /^Restore the version/ }).first()).toBeDisabled();
+  await sheet.getByRole("button", { name: "Save a version" }).click();
+  await expect(sheet.locator(".version")).toHaveCount(4);
+  await expect(sheet.locator(".version").first()).toContainText("Just now");
+  await page.keyboard.press("Escape");
+  await expect(view.getByRole("dialog", { name: "Versions of nanosandbox" })).toBeHidden();
+
+  // Free: Restore asks, and the present content is a version then.
+  await view.getByRole("button", { name: "More for datasets" }).click();
+  await page.getByRole("menuitem", { name: "Versions" }).click();
+  await expect(view.getByRole("dialog", { name: "Versions of datasets" })).toBeVisible();
+  await sheet.getByRole("button", { name: /^Restore the version/ }).click();
+  await expect(view.getByRole("alertdialog", { name: "Restore datasets?" })).toBeVisible();
+  const ask = view.locator("nsb-dialog.confirm");
+  await expect(ask).toContainText("What it holds now is saved as a version first");
+  await ask.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(view.getByRole("alertdialog", { name: "Restore datasets?" })).toBeHidden();
+  await expect(sheet.locator(".version")).toHaveCount(2);
+});
+
+test("shared_volume_create_copy_and_remove", async ({ page }) => {
+  await openScreen(page, "vol");
+  const view = page.locator("nsb-volumes");
+  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
+  const create = view.locator("nsb-dialog.create:not(.copy)");
+  await expect(create.getByRole("radio", { name: "Shared" })).toHaveAttribute("aria-checked", "true");
+  await create.getByLabel("Name").fill("models");
+  await create.getByRole("spinbutton").fill("0");
+  await create.getByRole("spinbutton").press("Tab");
+  await expect(create.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+  await create.getByRole("spinbutton").fill("8");
+  await create.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(view.getByRole("row", { name: /^Select models/ })).toContainText("0 MB / 8 GB");
+
+  await view.getByRole("button", { name: "More for models" }).click();
+  await page.getByRole("menuitem", { name: "Copy" }).click();
+  const copy = view.locator("nsb-dialog.copy");
+  await expect(copy.getByLabel("Name")).toHaveValue("models-copy");
+  await copy.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect(view.getByRole("dialog", { name: "Copy models" })).toBeHidden();
+  await expect(view.locator("tbody tr")).toHaveCount(7);
+
+  await view.getByRole("button", { name: "Remove models-copy" }).click();
+  const remove = view.locator("nsb-dialog.confirm");
+  await expect(remove).toContainText("all its saved versions are deleted");
+  await remove.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(view.locator("tbody tr")).toHaveCount(6);
 });

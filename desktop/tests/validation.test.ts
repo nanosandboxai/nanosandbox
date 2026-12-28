@@ -14,6 +14,8 @@ function rule(field: string): FieldRules {
       return RULES.memoryGb();
     case "timeout":
       return RULES.timeout;
+    case "volume_size_gb":
+      return RULES.volumeSizeGb;
     case "scrollback":
       return RULES.scrollback;
     case "name":

@@ -1,8 +1,10 @@
 // Pure helpers for workspace panes (no DOM, no IPC).
+import type { HomeInUse } from "./ipc/bindings/HomeInUse";
 import type { Pane } from "./ipc/bindings/Pane";
 import type { PaneStatus } from "./ipc/bindings/PaneStatus";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import type { StartupStep } from "./ipc/bindings/StartupStep";
+import { projectName } from "./new-agent";
 
 /**
  * The header chip's short state words: "Starting", "Restarting", "Live", "Exited 3",
@@ -217,6 +219,11 @@ export function createFailed(pane: Pick<Pane, "status" | "startup">): boolean {
   return pane.status.kind === "Error" && pane.startup !== null;
 }
 
+/** The home volume in use that stopped the pane's create, or null: the pane asks how to go on. */
+export function asksHome(pane: Pick<Pane, "status" | "startup">): HomeInUse | null {
+  return createFailed(pane) ? (pane.startup?.home_in_use ?? null) : null;
+}
+
 /** Whether a create or a Start failed: its steps are kept with the failing one marked. */
 export function startFailed(pane: Pick<Pane, "status" | "startup">): boolean {
   return createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed && pane.startup !== null);
@@ -283,7 +290,9 @@ export function showsStateView(pane: Pick<Pane, "status" | "startup">): boolean 
 }
 
 /** The state view's headline. */
-export function stateHeadline(pane: Pick<Pane, "status" | "startup">): string {
+export function stateHeadline(pane: Pick<Pane, "status" | "startup" | "project">): string {
+  const home = asksHome(pane);
+  if (home) return `The home of ${pane.project ? projectName(pane.project) : home.volume} is in use`;
   if (createFailed(pane)) return "Could not start";
   if (pane.status.kind === "Stopped") return pane.status.failed ? "Failed" : "Stopped";
   return "";

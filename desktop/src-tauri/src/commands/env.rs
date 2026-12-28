@@ -23,6 +23,7 @@ use crate::env_vars::{
     RecreateWork, SandboxEnv, SandboxEnvStore,
 };
 use crate::error::{ApiError, ApiErrorCode};
+use crate::home_volume::HomeChoice;
 use crate::new_agent::{
     check_recreate, check_resume_branch, clones_project, first_step, prepare,
     recorded_repo_branches, NewAgentReq, PaneClone, Prepared,
@@ -431,14 +432,18 @@ pub fn wait_until_stopped(running: &dyn Fn() -> bool, timeout: Duration, step: D
 ///
 /// Refused for a sandbox that works on its own disk (Windows), unless the user
 /// gave that up (`discard`: what they were told of it, [`disk_given_up`]).
+///
+/// It keeps the home it had. When another sandbox writes to that one by now, the pane
+/// asks, and the Retry brings the answer (`home`).
 pub fn start_recreate(
     app: &AppHandle,
     sandbox: &str,
     discard: Option<String>,
+    home: Option<HomeChoice>,
 ) -> Result<u32, ApiError> {
     let recreating = app.state::<Recreating>();
     recreating.begin(sandbox)?;
-    let result = recreate(app, sandbox, discard.as_deref());
+    let result = recreate(app, sandbox, discard.as_deref(), home);
     if result.is_err() {
         recreating.end(sandbox);
         // Refused: routes it made for the new set go; the saved set stays.
@@ -571,7 +576,12 @@ impl SandboxKiller for GivesUpDisk<'_> {
     }
 }
 
-fn recreate(app: &AppHandle, sandbox: &str, discard: Option<&str>) -> Result<u32, ApiError> {
+fn recreate(
+    app: &AppHandle,
+    sandbox: &str,
+    discard: Option<&str>,
+    home_choice: Option<HomeChoice>,
+) -> Result<u32, ApiError> {
     // The saved picks are read now; a change saved after this stays pending.
     let started_ms = super::agents::now_ms();
     let ws = app.state::<Workspace>();
@@ -603,6 +613,11 @@ fn recreate(app: &AppHandle, sandbox: &str, discard: Option<&str>) -> Result<u32
         clone,
         repos.as_deref(),
     )?;
+    // (Its request holds the choice for the home it was made with.)
+    let req = NewAgentReq {
+        home_volume: home_choice.unwrap_or_default(),
+        ..req
+    };
     let retry = RecreateRetry {
         clone,
         repos: repos.clone(),
@@ -890,7 +905,7 @@ pub async fn sandbox_recreate(
     name: String,
     discard: Option<String>,
 ) -> Result<u32, ApiError> {
-    blocking(move || start_recreate(&app, &name, discard)).await
+    blocking(move || start_recreate(&app, &name, discard, None)).await
 }
 
 #[cfg(test)]

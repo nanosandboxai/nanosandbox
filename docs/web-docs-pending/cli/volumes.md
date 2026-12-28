@@ -34,7 +34,7 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 
 Each project has a home volume. A new sandbox of the project has the files, tools and settings that the last one left in `/home/developer`. Your code is in a folder inside it, `/home/developer/<project>`. You do not have to do anything for this.
 
-When you start a second sandbox while the first one runs, the TUI asks whether it starts with a copy of the home. What changes in a copy stays in the copy. `nanosb apply` cannot ask, so the second sandbox gets an empty home that ends with it. You can say what you want in `sandbox.yml`:
+When you start a second sandbox while the first one runs, the TUI and the desktop app ask whether it starts with a copy of the home. What changes in a copy stays in the copy. `nanosb apply` cannot ask, so the second sandbox gets an empty home that ends with it. You can say what you want in `sandbox.yml`:
 
 ```yaml
 sandboxes:
