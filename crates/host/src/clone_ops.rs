@@ -1189,15 +1189,19 @@ fn discard_in(
             ),
         });
     }
-    if let Some(own) = sandbox {
-        let dir = nanosb_protocol::dir_of(root, own);
-        if works_elsewhere(&dir, clone) && busy(&dir) {
+    let elsewhere = sandbox
+        .map(|own| (own, nanosb_protocol::dir_of(root, own)))
+        .filter(|(_, dir)| works_elsewhere(dir, clone));
+    let guest = match elsewhere {
+        Some((own, dir)) if busy(&dir) => {
             return Err(format!(
                 "Discard refused: '{own}' does not work in this clone, but in a folder of its own, as an older nanosb started it. Nothing was changed. Undo there what you don't want, or stop the sandbox and /discard again: that resets the clone."
             ));
         }
-    }
-    let guest = guest_reset();
+        // Not even while it is stopped: it may be started again by now.
+        Some(_) => Guest::NotAsked,
+        None => guest_reset(),
+    };
     match guest {
         Guest::Done => return Ok(discarded_in_guest(base)),
         Guest::NotAsked if stopped() => return Err(given_up()),
@@ -2173,11 +2177,12 @@ mod tests {
         mounts(&clone);
         let done = discard_in(&root, &clone, &base, Some("web"), &STAYS, || Guest::Done);
         assert_eq!(done, Ok(discarded_in_guest(&base)));
-        // Once it is stopped the host resets the clone, which is nobody else's.
+        // Once it is stopped the host resets the clone, which is nobody else's. The guest
+        // is not asked then either: a restart may bring it back at any moment.
         mounts(&tmp.path().join("project"));
         state("stopped", None);
         discard_in(&root, &clone, &base, Some("web"), &STAYS, || {
-            Guest::NotAsked
+            panic!("the guest was asked")
         })
         .unwrap();
         assert!(!clone.join("agent.txt").exists());
