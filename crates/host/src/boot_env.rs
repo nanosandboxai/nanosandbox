@@ -5,60 +5,26 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use nanosb_platform::shell::word_or;
-
 use crate::deploy::Origin;
 
 /// The variables of whoever looks an environment up.
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
     get: &'a dyn Fn(&str) -> Option<String>,
-    /// Asked for what `get` does not have, and no env file either.
-    rest: &'a dyn Fn(&str) -> Option<String>,
-    /// What it has now counts: it is whoever made the sandbox, and starts it. The
-    /// variables of a helper may be older ones, or another project's.
+    /// They are the ones of the user who starts the sandbox, in this shell. Those of
+    /// a helper or an app may be older ones, or another project's.
     users: bool,
-    /// It is the user's shell, whose variables they see.
-    shell: bool,
 }
 
 impl<'a> Host<'a> {
     /// The shell in which the user starts the sandbox: what it has now counts.
     pub fn of_user(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Self {
-            get,
-            rest: &|_| None,
-            users: true,
-            shell: true,
-        }
-    }
-
-    /// An app that starts a sandbox which it made of a sandbox.yml: its process, as
-    /// then, and its own stores for what is still missing.
-    pub fn of_maker(
-        get: &'a dyn Fn(&str) -> Option<String>,
-        rest: &'a dyn Fn(&str) -> Option<String>,
-    ) -> Self {
-        Self {
-            get,
-            rest,
-            users: true,
-            shell: false,
-        }
-    }
-
-    fn value(&self, name: &str) -> Option<String> {
-        (self.get)(name).or_else(|| (self.rest)(name))
+        Self { get, users: true }
     }
 
     /// Any other process: a value counts only if it is the one of the last run.
     pub fn of_other(get: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Self {
-            get,
-            rest: &|_| None,
-            users: false,
-            shell: false,
-        }
+        Self { get, users: false }
     }
 }
 
@@ -81,9 +47,6 @@ pub struct Found {
     pub unnamed: bool,
     /// Why a file it came from can't be read.
     pub problems: Vec<String>,
-    /// Names of a sandbox.yml with another value than in the last run, which came from
-    /// where the app looks last ([`Host::of_maker`]).
-    pub moved: BTreeSet<String>,
     /// It was looked up for a user in their shell ([`Host::of_user`]).
     pub users: bool,
 }
@@ -97,7 +60,6 @@ impl std::fmt::Debug for Found {
             .field("unsure", &self.unsure)
             .field("unnamed", &self.unnamed)
             .field("problems", &self.problems)
-            .field("moved", &self.moved)
             .finish()
     }
 }
@@ -142,12 +104,12 @@ impl Found {
         };
         let mut said = "nanosb restart".to_string();
         for k in self.unsure.iter().filter(|k| !has_source(k)) {
-            said.push_str(&format!(" -e {}", word_or(k, "NAME")));
+            said.push_str(&format!(" -e {k}"));
         }
         for k in &self.missing {
-            said.push_str(&format!(" -e {}=VALUE", word_or(k, "NAME")));
+            said.push_str(&format!(" -e {k}=VALUE"));
         }
-        format!("{said} {}", word_or(name, "name"))
+        format!("{said} {name}")
     }
 }
 
@@ -166,10 +128,7 @@ pub fn origin(dir: &Path) -> Origin {
 /// What the user has to know of a sandbox that runs, but whose environment nobody
 /// knows ([`Origin::env_unknown`]).
 pub fn unknown_notice(dir: &Path) -> Option<String> {
-    let name = word_or(
-        &dir.file_name().unwrap_or_default().to_string_lossy(),
-        "name",
-    );
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
     origin(dir).env_unknown.then(|| {
         format!(
             "An earlier version made this sandbox and did not record which environment variables it had, if any: they are not set now. If it needs some, stop it, then give them with `nanosb restart -e NAME=VALUE {name}` or `nanosb restart --env-file FILE {name}`."
@@ -192,7 +151,7 @@ pub fn forked(dir: &Path, source: &str) -> std::io::Result<()> {
     }
     // (Of a fork of a fork: the first one, which its sandbox.yml names.)
     origin.forked_from.get_or_insert_with(|| source.to_string());
-    std::fs::write(dir.join("origin.json"), origin.to_json())
+    crate::forks::write_whole(&dir.join("origin.json"), origin.to_json().as_bytes())
 }
 
 /// Look up the environment the sandbox in `dir` had: `given` by whoever starts it
@@ -232,7 +191,7 @@ fn find_in(
     is_last_run: &dyn Fn(&HashMap<String, String>) -> Option<bool>,
 ) -> Found {
     let mut found = Found {
-        users: host.shell,
+        users: host.users,
         ..Found::default()
     };
     // Values of a host that may not be the user's: used only if they are the last
@@ -272,10 +231,10 @@ fn find_in(
     // One the file or the host no longer has is gone, whatever else has its name.
     let from_host = |k: &String| match doubtful.get(k) {
         Some(value) => Some(value.clone()),
-        None if origin.given_keys.contains(k) => host.value(k),
+        None if origin.given_keys.contains(k) => (host.get)(k),
         None if origin.source == "manifest" || origin.host_keys.contains(k) => None,
         None if of_file(origin, k) => None,
-        None => host.value(k),
+        None => (host.get)(k),
     };
     let mut trial = found.env.clone();
     trial.extend(
@@ -284,9 +243,6 @@ fn find_in(
     );
     // (The last run may have been one without them.)
     let whole = origin.env_keys.iter().all(|k| trial.contains_key(k));
-    if is_last_run(&trial) == Some(true) {
-        found.moved.clear();
-    }
     if lost.is_empty() || (whole && is_last_run(&trial) == Some(true)) {
         found.env = trial;
         return found;
@@ -331,7 +287,7 @@ fn from_flags(
         doubtful.remove(name);
     }
     for name in &origin.host_keys {
-        if let Some(value) = host.value(name) {
+        if let Some(value) = (host.get)(name) {
             let to = match host.users {
                 true => &mut found.env,
                 false => &mut *doubtful,
@@ -360,9 +316,8 @@ fn from_manifest(
     }
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();
     let name = origin.forked_from.as_deref().unwrap_or(&folder);
-    type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
-    let read = |get: Get<'_>, rest: Get<'_>| {
-        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, get, rest)?;
+    let read = |host: &dyn Fn(&str) -> Option<String>| {
+        let (config, problems) = sandbox::manifest_sandbox(Path::new(path), name, host)?;
         // With what the agent's plan adds to it (no files are written).
         let plan = crate::agent::deploy_plan_for(&config, dir);
         let (_, rc) = plan.map_err(|e| e.to_string())?;
@@ -370,7 +325,7 @@ fn from_manifest(
         env.retain(|k, _| origin.env_keys.contains(k));
         Ok::<_, String>((env, problems))
     };
-    let env = match read(host.get, host.rest) {
+    let env = match read(host.get) {
         Ok((env, problems)) => {
             found.problems = problems;
             env
@@ -378,20 +333,11 @@ fn from_manifest(
         Err(e) => return found.problems.push(e),
     };
     if host.users {
-        if !host.shell {
-            // What only the last place looked in had.
-            let without = read(host.get, &|_| None).map(|(env, _)| env);
-            let without = without.unwrap_or_default();
-            let moved = env.iter().filter(|(k, v)| without.get(*k) != Some(v));
-            found.moved = moved.map(|(k, _)| k.clone()).collect();
-        }
         found.env = env;
         return;
     }
     // Which of them the host has a part in.
-    let without = read(&|_| None, &|_| None)
-        .map(|(env, _)| env)
-        .unwrap_or_default();
+    let without = read(&|_| None).map(|(env, _)| env).unwrap_or_default();
     for (name, value) in env {
         match without.get(&name) == Some(&value) {
             true => found.env.insert(name, value),

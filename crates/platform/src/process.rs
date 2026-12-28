@@ -25,8 +25,7 @@ pub use crate::process_windows::{
 // `ProcessHandle` (both OSes): one process, held so that acting on it never
 // reaches another process that later gets the same pid.
 //
-// - `ProcessHandle::open(pid)`: `NotFound` when no such process, or one that
-//   has exited (Unix: a zombie; Windows: one that somebody still holds).
+// - `ProcessHandle::open(pid)`: `NotFound` when no such process.
 // - `pid()`.
 // - `creation_stamp()`: the kernel's own record of the process's start as
 //   an opaque `u64` (Windows: the raw `GetProcessTimes` creation FILETIME;
@@ -432,19 +431,6 @@ mod tests {
             h.creation_stamp().unwrap(),
             h.creation_time().unwrap()
         );
-    }
-
-    /// Also while somebody, such as the one who started it, still holds it.
-    #[test]
-    fn a_process_that_has_exited_is_not_found() {
-        let mut c = spawn_helper("sleep");
-        let pid = c.0.id() as i32;
-        let held = ProcessHandle::open(pid).unwrap();
-        c.0.kill().unwrap();
-        c.0.wait().unwrap();
-        let err = ProcessHandle::open(pid).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
-        assert!(held.wait_exit(Duration::ZERO).unwrap());
     }
 
     #[test]

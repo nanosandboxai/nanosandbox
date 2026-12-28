@@ -24,8 +24,7 @@ pub const SAVE_MAX: Duration = Duration::from_secs(WORKSPACE_SAVE_MAX_SECS);
 pub struct SaveProgress {
     /// When it began, Unix milliseconds.
     pub started_ms: u64,
-    /// What the host has received so far, in bytes. While git works there, which
-    /// receives nothing, it grows by one a second.
+    /// What the host has received so far, in bytes.
     pub moved_bytes: u64,
     /// When that last grew, Unix milliseconds (`started_ms` at first).
     pub moved_ms: u64,
@@ -38,12 +37,6 @@ impl SaveProgress {
         now_ms.saturating_sub(self.moved_ms) < SAVE_IDLE.as_millis() as u64
             && now_ms.saturating_sub(self.started_ms) < SAVE_MAX.as_millis() as u64
     }
-}
-
-/// How much of a save came, to be said: "12 MB". `None` below 1 MB, which can be git at
-/// work alone ([`SaveProgress::moved_bytes`]).
-pub fn size(bytes: u64) -> Option<String> {
-    (bytes >= 1_000_000).then(|| format!("{} MB", bytes / 1_000_000))
 }
 
 /// Unix milliseconds now.
@@ -125,12 +118,6 @@ mod tests {
         };
         assert!(grew.moving(7010 * S));
         assert!(!grew.moving(7200 * S), "past 2 h");
-    }
-
-    #[test]
-    fn a_size_is_said_only_of_what_came() {
-        assert_eq!(size(7200), None);
-        assert_eq!(size(12_300_000).as_deref(), Some("12 MB"));
     }
 
     #[test]

@@ -68,9 +68,9 @@ libc = "0.2"
 # Windows backend (WHP microVM, gvproxy sidecar, setup checks) from the
 # nanosanbox-win repo, pinned by commit.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "bf320197bd21494f001d72d8754c4a14ea704f41" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "bf320197bd21494f001d72d8754c4a14ea704f41" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "bf320197bd21494f001d72d8754c4a14ea704f41" }
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "7ccf3c76d2d856185e69e279d5feeca6edd1f66a" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "7ccf3c76d2d856185e69e279d5feeca6edd1f66a" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "7ccf3c76d2d856185e69e279d5feeca6edd1f66a" }
 
 # The guest's ownership of image files, kept in an xattr where the host
 # cannot chown (macOS; Linux as an unprivileged user).

@@ -505,7 +505,6 @@ fn copy_tree(
             || name == HOLD_FILE
             || name == nanosb_host::starting::LOCK_FILE
             || name == nanosb_host::starting::CLONE_FILE
-            || name == nanosb_host::starting::SAVES_FILE
             || name == VM_LOCK
             || is_aside(&name.to_string_lossy())
             || ENDPOINT_FILES.iter().any(|e| name == *e)

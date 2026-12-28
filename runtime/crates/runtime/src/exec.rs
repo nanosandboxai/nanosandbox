@@ -160,7 +160,7 @@ impl std::fmt::Display for ExecError {
             ExecError::Protocol(m) => write!(f, "exec protocol error: {}", m),
             ExecError::Agent(m) => write!(f, "agent error: {}", m),
             ExecError::Io(e) => write!(f, "io error: {}", e),
-            ExecError::Busy(m) => write!(f, "{BUSY}: {m}"),
+            ExecError::Busy(m) => write!(f, "exec agent busy: {}", m),
             ExecError::Unsupported(m) => write!(f, "unsupported by guest agent: {}", m),
         }
     }
@@ -172,14 +172,6 @@ impl From<std::io::Error> for ExecError {
     fn from(e: std::io::Error) -> Self {
         ExecError::Io(e)
     }
-}
-
-/// How an agent with too many connections begins what it says (`conn_limit.rs`).
-const BUSY: &str = "exec agent busy";
-
-fn busy(message: &str) -> ExecError {
-    let why = message.strip_prefix(BUSY).unwrap_or(message);
-    ExecError::Busy(why.trim_start_matches([':', ' ']).to_string())
 }
 
 /// Result alias for exec client operations.
@@ -721,7 +713,7 @@ impl ExecClient {
     /// takes no Kill then, and the guest may not learn that it was closed. (An agent
     /// of an earlier version ignores it.)
     pub fn end(&self, id: &str) -> ExecResultT<()> {
-        let mut h = self.connect_v2_when_free()?;
+        let mut h = self.connect_v2()?;
         let id = serde_json::json!({ "id": id });
         h.send_raw(&exec_v2::encode_json(kind::KILL, &id))?;
         // It has no answer of its own: once the next frame is answered it was read.
@@ -762,7 +754,7 @@ impl ExecClient {
 
     /// See [`flush_guest`].
     fn flush(&self, hold: bool) -> ExecResultT<()> {
-        let mut h = self.connect_v2_when_free()?;
+        let mut h = self.connect_v2()?;
         h.send_raw(&exec_v2::encode_json(kind::FLUSH, &exec_v2::Flush { hold }))?;
         loop {
             match h.next_raw_event(None)? {
@@ -811,7 +803,7 @@ impl ExecClient {
     /// a version that can't do this.
     pub fn quiesce(&self, grace: Duration) -> ExecResultT<()> {
         let word = uuid::Uuid::new_v4().to_string();
-        let mut h = self.connect_v2_when_free()?;
+        let mut h = self.connect_v2()?;
         *self.quiet.lock().unwrap_or_else(|p| p.into_inner()) = word.clone();
         let ask = exec_v2::Quiesce {
             word,
@@ -851,24 +843,6 @@ impl ExecClient {
             ));
         }
         Ok(h)
-    }
-
-    /// [`Self::connect_v2`] for what has to be done, as the VM or a command must end: an agent with
-    /// too many connections has a free one soon. Until the time of
-    /// [`ExecClient::within`] is over, else for [`EXEC_READY_TIMEOUT`].
-    fn connect_v2_when_free(&self) -> ExecResultT<ExecHandle> {
-        let deadline = Instant::now() + EXEC_READY_TIMEOUT;
-        let mut attempt = 0u32;
-        loop {
-            match self.connect_v2() {
-                // (Once the time is over no connection can be made any more.)
-                Err(ExecError::Busy(_)) if self.cut.is_some() || Instant::now() < deadline => {
-                    attempt += 1;
-                    std::thread::sleep(retry_backoff(attempt));
-                }
-                done => return done,
-            }
-        }
     }
 
     fn open_with_retry(&self, open: &Open<'_>) -> ExecResultT<ExecHandle> {
@@ -932,8 +906,8 @@ impl ExecClient {
         };
         handle.send_raw(&frame)?;
         match handle.next_raw_event(Some(EXEC_READY_READ_TIMEOUT)) {
-            Ok(Some(RawExecEvent::Error { message })) if message.starts_with(BUSY) => {
-                Err(busy(&message))
+            Ok(Some(RawExecEvent::Error { message })) if message.contains("busy") => {
+                Err(ExecError::Busy(message))
             }
             Ok(Some(RawExecEvent::Error { message }))
                 if matches!(open, Open::SessionAttach { .. }) =>
@@ -1240,7 +1214,9 @@ impl ExecHandle {
                 Wire::V2
             }
             Some("error") => match reply.get("message").and_then(|m| m.as_str()) {
-                Some(m) if m.starts_with(BUSY) => return Err(busy(m)),
+                Some(busy) if busy.starts_with("exec agent busy") => {
+                    return Err(ExecError::Busy(busy.to_string()))
+                }
                 _ => Wire::V1,
             },
             _ => {
@@ -1599,18 +1575,15 @@ impl Stops {
     /// Wait for more of the answer; `false` once the limit has passed while the VM
     /// ran.
     fn more(&self, stream: &LocalStream) -> ExecResultT<bool> {
-        // In small steps: one in which the VM went on would count as a whole.
-        let step = (self.after / 20).clamp(Duration::from_millis(1), Duration::from_millis(500));
-        let mut silent = Duration::ZERO;
-        while silent < self.after {
-            if wait_readable(stream, Instant::now() + step)? {
+        let mut waited = Duration::ZERO;
+        while waited < self.after {
+            let look = (self.after - waited).min(Duration::from_secs(1));
+            if wait_readable(stream, Instant::now() + look)? {
                 return Ok(true);
             }
-            silent = match self.still.as_ref().is_some_and(|still| still()) {
-                // It has the whole time again once it goes on.
-                true => Duration::ZERO,
-                false => silent + step,
-            };
+            if !self.still.as_ref().is_some_and(|still| still()) {
+                waited += look;
+            }
         }
         Ok(false)
     }
@@ -2106,71 +2079,6 @@ mod tests {
         }
     }
 
-    /// A stop at a moment when the agent has too many connections still has the disks
-    /// written, and the programs ended.
-    #[test]
-    fn a_busy_agent_is_asked_again_before_the_vm_ends() {
-        for (n, flushes) in [(0, true), (1, false)] {
-            let path = std::env::temp_dir().join(format!("nsb-b{}-{n}.sock", std::process::id()));
-            let _ = std::fs::remove_file(&path);
-            let listener = LocalListener::bind(&path).unwrap();
-            let agent = std::thread::spawn(move || {
-                for _ in 0..3 {
-                    let mut s = listener.accept().unwrap();
-                    let _hello = read_frame(&mut s);
-                    let busy = "exec agent busy: too many connections";
-                    write_frame(
-                        &mut s,
-                        &serde_json::json!({ "type": "error", "message": busy }),
-                    );
-                }
-                let mut s = listener.accept().unwrap();
-                let _hello = read_frame(&mut s);
-                let ack = serde_json::to_value(exec_v2::HelloAck::v2()).unwrap();
-                write_frame(&mut s, &ack);
-                let mut head = [0u8; exec_v2::HEADER_LEN];
-                s.read_exact(&mut head).unwrap();
-                let mut body = vec![0; u32::from_le_bytes(head[2..6].try_into().unwrap()) as usize];
-                s.read_exact(&mut body).unwrap();
-                let answer = match head[0] {
-                    kind::FLUSH => exec_v2::encode_json(
-                        kind::FLUSHED,
-                        &exec_v2::Flushed {
-                            errors: Vec::new(),
-                            held: true,
-                        },
-                    ),
-                    kind::QUIESCE => {
-                        exec_v2::encode_json(kind::QUIESCED, &exec_v2::Quiesced::default())
-                    }
-                    other => panic!("{other:#04x}"),
-                };
-                s.write_all(&answer).unwrap();
-            });
-            match flushes {
-                true => flush_guest(&path, true, Duration::from_secs(5)).unwrap(),
-                false => ExecClient::new(&path).quiesce(Duration::ZERO).unwrap(),
-            }
-            agent.join().unwrap();
-            let _ = std::fs::remove_file(&path);
-        }
-        // One that stays busy holds nothing up past the time.
-        let path = std::env::temp_dir().join(format!("nsb-b{}-2.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = LocalListener::bind(&path).unwrap();
-        std::thread::spawn(move || {
-            while let Ok(mut s) = listener.accept() {
-                let _hello = read_frame(&mut s);
-                let busy = serde_json::json!({ "type": "error", "message": "exec agent busy" });
-                write_frame(&mut s, &busy);
-            }
-        });
-        let start = Instant::now();
-        assert!(flush_guest(&path, true, Duration::from_millis(400)).is_err());
-        assert!(start.elapsed() < Duration::from_secs(3));
-        let _ = std::fs::remove_file(&path);
-    }
-
     /// The guest is told this computer's time, and an agent that does not know the
     /// request says so.
     #[test]
@@ -2234,7 +2142,6 @@ mod tests {
         });
         let got = ExecClient::new(&path).tell_time().unwrap_err();
         assert!(matches!(got, ExecError::Busy(_)), "{got:?}");
-        assert_eq!(got.to_string(), "exec agent busy: too many connections");
         assert!(!got.is_unknown_request());
         agent.join().unwrap();
         let _ = std::fs::remove_file(&path);
@@ -2895,14 +2802,13 @@ mod tests {
             s.write_all(&(answer.len() as u32).to_le_bytes()).unwrap();
             s.write_all(&answer.as_bytes()[..5]).unwrap();
             paused.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(2900));
+            std::thread::sleep(Duration::from_secs(2));
             paused.store(false, Ordering::SeqCst);
-            // Less than the limit, though not with a part of the time before.
-            std::thread::sleep(Duration::from_millis(1400));
+            std::thread::sleep(Duration::from_millis(100));
             s.write_all(&answer.as_bytes()[5..]).unwrap();
         });
         let client = ExecClient::new(&path)
-            .with_io_timeout(Duration::from_secs(2))
+            .with_io_timeout(Duration::from_millis(500))
             .with_standstill(move || still.load(Ordering::SeqCst));
         client.simple_call(&FsRequest::FsWriteClose).unwrap();
         h.join().unwrap();

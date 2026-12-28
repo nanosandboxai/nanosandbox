@@ -189,9 +189,7 @@ stopped it, as long as any stop takes), and longer while it saves the sandbox's
 work and that moves on (Windows), says so after one second, and is refused
 ("still stopping") only after that. While a front end clones the project it names
 the clone in `start-clone.json` beside the lock, so whoever removes a clone knows
-who will work in it. A claim that is held to save the work of the last run, not to
-start, has `last-run-saved` beside it, and who wants to start is told that. `gc`
-keeps a folder whose start is under way.
+who will work in it. `gc` keeps a folder whose start is under way.
 The detached form gives the lock up with its return: from then on the state says that the
 sandbox is started. On Windows it can take longer while a desktop update replaces
 the runtime's files, which the supervisor waits for.
@@ -305,7 +303,7 @@ impact: a workload that sets its sandbox's clock as root has it set back within 
 minute. After a resume the clock is right within about a second (about ten at most).
 
 **A published port works, or the start fails.** A port that another program has,
-or a `bind_address` other than `127.0.0.1`, was only a line in the log on macOS and
+or a `bind_address` other than loopback, was only a line in the log on macOS and
 Linux; it is the reason of a failed start now, on every system, and it is found before the
 VM boots: nothing of the workload has run. The same port asked for twice is
 published once. Cloud / shim
@@ -358,12 +356,7 @@ another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
 all, and the error names the phase and how far it got. Cloud / shim impact: a
 guest that needs longer than 90 s fails the start unless the node agent /
 shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
-with no exec channel (no `vsock_socket`) has nothing to wait for: it is
-`running` at once, and when its VM ends before the workload's program ran (a
-boot that failed, a VM that crashed, a program that is not there), it ends
-`error` with the same `failure`, not `stopped`. With a disk image of the user's
-as its root nobody can tell whether the program ran: it ends `stopped` with the
-VM's exit code, unless the boot names a damaged disk.
+with no exec channel (no `vsock_socket`) has nothing to wait for.
 
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and

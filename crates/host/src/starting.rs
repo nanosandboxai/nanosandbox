@@ -12,8 +12,6 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nanosb_platform::fs::is_at;
-
 use crate::supervisor::client::{Life, SupervisorClient};
 use crate::supervisor::save_progress::StopWait;
 use crate::supervisor::{SandboxState, SupervisorState};
@@ -25,17 +23,13 @@ pub const LOCK_FILE: &str = "start.lock";
 /// makes it ([`StartClaim::works_in`]).
 pub const CLONE_FILE: &str = "start-clone.json";
 
-/// Beside it while nobody starts the sandbox: the claim is held so that the work of its
-/// last run can be saved ([`StartClaim::saves_last_run`]).
-pub const SAVES_FILE: &str = "last-run-saved";
-
 /// The right to start one sandbox, given up when dropped.
 #[derive(Debug)]
 pub struct StartClaim {
     dir: PathBuf,
     /// The run whose state was there before, by its `started_at`.
     last_run: Option<String>,
-    lock: File,
+    _lock: File,
 }
 
 /// How long a removal waits for a sandbox that was stopped a moment ago to end,
@@ -134,6 +128,18 @@ pub fn claim_within_for(
     claim_as(dir, within, STOPPED_ENDING_WAIT, waiter)
 }
 
+/// [`claim`] of a folder that is still a copy of another sandbox's: its state says
+/// what that one does, so it is not asked whether this one runs ([`crate::forks`]).
+pub(crate) fn claim_copy(dir: &Path) -> anyhow::Result<StartClaim> {
+    let lock = lock(dir, LOOKED_AT, false, &PATIENT)?
+        .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
+    Ok(StartClaim {
+        dir: dir.to_path_buf(),
+        last_run: None,
+        _lock: lock,
+    })
+}
+
 fn claim_as(
     dir: &Path,
     within: Duration,
@@ -142,15 +148,13 @@ fn claim_as(
 ) -> anyhow::Result<StartClaim> {
     let lock = take(dir, within, Ending::start(ending), true, waiter)?
         .map_err(|e| anyhow::anyhow!(nanosb_platform::sys::no_lock(&dir.join(LOCK_FILE), &e)))?;
-    // Those that a start left which was killed.
-    for file in [CLONE_FILE, SAVES_FILE] {
-        let _ = std::fs::remove_file(dir.join(file));
-    }
+    // One that a start left which was killed.
+    let _ = std::fs::remove_file(dir.join(CLONE_FILE));
     let last = SupervisorClient::at(dir.to_path_buf()).read_state();
     Ok(StartClaim {
         dir: dir.to_path_buf(),
         last_run: last.map(|s| s.started_at),
-        lock,
+        _lock: lock,
     })
 }
 
@@ -167,30 +171,6 @@ fn take(
 ) -> anyhow::Result<std::io::Result<File>> {
     let since = Instant::now();
     let lock = lock(dir, within, create, waiter)?;
-    let down = wait_down(dir, &mut ending, since, waiter);
-    if down.is_err() && create && lock.is_ok() {
-        // Given up, or refused: nothing is left of a folder that was made for it.
-        remove_empty(dir);
-    }
-    down.map(|()| lock)
-}
-
-/// Remove the folder `dir` of a start that wrote nothing: there is only the lock,
-/// which the caller holds.
-fn remove_empty(dir: &Path) {
-    if std::fs::read_dir(dir).is_ok_and(|d| d.count() == 1) {
-        let _ = std::fs::remove_file(dir.join(LOCK_FILE));
-        let _ = std::fs::remove_dir(dir);
-    }
-}
-
-/// Wait until nothing runs in `dir` ([`take`]).
-fn wait_down(
-    dir: &Path,
-    ending: &mut Ending,
-    since: Instant,
-    waiter: &Waiter,
-) -> anyhow::Result<()> {
     let client = SupervisorClient::at(dir.to_path_buf());
     let name = name(dir);
     let mut said: Option<(Instant, String)> = None;
@@ -209,12 +189,9 @@ fn wait_down(
         }
         waiter.stays(&name)?;
         match life {
-            Life::Down => return Ok(()),
+            Life::Down => return Ok(lock),
             Life::Up => {
-                anyhow::bail!(
-                    "sandbox '{name}' is already running (`nanosb stop {}` stops it)",
-                    nanosb_platform::shell::word_or(&name, "name")
-                )
+                anyhow::bail!("sandbox '{name}' is already running (`nanosb stop {name}` stops it)")
             }
             Life::Ending if ending.over(dir) => {
                 anyhow::bail!("sandbox '{name}' is still stopping. Try again in a moment")
@@ -235,9 +212,8 @@ const SAY_AGAIN: Duration = match cfg!(test) {
 fn what_ends(dir: &Path, name: &str) -> String {
     match crate::supervisor::save_progress::moving(dir) {
         Some(save) => format!(
-            "Waiting for the last run of '{name}', which saves its work to the project{}...",
-            crate::supervisor::save_progress::size(save.moved_bytes)
-                .map_or_else(String::new, |size| format!(" ({size} so far)"))
+            "Waiting for the last run of '{name}', which saves its work to the project ({} MB so far)...",
+            save.moved_bytes / 1_000_000
         ),
         None => format!("Waiting for the last run of '{name}' to end..."),
     }
@@ -273,9 +249,19 @@ fn lock(
         }
         waiter.stays(&name(dir))?;
         if std::time::Instant::now() >= until {
-            anyhow::bail!(being_started(dir));
+            anyhow::bail!(being_started(&name(dir)));
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the open `lock` is the file at `path`, and not one that was removed.
+/// Where the file system tells no ids, that there is a file is all to go by.
+fn is_at(lock: &File, path: &Path) -> bool {
+    use nanosb_platform::fs::{file_id, path_file_id};
+    match (file_id(lock), path_file_id(path)) {
+        (Ok(held), Ok(there)) => held == there,
+        _ => path.exists(),
     }
 }
 
@@ -370,16 +356,6 @@ impl StartClaim {
         }
     }
 
-    /// Say to whoever wants to start the sandbox meanwhile what it is claimed for.
-    pub fn saves_last_run(&self) {
-        if let Err(e) = std::fs::write(self.dir.join(SAVES_FILE), "") {
-            eprintln!(
-                "nanosb-host: the save of '{}' was not noted: {e}",
-                name(&self.dir)
-            );
-        }
-    }
-
     /// `Err` when this is the claim on another sandbox than the one in `dir`.
     pub fn check(&self, dir: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -462,36 +438,23 @@ pub fn preparing(dir: &Path) -> bool {
     false
 }
 
-/// What is said of the sandbox in `dir` that somebody else starts, or holds.
-pub fn being_started(dir: &Path) -> String {
-    let name = name(dir);
-    if saving_last_run(dir) {
-        return format!(
-            "the last run of sandbox '{name}' is being saved to its project. Try again in a moment"
-        );
-    }
+/// What is said of a sandbox that somebody else starts.
+pub fn being_started(name: &str) -> String {
     format!(
-        "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {}`",
-        nanosb_platform::shell::word_or(&name, "name")
+        "sandbox '{name}' is already being started. Wait for it, or stop it with `nanosb stop {name}`"
     )
-}
-
-/// Whether the claim on the sandbox in `dir` is held for a save, and not for a start.
-pub fn saving_last_run(dir: &Path) -> bool {
-    dir.join(SAVES_FILE).exists()
 }
 
 impl Drop for StartClaim {
     /// A start that was given up before it wrote anything leaves no folder, nor
     /// does one that was cleared.
     fn drop(&mut self) {
-        for file in [CLONE_FILE, SAVES_FILE] {
-            let _ = std::fs::remove_file(self.dir.join(file));
+        let _ = std::fs::remove_file(self.dir.join(CLONE_FILE));
+        let empty = || std::fs::read_dir(&self.dir).is_ok_and(|d| d.count() == 1);
+        if empty() {
+            let _ = std::fs::remove_file(self.dir.join(LOCK_FILE));
+            let _ = std::fs::remove_dir(&self.dir);
         }
-        remove_empty(&self.dir);
-        // Not only closed: a process that is being spawned meanwhile has a copy until
-        // it runs its program, which can take a while on a busy computer.
-        let _ = self.lock.unlock();
     }
 }
 
@@ -521,19 +484,8 @@ pub(crate) mod tests {
         assert!(under_way(&dir));
         let why = claim(&dir).unwrap_err().to_string();
         assert!(why.contains("already being started"), "{why}");
-        // Or held for a save.
-        first.saves_last_run();
-        let why = claim(&dir).unwrap_err().to_string();
-        assert!(why.contains("is being saved"), "{why}");
         drop(first);
         assert!(!dir.exists(), "nothing was written");
-        // Nor by one whose client is gone before it has the claim.
-        let left = Waiter {
-            say: &|_| {},
-            gone: &|| true,
-        };
-        claim_for(&dir, &left).unwrap_err();
-        assert!(!dir.exists(), "a folder was left");
 
         // One that got further keeps its folder.
         let second = claim(&dir).unwrap();
@@ -759,18 +711,17 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let (dir, project) = (root.path().join("sb"), root.path().join("app"));
         std::fs::create_dir(&dir).unwrap();
-        let head = crate::deploy::tests::saved_project(&project);
+        std::fs::create_dir_all(project.join(".git")).unwrap();
         let config = serde_json::json!({"project": {"path": project, "mount_point": "/work"}});
         std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
         std::fs::write(dir.join("deploy.json"), r#"{"extra_mounts_json":"[]"}"#).unwrap();
         let state = r#"{"sandbox_name":"sb","state":"stopped","pid":null,"exit_code":0,"started_at":"t","config_hash":"h","exec_ready":true}"#;
         std::fs::write(dir.join("state.json"), state).unwrap();
-        let at = format!("refs/nanosb/a1 (commit {})", &head[..12]);
-        let saved = (head, "refs/nanosb/a1".to_string());
+        let saved = ("0123abcd".to_string(), "refs/nanosb/a1".to_string());
         crate::deploy::record_work(&dir, "t", Ok(saved)).unwrap();
         let hold = || hold(&dir, REMOVE_WAIT).unwrap();
         let why = hold().remove_on(root.path(), true).unwrap_err().to_string();
-        assert!(why.contains(&at), "{why}");
+        assert!(why.contains("refs/nanosb/a1 (commit 0123abcd)"), "{why}");
         assert!(why.contains("--discard-unsaved sb"), "{why}");
         assert!(dir.join("work.json").exists());
         hold().remove_anyway(root.path()).unwrap();
@@ -806,17 +757,6 @@ pub(crate) mod tests {
         let held = hold(&one, Duration::ZERO).unwrap();
         held.remove(&sandboxes).unwrap();
         assert!(!one.exists() && sandboxes.is_dir());
-    }
-
-    #[test]
-    fn a_claim_is_given_up_although_a_copy_of_its_lock_is_open() {
-        let root = tempfile::tempdir().unwrap();
-        let claimed = claim(root.path()).unwrap();
-        let _copy = claimed.lock.try_clone().unwrap();
-        assert!(under_way(root.path()));
-        std::fs::write(root.path().join("config.json"), "{}").unwrap();
-        drop(claimed);
-        claim(root.path()).unwrap();
     }
 
     /// A lock on a file that is no longer there keeps nobody out.

@@ -115,10 +115,20 @@ fn recorded(state: &SupervisorState) -> Vm {
     }
     match &it.cmdline {
         Some(c) if c.split_whitespace().any(|w| w == "internal-boot-vm") => Vm::Runs { pid, stamp },
+        // It may be the VM on its way out: until it is gone its files are open.
+        Some(c) if on_its_way_out(c, it.ppid) => Vm::Unknown { pid: Some(pid) },
         Some(_) => Vm::Gone,
         None if is_runtime(it) => Vm::Unknown { pid: Some(pid) },
         None => Vm::Gone,
     }
+}
+
+/// Whether `ps` shows no arguments of a process as it is exiting: it has given its
+/// memory back and is not a zombie yet. Then its command is `(sh)` on macOS and
+/// `[sh]` on Linux, where a thread of the kernel (a child of process 2) has that too.
+fn on_its_way_out(command: &str, parent: u32) -> bool {
+    let within = |open: char, close: char| command.starts_with(open) && command.ends_with(close);
+    command.is_empty() || within('(', ')') || (within('[', ']') && parent != 2)
 }
 
 /// Whether process `pid` may run any program of ours (also a test of ours);
@@ -389,6 +399,20 @@ pub(crate) mod tests {
         assert!(matches!(vm_of(vm.dir.path()), Vm::Runs { .. }));
         assert_eq!(end_orphan(vm.dir.path()), Ok(Orphan::Ended));
         assert!(!vm.alive());
+    }
+
+    /// Nothing tells any more that it is a VM, and it is not over yet.
+    #[test]
+    fn a_process_that_is_exiting_is_not_gone_yet() {
+        for (command, parent, exiting) in [
+            ("(nanosb-runtime)", 1, true),
+            ("[nanosb]", 77, true),
+            ("", 1, true),
+            ("[kworker/0:1]", 2, false),
+            ("sh -c sleep 60 (x)", 1, false),
+        ] {
+            assert_eq!(on_its_way_out(command, parent), exiting, "{command}");
+        }
     }
 
     /// A new supervisor starts it while its old VM is being ended: the new one

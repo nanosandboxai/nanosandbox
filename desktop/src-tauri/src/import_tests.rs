@@ -293,11 +293,8 @@ fn import_resolves_relative_paths_like_cli() {
         assert_eq!(e.env_keys.iter().collect::<Vec<_>>(), keys);
     }
     let net = entry(&p, "claude-net-mounts");
-    // (`examples()` has a `..` in it; what is shown and saved has none.)
-    let whole = sandbox::whole_config_file(&file).unwrap();
-    let data = whole.parent().unwrap().join("./data");
     assert!(
-        net.mounts[0].starts_with(&data.display().to_string()),
+        net.mounts[0].starts_with(&examples().join("./data").display().to_string()),
         "{:?}",
         net.mounts
     );

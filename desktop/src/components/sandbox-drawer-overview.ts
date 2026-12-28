@@ -392,7 +392,7 @@ export class NsbSandboxOverview extends LitElement {
         <div><div class="k">Stopped</div><div class="v">${r.stopped_ms !== null ? whenText(r.stopped_ms, this.now) : "—"}</div></div>
         <div><div class="k">Exit code</div><div class="v">${r.exit_code ?? "—"}</div></div>
       </div>
-      ${r.reason ? html`<div class="why">${barIcon(r.failed ? "warn" : "info")}<span>${r.reason}</span></div>` : nothing}
+      ${r.failed && r.reason ? html`<div class="why">${barIcon("warn")}<span>${r.reason}</span></div>` : nothing}
     </section>`;
   }
 

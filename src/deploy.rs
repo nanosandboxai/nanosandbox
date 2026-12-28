@@ -236,12 +236,7 @@ pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
     use nanosb_client::Error;
     match err {
         Error::Connect(_) | Error::Unsupported(_) => true,
-        // (One that stops did not take it.)
-        Error::Protocol(p) => {
-            p.code == nanosb_protocol::ErrorCode::Unsupported
-                || p.message
-                    .starts_with(&format!("{};", crate::supervisor::STOPPING))
-        }
+        Error::Protocol(p) => p.code == nanosb_protocol::ErrorCode::Unsupported,
         Error::Io(e) => !matches!(
             e.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -299,6 +294,8 @@ fn start_for(
     if !dir.exists() {
         anyhow::bail!("sandbox not found: {}", sandbox_id);
     }
+    // A fork of v0.3.0 has its source's exec channel until it is made its own.
+    nanosb_host::forks::settle_for(&dir, claim).map_err(anyhow::Error::msg)?;
     let deploy_raw = std::fs::read_to_string(dir.join("deploy.json")).map_err(|_| {
         anyhow::anyhow!(
             "sandbox '{}' has no persisted spec (deploy.json); cannot start",
@@ -317,8 +314,6 @@ fn start_for(
     let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
         .map(|c| c.timeout_secs)
         .unwrap_or(600);
-    nanosb_host::agent::refuse_relative_paths(&dir).map_err(anyhow::Error::msg)?;
-
     let mut origin = nanosb_host::boot_env::origin(&dir);
     let found = boot_env(&dir, sandbox_id, env)?;
     // Of one that an earlier version made nobody knows, until its user says so here.
@@ -331,7 +326,6 @@ fn start_for(
     if let Some(given) = env.given {
         origin.now_from(given, env.flags);
     }
-    origin.record_files();
     let boot_env_json = serde_json::to_string(&found.env)?;
 
     // Held until it runs.
@@ -367,6 +361,11 @@ fn start_for(
     };
     // The VM a killed supervisor left.
     nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
+    // One that ran until now, or was forked by an older helper meanwhile: what was
+    // read above is its source's.
+    if nanosb_host::forks::settle_claimed(starting).map_err(anyhow::Error::msg)? {
+        return start_for(sandbox_id, env, timeout_secs, Some(starting), gone);
+    }
     let spawned = spawn_supervisor(
         sandbox_id,
         &config_json,
@@ -446,10 +445,6 @@ mod tests {
         )));
         assert!(restart_should_respawn(&Error::Protocol(
             ProtocolError::new(ErrorCode::Unsupported, "restart")
-        )));
-        let stopping = "the sandbox is stopping; `restart` works once it runs again";
-        assert!(restart_should_respawn(&Error::Protocol(
-            ProtocolError::invalid_state(stopping)
         )));
         assert!(restart_should_respawn(&Error::Io(IoError::from(
             ErrorKind::BrokenPipe

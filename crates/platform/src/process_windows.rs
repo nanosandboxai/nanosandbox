@@ -204,7 +204,7 @@ pub struct ProcessHandle {
 
 impl ProcessHandle {
     /// Open `pid` for query, wait and terminate. `NotFound` when there is no
-    /// such process, or it has exited.
+    /// such process.
     pub fn open(pid: i32) -> io::Result<Self> {
         let h = open_process(
             pid,
@@ -218,15 +218,6 @@ impl ProcessHandle {
                 e
             }
         })?;
-        // One that has exited can be opened as long as anybody holds it, such as
-        // the process that started it.
-        // SAFETY: a valid process handle opened with SYNCHRONIZE.
-        if unsafe { WaitForSingleObject(raw(&h), 0) } == WAIT_OBJECT_0 {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("process {pid} has exited"),
-            ));
-        }
         Ok(Self { pid, h })
     }
 

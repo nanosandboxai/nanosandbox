@@ -522,7 +522,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/add" => parse_add(input, &parts),
         "/focus" => parse_focus(&parts),
         "/mcp" => parse_mcp(&parts),
-        "/env" => parse_env(input[parts[0].len()..].trim()),
+        "/env" => parse_env(&parts),
         "/kill" => parse_kill(&parts),
         "/sandboxes" | "/sb" => ParseResult::Ok(Command::Sandboxes),
         "/reconnect" => ParseResult::Ok(Command::Reconnect),
@@ -915,12 +915,12 @@ fn parse_mcp(parts: &[&str]) -> ParseResult {
     }
 }
 
-/// `rest`: what follows `/env`, as it was typed: spaces in a value are part of it.
-fn parse_env(rest: &str) -> ParseResult {
-    if rest.is_empty() {
+fn parse_env(parts: &[&str]) -> ParseResult {
+    if parts.len() == 1 {
         return ParseResult::Ok(Command::Env { assignment: None });
     }
 
+    let rest = parts[1..].join(" ");
     if let Some(eq_pos) = rest.find('=') {
         let key = rest[..eq_pos].trim().to_string();
         let value = rest[eq_pos + 1..].trim().to_string();
@@ -1625,16 +1625,6 @@ mod tests {
             parse_command_verbose("/env MY_KEY=my_value"),
             ParseResult::Ok(Command::Env {
                 assignment: Some(("MY_KEY".to_string(), "my_value".to_string())),
-            }),
-        );
-    }
-
-    #[test]
-    fn test_parse_env_keeps_the_spaces_in_a_value() {
-        assert_eq!(
-            parse_command_verbose("  /env  KEY = a  b\tc=  d  "),
-            ParseResult::Ok(Command::Env {
-                assignment: Some(("KEY".to_string(), "a  b\tc=  d".to_string())),
             }),
         );
     }

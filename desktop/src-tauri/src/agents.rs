@@ -481,9 +481,7 @@ mod tests {
             e.message
         );
 
-        // (On Windows a save counts only while a ref of the project has its commit.)
-        let saved = git(src.path(), &["rev-parse", "HEAD"]).trim().to_string();
-        record(Ok((saved, "refs/nanosb/disk0002".into())));
+        record(Ok(("abc".into(), "refs/nanosb/disk0002".into())));
         // A fork works in the clone: it stays, and the message says why.
         let fork = root.path().join("sb-fork");
         std::fs::create_dir(&fork).unwrap();

@@ -15,12 +15,14 @@ pub enum AppEvent {
     Terminal(CrosstermEvent),
     /// Periodic tick for UI refresh.
     Tick,
-    /// A killed panel's project work was saved, in the background, or why not. `mount`:
+    /// A panel's project work was saved, in the background, or why not. `mount`:
     /// the panel's project mount as the save left it.
     PanelSaved {
         panel_id: u64,
         mount: Box<sandbox::ProjectMount>,
         saved: Result<Vec<String>, String>,
+        /// Its sandbox ended by itself (else it is being killed).
+        ended: bool,
     },
     /// What git said for a panel (`/diff`, `/status`), off the event loop; `Err`
     /// goes to the status line.
@@ -35,9 +37,6 @@ pub enum AppEvent {
         /// `Err`: it still runs.
         down: Result<(), String>,
     },
-    /// What the clone of the panel being killed has that a save does not save, if
-    /// anything.
-    KillLoses { panel_id: u64, what: Option<String> },
     /// Like [`AppEvent::Notice`], in the popup until Esc.
     StayingNotice(String),
     /// Sandbox creation started for a panel: index and status message.
@@ -95,8 +94,6 @@ pub enum AppEvent {
         short_id: String,
         /// Host-side project mount for gitsync / edit, if a project is set.
         project_mount: Option<sandbox::ProjectMount>,
-        /// Another program started it, and made that clone.
-        joined: bool,
         /// Interactive exec session: (host exec socket, agent program, args).
         /// `Some` means attach via the in-guest exec-agent PTY instead of the console.
         exec_pty: Option<(std::path::PathBuf, String, Vec<String>)>,

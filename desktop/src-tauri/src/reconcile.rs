@@ -97,7 +97,9 @@ pub fn sandbox_dir_gone(sandboxes_root: &Path, name: &str) -> bool {
 
 /// Whether any of `sessions` (clone paths) lies under `clone`.
 fn session_references(sessions: &[PathBuf], clone: &Path) -> bool {
-    sessions.iter().any(|s| s.starts_with(clone))
+    sessions
+        .iter()
+        .any(|s| sandbox::project::is_within(s, clone))
 }
 
 /// What a reconcile did.
