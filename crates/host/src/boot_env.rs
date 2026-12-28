@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use nanosb_platform::shell::word_or;
+use nanosb_platform::shell::{is_plain, word_or};
 
 use crate::deploy::Origin;
 
@@ -145,7 +145,11 @@ impl Found {
             said.push_str(&format!(" -e {}", word_or(k, "NAME")));
         }
         for k in &self.missing {
-            said.push_str(&format!(" -e {}=VALUE", word_or(k, "NAME")));
+            let mut given = format!("{k}=VALUE");
+            if !is_plain(k) {
+                given = word_or(&given, "NAME=VALUE");
+            }
+            said.push_str(&format!(" -e {given}"));
         }
         format!("{said} {}", word_or(name, "name"))
     }
@@ -192,7 +196,7 @@ pub fn forked(dir: &Path, source: &str) -> std::io::Result<()> {
     }
     // (Of a fork of a fork: the first one, which its sandbox.yml names.)
     origin.forked_from.get_or_insert_with(|| source.to_string());
-    std::fs::write(dir.join("origin.json"), origin.to_json())
+    crate::forks::write_whole(&dir.join("origin.json"), origin.to_json().as_bytes())
 }
 
 /// Look up the environment the sandbox in `dir` had: `given` by whoever starts it

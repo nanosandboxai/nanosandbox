@@ -557,11 +557,7 @@ public final class Sandbox {
          */
         private void control(Json req) throws IOException, NanosbError {
             if (!ended) {
-                try {
-                    conn.send(req);
-                } catch (IOException e) {
-                    throw hungUp(e);
-                }
+                conn.send(req);
             }
             while (!ended) {
                 if ("ok".equals(readFrame())) {
@@ -569,25 +565,6 @@ public final class Sandbox {
                 }
             }
             throw new NanosbError("transport", "attach stream ended before the ack");
-        }
-
-        /**
-         * Sending failed with {@code e}: the helper hung up. It may have said why:
-         * reads what it sent, and throws its error if there is one.
-         */
-        private IOException hungUp(IOException e) throws NanosbError {
-            try {
-                while (!ended) {
-                    readFrame();
-                }
-            } catch (NanosbError said) {
-                if (ended) {
-                    throw said;
-                }
-            } catch (IOException end) {
-                // Nothing more can be read.
-            }
-            return e;
         }
 
         /**

@@ -8,7 +8,6 @@ path names a named pipe (docs/protocol/protocol.md section 2.1), dialled by
 from __future__ import annotations
 
 import base64
-import contextlib
 import datetime
 import json
 import os
@@ -809,15 +808,11 @@ class AttachSession:
                 request = self._sent
             try:
                 self._conn.send(message)
-            except BaseException as err:
+            except BaseException:
                 with self._changed:
-                    if isinstance(err, OSError):
-                        # The helper hung up. It may have said why: that is read
-                        # first, by whoever reads.
-                        with contextlib.suppress(OSError, NanosbError, ValueError):
-                            self._await(lambda: False)
                     self._sent -= 1
                     if self._failure is not None and self._answers_request:
+                        # The helper said why while the request went out.
                         self._raise_failure()
                 raise
             return request

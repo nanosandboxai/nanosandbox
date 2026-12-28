@@ -79,8 +79,80 @@ pub struct ProcInfo {
     pub cmdline: Option<String>,
 }
 
+/// Whether `e` says only that a program can't be started just now: somebody still has
+/// its file open for writing, or the system has no room for another process.
+pub fn is_for_now(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    #[cfg(unix)]
+    let codes = [
+        libc::ETXTBSY,
+        libc::EAGAIN,
+        libc::ENOMEM,
+        libc::EMFILE,
+        libc::ENFILE,
+    ];
+    // ERROR_TOO_MANY_OPEN_FILES, _NOT_ENOUGH_MEMORY, _OUTOFMEMORY, _SHARING_VIOLATION,
+    // _LOCK_VIOLATION, _NO_SYSTEM_RESOURCES, _COMMITMENT_LIMIT
+    #[cfg(windows)]
+    let codes = [4, 8, 14, 32, 33, 1450, 1455];
+    e.kind() == ErrorKind::ExecutableFileBusy
+        || e.raw_os_error().is_some_and(|c| codes.contains(&c))
+}
+
+/// Start `cmd`, whose program may have been written a moment ago; tried again for up to
+/// `within` while it can't be started just now ([`is_for_now`]). On Linux a file that is
+/// open for writing can't be run, and a process that another thread is spawning has a
+/// copy of the writer's handle until it runs its own program.
+pub fn spawn_within(
+    cmd: &mut std::process::Command,
+    within: std::time::Duration,
+) -> std::io::Result<std::process::Child> {
+    let since = std::time::Instant::now();
+    loop {
+        match cmd.spawn() {
+            Err(e) if is_for_now(&e) && since.elapsed() < within => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A program that is not there is not waited for; one whose file is still being
+    /// written is (only Linux refuses to run that).
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_was_just_written_is_started() {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("p");
+        let since = Instant::now();
+        let none = spawn_within(&mut Command::new(&exe), Duration::from_secs(60)).unwrap_err();
+        assert!(!is_for_now(&none), "{none:?}");
+        assert!(since.elapsed() < Duration::from_secs(30));
+
+        let mut open = std::fs::OpenOptions::new();
+        let open = open.write(true).create(true).mode(0o755);
+        let mut writer = open.open(&exe).unwrap();
+        writer.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let busy = spawn_within(&mut Command::new(&exe), Duration::ZERO).unwrap_err();
+            assert!(is_for_now(&busy), "{busy:?}");
+        }
+        let written = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(writer);
+        });
+        let mut child = spawn_within(&mut Command::new(&exe), Duration::from_secs(60)).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        written.join().unwrap();
+    }
+
     use super::*;
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};

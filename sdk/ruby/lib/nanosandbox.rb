@@ -423,12 +423,10 @@ module Nanosandbox
         end
         begin
           @conn.send_msg(message)
-        rescue StandardError => e
+        rescue StandardError
           @lock.synchronize do
-            # The helper hung up. It may have said why: that is read first, by
-            # whoever reads.
-            read_to_the_end if e.is_a?(IOError) || e.is_a?(SystemCallError)
             @sent -= 1
+            # The helper said why while the request went out.
             raise_failure if @failure && @answers_request
           end
           raise
@@ -456,12 +454,6 @@ module Nanosandbox
         end
         take(frame)
       end
-    end
-
-    def read_to_the_end
-      await { false }
-    rescue StandardError
-      nil
     end
 
     # Keeps one frame. Called with @lock held.

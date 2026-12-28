@@ -36,6 +36,7 @@ import {
   applyPatch,
   busyReason,
   filterRows,
+  exitCode,
   isStopped,
   runningCount,
   type SandboxFilter, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
@@ -988,7 +989,8 @@ export class NsbSandboxes extends LitElement {
     const m = this.metrics[row.name];
     const live = row.state === "running";
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
-    const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : snapshotted(row) ? "snapshotting" : row.state;
+    const code = exitCode(row);
+    const status = isStopped(row) && code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${code}` : snapshotted(row) ? "snapshotting" : row.state;
     const spinning = this.saving.has(row.name) && !isStopped(row) ? "Saving its work" : SPINNING[row.state];
     const asked = this.inflight[row.name]?.action;
     const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming" || snapshotted(row)) && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";

@@ -394,7 +394,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `hello_ok` | `HelloResponse` |
 | `pong` | `{ version }` |
 | `ok` | `{ version }` |
-| `error` | `ProtocolError { code, message }` |
+| `error` | `ProtocolError { code, message, started_again? }` — `started_again` (additive, left out when false): the request was for a run that is over, the sandbox was started again meanwhile and the new run was left alone; asking again reaches it |
 | `status` | `{ state, pid?, exit_code?, started_at?, config_hash?, docker? }` — `docker` is `DockerStatus { state, error?, restarts, updated_ms }`, present only when Docker is enabled for the sandbox and the VM is `running` and not paused (`starting` until the guest reports); absent for a stopped, exited, starting or paused sandbox |
 | `wait` | `{ exit_code, exited_at_ms, state }` |
 | `sandbox` | `SandboxInfo` |
@@ -667,8 +667,6 @@ The contract:
      image_pull (a failed pull ends with an `error` frame instead).
    - An `error` frame can end any of them, also after other frames. The client
      must report it: nothing follows, and the connection can stay open.
-     When sending fails because the helper hung up, what it sent before is read
-     first: an `error` frame in it is what the client reports.
 4. The client must not send another request on the same connection until the
    stream has terminated. Then the connection serves the next one, as after any
    other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a
@@ -731,7 +729,8 @@ that of the last boot. A sandbox that was stopped and then started again is
 another run: who waited is told the end of the first, or 255 when that is not known
 any more. `get`, `list` and `status` show a sandbox whose supervisor died as
 `stopped` (`error` while it was starting) with 255, too: "not known", not an exit
-code of its program; the time of such an end is that of the last word in its
+code of its program (`state.json` then has `ended_unseen`, additive; one that had
+been asked to stop, `stop_asked`, is `stopped`, also while it was starting); the time of such an end is that of the last word in its
 state and logs.
 
 On a sandbox's own socket the supervisor answers in the same way, and exits only
@@ -753,7 +752,9 @@ supervisor is on its way out: it was told to stop (written before the stop is
 answered), or the sandbox ended. A terminal state whose `supervisor_pid` still
 runs and whose control socket still answers means the same (a restart in place that failed). Whoever
 starts the sandbox waits for such a supervisor instead of taking it for a running
-one. The field is additive and omitted when false.
+one. The field is additive and omitted when false. Beside it, `stop_asked: true`
+(additive too) says that somebody asked for that stop: a supervisor that tears
+down because its program ended says only `ending`.
 
 That wait can be longer than a client's read timeout. A `create`, `start` or
 `restart` whose client has closed the connection before the wait is over starts

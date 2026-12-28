@@ -154,15 +154,19 @@ pub fn shared_with(
 /// Before `nanosb cleanup` takes `clone`: the one sandbox that works in it and is
 /// there still, as a Kill leaves its folder; `None` when there is none. `Err`: why
 /// the clone stays. With two of them one is a fork, which could not start without
-/// it.
+/// it. One that does not say yet what it works in is waited for up to `within`.
 pub fn only_user(
     sandboxes_root: &std::path::Path,
     clone: &std::path::Path,
+    within: std::time::Duration,
 ) -> Result<Option<String>, String> {
-    let one = crate::clone_ops::other_user_of(sandboxes_root, clone, None)?;
+    use crate::clone_ops::other_user_within;
+    let until = std::time::Instant::now() + within;
+    let one = other_user_within(sandboxes_root, clone, None, within)?;
     let one = one.filter(|user| !user.unreadable).map(|user| user.sandbox);
-    match shared_with(sandboxes_root, one.as_deref(), clone)? {
-        Some(shared) => Err(shared.kept()),
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    match other_user_within(sandboxes_root, clone, one.as_deref(), left)? {
+        Some(with) => Err(Shared { with }.kept()),
         None => Ok(one),
     }
 }
@@ -205,6 +209,10 @@ pub fn end_clone(
 ) -> Result<CloneEnd, String> {
     use crate::clone_ops::{other_user_within, Ended, RECORDS_WAIT};
     use sandbox::project::Moment;
+    // Whether its sandboxes run there can't be told from here.
+    if let Some(why) = sandbox::project::in_other_home(clone) {
+        return Err(why);
+    }
     let (me, ended) = match own {
         Own::Nobody => (None, None),
         Own::Sandbox(name) => {
@@ -245,6 +253,9 @@ pub fn end_clone(
                     Moment::Moved => std::time::Duration::ZERO,
                 };
                 if let Some(why) = (*ended).as_ref().and_then(|own| own.in_use(within)) {
+                    return Some(why);
+                }
+                if let Some(why) = sandbox::project::being_imported(&whole) {
                     return Some(why);
                 }
                 match other_user_within(&root, &whole, me.as_deref(), within) {
@@ -688,6 +699,56 @@ mod tests {
         let end = save_and_remove_clone(&one, Some(&claim), &mut pm);
         assert_eq!(end, Ok(CloneEnd::Saved(Vec::new())));
         assert!(!clone.exists());
+    }
+
+    /// A start of a sandbox whose records are those of its last run, in another clone,
+    /// and which has not said yet that it works in this one: either it says so before
+    /// the last question, and the clone stays, or it finds no clone and is refused.
+    #[test]
+    fn a_start_with_old_records_never_loses_its_clone() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        for says_in_time in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let clones = tmp.path().join(".nanosandbox/clones/abcd");
+            let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+            let auto = sandbox::BranchStrategy::Auto;
+            let clone = pm.setup_in(&clones, "start001", &auto).unwrap();
+            let root = tmp.path().join("sandboxes");
+            let web = root.join("web");
+            let records = |clone: &std::path::Path| {
+                let mounts = serde_json::json!([{
+                    "tag": "ws", "host_path": clone, "target": "/w", "readonly": false,
+                }]);
+                let deploy = serde_json::json!({
+                    "config_json": "{}", "extra_mounts_json": mounts.to_string(),
+                });
+                std::fs::write(web.join("config.json"), "{}").unwrap();
+                std::fs::write(web.join("deploy.json"), deploy.to_string()).unwrap();
+            };
+            let claim = std::rc::Rc::new(crate::starting::claim(&web).unwrap());
+            records(&clones.join("other001"));
+            let (starts, there) = (claim.clone(), clone.clone());
+            let does = move |at| {
+                if says_in_time && at == Moment::Moved {
+                    starts.works_in(&there);
+                }
+            };
+            let end = doing(does, || {
+                end_clone(&root, Own::Nobody, &clone, || pm.teardown_with_notes())
+            });
+            let stays = matches!(end, Ok(CloneEnd::Shared(_)));
+            assert_eq!(
+                (stays, clone.exists()),
+                (says_in_time, says_in_time),
+                "{end:?}"
+            );
+            // As each spawn does it: the records, then the look.
+            claim.works_in(&clone);
+            records(&clone);
+            let there = super::super::spawn::clone_is_there(&web, std::time::Duration::ZERO);
+            assert_eq!(there.is_ok(), says_in_time, "{there:?}");
+        }
     }
 
     /// A fork that was made, ran and was removed while the clone was saved leaves

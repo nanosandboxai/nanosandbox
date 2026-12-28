@@ -4,8 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -96,36 +94,6 @@ class AttachSessionTest {
             // Not read on: the helper sends nothing more (here, the transport ends).
             assertTrue(s.readEvents().isNull());
             assertTrue(s.readEvents().isNull());
-        }
-    }
-
-    /** The helper has hung up, with or without a word. */
-    @Test
-    void anErrorBeforeASendThatFailsIsNotLost() throws Exception {
-        String error = "{\"type\":\"error\",\"code\":\"io\",\"message\":\"gone\"}";
-        for (boolean said : new boolean[] {true, false}) {
-            String frames = HELLO + "\n" + stdout("kept") + (said ? "\n" + error : "");
-            Connection conn = new Connection("unused");
-            conn.open(new HandshakeTest.ScriptedTransport(frames) {
-                @Override
-                public void write(ByteBuffer src) throws IOException {
-                    if (written.size() > 0) {
-                        throw new IOException("Broken pipe");
-                    }
-                    super.write(src);
-                }
-            });
-            try (Sandbox.AttachSession s = new Sandbox.AttachSession(conn)) {
-                if (said) {
-                    assertEquals("io", assertThrows(NanosbError.class, () -> s.sendInput("x")).code());
-                } else {
-                    assertEquals("Broken pipe", assertThrows(IOException.class, () -> s.sendInput("x")).getMessage());
-                }
-                assertEquals("kept", s.readEvents().getStr("data"));
-                if (said) {
-                    assertTrue(s.readEvents().isNull(), "the error was given out twice");
-                }
-            }
         }
     }
 

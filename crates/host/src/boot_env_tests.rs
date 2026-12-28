@@ -314,8 +314,8 @@ fn a_command_names_a_sandbox_as_one_word() {
         ..Found::default()
     };
     let odd = match cfg!(windows) {
-        true => r#"nanosb restart -e "A;b"=VALUE web"#,
-        false => "nanosb restart -e 'A;b'=VALUE web",
+        true => r#"nanosb restart -e "A;b=VALUE" web"#,
+        false => "nanosb restart -e 'A;b=VALUE' web",
     };
     assert_eq!(found.restart_command("web", &Origin::default()), odd);
 }

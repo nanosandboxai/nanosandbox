@@ -112,15 +112,13 @@ export function makeLineReader(sock) {
   });
 
   return async function readLine() {
-    // What came before an error is still there: the helper may have said why it
-    // hung up.
+    if (error) throw error;
     const idx = buf.indexOf(Buffer.from("\n"));
     if (idx >= 0) {
       const line = buf.subarray(0, idx).toString();
       buf = buf.subarray(idx + 1);
       return line;
     }
-    if (error) throw error;
     if (eof) {
       const line = buf.toString();
       buf = Buffer.alloc(0);

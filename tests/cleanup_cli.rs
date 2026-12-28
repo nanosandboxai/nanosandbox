@@ -78,7 +78,8 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);
-    let way_out = format!("nanosb cleanup --clone {clone} --no-limits");
+    let word = nanosb_platform::shell::word_or(&clone, "path");
+    let way_out = format!("nanosb cleanup --clone {word} --no-limits");
     assert!(said.contains("over a limit"), "{said}");
     assert!(said.contains(&way_out), "{said}");
     assert!(c.clone.join("work").exists());
@@ -86,6 +87,28 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert!(!c.clone.exists(), "{said}");
     let work = git(&c.project, &["show", "refs/nanosb/large001:work"]);
     assert_eq!(work, "w", "{said}");
+}
+
+/// A start that has not said yet what it works in keeps every clone, and is waited for
+/// once, not for each of them.
+#[test]
+fn a_start_that_says_nothing_is_waited_for_once() {
+    let c = case("starts01");
+    let mut mount = sandbox::ProjectMount::detect(&c.project).unwrap();
+    for id in ["starts02", "starts03", "starts04"] {
+        let clones = c.clone.parent().unwrap();
+        let auto = sandbox::BranchStrategy::Auto;
+        mount.setup_in(clones, id, &auto).unwrap();
+    }
+    let web = c.home.join(".nanosandbox/sandboxes/web");
+    let claim = nanosb_host::starting::claim(&web).unwrap();
+    let began = std::time::Instant::now();
+    let said = c.run(env!("CARGO_BIN_EXE_nanosb"), &["cleanup", "--dry-run"]);
+    let took = began.elapsed();
+    drop(claim);
+    let why = "sandbox 'web' is being started and may work in it";
+    assert_eq!(said.matches(why).count(), 4, "{said}");
+    assert!(took < nanosb_host::clone_ops::RECORDS_WAIT * 3, "{took:?}");
 }
 
 /// A clone that a removal left aside a moment ago is not passed over without a
@@ -99,8 +122,9 @@ fn a_clone_that_was_left_aside_is_told_and_found_by_its_name() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup"]);
+    let word = nanosb_platform::shell::word_or(&clone, "path");
     assert!(
-        said.contains(&format!("nanosb cleanup --clone {clone}")),
+        said.contains(&format!("nanosb cleanup --clone {word}")),
         "{said}"
     );
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);
@@ -316,4 +340,83 @@ fn many_files_are_saved_with_few_open_at_once() {
         }
     }
     assert_eq!(found, 1000, "{said}");
+}
+
+/// With a `NANOSB_HOME`, the clones in `~/.nanosandbox` are another home's: whether
+/// a sandbox works in one can't be told from here. They are named, and stay.
+#[cfg(unix)]
+#[test]
+fn a_clone_of_another_home_is_named_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = case("theirs01");
+    // No program of this computer is ended by the gc.
+    let bin = c.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("ps"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("ps"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let nanosb = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(args)
+            .current_dir(&c.project)
+            .env("HOME", &c.home)
+            .env("NANOSB_HOME", c.home.join("custom"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.success(), text(&out.stdout) + &text(&out.stderr))
+    };
+    // What a deletion that was cut short left is not swept there either.
+    let removed = c.clone.with_file_name(".removed-1-1");
+    std::fs::create_dir(&removed).unwrap();
+    let clone = c.clone.display().to_string();
+    for (args, done, way) in [
+        (&["gc"][..], true, "`env -u NANOSB_HOME nanosb gc`"),
+        (&["cleanup"], true, "`env -u NANOSB_HOME nanosb cleanup`"),
+        (
+            &["cleanup", "--clone", &clone],
+            false,
+            "`env -u NANOSB_HOME nanosb cleanup --clone",
+        ),
+    ] {
+        let (ok, said) = nanosb(args);
+        assert_eq!(ok, done, "{args:?}: {said}");
+        assert!(said.contains(way), "{args:?}: {said}");
+        assert!(c.clone.join("work").exists(), "{args:?}: {said}");
+        assert!(removed.exists(), "{args:?}: {said}");
+        assert_eq!(git(&c.project, &["for-each-ref", "refs/nanosb"]), "");
+    }
+    // A sandbox of the custom home worked in it: it is not started again there.
+    let dir = c.home.join("custom/sandboxes/web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mounts = serde_json::json!([{ "tag": "p", "host_path": c.clone, "target": "/app" }]);
+    let deploy =
+        serde_json::json!({ "config_json": "{}", "extra_mounts_json": mounts.to_string() });
+    std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+    std::fs::write(dir.join("config.json"), r#"{"name":"web"}"#).unwrap();
+    let way = "`env -u NANOSB_HOME nanosb cleanup --clone";
+    let (ok, said) = nanosb(&["restart", "--allow-no-env", "web"]);
+    assert!(!ok && said.contains(way), "{said}");
+    let (_, said) = nanosb(&["gc"]);
+    assert!(said.contains(way) && said.contains("'web'"), "{said}");
+    // While a session goes on in it, a gc there does nothing with it.
+    let file = session(&c, &c.project, &[(&c.clone, Some(&c.project), &c.project)]);
+    let (ok, said) = nanosb(&["restart", "--allow-no-env", "web"]);
+    assert!(
+        !ok && said.contains("`nanosb --session one`, run in"),
+        "{said}"
+    );
+    for args in [&["gc"][..], &["cleanup"]] {
+        let (_, said) = nanosb(args);
+        let way = "`env -u NANOSB_HOME nanosb --session one`, run in";
+        assert!(said.contains(way), "{args:?}: {said}");
+    }
+    std::fs::remove_file(file).unwrap();
+    // That way is one.
+    let said = c.run(
+        env!("CARGO_BIN_EXE_nanosb"),
+        &["cleanup", "--clone", &clone],
+    );
+    assert!(!c.clone.exists(), "{said}");
 }

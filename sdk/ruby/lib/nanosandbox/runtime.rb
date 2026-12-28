@@ -127,7 +127,7 @@ module Nanosandbox
     # kill in the middle leaves no half of a runtime that the next call takes for
     # installed.
     mkdir -p "$home"
-    find "$home" -maxdepth 1 -name '.ensure-runtime.??????' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+    find "$home" -maxdepth 1 -name '.ensure-runtime.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
     stage="$(mktemp -d "$home/.ensure-runtime.XXXXXX")"
     trap 'rm -rf "$tmp" "$stage"' EXIT
     tar xzf "$tmp/$asset" -C "$stage"
@@ -150,40 +150,26 @@ module Nanosandbox
     fi
     
     # One call at a time puts its files in place; one that comes after another has done
-    # so leaves them, as the helper may run by then. The lock is a folder that every
-    # system has: a call puts a file with a name of its own into it, and has the lock
-    # if no other one is there then. It is held for a moment only: a file whose process
-    # is gone, or that is minutes old, is left from a call that was killed, and removed.
-    # That can never hit the file of another call, whoever has the lock by then.
+    # so leaves them, as the helper may run by then. (A folder is the lock that every
+    # system has. It is held for a moment only: one whose process is gone, or that is
+    # minutes old, is left from a call that was killed, and taken over.)
     lock="$home/.ensure-runtime.lock"
-    mine="$lock/$$.${stage##*.}"
-    holder=""
-    held_by_another() {
-      local file
-      for file in "$lock"/*; do
-        if [ "$file" = "$mine" ] || [ ! -e "$file" ]; then continue; fi
-        holder="${file##*/}"
-        holder="${holder%%.*}"
-        if kill -0 "$holder" 2>/dev/null && [ -z "$(find "$file" -mmin +1 2>/dev/null)" ]; then return 0; fi
-        rm -f "$file"
-      done
-      return 1
-    }
-    trap 'rm -rf "$tmp" "$stage"; rm -f "$mine"; rmdir "$lock" 2>/dev/null || true' EXIT
     tries=0
-    while :; do
-      if ! held_by_another; then
-        if mkdir -p "$lock" 2>/dev/null && { : > "$mine"; } 2>/dev/null && ! held_by_another; then break; fi
-        rm -f "$mine"
-      fi
+    until mkdir "$lock" 2>/dev/null; do
+      holder="$(cat "$lock/pid" 2>/dev/null || true)"
       tries=$((tries + 1))
       if [ "$tries" -gt 900 ]; then
         echo "ensure-runtime: cannot take the lock $lock (process ${holder:-unknown})" >&2
         exit 1
       fi
-      # Not in step with another call that gave way at the same time.
-      sleep "0.$((RANDOM % 20 + 10))"
+      if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+        mv "$lock" "$stage/lock.$tries" 2>/dev/null || sleep 0.2
+      else
+        sleep 0.2
+      fi
     done
+    trap 'rm -rf "$tmp" "$stage" "$lock"' EXIT
+    echo "$$" > "$lock/pid"
     [ -x "$bin" ] && exit 0
     
     mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
@@ -191,7 +177,7 @@ module Nanosandbox
     # firmware without the overlay; the bundle carries one when it applies.
     stale="$home/libs/libkrunfw.docker-netfilter"
     [ -f "$stage/libs/libkrunfw.docker-netfilter" ] && stale=""
-    (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
+    (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime ! -path './lock.*') | while IFS= read -r file; do
       mkdir -p "$home/$(dirname "$file")"
       mv -f "$stage/$file" "$home/$file"
     done

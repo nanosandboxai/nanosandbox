@@ -502,6 +502,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -604,7 +606,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             "Sandbox '{}' was stopped while it started",
             args.sandbox_name
         );
-        record_ending(&sandbox_dir);
+        record_ending(&sandbox_dir, true);
         if let Some(sb) = sandbox.lock().unwrap().take() {
             let _ = rt.block_on(sb.destroy());
         }
@@ -711,6 +713,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         notices: notices.clone(),
         exec_ready,
         ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -958,6 +962,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         notices: notices.clone(),
                         exec_ready,
                         ending: false,
+                        ended_unseen: false,
+                        stop_asked: false,
                     };
                     let lines = || {
                         // The readers have what the VM that ended left.
@@ -1084,7 +1090,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Cleanup
     // The accept loop keeps running so late clients are answered and the
     // endpoint lives until teardown ends; see `serve_control_endpoint`.
-    record_ending(&sandbox_dir);
+    // (Here also when the program ended by itself: that nobody asked for.)
+    let asked = stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst);
+    record_ending(&sandbox_dir, asked);
     running.store(false, Ordering::SeqCst);
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
@@ -1268,6 +1276,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             notices,
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         match unrun {
             Some(reason) => {
@@ -2441,14 +2451,14 @@ static STATE_FILE: Mutex<()> = Mutex::new(());
 fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
     let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     // Once told to stop, a supervisor stays so until the sandbox is over.
-    let ending = state.state.is_active()
-        && written_state(sandbox_dir).is_some_and(|s| {
-            s.ending
-                && s.supervisor_pid == state.supervisor_pid
-                && s.supervisor_created == state.supervisor_created
-        });
+    let said = written_state(sandbox_dir).filter(|s| {
+        state.state.is_active()
+            && s.supervisor_pid == state.supervisor_pid
+            && s.supervisor_created == state.supervisor_created
+    });
     let state = SupervisorState {
-        ending,
+        ending: said.as_ref().is_some_and(|s| s.ending),
+        stop_asked: said.as_ref().is_some_and(|s| s.stop_asked),
         ..state.clone()
     };
     replace_state(sandbox_dir, &state);
@@ -2456,16 +2466,22 @@ fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
 
 /// This supervisor is on its way out ([`SupervisorState::ending`]). Said before
 /// a stop is answered, so that whoever starts the sandbox next waits for the end.
-fn record_ending(sandbox_dir: &Path) {
+/// `asked`: somebody asked for it ([`SupervisorState::stop_asked`]).
+fn record_ending(sandbox_dir: &Path, asked: bool) {
     let _whole = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let me = std::process::id() as i32;
     let ours = |s: &SupervisorState| s.supervisor_pid.is_none_or(|pid| pid == me);
     if let Some(state) = written_state(sandbox_dir)
-        .filter(|s| s.state.is_active() && !s.ending)
+        .filter(|s| s.state.is_active() && (!s.ending || asked && !s.stop_asked))
         .filter(ours)
     {
-        let ending = true;
-        replace_state(sandbox_dir, &SupervisorState { ending, ..state });
+        let stop_asked = state.stop_asked || asked;
+        let state = SupervisorState {
+            ending: true,
+            stop_asked,
+            ..state
+        };
+        replace_state(sandbox_dir, &state);
     }
 }
 
@@ -2506,6 +2522,8 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
+        ended_unseen: false,
+        stop_asked: false,
     };
     write_state(sandbox_dir, &state);
 }
@@ -3066,7 +3084,7 @@ fn handle_connection(
                             force_stop.store(true, Ordering::SeqCst);
                         }
                         stop_requested.store(true, Ordering::SeqCst);
-                        record_ending(sandbox_dir);
+                        record_ending(sandbox_dir, true);
                         let resp = serde_json::to_string(&ControlResponse::Ok {
                             version: PROTOCOL_VERSION.to_string(),
                         })
@@ -3248,6 +3266,8 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         });
     reconcile(state)
 }
@@ -3658,6 +3678,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         write_state(dir.path(), &st);
         assert!(owns_sandbox_dir(dir.path()));
@@ -3873,6 +3895,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         }
     }
 
@@ -3917,6 +3941,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -4387,6 +4413,8 @@ exit 0
                 notices: Vec::new(),
                 exec_ready: false,
                 ending: false,
+                ended_unseen: false,
+                stop_asked: false,
             },
         );
         let ctl = Arc::new(boot_control::BootControl {
@@ -4492,6 +4520,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let reason = vm_log::exit_reason(
             &["Couldn't find or load libkrunfw.5.dylib".to_string()],
@@ -4568,6 +4598,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -4592,21 +4624,26 @@ exit 0
         let me = std::process::id() as i32;
         write_state(dir, &state(SandboxState::Starting, me));
         assert!(!read_current_state(dir).ending);
-        record_ending(dir);
-        assert!(read_current_state(dir).ending);
+        // A teardown of its own accord: on its way out, and not asked to.
+        record_ending(dir, false);
+        let said = read_current_state(dir);
+        assert!(said.ending && !said.stop_asked, "{said:?}");
+        record_ending(dir, true);
+        let said = read_current_state(dir);
+        assert!(said.ending && said.stop_asked, "{said:?}");
         // The boot goes on for a moment.
         write_state(dir, &state(SandboxState::Starting, me));
         write_state(dir, &state(SandboxState::Running, me));
-        assert!(read_current_state(dir).ending);
+        assert!(read_current_state(dir).ending && read_current_state(dir).stop_asked);
         write_state(dir, &state(SandboxState::Error, me));
         assert!(!read_current_state(dir).ending);
-        record_ending(dir);
+        record_ending(dir, true);
         assert!(!read_current_state(dir).ending, "it is over");
         // Another supervisor's is not this one's.
         write_state(dir, &state(SandboxState::Running, me));
-        record_ending(dir);
+        record_ending(dir, true);
         write_state(dir, &state(SandboxState::Starting, me + 1));
-        record_ending(dir);
+        record_ending(dir, true);
         assert!(!read_current_state(dir).ending);
     }
 
@@ -4634,6 +4671,8 @@ exit 0
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         let read = || -> SupervisorState {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()

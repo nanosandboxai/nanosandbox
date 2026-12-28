@@ -190,8 +190,8 @@ class AttachConcurrentTest < Minitest::Test
 
   # A console that prints each input before it is acked and, for every third
   # input, once more after. "exit" ends it; "end" and "fail" end it, with an
-  # exit or an error, in place of the ack. After a resize to one column it reads
-  # the first byte of what comes, sends an error and hangs up.
+  # exit or an error, in place of the ack. A resize to one column makes it stop
+  # reading, send an error and hang up.
   def echo_console(conn)
     ok = JSON.generate("type" => "ok", "version" => "1") + "\n"
     n = 0
@@ -209,8 +209,9 @@ class AttachConcurrentTest < Minitest::Test
         answer = FAILURE
       elsif req["cols"] == 1
         conn.write(ok)
-        conn.read(1)
+        sleep 0.3
         conn.write(FAILURE)
+        sleep 0.3
         break
       elsif req["type"] == "attach_input"
         answer = out + ok
@@ -297,6 +298,7 @@ class AttachConcurrentTest < Minitest::Test
   def test_an_error_during_a_send_that_fails_is_not_lost
     r = reader
     @session.resize(1, 24)
+    # More than the connection holds: the console reads no more.
     got = result(background { @session.send_input("x" * (16 << 20)) })
     assert_kind_of NanosbError, got
     assert_equal "io", got.code

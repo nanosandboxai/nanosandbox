@@ -4,8 +4,6 @@
 // (`guest exit/error` or `event done`).
 
 using System.Collections.Generic;
-using System.IO;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System;
@@ -658,17 +656,11 @@ public class AttachSession {
             }
             try {
                 conn.send(req);
-            } catch (Exception e) when (e is IOException || e is SocketException || e is ObjectDisposedException) {
+            } catch {
                 lock (gate) {
-                    // The helper hung up. It may have said why: that is read
-                    // first, by whoever reads.
-                    try {
-                        waitFor(() => false);
-                    } catch (Exception) {
-                        // the connection's end
-                    }
                     sent--;
                     if (failure != null && answersRequest) {
+                        // The helper said why while the request went out.
                         throw takeFailure();
                     }
                 }

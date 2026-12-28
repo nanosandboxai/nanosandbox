@@ -592,7 +592,9 @@ while True:
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !(socket.exists() && pidfile.exists()) && Instant::now() < deadline {
+    // (The socket is there before it is served.)
+    let served = || std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    while !(pidfile.exists() && served()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     let sup: i32 = std::fs::read_to_string(&pidfile)
@@ -1379,6 +1381,8 @@ fn versions_in_use_reads_each_running_supervisor() {
             notices: Vec::new(),
             exec_ready: true,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         };
         std::fs::write(d.join("state.json"), serde_json::to_vec(&s).unwrap()).unwrap();
     };
