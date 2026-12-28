@@ -141,23 +141,25 @@ fn too_many(e: &OciDistributionError) -> bool {
 }
 
 /// Whether `e` turns the sign-in away, as Docker Hub does with 429 after many wrong ones.
-fn sign_in_refused(e: &OciDistributionError) -> bool {
-    too_many(e) && says(e, &["login", "attempt"])
+/// Only a request that was `signed`, with a password, can be told that: without one the words
+/// are only words.
+fn sign_in_refused(e: &OciDistributionError, signed: bool) -> bool {
+    signed && too_many(e) && says(e, &["login", "attempt"])
 }
 
-fn limit(e: &OciDistributionError) -> Option<Limit> {
+fn limit(e: &OciDistributionError, signed: bool) -> Option<Limit> {
     let pulls = says(e, &["pull rate limit", "pull limit", "download rate limit"]);
     match (too_many(e), pulls) {
         (false, _) => None,
         (true, true) => Some(Limit::Pulls),
-        (true, false) if sign_in_refused(e) => None,
+        (true, false) if sign_in_refused(e, signed) => None,
         (true, false) => Some(Limit::Soon),
     }
 }
 
 /// What helps against `e`.
-fn hint(e: &OciDistributionError) -> &'static str {
-    match limit(e) {
+fn hint(e: &OciDistributionError, signed: bool) -> &'static str {
+    match limit(e, signed) {
         Some(Limit::Pulls) => {
             ". The registry allows only so many pulls for each address in a certain time. Try \
              again later, or sign in with `docker login`: an account has a limit of its own"
@@ -165,7 +167,7 @@ fn hint(e: &OciDistributionError) -> &'static str {
         Some(Limit::Soon) => {
             ". The registry has too many requests at the moment: try again in a minute"
         }
-        None if sign_in_refused(e) => {
+        None if sign_in_refused(e, signed) => {
             ". The registry refuses the sign-in for now: wait before you try again, and check it \
              with `docker login`"
         }
@@ -174,35 +176,35 @@ fn hint(e: &OciDistributionError) -> &'static str {
 }
 
 /// What the user reads of `e`.
-fn said(e: &OciDistributionError) -> String {
+fn said(e: &OciDistributionError, signed: bool) -> String {
     match timed_out(e) {
         true => "it went silent".to_string(),
-        false => format!("{e}{}", hint(e)),
+        false => format!("{e}{}", hint(e, signed)),
     }
 }
 
 /// [`said`], with no more of the server's words than one line has.
-fn said_short(e: &OciDistributionError) -> String {
+fn said_short(e: &OciDistributionError, signed: bool) -> String {
     match timed_out(e) {
-        true => said(e),
-        false => format!("{}{}", short(&e.to_string()), hint(e)),
+        true => said(e, signed),
+        false => format!("{}{}", short(&e.to_string()), hint(e, signed)),
     }
 }
 
 /// No answer, one that broke off, or a server that has trouble or too much to do: another
 /// try may do.
-fn passes(e: &OciDistributionError) -> bool {
+fn passes(e: &OciDistributionError, signed: bool) -> bool {
     match e {
         OciDistributionError::RequestError(e) => e.status().is_none(),
         OciDistributionError::ServerError { code, .. } if *code >= 500 => true,
         OciDistributionError::IoError(_) => true,
-        _ => limit(e) == Some(Limit::Soon),
+        _ => limit(e, signed) == Some(Limit::Soon),
     }
 }
 
 /// The first pause after `e`: `usual`, or more for a registry with too many requests.
-fn pause(e: &OciDistributionError, usual: Duration) -> Duration {
-    match limit(e) {
+fn pause(e: &OciDistributionError, signed: bool, usual: Duration) -> Duration {
+    match limit(e, signed) {
         Some(_) => usual.max(BUSY),
         None => usual,
     }
@@ -344,24 +346,25 @@ pub(crate) async fn manifest(
     loop {
         tries += 1;
         let mut no_token = refused.clone();
+        let signed = matches!(auth, RegistryAuth::Basic(..));
         if refused.is_none() {
             if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
-                let why = format!("No token: {}", said_short(&e));
-                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                let why = format!("No token: {}", said_short(&e, signed));
+                if signed && answered(&e) {
                     // Never the same password again, whatever the answer means: a few
                     // wrong ones can lock an account. The image may be a public one.
                     warn!("{image}: the sign-in is not taken; going on without it. {why}");
                     (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
                     refused = Some(why.clone());
-                } else if limit(&e) == Some(Limit::Pulls) {
+                } else if limit(&e, signed) == Some(Limit::Pulls) {
                     return Err(why.into());
                 } else if tries < most {
                     warn!("{image}: {why}; trying again");
-                    tokio::time::sleep(pause(&e, PAUSE / 2) * tries).await;
+                    tokio::time::sleep(pause(&e, signed, PAUSE / 2) * tries).await;
                     continue;
                 } else if out_of_reach(image, &e) {
                     return Err(NoManifest {
-                        why: tried(said(&e), tries),
+                        why: tried(said(&e, signed), tries),
                         nobody: nobody(&e),
                     });
                 }
@@ -373,10 +376,10 @@ pub(crate) async fn manifest(
             Err(e) => e,
         };
         let why = match no_token {
-            Some(no_token) if answered(&e) => format!("{}. {no_token}", said(&e)),
-            _ => said(&e),
+            Some(no_token) if answered(&e) => format!("{}. {no_token}", said(&e, signed)),
+            _ => said(&e, signed),
         };
-        if !passes(&e) {
+        if !passes(&e, signed) {
             return Err(why.into());
         }
         if tries >= most {
@@ -387,7 +390,7 @@ pub(crate) async fn manifest(
         }
         warn!("manifest of {image}: {why}; trying again");
         // (Shorter than for a blob: an image that is here already waits for it.)
-        tokio::time::sleep(pause(&e, PAUSE / 2) * tries).await;
+        tokio::time::sleep(pause(&e, signed, PAUSE / 2) * tries).await;
     }
 }
 
@@ -403,9 +406,11 @@ impl From<OciDistributionError> for Failed {
             }
             _ => false,
         };
-        match missing || passes(&e) {
-            true => Failed::Passing(said(&e), pause(&e, PAUSE)),
-            false => Failed::Final(said(&e)),
+        // (A sign-in was taken for the manifest a moment ago, if there is one.)
+        let signed = false;
+        match missing || passes(&e, signed) {
+            true => Failed::Passing(said(&e, signed), pause(&e, signed, PAUSE)),
+            false => Failed::Final(said(&e, signed)),
         }
     }
 }

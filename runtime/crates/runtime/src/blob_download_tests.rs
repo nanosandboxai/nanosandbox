@@ -914,6 +914,21 @@ async fn a_token_server_that_turns_a_password_away_gets_it_once() {
         assert!(why.contains(told), "no {told:?} in: {why}");
         assert_eq!(why.contains("a minute"), says == RATE, "{why}");
     }
+    // Without one nobody was turned away, whatever words there are: it is asked again.
+    for says in [LOCKED, r#"{"details":"too many requests, attempt later"}"#] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Token(429, 1, says, false), true, false);
+        let done = pull(&r, home.path(), false).await.0;
+        assert_eq!((done, r.passwords.load(Ordering::SeqCst)), (Ok(()), 0));
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Manifest(429, usize::MAX, says), true, false);
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert_eq!(r.asked.load(Ordering::SeqCst), 3, "{why}");
+        assert!(
+            why.contains("a minute") && !why.contains("sign-in"),
+            "{why}"
+        );
+    }
     // Without a password a pull limit is told at once.
     let home = tempfile::tempdir().unwrap();
     let r = registry(How::Token(429, usize::MAX, LIMIT, false), true, false);
@@ -936,9 +951,12 @@ fn what_a_429_means_is_in_its_words_and_not_in_the_address() {
         "https://r.example/v2/login/pull-limit-attempts",
         "slow down",
     );
-    assert!(passes(&soon) && said(&soon).contains("a minute"));
+    for signed in [true, false] {
+        assert!(passes(&soon, signed) && said(&soon, signed).contains("a minute"));
+    }
     let locked = e("https://r.example/v2/a", "Too many login attempts");
-    assert!(!passes(&locked) && said(&locked).contains("refuses the sign-in"));
+    assert!(!passes(&locked, true) && said(&locked, true).contains("refuses the sign-in"));
+    assert!(passes(&locked, false) && said(&locked, false).contains("a minute"));
 }
 
 /// `reqwest` goes through it then, and a direct connection says nothing.
