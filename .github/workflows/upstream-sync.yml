@@ -1,14 +1,17 @@
 name: Upstream Sync
 
-# Detects new commits in upstream dependencies and creates PRs to sync them.
+# Detects new versions of upstream dependencies.
 #
 # Dependencies tracked:
-#   - libkrunfw (git submodule in runtime/deps/libkrunfw/)  → upstream: containers/libkrunfw
-#   - gvproxy (git submodule in runtime/deps/gvproxy/)      → upstream: containers/gvisor-tap-vsock
+#   - libkrunfw (git submodule in runtime/deps/libkrunfw/)  → newest v5.* tag of
+#     containers/libkrunfw (6.x has another ABI; the runtime loads libkrunfw.so.5)
+#   - gvproxy (git submodule in runtime/deps/gvproxy/)      → containers/gvisor-tap-vsock
+#   - libkrun (our fork, pinned by runtime/scripts/build-libkrun.sh) → an issue for a
+#     v1.19.* tag of containers/libkrun that the fork's nanosandbox branch lacks.
+#     It is merged by hand: a merge without conflicts can still break our changes.
 #
-# Note: libkrun is no longer vendored — it is consumed as a pinned upstream
-# build via runtime/scripts/build-libkrun.sh. Update the tag/SHA in that
-# script to upgrade.
+# The two submodules get a branch and a pull request. Where the repository does not
+# let workflows open pull requests, an issue with the link to open it.
 #
 # Runs weekly (Monday 6am UTC) or can be triggered manually.
 
@@ -26,6 +29,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   # ─── libkrunfw: git submodule, synced via submodule update ───
@@ -41,10 +45,11 @@ jobs:
       - name: Check upstream libkrunfw
         id: check
         run: |
-          CURRENT_SHA=$(git -C runtime/deps/libkrunfw rev-parse HEAD 2>/dev/null || echo "none")
-          git clone --depth=50 https://github.com/containers/libkrunfw.git /tmp/upstream-libkrunfw
-          UPSTREAM_SHA=$(git -C /tmp/upstream-libkrunfw rev-parse HEAD)
-          LATEST_TAG=$(git -C /tmp/upstream-libkrunfw describe --tags --abbrev=0 2>/dev/null || echo "none")
+          set -euo pipefail
+          CURRENT_SHA=$(git -C runtime/deps/libkrunfw rev-parse HEAD)
+          LATEST_TAG=$(git ls-remote --tags --refs https://github.com/containers/libkrunfw.git 'v5.*' | sed 's#.*/##' | sort -V | tail -1)
+          git -C runtime/deps/libkrunfw fetch --quiet https://github.com/containers/libkrunfw.git "refs/tags/$LATEST_TAG"
+          UPSTREAM_SHA=$(git -C runtime/deps/libkrunfw rev-parse 'FETCH_HEAD^{commit}')
 
           echo "current_sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
@@ -53,13 +58,7 @@ jobs:
           if [ "$CURRENT_SHA" != "$UPSTREAM_SHA" ] || [ "${{ inputs.force_sync }}" = "true" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
 
-            # Generate commit summary
-            if [ "$CURRENT_SHA" != "none" ]; then
-              git -C /tmp/upstream-libkrunfw log --oneline "${CURRENT_SHA}..HEAD" 2>/dev/null > /tmp/libkrunfw-commits.txt || \
-                echo "Could not generate diff" > /tmp/libkrunfw-commits.txt
-            else
-              git -C /tmp/upstream-libkrunfw log --oneline -20 > /tmp/libkrunfw-commits.txt
-            fi
+            git -C runtime/deps/libkrunfw log --oneline "${CURRENT_SHA}..${UPSTREAM_SHA}" > /tmp/libkrunfw-commits.txt
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "libkrunfw is up to date"
@@ -80,22 +79,19 @@ jobs:
             exit 0
           fi
 
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
 
           # Update submodule to latest upstream
-          cd runtime/deps/libkrunfw
-          git fetch origin
-          git checkout "$UPSTREAM_SHA"
-          cd ../..
+          git -C runtime/deps/libkrunfw checkout --quiet "$UPSTREAM_SHA"
 
           git add runtime/deps/libkrunfw
           git commit -m "chore: update libkrunfw submodule to ${SHORT_SHA}"
           git push origin "$BRANCH"
 
           COMMITS=$(cat /tmp/libkrunfw-commits.txt)
-          gh pr create \
-            --title "Upstream sync: libkrunfw $(date +%Y-%m-%d)" \
-            --body "$(cat <<EOF
+          cat > /tmp/libkrunfw-body.md <<EOF
           ## Upstream libkrunfw sync
 
           Updating submodule to [containers/libkrunfw](https://github.com/containers/libkrunfw) commit \`${UPSTREAM_SHA}\`.
@@ -115,11 +111,16 @@ jobs:
           - [ ] VM boot still works (e2e tests)
           - [ ] No breaking ABI changes (ABI_VERSION still compatible)
           EOF
-          )" \
-            --label "upstream-sync" 2>/dev/null || \
-          gh pr create \
-            --title "Upstream sync: libkrunfw $(date +%Y-%m-%d)" \
-            --body "Updating libkrunfw submodule to ${UPSTREAM_SHA}"
+          TITLE="Upstream sync: libkrunfw ${LATEST_TAG} (${SHORT_SHA})"
+          if ! gh pr create --head "$BRANCH" --title "$TITLE" --body-file /tmp/libkrunfw-body.md; then
+            echo "::warning::could not open a pull request; opening an issue"
+            {
+              echo "Open the pull request: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${BRANCH}?expand=1"
+              echo
+              cat /tmp/libkrunfw-body.md
+            } > /tmp/libkrunfw-issue.md
+            gh issue create --title "$TITLE" --body-file /tmp/libkrunfw-issue.md
+          fi
 
   # ─── gvproxy: git submodule, synced via submodule update ───
   sync-gvproxy:
@@ -134,10 +135,11 @@ jobs:
       - name: Check upstream gvproxy
         id: check
         run: |
-          CURRENT_SHA=$(git -C runtime/deps/gvproxy rev-parse HEAD 2>/dev/null || echo "none")
-          git clone --depth=50 https://github.com/containers/gvisor-tap-vsock.git /tmp/upstream-gvproxy
-          UPSTREAM_SHA=$(git -C /tmp/upstream-gvproxy rev-parse HEAD)
-          LATEST_TAG=$(git -C /tmp/upstream-gvproxy describe --tags --abbrev=0 2>/dev/null || echo "none")
+          set -euo pipefail
+          CURRENT_SHA=$(git -C runtime/deps/gvproxy rev-parse HEAD)
+          LATEST_TAG=$(git ls-remote --tags --refs https://github.com/containers/gvisor-tap-vsock.git 'v0.*' | sed 's#.*/##' | sort -V | tail -1)
+          git -C runtime/deps/gvproxy fetch --quiet https://github.com/containers/gvisor-tap-vsock.git HEAD
+          UPSTREAM_SHA=$(git -C runtime/deps/gvproxy rev-parse 'FETCH_HEAD^{commit}')
 
           echo "current_sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
@@ -146,12 +148,7 @@ jobs:
           if [ "$CURRENT_SHA" != "$UPSTREAM_SHA" ] || [ "${{ inputs.force_sync }}" = "true" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
 
-            if [ "$CURRENT_SHA" != "none" ]; then
-              git -C /tmp/upstream-gvproxy log --oneline "${CURRENT_SHA}..HEAD" 2>/dev/null > /tmp/gvproxy-commits.txt || \
-                echo "Could not generate diff" > /tmp/gvproxy-commits.txt
-            else
-              git -C /tmp/upstream-gvproxy log --oneline -20 > /tmp/gvproxy-commits.txt
-            fi
+            git -C runtime/deps/gvproxy log --oneline "${CURRENT_SHA}..${UPSTREAM_SHA}" > /tmp/gvproxy-commits.txt
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "gvproxy is up to date"
@@ -172,22 +169,19 @@ jobs:
             exit 0
           fi
 
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
 
           # Update submodule to latest upstream
-          cd runtime/deps/gvproxy
-          git fetch origin
-          git checkout "$UPSTREAM_SHA"
-          cd ../..
+          git -C runtime/deps/gvproxy checkout --quiet "$UPSTREAM_SHA"
 
           git add runtime/deps/gvproxy
           git commit -m "chore: update gvproxy submodule to ${SHORT_SHA}"
           git push origin "$BRANCH"
 
           COMMITS=$(cat /tmp/gvproxy-commits.txt)
-          gh pr create \
-            --title "Upstream sync: gvproxy $(date +%Y-%m-%d)" \
-            --body "$(cat <<EOF
+          cat > /tmp/gvproxy-body.md <<EOF
           ## Upstream gvproxy sync
 
           Updating submodule to [containers/gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) commit \`${UPSTREAM_SHA}\`.
@@ -207,8 +201,52 @@ jobs:
           - [ ] VM networking still works (e2e tests)
           - [ ] No breaking CLI/socket protocol changes
           EOF
-          )" \
-            --label "upstream-sync" 2>/dev/null || \
-          gh pr create \
-            --title "Upstream sync: gvproxy $(date +%Y-%m-%d)" \
-            --body "Updating gvproxy submodule to ${UPSTREAM_SHA}"
+          TITLE="Upstream sync: gvproxy ${LATEST_TAG} (${SHORT_SHA})"
+          if ! gh pr create --head "$BRANCH" --title "$TITLE" --body-file /tmp/gvproxy-body.md; then
+            echo "::warning::could not open a pull request; opening an issue"
+            {
+              echo "Open the pull request: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${BRANCH}?expand=1"
+              echo
+              cat /tmp/gvproxy-body.md
+            } > /tmp/gvproxy-issue.md
+            gh issue create --title "$TITLE" --body-file /tmp/gvproxy-issue.md
+          fi
+
+  # ─── libkrun: a fork with changes of ours, so only an issue ───
+  watch-libkrun:
+    name: Watch libkrun
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open an issue for a version the fork lacks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          read -r SHA REF < <(git ls-remote --tags --refs https://github.com/containers/libkrun.git 'v1.19.*' | sort -V -k2 | tail -1)
+          TAG="${REF##*/}"
+          git init --quiet /tmp/libkrun
+          cd /tmp/libkrun
+          git fetch --quiet --filter=tree:0 https://github.com/nanosandboxai/libkrun.git nanosandbox
+          FORK=$(git rev-parse FETCH_HEAD)
+          git fetch --quiet --filter=tree:0 https://github.com/containers/libkrun.git "refs/tags/$TAG"
+          UPSTREAM=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if git merge-base --is-ancestor "$UPSTREAM" "$FORK"; then
+            echo "The fork has $TAG ($SHA)"
+            exit 0
+          fi
+          TITLE="libkrun $TAG is not in our fork"
+          if gh issue list --state all --limit 200 --search "\"$TITLE\" in:title" --json title --jq '.[].title' | grep -Fxq "$TITLE"; then
+            echo "There is an issue for $TAG already"
+            exit 0
+          fi
+          {
+            echo "\`containers/libkrun\` has \`$TAG\`; \`nanosandboxai/libkrun\`@\`nanosandbox\` does not contain it."
+            echo
+            echo "Merge the tag into the fork by hand, then run its device tests: parts that git merges without a conflict can still break our changes (\`vsock/unix.rs\` with v1.19.8). See AGENTS.md, \"libkrun fork\"."
+            echo
+            echo '```'
+            git log --oneline -100 "$FORK..$UPSTREAM"
+            echo '```'
+          } > /tmp/libkrun-issue.md
+          gh issue create --title "$TITLE" --body-file /tmp/libkrun-issue.md
