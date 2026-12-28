@@ -526,7 +526,7 @@ config and recreates it once.
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
 | `NANOSB_LOG` | Log level for the file log |
-| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks. For a sandbox whose spec has `pull_policy` `missing` or `never` it has no effect |
+| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | URL of the built-in public skills catalog list (default: `https://openskills.space/api/skills`; empty: none) |

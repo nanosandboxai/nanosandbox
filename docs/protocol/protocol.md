@@ -574,8 +574,7 @@ depend on the runtime crate.
   policy? }`. `enabled` defaults to `true` (sandbox egress on). This is the
   Epic 1 **config surface**; enforcement is Epic 3.
 - **`Rlimit`** — `{ resource, soft?, hard? }`.
-- **`PullPolicy`** — `always` (default) | `missing` | `never`: when a start asks the
-  registry; see [`sandbox-spec.md`](sandbox-spec.md).
+- **`PullPolicy`** — `always` | `missing` | `never`.
 - **`VolumeSpec`** — `{ name, dir?, disk_image?, fstype?, quota_bytes? }`.
 - **`VolumeInfo`** — `{ name, dir?, disk_image?, fstype?, used_bytes }`.
 - **`SecretEntry`** — `{ key, value? }`. Values are never returned in responses

@@ -324,14 +324,12 @@ pub struct Rlimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PullPolicy {
-    /// Ask the registry for a newer image when its last word is older than
-    /// `NANOSB_IMAGE_MAX_AGE_SECS`; without an answer, use the image that is here.
+    /// Always pull (current behaviour).
     #[default]
     Always,
-    /// Use the image that is here, however old; pull it only if it is not here, or not
-    /// whole.
+    /// Pull only if not present in the local cache.
     Missing,
-    /// Never ask and never pull; fail if the image is not here, or not whole.
+    /// Never pull; fail if the image is not cached.
     Never,
 }
 

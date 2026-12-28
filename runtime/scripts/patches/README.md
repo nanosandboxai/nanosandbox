@@ -116,7 +116,7 @@ is kept only as a historical record of the original next-mode change.
 ## The Windows patches (`nanosanbox-win`, `deps/libkrun-patches`)
 
 Windows builds `krun.dll` from upstream libkrun 2.0 (`f6f5811a`) plus patches
-0001–0025, not from this fork. Checked on 2026-12-25 (0025: 2026-12-27) against the fork
+0001–0027, not from this fork. Checked on 2026-12-25 (0025: 2026-12-27, 0026 and 0027: 2026-12-28) against the fork
 (`e506c631`), the fork's `main` (`be45d4cc`) and upstream `main` (`04d1f052`).
 The two never meet in one build. When one side changes, look at the other:
 

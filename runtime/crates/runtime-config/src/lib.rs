@@ -42,25 +42,6 @@ pub enum WorkspaceMode {
     Shared,
 }
 
-/// When a start asks the image's registry (`SandboxSpec.pull_policy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PullPolicy {
-    /// Once its last word is older than `NANOSB_IMAGE_MAX_AGE_SECS`.
-    #[default]
-    Always,
-    /// Only when the image is not here, or not whole.
-    Missing,
-    /// Never: such an image is refused.
-    Never,
-}
-
-impl PullPolicy {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// Console I/O specification for the "next" runtime mode.
 ///
 /// Describes how host-side file descriptors are wired to the VM's virtio-console.
@@ -183,10 +164,6 @@ pub struct SandboxConfig {
 
     /// OCI image reference (e.g., "ghcr.io/nanosandboxai/nanosandbox/claude:latest")
     pub image: String,
-
-    /// When a start asks the image's registry.
-    #[serde(default, skip_serializing_if = "PullPolicy::is_default")]
-    pub pull_policy: PullPolicy,
 
     /// CPU cores to allocate
     #[serde(default = "default_cpus")]
@@ -395,7 +372,6 @@ impl Default for SandboxConfig {
         Self {
             name: String::new(),
             image: String::new(),
-            pull_policy: PullPolicy::default(),
             cpus: default_cpus(),
             memory_mb: default_memory(),
             mounts: Vec::new(),

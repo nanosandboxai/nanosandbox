@@ -86,8 +86,6 @@ fn use_disk_image_rootfs(
             .join(nanosb_platform::sys::home_dirs::BUNDLES),
         id,
     )?;
-    // The VM opens it later, and a restart in place again.
-    bundle.has_root_disk(&base)?;
     config.rootfs = Some(crate::config::RootfsConfig {
         source: RootfsSource::DiskImage,
         path: Some(base.to_string_lossy().into_owned()),
@@ -197,17 +195,12 @@ impl Sandbox {
                 config.registry.clone(),
             )?);
 
-            // (Its layers are read until the root is made: no removal in between.)
-            let _cache_lock = image_manager.hold_cache().await?;
             // Pull image and create OCI bundle (all platforms use libkrun)
             progress("Pulling image...");
             boot(BootEvent::phase(BootPhase::Image));
             debug!("Pulling image: {}", config.image);
             let pulled = match &on_boot {
-                None => {
-                    let policy = config.pull_policy;
-                    image_manager.pull_for_start(&config.image, policy).await?
-                }
+                None => image_manager.pull_for_start(&config.image).await?,
                 Some(cb) => {
                     let tally = Arc::new(std::sync::Mutex::new(PullTally::new(&config.image)));
                     let (cb2, t2) = (Arc::clone(cb), Arc::clone(&tally));
@@ -218,11 +211,7 @@ impl Sandbox {
                         }
                     });
                     let pulled = image_manager
-                        .pull_for_start_with_progress(
-                            &config.image,
-                            config.pull_policy,
-                            Some(on_layer),
-                        )
+                        .pull_for_start_with_progress(&config.image, Some(on_layer))
                         .await?;
                     cb(tally.lock().unwrap_or_else(|e| e.into_inner()).finished());
                     pulled
@@ -328,13 +317,10 @@ impl Sandbox {
                 let bundle = users_image_bundle(&config, image_manager.cache_dir(), &id)?;
                 (bundle, None)
             } else {
-                // (Its layers are read until the root is made: no removal in between.)
-                let _cache_lock = image_manager.hold_cache().await?;
                 // Pull the image
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);
-                let policy = config.pull_policy;
-                let pulled_image = image_manager.pull_for_start(&config.image, policy).await?;
+                let pulled_image = image_manager.pull_for_start(&config.image).await?;
                 for (key, value) in &pulled_image.env {
                     config
                         .env
@@ -450,8 +436,7 @@ impl Sandbox {
     pub fn boot_notices(&self) -> Vec<String> {
         let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
         let pull = self.image_manager.sign_in_notice();
-        let older = self.image_manager.older_notice();
-        pull.into_iter().chain(older).chain(boot).collect()
+        pull.into_iter().chain(boot).collect()
     }
 
     /// Where what the last boot said is, when it is not in this process's log

@@ -112,17 +112,8 @@ it whatever the failure; then the manifest is asked for without one. A password
 is sent only once when the token server answers at all: if it is refused, the
 pull goes on without the sign-in, which is enough for a public image. A missing
 manifest, 401, 403 and 429 are told at once, a pull limit with what helps
-(`docker login`). A sandbox start whose image is complete in the cache asks the
-registry once, and waits 5 s for its answer (the time of Docker's credential
-helper does not count): without one it starts with the cached image, and a
-notice says so. When nothing answers at all (no network, an unknown name,
-nothing that listens), the notice only comes once the registry's last word on
-the image is 24 h old. It does the same when a newer image can't be pulled
-whole. With the pull policy `missing` a start asks only for an image that is
-not whole here, with `never` not at all. A pull that fails keeps the layers
-that came, and the next one goes on with them. See
-`crates/runtime/src/blob_download.rs`. A start holds the cache lock until its
-root is made, and `nanosb cache prune` waits up to 10 s for that and for pulls.
+(`docker login`). A pull that fails keeps the layers that came, and the next
+one goes on with them. See `crates/runtime/src/blob_download.rs`.
 
 ### Firmware library (`libkrunfw`)
 
@@ -201,8 +192,7 @@ device nodes skipped). Extraction streams each layer straight from its blob,
 decompressing on a read-ahead thread; it no longer writes decompressed
 `<layer>.tar` files (ones left by older versions are still used, and
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
-`nanosb cache prune --all` removes the cache entry (not the disk that a sandbox has as
-its root, from its start until it is over). See `crates/runtime/src/image.rs` (`create_rootfs`).
+`nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
 
 ## Build Instructions
 

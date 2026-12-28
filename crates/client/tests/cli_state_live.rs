@@ -264,11 +264,8 @@ fn cache_prune_keeps_what_a_running_sandbox_has() {
     let own = own.expect("a bundle folder");
     let old = std::time::SystemTime::now() - Duration::from_secs(7200);
     filetime::set_file_mtime(&own, old.into()).unwrap();
-    // (All of the cache goes but what it has: also the disk of its image.)
-    for args in [&["cache", "prune"][..], &["cache", "prune", "--all"]] {
-        ok(&mut nanosb(args));
-        assert!(own.exists(), "{} was removed", own.display());
-    }
+    ok(&mut nanosb(&["cache", "prune"]));
+    assert!(own.exists(), "{} was removed", own.display());
     ok(&mut nanosb(&["restart", &sb.0]));
     assert_eq!(sb.sh("echo works").trim(), "works");
     sb.stop();

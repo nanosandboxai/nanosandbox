@@ -13,13 +13,6 @@ pub enum Error {
     #[error("Failed to pull image: {0}")]
     ImagePullFailed(String),
 
-    /// A pull or a start reads the image cache
-    #[error(
-        "The image cache is busy: an image is being pulled, or a sandbox is starting from \
-         one. Try again when it is done"
-    )]
-    ImageCacheBusy,
-
     /// Failed to parse image reference
     #[error("Invalid image reference: {0}")]
     InvalidImageRef(String),

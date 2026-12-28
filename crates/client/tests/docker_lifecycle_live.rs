@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use live_common::*;
 use nanosb_client::SandboxClient;
-use nanosb_protocol::{DockerState, PullPolicy, SandboxState};
+use nanosb_protocol::{DockerState, SandboxState};
 
 const READY: Duration = Duration::from_secs(90);
 
@@ -292,14 +292,13 @@ fn offline_cached_image_live() {
     let daemon = start_daemon("offline");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     // One start from the cloned record; returns its supervisor's log.
-    let start = |name: String, policy: PullPolicy| {
+    let start = |name: String| {
         let _guard = SandboxGuard {
             client: client.clone(),
             name: name.clone(),
         };
-        let mut spec = docker_spec(&offline_image, &name, 4 * GIB);
-        spec.pull_policy = policy;
-        let sandbox = create_sandbox(&client, spec);
+        // `docker_spec` sets `pull_policy: never`.
+        let sandbox = create_sandbox(&client, docker_spec(&offline_image, &name, 4 * GIB));
         assert_eq!(sandbox.state().unwrap(), SandboxState::Running);
         let echo = sh_ok(&sandbox, "echo offline-ok");
         assert_eq!(echo.trim(), "offline-ok");
@@ -312,31 +311,18 @@ fn offline_cached_image_live() {
         "NANOSB_IMAGE_MAX_AGE_SECS=0: no record counts as fresh"
     );
     // Just written: the start does not ask the registry.
-    start(
-        format!("dl-fresh-{}", std::process::id()),
-        PullPolicy::Always,
-    );
+    start(format!("dl-fresh-{}", std::process::id()));
     assert_eq!(
         asked.load(Ordering::SeqCst),
         0,
         "a start with a fresh record asked the registry"
     );
 
-    // Old: `missing` and `never` do not ask, `always` does, and falls back to the cache.
+    // Old: it asks, and falls back to the cache.
     let old = SystemTime::now() - max_age - Duration::from_secs(60);
     filetime::set_file_mtime(&offline_record, filetime::FileTime::from_system_time(old))
         .expect("age the record");
-    for (name, policy) in [
-        ("missing", PullPolicy::Missing),
-        ("never", PullPolicy::Never),
-    ] {
-        start(format!("dl-{name}-{}", std::process::id()), policy);
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "{name} asked the registry");
-    }
-    let log = start(
-        format!("dl-stale-{}", std::process::id()),
-        PullPolicy::Always,
-    );
+    let log = start(format!("dl-stale-{}", std::process::id()));
     assert!(
         asked.load(Ordering::SeqCst) >= 1,
         "a start with an old record did not ask the registry"
