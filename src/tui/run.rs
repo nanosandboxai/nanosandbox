@@ -500,6 +500,31 @@ pub async fn run_tui(
     std::process::exit(0);
 }
 
+/// How long a `/discard` in a guest is waited for before its sandbox is stopped.
+const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait for the `/discard`s that were begun, all of them together up to `within`, and say
+/// what they came to. Those that go on stay in the list.
+async fn discards_end(app: &mut App, within: Option<std::time::Duration>) {
+    let until = within.map(|within| tokio::time::Instant::now() + within);
+    for mut discard in std::mem::take(&mut app.discards) {
+        // (What one said that had ended is on the screen.)
+        if discard.task.is_finished() {
+            continue;
+        }
+        eprintln!("Waiting for /discard to end...");
+        let ended = match until {
+            Some(until) => tokio::time::timeout_at(until, &mut discard.task).await.ok(),
+            None => Some((&mut discard.task).await),
+        };
+        match ended {
+            Some(Ok(Ok(said) | Err(said))) => eprintln!("{said}"),
+            Some(Err(e)) => eprintln!("Discard failed: {e}"),
+            None => app.discards.push(discard),
+        }
+    }
+}
+
 /// What `/quit` and `/destroy` do once the event loop ended: stop every
 /// sandbox, then keep the clones and save the session (`/quit` with a project),
 /// or tear the clones down.
@@ -516,6 +541,12 @@ pub(crate) async fn shut_down(
         backup.stop.stop();
         let _ = backup.task.await;
     }
+    for discard in &app.discards {
+        let stop = &discard.stop;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    // One in the guest has to end before its sandbox does.
+    discards_end(app, Some(DISCARD_WAIT)).await;
     // A start that waits for such a save ends with it.
     for start in app.starts.values() {
         if let Some(backup) = &start.backup {
@@ -600,6 +631,10 @@ pub(crate) async fn shut_down(
             eprintln!("All sandboxes stopped.");
         }
     }
+    // One whose guest was cut short is brought to its end by the host now, before the
+    // clones are saved. (In one that could not be stopped it may never end.)
+    let within = (!still_running.is_empty()).then_some(DISCARD_WAIT);
+    discards_end(app, within).await;
 
     // Determine whether to suspend (preserve session) or fully teardown.
     // Suspend when: project is mounted AND /quit (not /destroy).
@@ -4844,7 +4879,12 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
         .map(str::to_string);
     // The guest can take its time, and a start that has not said yet what it works in
     // is waited for.
-    in_background(app, tx, move || {
+    let panel_id = app.panels.get(app.focused_panel).map(|p| p.panel_id);
+    let tx = tx.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = stop.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
         let guest = || {
             let sock = sandbox
                 .as_deref()
@@ -4860,8 +4900,14 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
             let args = nanosb_host::clone_ops::discard_guest_args(&base);
             answers.probe().is_ok() && client.exec("git", &args).is_ok_and(|r| r.exit_code == 0)
         };
-        nanosb_host::clone_ops::discard(&wt, &base, sandbox.as_deref(), &|| false, guest)
+        let sandbox = sandbox.as_deref();
+        let text = nanosb_host::clone_ops::discard(&wt, &base, sandbox, &stopped, guest);
+        let said = text.clone();
+        let _ = tx.send(AppEvent::PanelText { panel_id, text });
+        said
     });
+    app.discards.retain(|d| !d.task.is_finished());
+    app.discards.push(super::app::Discard { stop, task });
 }
 
 /// `/mounts` — show the virtiofs/mount surface for the focused panel.

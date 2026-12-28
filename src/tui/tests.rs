@@ -3471,6 +3471,59 @@ async fn handler_discard_falls_back_to_host_reset() {
     );
 }
 
+/// Who leaves waits for a `/discard` that was begun: a reset that is cut short leaves
+/// half of the files. One that has not begun gives up, and changes nothing.
+#[tokio::test]
+async fn leaving_does_not_cut_a_discard_short() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let done = tmp.path().join("done");
+    let (stop, at) = (std::sync::Arc::new(AtomicBool::new(false)), done.clone());
+    let asked = stop.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        while !asked.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(at, "").unwrap();
+        Ok("reset".to_string())
+    });
+    app.discards.push(super::app::Discard { stop, task });
+
+    // This one waits for a save of the clone, so nothing of it was begun.
+    let (src, clone, base) = make_review_fixture(tmp.path(), "sbx");
+    std::fs::write(clone.join("f.txt"), "dirty\n").unwrap();
+    let marker = clone.with_file_name(format!(
+        ".saving-{}",
+        clone.file_name().unwrap().to_string_lossy()
+    ));
+    let saves = nanosb_platform::sys::try_lock_exclusive(&marker).unwrap();
+    assert!(saves.is_some());
+    app.panels
+        .push(panel_with_review(&src, &clone, "sbx", &base));
+    app.focused_panel = 0;
+    handle_command(&mut app, Command::Discard, &tx).await;
+    assert_eq!(app.discards.len(), 2);
+    // (Its clone is not what leaving is asked to save here.)
+    app.panels.clear();
+
+    shut_down(&mut app, &mut rx, None).await;
+    assert!(done.exists() && app.discards.is_empty());
+    let said = rx.recv().await.unwrap();
+    let AppEvent::PanelText { text: Err(why), .. } = said else {
+        panic!("it was reset");
+    };
+    assert!(why.contains("given up"), "{why}");
+    assert_eq!(
+        std::fs::read_to_string(clone.join("f.txt")).unwrap(),
+        "dirty\n"
+    );
+    drop(saves);
+}
+
 #[test]
 fn docker_variant_images_detect_their_agent() {
     for (img, agent) in [
