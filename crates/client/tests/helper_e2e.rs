@@ -9,6 +9,9 @@
 //! Override the binary with `NANOSB_RUNTIME_BIN` and the image with
 //! `NANOSB_TEST_IMAGE` (default `library/alpine:latest`).
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -65,6 +68,7 @@ fn end_to_end_lifecycle_exec_fs_logs_metrics() {
 
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let name = format!("sdk-e2e-{}", std::process::id());
     let sandbox = client
         .create_with(

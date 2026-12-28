@@ -24,6 +24,8 @@
 
 #[path = "live_common/hub.rs"]
 mod hub;
+#[path = "live_common/images.rs"]
+mod images;
 use hub::hub;
 
 use std::path::{Path, PathBuf};
@@ -51,6 +53,10 @@ impl Drop for Daemon {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn image() -> String {
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into())
 }
 
 fn start_daemon() -> Daemon {
@@ -84,6 +90,9 @@ fn start_daemon_at(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
     d
 }
 
@@ -259,7 +268,7 @@ fn a_killed_vm_leaves_a_disk_that_starts() {
         .split(',')
         .map(|s| s.parse().unwrap())
         .collect();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let cases: Vec<(u64, usize)> = secs
         .iter()
         .flat_map(|s| (0..rounds).map(move |r| (*s, r)))
@@ -348,7 +357,7 @@ fn a_killed_vm_leaves_a_disk_that_starts() {
 fn a_kill_does_not_wait_for_the_guest() {
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let hang = "nohup sh -c 'sleep 1; kill -STOP $(pidof exec-agent)' >/dev/null 2>&1 &";
     let talk = "rm -f /bin/sync; printf '#!/bin/sh\\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n' > /bin/sync; chmod +x /bin/sync";
     for (what, script) in [("hangs", hang), ("talks", talk)] {
@@ -433,7 +442,7 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     };
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let name = format!("kold{}", std::process::id());
     let dir = nanosb_client::sandbox_dir(&name);
     let disk = dir.join("rw.ext4");
@@ -538,7 +547,7 @@ fn a_vm_ends_with_its_supervisor() {
     use nanosb_platform::process::{is_alive, terminate, StopKind};
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let name = format!("kself{}", std::process::id());
     let dir = nanosb_client::sandbox_dir(&name);
     let sb = client
@@ -578,7 +587,7 @@ fn a_snapshot_under_load_holds_a_sound_disk() {
     e2fsck();
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let name = format!("ksnap{}", std::process::id());
     let dir = nanosb_client::sandbox_dir(&name);
     let sb = client
@@ -728,7 +737,7 @@ fn a_snapshot_holds_the_sandbox_still() {
     });
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     let name = format!("khold{}", std::process::id());
     let dir = nanosb_client::sandbox_dir(&name);
     let sb = client
@@ -834,7 +843,7 @@ fn a_snapshot_holds_the_sandbox_still() {
 fn measure_disk_cost() {
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let image = image();
     for round in 0..env("NANOSB_KILL_ROUNDS", 5usize) {
         let name = format!("kcost{}-{round}", std::process::id());
         let dir = nanosb_client::sandbox_dir(&name);

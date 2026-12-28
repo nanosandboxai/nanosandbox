@@ -967,6 +967,29 @@ fn with_explicit_roots(mut config: ClientConfig) -> ClientConfig {
     config
 }
 
+/// A client for the registry that `config` describes (default: HTTPS), which picks this
+/// computer's platform of a multi-arch image.
+fn registry_client(config: Option<&RegistryConfig>) -> Result<Client> {
+    build_client(ClientConfig {
+        protocol: match config.is_some_and(|c| c.insecure) {
+            true => ClientProtocol::Http,
+            false => ClientProtocol::Https,
+        },
+        platform_resolver: Some(create_platform_resolver()),
+        accept_invalid_certificates: config.is_some_and(|c| c.skip_tls_verify),
+        ..Default::default()
+    })
+}
+
+/// The one at `host` on this computer, which needs no TLS.
+fn local_registry(host: String) -> RegistryConfig {
+    RegistryConfig {
+        host,
+        insecure: true,
+        skip_tls_verify: false,
+    }
+}
+
 /// Manages OCI images
 #[allow(dead_code)]
 pub struct ImageManager {
@@ -1013,42 +1036,21 @@ impl ImageManager {
         fs::create_dir_all(&extracted_dir)?;
         fs::create_dir_all(&manifests_dir)?;
 
-        // Create default OCI client with platform resolver for multi-arch images
-        let config = ClientConfig {
-            protocol: ClientProtocol::Https,
-            platform_resolver: Some(create_platform_resolver()),
-            ..Default::default()
-        };
-        let default_client = build_client(config)?;
+        let default_client = registry_client(None)?;
 
         // Create per-registry clients for special configurations
         let mut registry_clients = HashMap::new();
         for reg_config in &registry_configs {
-            let protocol = if reg_config.insecure {
-                ClientProtocol::Http
-            } else {
-                ClientProtocol::Https
-            };
-
-            let client_config = ClientConfig {
-                protocol,
-                platform_resolver: Some(create_platform_resolver()),
-                accept_invalid_certificates: reg_config.skip_tls_verify,
-                ..Default::default()
-            };
-            registry_clients.insert(reg_config.host.clone(), build_client(client_config)?);
+            registry_clients.insert(reg_config.host.clone(), registry_client(Some(reg_config))?);
         }
 
         // Auto-configure HTTP for localhost registries (common dev pattern)
         for port in &["5000", "5050", "5001"] {
             let host = format!("localhost:{}", port);
-            if let std::collections::hash_map::Entry::Vacant(slot) = registry_clients.entry(host) {
-                let localhost_config = ClientConfig {
-                    protocol: ClientProtocol::Http,
-                    platform_resolver: Some(create_platform_resolver()),
-                    ..Default::default()
-                };
-                slot.insert(build_client(localhost_config)?);
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                registry_clients.entry(host.clone())
+            {
+                slot.insert(registry_client(Some(&local_registry(host)))?);
             }
         }
 
@@ -1084,6 +1086,16 @@ impl ImageManager {
         self.registry_clients
             .get(registry)
             .unwrap_or(&self.default_client)
+    }
+
+    /// [`Self::get_client`], a new one that has no sign-in.
+    fn stranger(&self, registry: &str) -> Result<Client> {
+        let own = self.registry_configs.iter().rfind(|c| c.host == registry);
+        let local = self.registry_clients.contains_key(registry);
+        match (own, local) {
+            (None, true) => registry_client(Some(&local_registry(registry.to_string()))),
+            (own, _) => registry_client(own),
+        }
     }
 
     /// Get authentication for a registry
@@ -1338,7 +1350,7 @@ impl ImageManager {
         info!("Pulling image: {}", image_ref.full_ref());
 
         // Get appropriate client and auth for this registry
-        let client = self.get_client(&image_ref.registry);
+        let mut client = self.get_client(&image_ref.registry).clone();
         let auth = self.get_auth(&image_ref.registry).await;
 
         match &auth {
@@ -1356,55 +1368,40 @@ impl ImageManager {
 
         // Step 1: Pull manifest only (fast metadata operation)
         // This also handles multi-arch image index resolution via platform_resolver
-        // Retry up to 3 times for transient registry/network errors
         let manifest_start = Instant::now();
-        let mut last_err = None;
-        let mut manifest_result = None;
-        for attempt in 1..=3u32 {
-            match client.pull_image_manifest(&reference, &auth).await {
-                Ok(result) => {
-                    manifest_result = Some(result);
-                    break;
+        let stranger = || {
+            let client = self.stranger(&image_ref.registry);
+            client.map_err(|e| e.to_string())
+        };
+        let got = blob_download::manifest(&mut client, stranger, &reference, &auth).await;
+        let client = &client;
+        let (manifest, manifest_digest) = match got {
+            Ok(got) => got,
+            Err(mut msg) => {
+                if let Some(notice) = self.sign_in_notice() {
+                    msg = format!("{msg}. {notice}");
                 }
-                Err(e) => {
-                    let err_msg = blob_download::said(&e);
-                    if attempt < 3 {
-                        debug!(
-                            "Manifest fetch attempt {}/3 failed: {}, retrying...",
-                            attempt, err_msg
-                        );
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    }
-                    last_err = Some(err_msg);
+                // Registry unreachable or the reference is gone: an image whose
+                // manifest record and every layer are cached can still start.
+                if let Some(cached) = self.cached_pull(&image_ref) {
+                    warn!(
+                        "Registry unavailable for {} ({}); using the cached image",
+                        image_ref.full_ref(),
+                        msg
+                    );
+                    return Ok(cached);
                 }
-            }
-        }
-        let Some((manifest, manifest_digest)) = manifest_result else {
-            let mut msg = last_err.unwrap_or_else(|| "unknown error".to_string());
-            if let Some(notice) = self.sign_in_notice() {
-                msg = format!("{msg}. {notice}");
-            }
-            // Registry unreachable or the reference is gone: an image whose
-            // manifest record and every layer are cached can still start.
-            if let Some(cached) = self.cached_pull(&image_ref) {
-                warn!(
-                    "Registry unavailable for {} ({}); using the cached image",
+                error!(
+                    "Failed to fetch manifest for {}: {}",
                     image_ref.full_ref(),
                     msg
                 );
-                return Ok(cached);
+                return Err(Error::ImagePullFailed(format!(
+                    "{}: {}",
+                    image_ref.full_ref(),
+                    msg
+                )));
             }
-            error!(
-                "Failed to fetch manifest for {}: {}",
-                image_ref.full_ref(),
-                msg
-            );
-            return Err(Error::ImagePullFailed(format!(
-                "{}: {}",
-                image_ref.full_ref(),
-                msg
-            )));
         };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 

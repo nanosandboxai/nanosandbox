@@ -102,10 +102,18 @@ still skips verification. See `crates/runtime/src/tls_roots.rs`.
 A registry connection must be made within 15 s and may not go 30 s without a
 byte. A layer or the config blob that breaks off is tried again, from where it
 stopped if the registry sends parts, until three tries in a row bring nothing
-new; the progress never runs backwards. Not tried again: an answer that will be
-the same the next time (401, 403, 404, a wrong digest). A pull that fails keeps
-the layers that came, and the next one goes on with them. See
-`crates/runtime/src/blob_download.rs`.
+new; the progress never runs backwards. The same for one that a server does not
+have at the moment (404, or an error of its own, 5xx): each try asks the
+registry itself again, which often sends to a download address that lasts only
+for a short time. Not tried again: an answer that will be the same the next
+time (401, 403, 429, a wrong digest). The manifest is tried three times too
+when the connection breaks or for 5xx, and the token that a registry gives for
+it whatever the failure; then the manifest is asked for without one. A password
+is sent only once when the token server answers at all: if it is refused, the
+pull goes on without the sign-in, which is enough for a public image. A missing
+manifest, 401, 403 and 429 are told at once, a pull limit with what helps
+(`docker login`). A pull that fails keeps the layers that came, and the next
+one goes on with them. See `crates/runtime/src/blob_download.rs`.
 
 ### Firmware library (`libkrunfw`)
 

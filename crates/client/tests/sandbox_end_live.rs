@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use live_common::{read_state, start_daemon, Daemon, SandboxGuard};
+use live_common::{images, read_state, start_daemon, Daemon, SandboxGuard};
 use nanosb_client::{Error, SandboxBuilder, SandboxClient};
 use nanosb_platform::process::{terminate, StopKind};
 use nanosb_protocol::{ErrorCode, SandboxState};
@@ -30,6 +30,7 @@ const UNTIL_TOLD: &str =
 
 fn sandbox(d: &Daemon, name: &str, script: &str) -> SandboxGuard {
     let client = SandboxClient::connect(&d.socket).unwrap();
+    images::pull_once(&image(), |i| client.image_pull(i, |_| ()));
     let spec = SandboxBuilder::new(image())
         .name(name)
         .cpus(1)

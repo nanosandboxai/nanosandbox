@@ -10,12 +10,30 @@
 #![cfg(unix)]
 #[path = "../../../../crates/client/tests/live_common/hub.rs"]
 mod hub;
+#[path = "../../../../crates/client/tests/live_common/images.rs"]
+mod images;
 use hub::hub;
 
 use runtime::config::SandboxConfig;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
+
+/// Alpine, pulled into the image store that the sandboxes here use.
+fn alpine() -> String {
+    let image = hub("alpine:latest");
+    images::pull_once(&image, |i| {
+        let pull = async {
+            let store = runtime::image::default_cache_dir();
+            let pulled = runtime::ImageManager::new(store)?.pull(i).await;
+            pulled.map(drop)
+        };
+        // (The caller's own async runtime can't wait here.)
+        let wait = || tokio::runtime::Runtime::new().unwrap().block_on(pull);
+        std::thread::scope(|s| s.spawn(wait).join().unwrap())
+    });
+    image
+}
 
 #[tokio::test]
 #[ignore]
@@ -39,7 +57,7 @@ async fn test_next_mode_console_boot() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-console")
-        .image(hub("alpine:latest"))
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -118,7 +136,7 @@ async fn test_next_mode_extra_mounts() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-mounts")
-        .image(hub("alpine:latest"))
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -196,7 +214,7 @@ async fn test_next_mode_network() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-network")
-        .image(hub("alpine:latest"))
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -271,7 +289,7 @@ async fn run_next_with_user(name: &str, user: &str, cmd: &str) -> String {
 
     let mut config = SandboxConfig::builder()
         .name(name)
-        .image(hub("alpine:latest"))
+        .image(alpine())
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
