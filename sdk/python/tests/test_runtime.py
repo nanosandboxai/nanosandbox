@@ -8,7 +8,6 @@ import http.server
 import io
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -298,15 +297,9 @@ class _Release(unittest.TestCase):
                     member.size = len(data)
                     bundle.addfile(member, io.BytesIO(data))
 
-    def publish(self, sha256=None):
+    def provision(self, sha256=None):
         sha256 = sha256 or hashlib.sha256(self.bundle.read_bytes()).hexdigest()
         (self.served / f"{self.bundle.name}.sha256").write_bytes(f"{sha256}  {self.bundle.name}\n".encode())
-
-    def provision(self, sha256=None):
-        self.publish(sha256)
-        return self.call()
-
-    def call(self):
         script = "ensure-runtime.ps1" if self.windows else "ensure-runtime.sh"
         command = runtime.provisioner_command(str(_SCRIPTS / script), self.windows, os.environ)
         return subprocess.run(command, env=self.env, capture_output=True, text=True, errors="replace")
@@ -371,131 +364,27 @@ class InstallTest(_Release):
                                  self.helper.relative_to(self.home).as_posix(): b"the other's"})
 
     def test_many_at_once_all_have_it(self):
-        self.publish()  # once: a call can read it at any time
         with ThreadPoolExecutor(6) as pool:
-            for said in list(pool.map(lambda _: self.call(), range(6))):
+            (self.served / f"{self.bundle.name}.sha256").write_text(hashlib.sha256(self.bundle.read_bytes()).hexdigest())
+            for said in list(pool.map(lambda _: self.provision(), range(6))):
                 self.assert_installed(said)
 
     @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
     def test_the_lock_of_a_killed_call_is_taken_over(self):
         """Also when another process has its number by now: nobody holds it for long."""
-        for other in (False, True):
-            with self.subTest(other=other):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        for pid, age in ((gone.pid, 0), (os.getpid(), 600), ("", 600)):
+            with self.subTest(pid=pid, age=age):
                 shutil.rmtree(self.home, ignore_errors=True)
-                self.killed_while_it_installs()
                 lock = self.home / ".ensure-runtime.lock"
-                if other:
-                    (held,) = lock.iterdir()
-                    held = held.rename(lock / f"{os.getpid()}.x")
-                    os.utime(held, (time.time() - 600,) * 2)
+                lock.mkdir(parents=True)
+                (lock / "pid").write_text(str(pid))
+                os.utime(lock, (time.time() - age,) * 2)
                 began = time.monotonic()
                 self.assert_installed(self.provision())
                 self.assertLess(time.monotonic() - began, 10)
                 self.assertFalse(lock.exists())
-
-    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
-    def test_a_call_that_waits_ends_when_the_runtime_is_there(self):
-        """Not only when the lock is free: a runtime that is there is enough."""
-        lock = self.home / ".ensure-runtime.lock"
-
-        def other(path):
-            if path.endswith(self.bundle.name):
-                lock.mkdir(parents=True)
-                (lock / f"{os.getpid()}.x").touch()
-                self.helper.parent.mkdir()
-                self.helper.write_bytes(b"the other's")
-                self.helper.chmod(0o755)
-
-        with mock.patch.object(Quiet, "before", staticmethod(other)):
-            began = time.monotonic()
-            said = self.provision()
-        self.assertEqual(said.returncode, 0, said.stderr)
-        self.assertLess(time.monotonic() - began, 10)
-        self.assertEqual([p.name for p in lock.iterdir()], [f"{os.getpid()}.x"])
-
-    @unittest.skipIf(os.name == "nt", "the lock goes with its process there")
-    def test_a_lock_taken_meanwhile_is_not_taken_over(self):
-        """A call finds the lock of a killed one; by the time it acts on that,
-        another call has taken the lock over and installs."""
-        self.killed_while_it_installs()
-        late = self.start("late")
-        self.wait_for("late.found")
-        second = self.start("second")
-        self.wait_for("second.installs")
-        (self.tmp / "late.go").touch()
-        try:
-            late.wait(3)
-        except subprocess.TimeoutExpired:
-            pass
-        both = (self.tmp / "late.installs").exists()
-        (self.tmp / "second.go").touch()
-        for call in (second, late):
-            _, err = call.communicate(timeout=60)
-            self.assertEqual(call.returncode, 0, err)
-        self.assertFalse(both, "two calls had the lock")
-        self.assertFalse((self.home / ".ensure-runtime.lock").exists())
-
-    def killed_while_it_installs(self):
-        (self.tmp / "killed.installs").unlink(missing_ok=True)
-        self.publish()
-        call = self.start("killed")
-        self.wait_for("killed.installs")
-        os.killpg(call.pid, signal.SIGKILL)
-        call.communicate()
-        # What it unpacked stays for an hour; the tests look at the rest.
-        for left in self.home.glob(".ensure-runtime.*"):
-            if left.suffix != ".lock":
-                shutil.rmtree(left)
-
-    def wait_for(self, name):
-        for _ in range(600):
-            if (self.tmp / name).exists():
-                return
-            time.sleep(0.05)
-        self.fail(f"no {name}")
-
-    def start(self, name):
-        """The provisioner, with programs that stop it: "late" with what it has
-        read of a lock or is about to do to it, the others when they put their
-        first file in place. It goes on when there is a file <name>.go."""
-        shims = self.tmp / name
-        shims.mkdir(exist_ok=True)
-        stop = f"""stop() {{
-  [ -e "{self.tmp}/$1" ] && return
-  touch "{self.tmp}/$1"
-  until [ -e "{self.tmp}/{name}.go" ]; do sleep 0.05; done
-}}"""
-        for program in ("cat", "find", "rm"):
-            if name != "late":
-                break
-            real = shutil.which(program)
-            (shims / program).write_text(f"""#!/bin/bash
-{stop}
-case "$*" in
-  */.ensure-runtime.lock*) ;;
-  *) exec {real} "$@" ;;
-esac
-[ {program} = rm ] && stop late.found
-{real} "$@"; status=$?
-[ {program} = rm ] || stop late.found
-exit $status
-""")
-        (shims / "mv").write_text(f"""#!/bin/bash
-{stop}
-case "${{!#}}" in
-  */.ensure-runtime.*) ;;
-  *) stop {name}.installs ;;
-esac
-exec {shutil.which("mv")} "$@"
-""")
-        for shim in shims.iterdir():
-            shim.chmod(0o755)
-        call = subprocess.Popen(["bash", str(_SCRIPTS / "ensure-runtime.sh")], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True,
-                                env={**self.env, "PATH": f"{shims}:{os.environ['PATH']}"})
-        self.addCleanup(call.wait)
-        self.addCleanup(lambda: call.poll() is None and os.killpg(call.pid, signal.SIGKILL))
-        return call
 
     @unittest.skipUnless(os.name == "nt", "a file is the lock there")
     def test_a_lock_that_cannot_be_made_is_said_at_once(self):

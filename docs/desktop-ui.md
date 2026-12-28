@@ -290,8 +290,7 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
   the open modal (`nsb-app-toaster`).
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host; the host's `label` carries the name.
-- Overlay `close` does not bubble: listen on the dialog or sheet itself. To
-  move the focus after one, wait for `closed`, never for a time.
+- Overlay `close` does not bubble: listen on the dialog or sheet itself.
 - Native form behaviour (submit, reset, fieldset) is only verified in browsers
   (`desktop/e2e/kit-form.spec.ts`, Chromium and WebKit).
 - Playwright's `webkit` project (the macOS WebView's engine) runs the field

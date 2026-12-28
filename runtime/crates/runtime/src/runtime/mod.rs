@@ -357,10 +357,6 @@ pub(crate) fn publish_protocol(pm: &crate::config::PortMapping) -> Result<&'stat
     }
 }
 
-/// For how long a start tries to publish a port: the network process of a run that was
-/// killed may have it for a moment.
-pub(crate) const PUBLISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
-
 /// The ports to publish: host, guest and transport ([`publish_protocol`]). The same
 /// one asked for twice is one.
 pub(crate) fn ports_to_publish(

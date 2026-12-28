@@ -106,8 +106,6 @@ export class PagesStub {
         // The editor drawer's unsaved edits, as ⌘Q would ask about them.
         window.__NSB_EDITS_UNSAVED__ = args.unsaved === true;
         return null;
-      case "discards_run":
-        return false;
       case "app_quit":
         (window.__NSB_WINDOW_CALLS__ ??= []).push("app_quit");
         return null;

@@ -196,7 +196,7 @@ pub fn forked(dir: &Path, source: &str) -> std::io::Result<()> {
     }
     // (Of a fork of a fork: the first one, which its sandbox.yml names.)
     origin.forked_from.get_or_insert_with(|| source.to_string());
-    crate::forks::write_whole(&dir.join("origin.json"), origin.to_json().as_bytes())
+    std::fs::write(dir.join("origin.json"), origin.to_json())
 }
 
 /// Look up the environment the sandbox in `dir` had: `given` by whoever starts it

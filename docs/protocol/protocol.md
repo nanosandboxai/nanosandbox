@@ -667,9 +667,6 @@ The contract:
      image_pull (a failed pull ends with an `error` frame instead).
    - An `error` frame can end any of them, also after other frames. The client
      must report it: nothing follows, and the connection can stay open.
-     When an input to a console can't be sent because the helper hung up, what it
-     sent before is read first (for a second at most): an `error` frame in it is
-     what the client reports.
 4. The client must not send another request on the same connection until the
    stream has terminated. Then the connection serves the next one, as after any
    other answer. (Helpers up to 0.3.0 did not after `exec_stream` and `attach`: a

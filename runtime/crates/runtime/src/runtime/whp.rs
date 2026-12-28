@@ -990,21 +990,16 @@ impl WhpRuntime {
                 })?;
             }
             // Before the workload does anything. (The gvproxy is this start's own.)
-            let deadline = std::time::Instant::now() + super::PUBLISH_WITHIN;
             for (host, guest, proto) in super::ports_to_publish(&config.network.port_mappings)? {
                 let transport = match proto {
                     "udp" => Protocol::Udp,
                     _ => Protocol::Tcp,
                 };
-                while let Err(e) = gv.expose(host, guest, transport) {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(Error::SandboxCreationFailed(format!(
-                            "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
-                        )));
-                    }
-                    info!("port {host} is taken, trying again: {e}");
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
+                gv.expose(host, guest, transport).map_err(|e| {
+                    Error::SandboxCreationFailed(format!(
+                        "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
+                    ))
+                })?;
             }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),

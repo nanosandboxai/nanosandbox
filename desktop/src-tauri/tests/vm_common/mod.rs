@@ -5,9 +5,6 @@
 //! Windows) and the sandbox through its own `control.sock`.
 
 #![allow(dead_code)]
-#[path = "../../../../crates/client/tests/live_common/hub.rs"]
-mod hub;
-pub use hub::hub;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -170,7 +167,7 @@ pub fn create_shell(
 ) -> (String, u32) {
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some(hub("alpine:latest")),
+        image: Some("alpine:latest".into()),
         cpus: Some(1),
         memory_mb: Some(512),
         timeout_secs: Some(600),

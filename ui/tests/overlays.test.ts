@@ -93,8 +93,6 @@ describe("nsb-dialog", () => {
     const back = opener();
     const el = await confirmDialog();
     const closed = record<CloseDetail>(el, "close");
-    const gone: unknown[] = [];
-    el.addEventListener("closed", () => gone.push([dlg(el).open, document.activeElement === back]));
     await open(el);
     expect(deepActive()).not.toBe(back);
     expect(key(dlg(el), "Escape")).toBe(true);
@@ -102,11 +100,9 @@ describe("nsb-dialog", () => {
     expect(el.open).toBe(false);
     expect(closed).toEqual([{ value: "" }]);
     expect(dlg(el).classList.contains("open")).toBe(false);
-    expect(gone).toEqual([]);
     await vi.advanceTimersByTimeAsync(200);
     expect(dlg(el).open).toBe(false);
     expect(document.activeElement).toBe(back);
-    expect(gone).toEqual([[false, true]]);
   });
 
   it("a scrim click closes; data-close buttons close with their value", async () => {

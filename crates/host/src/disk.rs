@@ -402,13 +402,10 @@ pub fn gc_clone_candidates(
             if sandbox::project::is_kept_clone(&clone) {
                 continue;
             }
-            // (The home may have been written another way when it was saved.)
-            let real = clone.canonicalize().unwrap_or_else(|_| clone.clone());
-            let names = |r: &PathBuf| {
-                let at = r.canonicalize().unwrap_or_else(|_| r.clone());
-                r.starts_with(&clone) || clone.starts_with(r) || at.starts_with(&real)
-            };
-            if !referenced.iter().any(names) {
+            if !referenced
+                .iter()
+                .any(|r| r.starts_with(&clone) || clone.starts_with(r))
+            {
                 out.push(clone);
             }
         }
@@ -426,9 +423,6 @@ pub fn gc_clone_candidates(
 /// one, works in it ([`crate::agent::end_clone`]).
 pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
     use crate::agent::{end_clone, CloneEnd, Own};
-    if let Some(why) = crate::clone_ops::still_wanted(clone, false) {
-        return Err(format!("{} was kept: {why}", clone.display()));
-    }
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
         format!(
             "{} was kept: its project repository could not be found",
@@ -495,9 +489,19 @@ pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
     }
     dead_dirs.sort();
     kept.sort();
-    let clone_trees = std::fs::read_dir(root.join("clones")).map_or(0, |entries| {
-        entries.flatten().filter(|e| e.path().is_dir()).count()
-    });
+    // `<root>/clones`, and the older `~/.nanosandbox/clones` when it differs.
+    let first = root.join("clones");
+    let mut roots: Vec<PathBuf> = sandbox::project::clones_roots()
+        .into_iter()
+        .skip(1)
+        .filter(|r| *r != first)
+        .collect();
+    roots.insert(0, first);
+    let clone_trees = roots
+        .iter()
+        .filter_map(|r| std::fs::read_dir(r).ok())
+        .map(|entries| entries.flatten().filter(|e| e.path().is_dir()).count())
+        .sum();
     GcScan {
         dead_dirs,
         kept,
@@ -656,22 +660,6 @@ mod tests {
         let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
         assert!(why.contains("'fork' works in it") && left.exists(), "{why}");
         std::fs::remove_dir_all(&fork).unwrap();
-
-        // A session that may name it is being copied into this home.
-        let hash = project_dir.file_name().unwrap().to_string_lossy();
-        let lock = clones_root.join(format!(".import-{hash}.lock"));
-        let held_lock = nanosb_platform::sys::lock_exclusive(&lock).unwrap();
-        let why = gc_save_clone(tmp.path(), &left, &configs).unwrap_err();
-        assert!(why.contains("being copied") && left.exists(), "{why}");
-        // Of one that the user names, too.
-        assert!(crate::clone_ops::still_wanted(&left, true).is_some());
-        drop(held_lock);
-        // (A program that another test starts has the lock too, until it runs.)
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        while crate::clone_ops::still_wanted(&left, true).is_some() {
-            assert!(std::time::Instant::now() < until, "it is still locked");
-            std::thread::sleep(Duration::from_millis(10));
-        }
 
         assert_eq!(
             gc_save_clone(tmp.path(), &left, &configs).unwrap(),

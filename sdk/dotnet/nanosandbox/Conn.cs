@@ -129,36 +129,6 @@ public class Conn {
         return JsonValue.parse(line);
     }
 
-    /// `recv`, given up when nothing comes within `millis`.
-    internal JsonValue recvWithin(int millis) {
-        int before = readTimeoutMs;
-        tryReadTimeout(millis);
-        try {
-            return recv();
-        } finally {
-            tryReadTimeout(before);
-        }
-    }
-
-    /// macOS sets nothing on a socket whose other side is gone; a read of it
-    /// ends by itself.
-    private void tryReadTimeout(int millis) {
-        try {
-            setReadTimeout(millis);
-        } catch (Exception e) when (e is IOException || e is SocketException) {
-        }
-    }
-
-    /// Whether a send failed because the other side had hung up. (A pipe says so
-    /// with a plain IOException, and has no other limit or reason to fail.)
-    internal static bool hungUp(Exception e) {
-        if (e is SocketException s) {
-            return s.SocketErrorCode is SocketError.Shutdown or SocketError.ConnectionReset
-                or SocketError.ConnectionAborted or SocketError.NotConnected;
-        }
-        return e is IOException;
-    }
-
     /// Send a request and raise `NanosbError` if the response is an error frame.
     public JsonValue call(JsonValue message) {
         send(message);

@@ -8,9 +8,6 @@
 //! Unix only: these drive the libkrun driver (Unix socket console fds,
 //! virtiofs). The Windows driver's live coverage is the client live tests.
 #![cfg(unix)]
-#[path = "../../../../crates/client/tests/live_common/hub.rs"]
-mod hub;
-use hub::hub;
 
 use runtime::config::SandboxConfig;
 use std::io::Read;
@@ -39,7 +36,7 @@ async fn test_next_mode_console_boot() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-console")
-        .image(hub("alpine:latest"))
+        .image("alpine:latest")
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -118,7 +115,7 @@ async fn test_next_mode_extra_mounts() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-mounts")
-        .image(hub("alpine:latest"))
+        .image("alpine:latest")
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -196,7 +193,7 @@ async fn test_next_mode_network() {
 
     let mut config = SandboxConfig::builder()
         .name("test-next-network")
-        .image(hub("alpine:latest"))
+        .image("alpine:latest")
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)
@@ -271,7 +268,7 @@ async fn run_next_with_user(name: &str, user: &str, cmd: &str) -> String {
 
     let mut config = SandboxConfig::builder()
         .name(name)
-        .image(hub("alpine:latest"))
+        .image("alpine:latest")
         .cpus(1)
         .memory_mb(256)
         .runtime_mode(RuntimeMode::Next)

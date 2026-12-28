@@ -370,11 +370,7 @@ pub fn destroy(app: &AppHandle, ids: &[u32]) -> Result<CommandOutcome, ApiError>
     let out = destroy_with(
         &ws,
         ids,
-        |id| {
-            let discards = app.state::<super::workflow::Discards>();
-            let _discard = discards.killing(id);
-            killer.kill_pane(&ws, id)
-        },
+        |id| killer.kill_pane(&ws, id),
         |id| {
             ptys.close(id);
         },

@@ -14,9 +14,6 @@
 //! `--max-pids`, `--permissions`, `-e`, `--env-file`, `-r`, `--session`) start
 //! the TUI; they are covered by `windows_tui_live`.
 #![cfg(windows)]
-#[path = "live_common/hub.rs"]
-mod hub;
-use hub::hub;
 
 mod win_cli;
 
@@ -134,7 +131,7 @@ fn b_pull_and_images() {
     let j = nanosb(&["--format", "json", "pull", &image()]).ok().json();
     assert!(j.is_object(), "{j}");
     // A bad reference fails.
-    nanosb(&["pull", &hub("docker.io/library/does-not-exist-nanosb:0")]).fails();
+    nanosb(&["pull", "docker.io/library/does-not-exist-nanosb:0"]).fails();
 }
 
 #[test]
@@ -774,10 +771,7 @@ fn l_docker_sandbox_through_apply_describe_ps() {
     });
     let r = sh(
         &n,
-        &format!(
-            "docker info --format '{{{{.ServerVersion}}}}' && docker run --rm {} echo from-docker",
-            hub("alpine:3.19")
-        ),
+        "docker info --format '{{.ServerVersion}}' && docker run --rm alpine:3.19 echo from-docker",
     );
     assert_eq!(r.code, 0, "{r:#?}");
     assert!(r.out.contains("from-docker"), "{r:#?}");

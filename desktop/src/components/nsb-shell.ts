@@ -75,7 +75,7 @@ import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type Ru
 import { renderRuntimeConfirm } from "./runtime-confirm";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
-import { appQuit, discardsRun, installQuitGuard, reportUnsaved, setUnsavedAsker } from "../quit-guard";
+import { appQuit, installQuitGuard, reportUnsaved, setUnsavedAsker } from "../quit-guard";
 import { renderUnsavedDialog, type UnsavedAnswer } from "./unsaved-dialog";
 import type { RecentProject } from "./nsb-first-run";
 
@@ -299,7 +299,7 @@ export class NsbShell extends LitElement {
     // close of the window and ⌘Q (quit-guard.ts).
     this.addEventListener("nsb-editor-dirty", this.onEditorDirty);
     setUnsavedAsker(this.askUnsaved);
-    void installQuitGuard({ dirty: () => this.workspace()?.hasUnsaved(null) ?? false, ask: () => this.askUnsaved(null), waits: discardsRun, quit: appQuit }).then((un) => {
+    void installQuitGuard({ dirty: () => this.workspace()?.hasUnsaved(null) ?? false, ask: () => this.askUnsaved(null), quit: appQuit }).then((un) => {
       if (this.isConnected) this.unlisten.push(un);
       else un();
     });

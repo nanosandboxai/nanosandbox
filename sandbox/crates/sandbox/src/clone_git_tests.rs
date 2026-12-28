@@ -1515,46 +1515,6 @@ fn the_index_of_the_agents_git_is_its_own() {
     }
 }
 
-/// Once the sandbox is down, the lock its git left goes; that of the user's own git, which
-/// is at work in the clone just then, does not.
-#[test]
-fn only_a_lock_that_nobody_writes_to_is_stale() {
-    use std::time::Duration;
-    let c = Case::new();
-    let own = c.own();
-    let lock = c.dot("index.lock");
-    std::fs::write(&lock, "of a guest").unwrap();
-    let past = std::time::SystemTime::now() - Duration::from_secs(60);
-    let file = std::fs::File::options().write(true).open(&lock).unwrap();
-    file.set_modified(past).unwrap();
-    drop(file);
-    let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
-    mine.commit_all("m", "t", "t@t").unwrap().unwrap();
-    let since = std::time::Instant::now();
-    mine.write_back(true).unwrap();
-    assert!(since.elapsed() < Duration::from_secs(3) && !lock.exists());
-
-    // The user's: it is written to, and gone after a while.
-    std::fs::write(c.clone.join("more"), "m").unwrap();
-    let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
-    mine.commit_all("m", "t", "t@t").unwrap().unwrap();
-    std::fs::write(&lock, "").unwrap();
-    std::thread::scope(|s| {
-        let user = s.spawn(|| {
-            for n in 0..20 {
-                std::thread::sleep(Duration::from_millis(200));
-                let held = std::fs::read(&lock).expect("the user's lock was taken away");
-                assert_eq!(held.len(), n);
-                std::fs::write(&lock, "x".repeat(n + 1)).unwrap();
-            }
-            std::fs::remove_file(&lock).unwrap();
-        });
-        mine.write_back(true).unwrap();
-        user.join().unwrap();
-    });
-    assert!(!lock.exists());
-}
-
 /// Git on Windows can't see the links a guest makes: here it is told as little.
 /// The host still sees each as what it is, a save commits them as links, also
 /// one that took a file's place, and the clone's own git finds its index right.

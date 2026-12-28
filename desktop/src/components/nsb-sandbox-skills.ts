@@ -1,6 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { endsWith, restartConfirm, restartEnds, snapshotLost } from "../sandboxes";
-import { endsNote } from "./nsb-ends-note";
+import { restartConfirm, snapshotLost } from "../sandboxes";
 import { requestConfirm } from "./confirm-dialog";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
@@ -99,7 +98,6 @@ export class NsbSandboxSkills extends LitElement {
     status: {},
     active: { type: Boolean },
     acting: { attribute: false },
-    ends: { attribute: false },
     view: { state: true },
     skills: { state: true },
     staged: { state: true },
@@ -118,8 +116,6 @@ export class NsbSandboxSkills extends LitElement {
   active = true;
   /** Why the sandbox can't be restarted or recreated now (the app acts on it), if it can't. */
   acting: string | null = null;
-  /** Its row's `ends_with_run`: the files that go with its run, if any do. */
-  ends: string | null = null;
   /** What the sandbox has (null until read). */
   view: SandboxSkillsView | null = null;
   /** The store's skills (the picker's rows). */
@@ -354,7 +350,7 @@ export class NsbSandboxSkills extends LitElement {
   /** The bar's Restart; a snapshot being taken is lost, so that is asked first. */
   private askRestart(): void {
     const sandbox = this.sandbox;
-    const ask = restartConfirm(sandbox, { state: this.status, ends_with_run: this.ends }, () => this.restart(sandbox));
+    const ask = restartConfirm(sandbox, { state: this.status }, () => this.restart(sandbox));
     if (ask) requestConfirm(this, ask);
     else void this.restart(sandbox);
   }
@@ -405,7 +401,6 @@ export class NsbSandboxSkills extends LitElement {
   }
 
   private renderDialogs() {
-    const ends = endsWith({ ends_with_run: this.ends });
     // With the shared bar the panel owns the one restart dialog.
     const restart = this.sharedBar
       ? nothing
@@ -415,7 +410,7 @@ export class NsbSandboxSkills extends LitElement {
         .open=${this.asking !== null}
         @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
       >
-        ${RESTART_BODY}${restartEnds(ends)}${snapshotLost({ state: this.status })} ${endsNote(ends)}
+        ${RESTART_BODY}${snapshotLost({ state: this.status })}
         <nsb-button slot="actions" data-close="later">Later</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Restart now</nsb-button>
       </nsb-dialog>`;
@@ -430,7 +425,6 @@ export class NsbSandboxSkills extends LitElement {
           ? "The skills it had stay in force. The app can't recreate a sandbox it imported: to start it from clean files, import its sandbox.yml again."
           : "The skills it had stay in force. Recreate creates it again with the skills ticked here."}
         <div slot="body"><div class="error" role="alert">${this.failure?.error ?? ""}</div></div>
-        ${this.failure?.canRecreate === false ? nothing : endsNote(ends)}
         ${this.failure?.canRecreate === false
           ? html`<nsb-button slot="actions" variant="filled" data-close="close">Close</nsb-button>`
           : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>

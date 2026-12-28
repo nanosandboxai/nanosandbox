@@ -22,6 +22,18 @@ on:
         description: run only the suites whose path contains this (empty = all)
         type: string
         default: ''
+      deps_run:
+        description: Windows - release-deps run of nanosanbox-win with the krun.dll and krun-init to test
+        type: string
+        default: '52177493138'
+      test:
+        description: Windows, sandbox_end_live - run only the tests whose name contains this (empty = all)
+        type: string
+        default: ''
+      rounds:
+        description: Windows - sandboxes of the_first_output_is_there_on_a_busy_host
+        type: string
+        default: '60'
 
 permissions:
   contents: read
@@ -788,7 +800,9 @@ jobs:
       # The WHP support files come from the latest published runtime; the
       # helper and CLI are built from this commit and put beside them.
       # nanosanbox-win PR 41: krun.dll of its release-deps run instead of the zip's.
-      DEPS_TEST_RUN: '52177493138'
+      DEPS_TEST_RUN: ${{ inputs.deps_run }}
+      NANOSB_START_ROUNDS: ${{ inputs.rounds }}
+      END_TEST: ${{ inputs.test }}
       RUNTIME_ZIP_TAG: v0.4.0-rc5
     steps:
       - uses: actions/checkout@v4
@@ -845,16 +859,19 @@ jobs:
           repository: nanosandboxai/nanosanbox-win
           run-id: ${{ env.DEPS_TEST_RUN }}
           github-token: ${{ github.token }}
-      - name: krun.dll under test
+      - name: krun.dll and krun-init under test
         if: ${{ env.DEPS_TEST_RUN != '' }}
         run: |
           $t = "$env:RUNNER_TEMP\deps-test"
           Get-ChildItem $t -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath "$t\x" -Force }
-          $new = @(Get-ChildItem $t -Recurse -Filter krun.dll)
-          if ($new.Count -ne 1) { throw "krun.dll found $($new.Count) times" }
-          "before: $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\krun.dll").Hash)"
-          Copy-Item $new[0].FullName "$env:RUNNER_TEMP\rt\bin\krun.dll" -Force
-          "now:    $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\krun.dll").Hash)"
+          # Both: patch 0026 has a half in each.
+          foreach ($f in 'krun.dll', 'krun-init') {
+            $new = @(Get-ChildItem $t -Recurse -File | Where-Object Name -eq $f)
+            if ($new.Count -ne 1) { throw "$f found $($new.Count) times" }
+            "$f before: $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\$f").Hash)"
+            Copy-Item $new[0].FullName "$env:RUNNER_TEMP\rt\bin\$f" -Force
+            "$f now:    $((Get-FileHash "$env:RUNNER_TEMP\rt\bin\$f").Hash)"
+          }
       - uses: actions/download-artifact@v4
         with:
           name: guest-tests-x86_64
@@ -1023,7 +1040,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           $o = Get-CimInstance Win32_OperatingSystem; "free MB $([int]($o.FreePhysicalMemory/1024)) commit free MB $([int]($o.FreeVirtualMemory/1024)) boot $($o.LastBootUpTime)" | Tee-Object -Append C:\nsblog\machine.txt
-          cargo test --release -p nanosb-client --test sandbox_end_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\sandbox_end_live.txt
+          cargo test --release -p nanosb-client --test sandbox_end_live -- --ignored --nocapture --test-threads=1 @(if ($env:END_TEST) { $env:END_TEST }) 2>&1 | Tee-Object -Append C:\nsblog\sandbox_end_live.txt
       - name: "runtime · crates/client/tests/helper_requests_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/helper_requests_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/helper_requests_live.rs')) }}
         timeout-minutes: 45

@@ -169,9 +169,7 @@ states in the gallery; the doc comment at the top of its file is the API.
   composed. `nsb-dialog` / `nsb-sheet` fire `close` with `{ value }` (the
   `data-close` value of the element that closed it) on themselves only, like
   the native dialog's `close`: it does not bubble, so a dialog nested in a
-  sheet never looks like the sheet closing. `closed` follows once the leave
-  motion is over and the focus went back to what had it before: only then can
-  the page behind take it (move it on there when that button is gone).
+  sheet never looks like the sheet closing.
 - **Motion is subtle** (Material 3 standard durations and easings, no
   bounce) and honours `prefers-reduced-motion` (and `data-motion="reduce"` on
   `<html>`): every transition becomes a 120 ms fade.

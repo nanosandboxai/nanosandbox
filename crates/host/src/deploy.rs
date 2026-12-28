@@ -1593,15 +1593,6 @@ pub(crate) fn work_left_behind(
     }
 }
 
-/// The project whose work the sandbox in `sandbox_dir` has on its own disk (on `windows`;
-/// the TUI of 0.4.0-rc1 to rc5 made it so there): who goes on with that work starts the
-/// sandbox as it is. Made again it would work in the host's clone, without what is there.
-pub fn project_on_its_disk(sandbox_dir: &Path, windows: bool) -> Option<PathBuf> {
-    let there = workspace_on_its_disk(sandbox_dir, windows).ok().flatten()?;
-    let starts = sandbox_dir.join("deploy.json").is_file();
-    (starts && asked_work_on(sandbox_dir, windows).is_some()).then_some(there.path)
-}
-
 /// To add to [`kept_work`] for a user of the command line: how to save the
 /// work of the sandbox `name`. Empty when nothing does.
 pub fn save_by_cli(sandbox_dir: &Path, name: &str) -> String {
@@ -1618,11 +1609,6 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
     }
     match saved_work_on(sandbox_dir, windows) {
         Some(_) => format!(" (`nanosb rm --discard-unsaved {name}`)"),
-        None if crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf())
-            .is_running() =>
-        {
-            format!(" (`nanosb stop {name}` saves it)")
-        }
         None => format!(" (`nanosb restart {name}`, then `nanosb stop {name}`, saves it)"),
     }
 }
@@ -1649,7 +1635,7 @@ fn not_its_own(clone: &str, why: &dyn std::fmt::Display, over_a_limit: bool) -> 
 pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize, String> {
     let mut files = 0;
     for clone in crate::clone_ops::clones_of(sandbox_dir) {
-        if sandbox::project::is_owned(&clone) || sandbox::project::in_other_home(&clone).is_some() {
+        if sandbox::project::is_owned(&clone) {
             continue;
         }
         sandbox::clone_worker::met_a_limit();
@@ -2710,19 +2696,6 @@ pub(crate) mod tests {
         assert!(super::save_by_cli_on(dir, "a", true).contains("rm --discard-unsaved a"));
         super::record_work(dir, "t1", Err(("full".into(), false))).unwrap();
         assert!(super::save_by_cli_on(dir, "a", true).contains("`nanosb stop a`"));
-        // Who goes on with that work starts it as it is.
-        std::fs::write(dir.join("deploy.json"), "{}").unwrap();
-        let project = super::workspace_on_its_disk(dir, true)
-            .unwrap()
-            .unwrap()
-            .path;
-        assert_eq!(super::project_on_its_disk(dir, true), Some(project));
-        assert_eq!(super::project_on_its_disk(dir, false), None);
-        // One that runs has to be stopped only.
-        std::fs::write(dir.join("state.json"), runs.to_string()).unwrap();
-        let how = super::save_by_cli_on(dir, "a", true);
-        assert_eq!(how, " (`nanosb stop a` saves it)");
-        std::fs::write(dir.join("state.json"), state).unwrap();
         std::fs::write(dir.join("work.json"), &old).unwrap();
         std::fs::rename(app.join(".git"), app.join("git-away")).unwrap();
         assert_eq!(super::unsaved_work_on(dir, false), None);

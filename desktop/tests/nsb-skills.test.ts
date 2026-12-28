@@ -373,15 +373,13 @@ describe("nsb-skills", () => {
   });
 
   it("delete_used_skill_asks_and_restarts_running_sandboxes", async () => {
-    const calls = stub({ sandboxes_list: () => ({ revision: 1, rows: [{ name: "sb-a", ends_with_run: "its files end with its run" }, { name: "sb-c", ends_with_run: "not restarted" }] }), skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a", "sb-b"], sandboxes_unreadable: [] }), ...sandboxHandlers(["sb-a"]) });
+    const calls = stub({ skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a", "sb-b"], sandboxes_unreadable: [] }), ...sandboxHandlers(["sb-a"]) });
     const el = await mountPage();
     row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
     await settle(el);
     const body = q(el, "nsb-dialog.confirm")!.textContent!;
     expect(body).toContain("Used by sb-a and sb-b.");
     expect(body).toContain("running ones restart to drop it");
-    expect(body).toContain("if it can't start again, its run ends");
-    expect((q(el, "nsb-dialog.confirm")!.querySelector("nsb-ends-note") as unknown as { ends: string[] }).ends).toEqual(["its files end with its run"]);
     expect(confirmButtons(el)).toEqual(["Cancel", "Delete", "Delete and restart"]);
     q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
     await settle(el);

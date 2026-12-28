@@ -72,23 +72,13 @@ sealed class PipeEndpoint : TestEndpoint {
         File.WriteAllBytes(path, new byte[0]);
     }
 
-    /// An answer waits here until somebody reads it, as in the helper's pipe
-    /// (PIPE_BUFFER in crates/platform/src/local_windows.rs). Without a size the
-    /// server's write waits for the reader: for ever, when that one is still writing.
-    private const int OutBuffer = 64 * 1024;
-    /// Less than a frame of input, so that a large one is still being sent when the
-    /// server hangs up.
-    private const int InBuffer = 4 * 1024;
-
     private NamedPipeServerStream Create() {
         return new NamedPipeServerStream(
             pipe,
             PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances,
             PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous,
-            InBuffer,
-            OutBuffer);
+            PipeOptions.Asynchronous);
     }
 
     public override Stream Accept() {
