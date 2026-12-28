@@ -93,12 +93,9 @@ fn from_v0_3_0_with_a_home_of_its_own() {
     // works in the session's clone.
     let defaults = "claude:\n  cpus: 1\n  memory_mb: 640\n";
     std::fs::write(user.join("agent_defaults.yaml"), defaults).unwrap();
-    // /quit of v0.3.0 is not waited for: its sandbox may still be going down.
-    let down = within(30, || {
-        let status = m.status("tui-quit")?;
-        check(status.starts_with("stopped"), || status)
-    });
-    down.or_else(|_| m.stop("tui-quit")).unwrap();
+    if !down_after_quit(&m, "tui-quit") {
+        m.stop("tui-quit").unwrap();
+    }
     let aside = m.root.join("tui-quit");
     let its = m.sandbox_dir("tui-quit");
     let cp = [OsStr::new("-Rp"), its.as_os_str(), aside.as_os_str()];
@@ -779,6 +776,8 @@ struct Before {
     listed: Vec<(&'static str, String)>,
     /// The clone the TUI's session names, and the one of a TUI that was cut off.
     session_clone: PathBuf,
+    /// Its sandbox went on after /quit, and wrote `after-quit.txt`.
+    after_quit: bool,
     lost_clone: PathBuf,
     /// The desktop app's (rc5).
     desktop_clone: Option<PathBuf>,
@@ -1033,9 +1032,32 @@ fn works_in(m: &Machine, name: &str, clone: &Path) -> bool {
 
 /// The agent's work in it, which no commit has.
 fn work(m: &Machine, name: &str, file: &str) {
-    let dir = in_guest(m, name).unwrap();
+    try_work(m, name, file).unwrap();
+}
+
+fn try_work(m: &Machine, name: &str, file: &str) -> Result<(), String> {
+    let dir = in_guest(m, name)?;
     let write = format!("cd '{dir}' && printf '%s' \"{WORD}\" > {file} && sync");
-    m.sh(name, &write).unwrap();
+    m.sh(name, &write).map(drop)
+}
+
+/// Whether the sandbox `name` is down after the /quit of its TUI. That of v0.3.0 asks for
+/// its end and leaves: the sandbox says `running` until its supervisor has ended the VM
+/// and gvproxy, which takes seconds. Nobody starts it again. One that never goes down is a
+/// fault of the old version, which is named and is no red of the new one.
+fn down_after_quit(m: &Machine, name: &str) -> bool {
+    let asked = std::time::Instant::now();
+    let down = within(30, || {
+        let status = m.status(name)?;
+        let ended = status.starts_with("stopped") || status.starts_with("error");
+        check(ended, || status)
+    });
+    let (old, secs) = (m.old.tag(), asked.elapsed().as_secs_f32());
+    match &down {
+        Ok(()) => eprintln!("{old}: '{name}' was down {secs:.1} s after its TUI had ended"),
+        Err(why) => eprintln!("a fault of {old}: /quit left '{name}' running: {why}"),
+    }
+    down.is_ok()
 }
 
 /// The clone that there is of `project`.
@@ -1148,10 +1170,15 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
         work(m, "tui-lost", "unsaved.txt");
         clone
     });
-    if m.pid("tui-quit").is_some() {
-        // /quit of v0.3.0 left the sandbox running, and its agent goes on.
-        cases.prepared("work after /quit", || work(m, "tui-quit", "after-quit.txt"));
-    }
+    // One that was left running has an agent that goes on.
+    let left = session_clone.is_some() && !down_after_quit(m, "tui-quit");
+    let after_quit = left && {
+        let done = try_work(m, "tui-quit", "after-quit.txt");
+        if let Err(why) = &done {
+            eprintln!("a fault of {}: no work after /quit: {why}", m.old.tag());
+        }
+        done.is_ok()
+    };
 
     // On Windows rc5's app worked on the sandbox's own disk, as the TUI above.
     let desktop_clone = (m.old == Old::V040Rc5 && !cfg!(windows))
@@ -1185,6 +1212,7 @@ fn prepare(m: &Machine, cases: &mut Cases) -> Before {
         blue: blue(&client).unwrap_or_default(),
         listed,
         session_clone: session_clone.unwrap_or_else(missing),
+        after_quit,
         lost_clone: lost_clone.unwrap_or_else(missing),
         desktop_clone,
     }
@@ -2046,7 +2074,7 @@ fn sessions(m: &Machine, before: &Before, cases: &mut Cases) {
     let session = m.root.join("session");
     cases.case("the session's work is all there", || {
         safe(&session, &before.session_clone, "before-quit.txt")?;
-        if before.running.iter().any(|(n, _)| *n == "tui-quit") {
+        if before.after_quit {
             safe(&session, &before.session_clone, "after-quit.txt")?;
         }
         Ok(())
