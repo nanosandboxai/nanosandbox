@@ -500,22 +500,32 @@ pub async fn run_tui(
     std::process::exit(0);
 }
 
-/// How long a `/discard` in a guest is waited for before its sandbox is stopped.
-const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a `/discard` in a guest is waited for: before its sandbox is stopped, and for
+/// the host to begin once it is.
+const DISCARD_WAIT: std::time::Duration = match cfg!(test) {
+    true => std::time::Duration::from_secs(1),
+    false => std::time::Duration::from_secs(30),
+};
 
-/// Wait for the `/discard`s that were begun, all of them together up to `within`, and say
-/// what they came to. Those that go on stay in the list.
-async fn discards_end(app: &mut App, within: Option<std::time::Duration>) {
-    let until = within.map(|within| tokio::time::Instant::now() + within);
+/// Wait for the `/discard`s that were begun and say what they came to: for those in a
+/// guest up to [`DISCARD_WAIT`], for those by the host to their end. Those that go on stay
+/// in the list.
+async fn discards_end(app: &mut App) {
+    let until = tokio::time::Instant::now() + DISCARD_WAIT;
     for mut discard in std::mem::take(&mut app.discards) {
         // (What one said that had ended is on the screen.)
         if discard.task.is_finished() {
             continue;
         }
         eprintln!("Waiting for /discard to end...");
-        let ended = match until {
-            Some(until) => tokio::time::timeout_at(until, &mut discard.task).await.ok(),
-            None => Some((&mut discard.task).await),
+        let ended = loop {
+            let look = std::time::Duration::from_millis(100);
+            let by_host = || discard.by_host.load(std::sync::atomic::Ordering::SeqCst);
+            match tokio::time::timeout(look, &mut discard.task).await {
+                Ok(ended) => break Some(ended),
+                Err(_) if tokio::time::Instant::now() >= until && !by_host() => break None,
+                Err(_) => {}
+            }
         };
         match ended {
             Some(Ok(Ok(said) | Err(said))) => eprintln!("{said}"),
@@ -546,7 +556,7 @@ pub(crate) async fn shut_down(
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     // One in the guest has to end before its sandbox does.
-    discards_end(app, Some(DISCARD_WAIT)).await;
+    discards_end(app).await;
     // A start that waits for such a save ends with it.
     for start in app.starts.values() {
         if let Some(backup) = &start.backup {
@@ -632,9 +642,14 @@ pub(crate) async fn shut_down(
         }
     }
     // One whose guest was cut short is brought to its end by the host now, before the
-    // clones are saved. (In one that could not be stopped it may never end.)
-    let within = (!still_running.is_empty()).then_some(DISCARD_WAIT);
-    discards_end(app, within).await;
+    // clones are saved. (Its sandbox may go on: it could not be stopped, or its panel was
+    // closed.)
+    discards_end(app).await;
+    if !app.discards.is_empty() {
+        eprintln!(
+            "A /discard did not end: that clone may be reset in part. Try it again in the next session."
+        );
+    }
 
     // Determine whether to suspend (preserve session) or fully teardown.
     // Suspend when: project is mounted AND /quit (not /destroy).
@@ -4882,15 +4897,17 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     let panel_id = app.panels.get(app.focused_panel).map(|p| p.panel_id);
     let tx = tx.clone();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let asked = stop.clone();
+    let by_host = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (asked, begun) = (stop.clone(), by_host.clone());
     let task = tokio::task::spawn_blocking(move || {
-        let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let leaves = || asked.load(std::sync::atomic::Ordering::SeqCst);
         let guest = || {
+            use nanosb_host::clone_ops::Guest;
             let sock = sandbox
                 .as_deref()
                 .map(|n| supervisor_sandbox_dir(n).join("exec.sock"));
             let Some(sock) = sock.filter(|p| p.exists()) else {
-                return false;
+                return Guest::NotAsked;
             };
             // One that is paused does not answer: the reset would run once it is resumed,
             // over newer work.
@@ -4898,16 +4915,32 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
                 runtime::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
             let client = runtime::exec::ExecClient::new(&sock);
             let args = nanosb_host::clone_ops::discard_guest_args(&base);
-            answers.probe().is_ok() && client.exec("git", &args).is_ok_and(|r| r.exit_code == 0)
+            if answers.probe().is_err() {
+                return Guest::NotAsked;
+            }
+            match client.exec("git", &args) {
+                Ok(done) if done.exit_code == 0 => Guest::Done,
+                _ => Guest::Failed,
+            }
         };
         let sandbox = sandbox.as_deref();
-        let text = nanosb_host::clone_ops::discard(&wt, &base, sandbox, &stopped, guest);
+        let asker = nanosb_host::clone_ops::Asker {
+            leaves: &leaves,
+            // `/quit` kills it.
+            down_within: DOWN_WAIT + DISCARD_WAIT / 2,
+            host_begins: &|| begun.store(true, std::sync::atomic::Ordering::SeqCst),
+        };
+        let text = nanosb_host::clone_ops::discard(&wt, &base, sandbox, &asker, guest);
         let said = text.clone();
         let _ = tx.send(AppEvent::PanelText { panel_id, text });
         said
     });
     app.discards.retain(|d| !d.task.is_finished());
-    app.discards.push(super::app::Discard { stop, task });
+    app.discards.push(super::app::Discard {
+        stop,
+        by_host,
+        task,
+    });
 }
 
 /// `/mounts` — show the virtiofs/mount surface for the focused panel.

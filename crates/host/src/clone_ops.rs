@@ -997,25 +997,45 @@ pub fn discarded_in_guest(base: &str) -> String {
     )
 }
 
+/// What the guest did of a `/discard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guest {
+    Done,
+    /// It was not asked: there is none, or it can't.
+    NotAsked,
+    /// It said no, or the reset was cut off: some files may be reset.
+    Failed,
+}
+
+/// Who asked for a `/discard`, and may leave while it runs.
+pub struct Asker<'a> {
+    /// They leave: nothing is begun any more. What was begun is brought to its end.
+    pub leaves: &'a dyn Fn() -> bool,
+    /// They stop the sandbox then, too: for how long that is waited for, as the host can
+    /// finish what its guest did not.
+    pub down_within: std::time::Duration,
+    /// The host begins with its reset, which should not be cut short.
+    pub host_begins: &'a dyn Fn(),
+}
+
 /// `/discard`: reset the clone of `sandbox` to `base`. In the guest when `guest_reset`
-/// says that it did it there (`false`: it can't), as host git never touches
+/// says that it did it there, as host git never touches
 /// agent-writable state then; else by the host, and only while `sandbox` is down (one that
 /// is paused, or being started, is not): its agent could change a folder of the clone into
 /// a link while the host writes there.
 ///
 /// Refused in both ways while another sandbox (a fork) runs or starts in the clone, whose
 /// work would be lost too. A start that begins later waits for the end
-/// ([`sandbox::project::Resetting`]). Once `stopped`, nothing is begun any more; what was
-/// begun is brought to its end.
+/// ([`sandbox::project::Resetting`]).
 pub fn discard(
     clone: &Path,
     base: &str,
     sandbox: Option<&str>,
-    stopped: &dyn Fn() -> bool,
-    guest_reset: impl FnOnce() -> bool,
+    asker: &Asker,
+    guest_reset: impl FnOnce() -> Guest,
 ) -> Result<String, String> {
     let root = crate::supervisor::sandboxes_root();
-    discard_in(&root, clone, base, sandbox, stopped, guest_reset)
+    discard_in(&root, clone, base, sandbox, asker, guest_reset)
 }
 
 fn discard_in(
@@ -1023,9 +1043,10 @@ fn discard_in(
     clone: &Path,
     base: &str,
     sandbox: Option<&str>,
-    stopped: &dyn Fn() -> bool,
-    guest_reset: impl FnOnce() -> bool,
+    asker: &Asker,
+    guest_reset: impl FnOnce() -> Guest,
 ) -> Result<String, String> {
+    let stopped = asker.leaves;
     let given_up = || "Discard was given up: nothing was changed.".to_string();
     // Before the question: a start that it does not find looks at this later.
     let _reset = sandbox::project::Resetting::unless(clone, stopped)
@@ -1043,12 +1064,28 @@ fn discard_in(
             ),
         });
     }
-    if guest_reset() {
-        return Ok(discarded_in_guest(base));
+    let guest = guest_reset();
+    match guest {
+        Guest::Done => return Ok(discarded_in_guest(base)),
+        Guest::NotAsked if stopped() => return Err(given_up()),
+        Guest::NotAsked | Guest::Failed => {}
     }
-    if let Some(own) = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name))) {
-        return Err(not_reset(root, own));
+    if let Some(own) = sandbox {
+        let runs = || busy(&nanosb_protocol::dir_of(root, own));
+        let until = std::time::Instant::now() + asker.down_within;
+        while runs() {
+            if !stopped() || std::time::Instant::now() >= until {
+                return Err(match guest {
+                    Guest::Failed => format!(
+                        "The guest of '{own}' did not finish the reset: its clone may be reset in part. Try again; if that fails too, stop the sandbox first."
+                    ),
+                    _ => not_reset(root, own),
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
+    (asker.host_begins)();
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     git.unsettle()
         .map_err(|e| format!("Discard refused: {e}."))?;
@@ -1934,7 +1971,10 @@ mod tests {
         let (_tmp, _pm, clone) = repo_with_clone();
         let base = git(&clone, &["rev-parse", "HEAD"]);
         commit(&clone, "agent.txt");
-        let msg = discard(&clone, &base, Some("no-such-sandbox"), &|| false, || false).unwrap();
+        let msg = discard(&clone, &base, Some("no-such-sandbox"), &STAYS, || {
+            Guest::NotAsked
+        })
+        .unwrap();
         assert_eq!(
             msg,
             format!(
@@ -1949,9 +1989,86 @@ mod tests {
         let fake = tempfile::tempdir().unwrap();
         std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
         assert_eq!(
-            discard(fake.path(), &base, None, &|| false, || false).unwrap_err(),
+            discard(fake.path(), &base, None, &STAYS, || Guest::NotAsked).unwrap_err(),
             "Discard refused: .git is not a real directory, so git was not run on it."
         );
+    }
+
+    /// One who asked for a `/discard` and stays.
+    const STAYS: Asker = Asker {
+        leaves: &|| false,
+        down_within: std::time::Duration::ZERO,
+        host_begins: &|| {},
+    };
+
+    /// A reset that the guest did not finish, as it was cut off: the user is told that
+    /// some files may be reset, and, when they leave and their sandbox goes down with that,
+    /// the host finishes it.
+    #[test]
+    fn a_reset_that_was_cut_off_is_finished_or_told() {
+        use std::time::Duration;
+        let (tmp, _pm, clone) = repo_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        commit(&clone, "agent.txt");
+        // As a git that was ended leaves it.
+        std::fs::write(clone.join(".git/index.lock"), "").unwrap();
+        let root = tmp.path().join("sandboxes");
+        let web = root.join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        let state = |state: &str, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "web", "state": state, "pid": null, "exit_code": null,
+                "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            let tmp = web.join("state.tmp");
+            std::fs::write(&tmp, state.to_string()).unwrap();
+            std::fs::rename(&tmp, web.join("state.json")).unwrap();
+        };
+        state("running", Some(std::process::id()));
+        let own = Some("web");
+        let why = discard_in(&root, &clone, &base, own, &STAYS, || Guest::Failed).unwrap_err();
+        assert!(why.contains("may be reset in part"), "{why}");
+        let why = discard_in(&root, &clone, &base, own, &STAYS, || Guest::NotAsked).unwrap_err();
+        assert!(!why.contains("in part"), "{why}");
+        // They leave while the guest resets, and the sandbox stays up for too long.
+        let leaves = std::cell::Cell::new(false);
+        let begun = std::cell::Cell::new(false);
+        let (they_leave, begins) = (|| leaves.get(), || begun.set(true));
+        let asker = |ms| Asker {
+            leaves: &they_leave,
+            down_within: Duration::from_millis(ms),
+            host_begins: &begins,
+        };
+        let cut = || {
+            leaves.set(true);
+            Guest::Failed
+        };
+        let why = discard_in(&root, &clone, &base, own, &asker(100), cut).unwrap_err();
+        assert!(
+            why.contains("may be reset in part") && !begun.get(),
+            "{why}"
+        );
+        // Nothing of it was begun.
+        leaves.set(false);
+        let not_asked = || {
+            leaves.set(true);
+            Guest::NotAsked
+        };
+        let why = discard_in(&root, &clone, &base, own, &asker(60_000), not_asked).unwrap_err();
+        assert!(why.contains("given up"), "{why}");
+        assert!(clone.join("agent.txt").exists());
+        // It goes down.
+        leaves.set(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                state("stopped", None);
+            });
+            let done = discard_in(&root, &clone, &base, own, &asker(60_000), cut);
+            assert!(done.unwrap().contains("clone reset to"));
+        });
+        assert!(begun.get() && !clone.join("agent.txt").exists());
+        assert!(!clone.join(".git/index.lock").exists());
     }
 
     /// Nobody's files are reset under them: who runs or starts there is asked first, a
@@ -1969,9 +2086,9 @@ mod tests {
             // (The guest of one that only starts can't do it yet.)
             let guest = || {
                 assert_eq!(other, own, "the fork is asked about first");
-                false
+                Guest::NotAsked
             };
-            let why = discard_in(&root, &clone, &base, Some(own), &|| false, guest).unwrap_err();
+            let why = discard_in(&root, &clone, &base, Some(own), &STAYS, guest).unwrap_err();
             assert!(
                 why.contains(&format!("'{other}' is being started")),
                 "{why}"
@@ -1984,7 +2101,8 @@ mod tests {
         let claim = crate::starting::claim(&web).unwrap();
         assert!(!reset_under_way(&clone));
         std::thread::scope(|s| {
-            let discard = s.spawn(|| discard_in(&root, &clone, &base, None, &|| false, || false));
+            let discard =
+                s.spawn(|| discard_in(&root, &clone, &base, None, &STAYS, || Guest::NotAsked));
             let until = std::time::Instant::now() + RECORDS_WAIT;
             while !reset_under_way(&clone) {
                 assert!(std::time::Instant::now() < until && !discard.is_finished());
@@ -2016,17 +2134,21 @@ mod tests {
         let guest = || {
             assert!(reset_under_way(&clone));
             asked.set(asked.get() + 1);
-            true
+            Guest::Done
         };
-        let why = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap_err();
+        let why = discard_in(&root, &clone, &base, Some("web"), &STAYS, guest).unwrap_err();
         assert!(why.contains("'fork' runs in the same clone"), "{why}");
         assert_eq!(asked.get(), 0);
         state("stopped", None);
-        // Who is stopped before begins nothing.
-        let why = discard_in(&root, &clone, &base, Some("web"), &|| true, guest).unwrap_err();
+        // Who leaves before begins nothing.
+        let left = Asker {
+            leaves: &|| true,
+            ..STAYS
+        };
+        let why = discard_in(&root, &clone, &base, Some("web"), &left, guest).unwrap_err();
         assert!(why.contains("given up"), "{why}");
         assert_eq!(asked.get(), 0);
-        let said = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap();
+        let said = discard_in(&root, &clone, &base, Some("web"), &STAYS, guest).unwrap();
         assert_eq!((said, asked.get()), (discarded_in_guest(&base), 1));
     }
 

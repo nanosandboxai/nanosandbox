@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nanosb_host::clone_ops;
+use nanosb_host::clone_ops::{self, Guest};
 use nanosb_host::gitcmd::UserRepo;
 use tauri::{AppHandle, Manager};
 
@@ -197,42 +197,56 @@ pub fn ask_discard(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> 
 /// Run `/discard` after the confirm: the in-guest reset first (host git
 /// never touches agent-writable state when the guest can do it), else the
 /// hardened host reset; neither while a fork runs or starts in the clone. `guest_reset` runs `git <args>` in `sandbox` and
-/// says whether it exited 0 (`false` when exec is unavailable).
+/// says what came of it.
 pub fn discard(
     ws: &Workspace,
     id: u32,
-    guest_reset: impl FnOnce(&str, &[&str]) -> bool,
+    guest_reset: impl FnOnce(&str, &[&str]) -> Guest,
 ) -> Result<CommandOutcome, ApiError> {
     let (clone, base) = clone_and_base(ws, id)?;
     let sandbox = ws.sandbox_of(id)?;
     let workspace = guest_workspace(&sandbox);
     let args = clone_ops::discard_guest_args_at(&workspace, &base);
     let guest = || guest_reset(&sandbox, &args);
-    clone_ops::discard(&clone, &base, Some(&sandbox), &|| false, guest)
+    let asker = clone_ops::Asker {
+        leaves: &|| false,
+        down_within: std::time::Duration::ZERO,
+        host_begins: &|| {},
+    };
+    clone_ops::discard(&clone, &base, Some(&sandbox), &asker, guest)
         .map(message)
         .map_err(conflict)
 }
 
 /// `git <args>` in `sandbox` over the protocol `exec` verb, when the
 /// runtime advertises it.
-fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool + '_ {
+fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> Guest + '_ {
     move |sandbox, args| {
         let Ok((client, status)) = super::sandboxes::connect(app) else {
-            return false;
+            return Guest::NotAsked;
         };
         if !status.capabilities.iter().any(|c| c == "exec") {
-            return false;
+            return Guest::NotAsked;
         }
         // Paused: the reset would time out here and still run once it is
         // resumed, over newer work. What is said then: resume or stop it.
         if super::sandboxes::refuse_paused(&client, sandbox, "reset its clone").is_err() {
-            return false;
+            return Guest::NotAsked;
         }
-        client
-            .sandbox(sandbox.to_string())
-            .exec("git", args)
-            .map(|r| r.exit_code == 0)
-            .unwrap_or(false)
+        use nanosb_client::{protocol::ErrorCode, Error};
+        match client.sandbox(sandbox.to_string()).exec("git", args) {
+            Ok(done) if done.exit_code == 0 => Guest::Done,
+            // Refused before it ran: the sandbox is stopped, or has no agent.
+            Err(e @ (Error::Connect(_) | Error::Unsupported(_) | Error::Protocol(_)))
+                if matches!(
+                    e.code(),
+                    None | Some(ErrorCode::InvalidState | ErrorCode::Unsupported)
+                ) =>
+            {
+                Guest::NotAsked
+            }
+            _ => Guest::Failed,
+        }
     }
 }
 
@@ -629,14 +643,14 @@ mod tests {
         let out = discard(&ws, id, |sandbox, args| {
             assert_eq!(sandbox, "sb");
             assert_eq!(args, clone_ops::discard_guest_args(&base));
-            true
+            Guest::Done
         })
         .unwrap();
         assert_eq!(text(out), clone_ops::discarded_in_guest(&base));
         assert!(clone.join("agent.txt").exists());
 
         // Without exec: the hardened host reset.
-        let out = discard(&ws, id, |_, _| false).unwrap();
+        let out = discard(&ws, id, |_, _| Guest::NotAsked).unwrap();
         assert!(text(out).starts_with("Discarded agent changes; clone reset to"));
         assert!(!clone.join("agent.txt").exists());
 

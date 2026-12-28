@@ -3471,6 +3471,31 @@ async fn handler_discard_falls_back_to_host_reset() {
     );
 }
 
+/// One in the guest of a sandbox that goes on (its panel was closed) holds nobody up.
+#[tokio::test]
+async fn leaving_does_not_wait_for_ever_for_a_guest() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut app = App::new();
+    let (_tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let hangs = std::sync::Arc::new(AtomicBool::new(true));
+    let on = hangs.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        while on.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Err("cut off".to_string())
+    });
+    app.discards.push(super::app::Discard {
+        stop: Default::default(),
+        by_host: Default::default(),
+        task,
+    });
+    let leaves = shut_down(&mut app, &mut rx, None);
+    let left = tokio::time::timeout(std::time::Duration::from_secs(20), leaves).await;
+    hangs.store(false, Ordering::SeqCst);
+    assert!(left.is_ok() && app.discards.len() == 1);
+}
+
 /// Who leaves waits for a `/discard` that was begun: a reset that is cut short leaves
 /// half of the files. One that has not begun gives up, and changes nothing.
 #[tokio::test]
@@ -3483,15 +3508,21 @@ async fn leaving_does_not_cut_a_discard_short() {
     let done = tmp.path().join("done");
     let (stop, at) = (std::sync::Arc::new(AtomicBool::new(false)), done.clone());
     let asked = stop.clone();
+    let by_host = std::sync::Arc::new(AtomicBool::new(true));
     let task = tokio::task::spawn_blocking(move || {
         while !asked.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        // Longer than one in a guest is waited for.
+        std::thread::sleep(Duration::from_millis(1500));
         std::fs::write(at, "").unwrap();
         Ok("reset".to_string())
     });
-    app.discards.push(super::app::Discard { stop, task });
+    app.discards.push(super::app::Discard {
+        stop,
+        by_host,
+        task,
+    });
 
     // This one waits for a save of the clone, so nothing of it was begun.
     let (src, clone, base) = make_review_fixture(tmp.path(), "sbx");

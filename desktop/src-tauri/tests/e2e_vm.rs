@@ -1245,7 +1245,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     assert!(shown.contains("last-Two"), "{shown:?}");
 
     // Discard by the host: not while it runs.
-    let never = |_: &str, _: &[&str]| false;
+    let never = |_: &str, _: &[&str]| nanosb_host::clone_ops::Guest::NotAsked;
     let e = workflow::discard(&ws, pane, never).unwrap_err();
     assert!(
         e.message.contains("did not reset its clone"),

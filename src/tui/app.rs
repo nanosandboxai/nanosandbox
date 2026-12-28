@@ -611,6 +611,8 @@ pub struct Backup {
 pub struct Discard {
     /// Set: nothing is begun any more. What was begun is brought to its end.
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The host resets the files now: that is waited for to its end.
+    pub by_host: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What it came to, for who does not hear the event any more.
     pub task: tokio::task::JoinHandle<Result<String, String>>,
 }
