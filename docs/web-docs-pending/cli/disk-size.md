@@ -10,8 +10,9 @@ anew because of its size:
   the sandbox's folder as `rw-other-size.ext4`.
 - **`NANOSB_SANDBOX_DISK_MB`** is the default for new sandboxes. It changes none that is there.
 - **Nothing in the sandbox raises the size.** When the file system on the disk says that it is larger
-  than the disk was made, the sandbox still starts, but it is stopped once it has more on the disk
-  than that. Its notices say so; a larger `disk` raises the limit.
+  than the disk was made, something in the sandbox changed that, and the sandbox does not start. Give
+  it a larger `disk`, or a new one with `nanosb restart --new-disk <name>`: the old one stays in the
+  sandbox's folder as `rw-size-not-believed.ext4`.
 
 With `fresh_rootfs: true` each start has a new disk. When you turn it on for a sandbox that has a
 disk, that one stays in its folder, once, as `rw-before-fresh.ext4`.

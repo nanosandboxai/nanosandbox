@@ -15,7 +15,7 @@
 
 use crate::disk_image;
 use crate::error::{Error, Result};
-use runtime_config::own_disk::{OwnDisk, Size};
+use runtime_config::own_disk::OwnDisk;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
@@ -24,6 +24,8 @@ pub const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 
 /// The writable disk's file name in its dir.
 pub const RW_DISK: &str = "rw.ext4";
+/// A new one until it is noted.
+const NEW_DISK: &str = "rw-new.ext4";
 
 /// The line with which the guest agent in the file `agent` is to say that the boot is
 /// over ([`runtime_config::BOOT_END_ENV`]): another one for each start, so no program says
@@ -163,15 +165,6 @@ pub fn guest_command(
     cmd
 }
 
-/// Tell the agent in the guest command `cmd` ([`guest_command`]) how far the file system of the
-/// disk in `disk_dir` may grow, where that is not to the end of the disk.
-pub fn limit_growth(cmd: &mut Vec<String>, disk_dir: &Path) {
-    if let Some(bytes) = OwnDisk::limit_below_length(disk_dir) {
-        // After the agent and its mode.
-        cmd.splice(2..2, ["--rw-bytes".to_string(), bytes.to_string()]);
-    }
-}
-
 /// Make sure that the sandbox's writable disk `<disk_dir>/rw.ext4` exists, and return its path
 /// and the size that a new one has: that of `quota_mb` (0: the default, or what the one that
 /// `fresh` replaces has). An empty disk is a spare from `spare_dir` when one of that size is
@@ -179,9 +172,8 @@ pub fn limit_growth(cmd: &mut Vec<String>, disk_dir: &Path) {
 /// one has the user's files: it is used as it is, and only how large its file system says it is
 /// is read of it here, as a guest wrote it. When the quota is larger its file is made longer,
 /// and the guest grows the file system; it never gets smaller. Nor does a guest that discards
-/// its end, which shortens the file: it gets its length back ([`OwnDisk::size`]). A file system
-/// that says it is larger than the disk was made gets a file of that length, or it could not be
-/// mounted, but the sandbox may not use more for it ([`OwnDisk::limit_below_length`]).
+/// its end, which shortens the file: it gets its length back ([`OwnDisk::size`]). When its
+/// file system says more than it was made with, that is refused.
 ///
 /// `over`: the user's image that is the root, by its mark
 /// ([`super::root_mark::mark_of`]). The disk holds only the changes to that image and has the
@@ -212,34 +204,31 @@ pub fn prepare_writable_disk(
         }
         size => size.map_err(|e| failed("look at", e))?,
     };
-    let has = size.map(|size| size.limit);
-    let rw_bytes = match has {
-        Some(has) if quota_mb == 0 => has,
+    let rw_bytes = match size {
+        Some(has) if quota_mb == 0 => has.bytes,
         _ => default,
     };
-    if fresh && rw_disk.exists() {
-        std::fs::remove_file(&rw_disk).map_err(|e| failed("remove", e))?;
-    }
     let kept = size.filter(|_| !fresh);
-    let mut own = OwnDisk {
-        bytes: kept.map_or(rw_bytes, |size| size.limit),
-        fresh,
-        file: kept.and_then(|_| id(&rw_disk)),
-        taken: kept.is_some_and(|size| size.taken),
-    };
-    if let Some(Size { length, .. }) = kept {
-        let had = lengthen(&rw_disk, length).map_err(|e| failed("make longer", e))?;
+    if let Some(size) = kept {
+        // First: whatever is killed from here on, no guest grew the file system further than
+        // is noted.
+        let own = OwnDisk {
+            bytes: size.bytes,
+            fresh,
+            file: id(&rw_disk),
+            taken: size.taken,
+        };
+        own.write(disk_dir)
+            .map_err(|e| failed("note the size of", e))?;
+        let had = lengthen(&rw_disk, size.bytes).map_err(|e| failed("make longer", e))?;
         if let Some(had) = had {
             info!(
-                "the file of the disk of sandbox '{sandbox}' has {} MiB again or now, it had {} MiB",
-                length >> 20,
+                "the disk of sandbox '{sandbox}' is {} MiB again or now, its file had {} MiB",
+                size.bytes >> 20,
                 had >> 20
             );
         }
     }
-    // Before a new disk is there: what is noted then is what it will be.
-    own.write(disk_dir)
-        .map_err(|e| failed("note the size of", e))?;
     if let Some((image, mark)) = over.filter(|_| kept.is_some()) {
         if disk_image::disk_uuid(&rw_disk)?.is_some_and(|of| of != mark) {
             let had = disk_over(disk_dir, mark).map_or_else(String::new, |disk| {
@@ -260,25 +249,50 @@ pub fn prepare_writable_disk(
     }
     let from = if kept.is_some() {
         "kept"
-    } else if let Some((_, mark)) = over {
-        // (No spare one has the mark.)
-        disk_image::create_marked_disk(&rw_disk, rw_bytes, mark)?;
-        "new"
-    } else if spare_dir.is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
-    {
-        "the spare one"
     } else {
-        disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
-        "new"
+        // It is noted before it has its name, or a kill in between would leave one that nobody
+        // knows beside a note of another one.
+        let new = disk_dir.join(NEW_DISK);
+        for old in [&rw_disk, &new] {
+            match std::fs::remove_file(old) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(failed("remove", e));
+                }
+                _ => {}
+            }
+        }
+        OwnDisk::forget(disk_dir).map_err(|e| failed("note the size of", e))?;
+        let from = if let Some((_, mark)) = over {
+            // (No spare one has the mark.)
+            disk_image::create_marked_disk(&new, rw_bytes, mark)?;
+            "new"
+        } else if spare_dir.is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &new))
+        {
+            "the spare one"
+        } else {
+            disk_image::create_writable_disk(&new, rw_bytes)?;
+            "new"
+        };
+        let mut own = OwnDisk {
+            bytes: rw_bytes,
+            fresh,
+            file: id(&new),
+            taken: false,
+        };
+        let noted = |own: &OwnDisk| {
+            own.write(disk_dir)
+                .map_err(|e| failed("note the size of", e))
+        };
+        noted(&own)?;
+        std::fs::rename(&new, &rw_disk).map_err(|e| failed("put in place", e))?;
+        // (Windows gives a file the age of one that had its name a moment ago.)
+        own.file = id(&rw_disk);
+        noted(&own)?;
+        from
     };
     // Said here and not by the VM, which knows nothing of where it came from.
     std::fs::metadata(&rw_disk)
         .map_err(|e| failed(&format!("after it was put in place ({from}), look at"), e))?;
-    if own.file.is_none() {
-        own.file = id(&rw_disk);
-        own.write(disk_dir)
-            .map_err(|e| failed("note the size of", e))?;
-    }
     info!("writable disk of sandbox '{sandbox}': {from}");
     Ok((rw_disk, default))
 }
@@ -412,7 +426,7 @@ mod tests {
             if let Some(mb) = note {
                 let own = OwnDisk {
                     bytes: mb << 20,
-                    file: Some([7; 16]),
+                    file: Some(([7; 16], None)),
                     ..Default::default()
                 };
                 own.write(d.path()).unwrap();
@@ -456,60 +470,125 @@ mod tests {
         }
     }
 
-    /// A guest that writes into its superblock that its disk is larger: the disk can still be
-    /// mounted, but the sandbox may use no more than before, however often it starts, and its
-    /// file system grows no further.
-    #[cfg(unix)]
+    /// Somebody in the sandbox wrote into the superblock that the disk is larger: no start
+    /// boots with it, however often it is tried, and none touches it. The user can say so.
     #[test]
-    fn a_larger_superblock_raises_no_limit() {
-        use std::os::unix::fs::FileExt;
+    fn a_disk_whose_size_was_changed_inside_is_refused() {
         let d = tempfile::tempdir().unwrap();
-        let start = |mb, fresh| {
-            prepare_writable_disk("t", d.path(), mb, fresh, None, None).unwrap();
-            let mut cmd = s(&[GUEST_AGENT, "boot", "--lower", "x"]);
-            limit_growth(&mut cmd, d.path());
-            let own = OwnDisk::read(d.path()).unwrap();
-            (own.bytes >> 20, own.taken, cmd[2..4].join(" "))
-        };
+        let start = |mb, fresh| prepare_writable_disk("t", d.path(), mb, fresh, None, None);
         let rw = d.path().join(RW_DISK);
-        assert_eq!(start(128, false), (128, false, "--lower x".into()));
-        let file = std::fs::File::options().write(true).open(&rw).unwrap();
-        let blocks = (50u32 << 18).to_le_bytes();
-        file.write_all_at(&blocks, 1024 + 4).unwrap();
-        for quota in [128, 0, 64, 128] {
-            let limit = (128, false, format!("--rw-bytes {}", 128 << 20));
-            assert_eq!(start(quota, false), limit, "{quota}");
-            assert_eq!(std::fs::metadata(&rw).unwrap().len(), 50 << 30);
+        let len = || std::fs::metadata(&rw).unwrap().len();
+        let forge = |mb: u32| {
+            use std::io::{Read, Seek, SeekFrom, Write};
+            let mut options = std::fs::File::options();
+            let mut file = options.read(true).write(true).open(&rw).unwrap();
+            let mut sb = [0; 1024];
+            file.seek(SeekFrom::Start(1024)).unwrap();
+            file.read_exact(&mut sb).unwrap();
+            // (`metadata_csum`, with which it would need a checksum.)
+            assert_eq!(sb[0x65] & 4, 0);
+            file.seek(SeekFrom::Start(1024 + 4)).unwrap();
+            file.write_all(&(mb << 8).to_le_bytes()).unwrap();
+        };
+        start(128, false).unwrap();
+        for claim in [129, 4 << 20] {
+            forge(claim);
+            // Also when it cut its end off.
+            for shorter in [128 << 20, 100 << 20] {
+                let file = std::fs::File::options().write(true).open(&rw).unwrap();
+                file.set_len(shorter).unwrap();
+                let was = (OwnDisk::read(d.path()), std::fs::read(&rw).unwrap());
+                for quota in [128, 0, 64] {
+                    let e = start(quota, false).unwrap_err().to_string();
+                    assert!(e.contains("changed inside the sandbox"), "{e}");
+                    let is = (OwnDisk::read(d.path()), std::fs::read(&rw).unwrap());
+                    assert!(is == was, "{claim} {quota}");
+                }
+            }
         }
-        assert_eq!(start(200, false).0, 200, "the user says so");
-        // Nor is the next one of `fresh_rootfs` larger for it.
-        assert_eq!(start(0, true), (200, false, "--lower x".into()));
-        assert_eq!(std::fs::metadata(&rw).unwrap().len(), 200 << 20);
+        forge(200);
+        start(200, false).unwrap();
+        assert_eq!(len(), 200 << 20);
+        start(0, false).unwrap();
+        // It would go in any case.
+        forge(4 << 20);
+        start(200, true).unwrap();
+        assert_eq!(len(), 200 << 20);
     }
 
-    /// A guest that writes into its superblock that it has 4 TiB: no start gives it that, or
-    /// touches the disk, or calls it damaged. The user can say that it is so.
-    #[cfg(unix)]
+    /// A start that is killed at any moment leaves no sound disk that the next one refuses, and
+    /// none that it takes for another one.
     #[test]
-    fn a_guest_does_not_say_how_large_its_disk_is() {
-        use std::os::unix::fs::FileExt;
+    fn a_start_can_be_killed_at_any_moment() {
         let d = tempfile::tempdir().unwrap();
-        let start = |mb| prepare_writable_disk("t", d.path(), mb, false, None, None);
-        let (rw, _) = start(128).unwrap();
-        let file = std::fs::File::options().write(true).open(&rw).unwrap();
-        file.write_all_at(&(1u32 << 30).to_le_bytes(), 1024 + 4)
-            .unwrap();
-        file.set_len(100 << 20).unwrap();
-        let noted = OwnDisk::read(d.path());
-        for quota in [0, 128] {
-            let e = start(quota).unwrap_err().to_string();
-            assert!(e.contains("`disk` of 4194304"), "{e}");
-            assert!(!e.contains("damaged") && !e.contains("new-disk"), "{e}");
-            assert_eq!(std::fs::metadata(&rw).unwrap().len(), 100 << 20);
-            assert_eq!(OwnDisk::read(d.path()), noted);
+        let rw = d.path().join(RW_DISK);
+        let id = nanosb_platform::fs::lasting_id;
+        let start = |mb| {
+            prepare_writable_disk("t", d.path(), mb, false, None, None).unwrap();
+            let own = OwnDisk::read(d.path()).unwrap();
+            assert_eq!((own.file, own.taken), (id(&rw), false));
+            let len = std::fs::metadata(&rw).unwrap().len();
+            assert_eq!(own.bytes, len);
+            len >> 20
+        };
+        // The new disk was made, or noted too, and has not its name yet.
+        let new = d.path().join(NEW_DISK);
+        for noted in [false, true] {
+            disk_image::create_writable_disk(&new, 300 << 20).unwrap();
+            if noted {
+                let own = OwnDisk {
+                    bytes: 300 << 20,
+                    file: id(&new),
+                    ..Default::default()
+                };
+                own.write(d.path()).unwrap();
+            }
+            assert_eq!(start(128), 128);
+            assert!(!new.exists());
+            std::fs::remove_file(&rw).unwrap();
         }
-        start(4 << 20).unwrap();
-        assert_eq!(std::fs::metadata(&rw).unwrap().len(), 4 << 40);
+        // It has its name.
+        disk_image::create_writable_disk(&new, 300 << 20).unwrap();
+        let own = OwnDisk {
+            bytes: 300 << 20,
+            file: id(&new),
+            ..Default::default()
+        };
+        own.write(d.path()).unwrap();
+        std::fs::rename(&new, &rw).unwrap();
+        assert_eq!(start(0), 300);
+        // A larger one is noted, and its file is as it was; also after its end was cut off.
+        for len in [300 << 20, 200 << 20] {
+            let own = OwnDisk {
+                bytes: 400 << 20,
+                file: id(&rw),
+                ..Default::default()
+            };
+            own.write(d.path()).unwrap();
+            let file = std::fs::File::options().write(true).open(&rw).unwrap();
+            file.set_len(len).unwrap();
+            assert_eq!(start(0), 400);
+        }
+        // The old one was set aside by then, another one was made, and the old one came back.
+        let kept = d.path().join("rw-other-size.ext4");
+        std::fs::rename(&rw, &kept).unwrap();
+        assert_eq!(start(128), 128);
+        std::fs::rename(&kept, &rw).unwrap();
+        assert_eq!(start(0), 400);
+        // The same, killed when the other one was only noted; and the old one's end is cut off.
+        std::fs::rename(&rw, &kept).unwrap();
+        disk_image::create_writable_disk(&new, 128 << 20).unwrap();
+        let own = OwnDisk {
+            bytes: 128 << 20,
+            file: id(&new),
+            ..Default::default()
+        };
+        own.write(d.path()).unwrap();
+        std::fs::rename(&kept, &rw).unwrap();
+        let file = std::fs::File::options().write(true).open(&rw).unwrap();
+        file.set_len(200 << 20).unwrap();
+        // (As large as its file system: its guest had not grown it.)
+        assert_eq!(start(0), 300);
     }
 
     /// Many sandboxes that start at the same time, while spares are made: each has

@@ -24,7 +24,7 @@
 //!    root (it bootstraps Docker, `NANOSB_DOCKER`); with no workload and no
 //!    Docker it serves every request as the workload user (see `identity`).
 //!
-//! Usage: `exec-agent boot [--lower DEV --rw DEV [--rw-bytes N]] [--workdir DIR] [--user SPEC [--home DIR] [--create-ids UID:GID]] [--port N] [-- CMD ARGS...]`
+//! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR] [--create-ids UID:GID]] [--port N] [-- CMD ARGS...]`
 //!
 //! `DEV` is a device path or `serial:<id>` (see [`resolve_device`]).
 
@@ -33,8 +33,6 @@
 pub struct BootArgs {
     pub lower: Option<String>,
     pub rw: Option<String>,
-    /// How far the file system of `rw` may grow, when that is not to its end.
-    pub rw_bytes: Option<u64>,
     pub workdir: Option<String>,
     pub user: Option<String>,
     pub home: Option<String>,
@@ -69,10 +67,6 @@ pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs
         match a.as_str() {
             "--lower" => out.lower = Some(value("--lower")?),
             "--rw" => out.rw = Some(value("--rw")?),
-            "--rw-bytes" => {
-                let v = value("--rw-bytes")?;
-                out.rw_bytes = Some(v.parse().map_err(|_| format!("bad --rw-bytes {v:?}"))?);
-            }
             "--workdir" => out.workdir = Some(value("--workdir")?),
             "--user" => out.user = Some(value("--user")?),
             "--home" => out.home = Some(value("--home")?),
@@ -246,11 +240,7 @@ mod linux {
     /// Mount the base and the writable disk, stack them and switch the root.
     /// Returns the image's own tree and the boot root, both out of reach by
     /// path from then on.
-    fn overlay_root(
-        lower: &str,
-        rw: &str,
-        rw_bytes: Option<u64>,
-    ) -> Result<(OwnedFd, OwnedFd), String> {
+    fn overlay_root(lower: &str, rw: &str) -> Result<(OwnedFd, OwnedFd), String> {
         // The init's mounts are shared; MS_MOVE refuses to move a mount out
         // of a shared parent, so make the whole tree private first.
         step(
@@ -271,7 +261,7 @@ mod linux {
             Ok(file) => crate::flush::keep_disk(file.into()),
             Err(e) => diag(&format!("exec-agent: open {RW}: {e}")),
         }
-        crate::grow::own_disk(rw, RW, rw_bytes);
+        crate::grow::own_disk(rw, RW);
         for d in ["upper", "work"] {
             step(&format!("mkdir {RW}/{d}"), mkdir_p(&format!("{RW}/{d}")))?;
         }
@@ -928,7 +918,7 @@ mod linux {
             let sys = std::path::Path::new("/sys/block");
             let lower = super::resolve_device(lower, sys)?;
             let rw = super::resolve_device(rw, sys)?;
-            let (lower, old) = overlay_root(&lower, &rw, a.rw_bytes)?;
+            let (lower, old) = overlay_root(&lower, &rw)?;
             (image, boot_root) = (Some(lower), Some(old));
         }
         let user = a.user.as_deref().and_then(|spec| expected_user(spec, a));
@@ -1389,8 +1379,6 @@ mod tests {
             "/dev/vdb",
             "--rw",
             "/dev/vdc",
-            "--rw-bytes",
-            "4096",
             "--workdir",
             "/home/developer",
             "--user",
@@ -1409,7 +1397,6 @@ mod tests {
         assert_eq!(a.home.as_deref(), Some("/home/developer"));
         assert_eq!(a.lower.as_deref(), Some("/dev/vdb"));
         assert_eq!(a.rw.as_deref(), Some("/dev/vdc"));
-        assert_eq!(a.rw_bytes, Some(4096));
         assert_eq!(a.workdir.as_deref(), Some("/home/developer"));
         assert_eq!(a.port, Some(1024));
         assert_eq!(a.command, s(&["echo", "--port", "x"]));

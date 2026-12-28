@@ -305,6 +305,9 @@ describe("a start the VM ended", () => {
         "sandbox failed to start: VM boot failed: writable disk: the disk image of the root is another one than the sandbox's disk was made over (/a/root.img): put that one back, or a copy of it, or give the sandbox a new disk with `nanosb restart --new-disk <sandbox>`"
       )
     ).toBe("The disk image it was made from has changed. Put the old one or a copy of it back, or run nanosb restart --new-disk with its name: conversations and sign-ins stay, and its old disk with the installed packages is kept in its folder.");
+    expect(
+      plainFailure("sandbox failed to start: VM boot failed: writable disk: the size that the sandbox's disk says it has is not believed: it was made with 256 MB, and the file system on it says 512 MB, so that was changed inside the sandbox.")
+    ).toBe("Its disk says that it is larger than it was made, which something in the sandbox may have changed. A larger disk limit lets it start; Recreate gives it a new disk and keeps the old one in its folder.");
     expect(plainFailure("the VM exited (code 137): killed")).toBe("The VM stopped (exit code 137).");
     expect(plainFailure("sandbox failed to start: its supervisor exited (see supervisor.log)")).toBe("The sandbox stopped while it was starting.");
   });

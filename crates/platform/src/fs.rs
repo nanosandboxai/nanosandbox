@@ -99,10 +99,15 @@ pub fn path_file_id(path: &Path) -> io::Result<FileId> {
     return crate::fs_windows::path_file_id(path);
 }
 
-/// What of the [`FileId`] of the file at `path` stays the same while the file does, also when
-/// it is renamed: the number of its volume can be another one after the computer restarted.
-pub fn lasting_id(path: &Path) -> Option<[u8; 16]> {
-    path_file_id(path).ok().map(|(_, id)| id)
+/// What of the file at `path` stays the same while it exists, also when it is renamed: its
+/// [`FileId`] without the volume, whose number can be another one after the computer
+/// restarted, and when it was made (nanoseconds since 1970), as a new file may get the number
+/// of one that is gone.
+pub fn lasting_id(path: &Path) -> Option<([u8; 16], Option<u64>)> {
+    let (_, id) = path_file_id(path).ok()?;
+    let made = std::fs::metadata(path).and_then(|m| m.created()).ok();
+    let made = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Some((id, made.and_then(|d| u64::try_from(d.as_nanos()).ok())))
 }
 
 /// Whether the open `lock` is the file at `path`, and not one that was removed: what

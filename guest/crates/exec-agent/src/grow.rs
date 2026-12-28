@@ -7,16 +7,14 @@ use exec_agent::docker_plan::{ext4_fs_bytes, needs_resize};
 const RESIZE_FS: u64 = 0x4008_6610;
 const BLOCK: u64 = 4096;
 
-/// Grow the file system of the disk `dev`, mounted at `at`, to all of the disk, or to the
-/// `limit` that the host gave. Where that does not work it stays as it is, with every file, and
-/// the user is told.
-pub fn own_disk(dev: &str, at: &str, limit: Option<u64>) {
+/// Grow the file system of the disk `dev`, mounted at `at`, to all of the disk. Where that does
+/// not work it stays as it is, with every file, and the user is told.
+pub fn own_disk(dev: &str, at: &str) {
     let has = crate::docker::read_disk_head(dev).ok();
     let has = has.and_then(|head| ext4_fs_bytes(&head));
     let (Some(has), Some(disk)) = (has, crate::docker::device_bytes(dev)) else {
         return;
     };
-    let disk = disk.min(limit.unwrap_or(u64::MAX));
     if !needs_resize(disk, has) {
         return;
     }

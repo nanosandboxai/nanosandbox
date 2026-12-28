@@ -767,7 +767,7 @@ mod tests {
         // The copy is another file, and it is noted of that one; what is noted of a disk that
         // is no longer there is not.
         let id = nanosb_platform::fs::lasting_id(&sb.join(DISK));
-        for (file, noted) in [(id, Some(own(7))), (Some([1; 16]), None)] {
+        for (file, noted) in [(id, Some(own(7))), (Some(([1; 16], None)), None)] {
             OwnDisk { file, ..own(7) }.write(&sb).unwrap();
             let info = store.create(&sb, "box", None, None).unwrap();
             store.materialize(&info.id, "box", there).unwrap();

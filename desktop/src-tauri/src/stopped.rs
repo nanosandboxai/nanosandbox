@@ -1331,6 +1331,12 @@ mod tests {
         let damaged = nanosb_host::supervisor::DISK_DAMAGED;
         after(format!("{damaged} (EXT4-fs error)"));
         assert_eq!(recreate_disk(dir, false), RecreateDisk::Replaced);
+        // One that is sound, and only not for this start, is kept.
+        after(
+            "the disk image of the root is another one than the sandbox's disk was made over"
+                .into(),
+        );
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::SetAside);
         // Another size than its limit: it stays all the same.
         after("no".into());
         std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();

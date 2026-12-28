@@ -916,9 +916,7 @@ impl WhpRuntime {
         sb.vm_log_from = std::fs::metadata(vm_log(&sb.bundle)).map_or(0, |m| m.len());
         let tty = console.as_ref().is_some_and(|c| c.tty);
         let plan = boot_plan(&config, agent_guest.as_deref());
-        let mut command = guest_command(&plan, &config.workdir);
-        super::disk_boot::limit_growth(&mut command, &disk_dir);
-        let mut spec = VmSpec::new(&boot_disk, command, &run_dir);
+        let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
         spec.cpus = u8::try_from(config.cpus.max(1)).unwrap_or(u8::MAX);
         spec.memory_mib = config.memory_mb;
         if let Some(ws) = &sb.workspace {

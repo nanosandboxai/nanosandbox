@@ -27,6 +27,23 @@ fn stop(sb: &Sandbox) {
     sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
 }
 
+/// Write into the superblock of the ext4 in the file `disk` that it has `mb` MiB, as root in
+/// the sandbox can.
+fn claim(disk: &Path, mb: u64) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut options = std::fs::File::options();
+    let mut file = options.read(true).write(true).open(disk).unwrap();
+    let mut sb = [0u8; 1024];
+    file.seek(SeekFrom::Start(1024)).unwrap();
+    file.read_exact(&mut sb).unwrap();
+    // (No `metadata_csum`, with which it would need a checksum too; blocks of 4 KiB.)
+    assert!(sb[0x65] & 4 == 0 && sb[24] == 2 && sb[0x60] & 0x80 == 0);
+    let blocks = u32::try_from(mb << 8).unwrap();
+    file.seek(SeekFrom::Start(1024 + 4)).unwrap();
+    file.write_all(&blocks.to_le_bytes()).unwrap();
+    file.sync_all().unwrap();
+}
+
 /// What a helper that was started for it is used for.
 type Use<'a> = &'a dyn Fn(&SandboxClient);
 
@@ -132,28 +149,17 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
     };
     helper(None, &|client| {
         let sb = client.sandbox(&name);
-        // Its file system says more than was noted, as when something in it wrote that: it can
-        // be mounted, and may have no more than before, however often it starts.
-        std::fs::write(&noted, format!(r#"{{"bytes":{}}}"#, 128u64 << 20)).unwrap();
-        for _ in 0..3 {
-            sb.start().expect("start with a larger file system");
-            sound(&sb, "a larger file system");
-            assert_eq!(mb(), 256);
-            assert!(notices().contains("than the 128 MB"), "{}", notices());
-            let note = std::fs::read_to_string(&noted).unwrap();
-            assert!(note.contains("\"bytes\":134217728"), "{note}");
-            std::thread::sleep(Duration::from_secs(3));
-            stop(&sb);
-        }
+        // What fills it ends at its size, by what the file has on the host.
         sb.start().unwrap();
-        // (The sandbox may be gone before that ends.)
-        let _ = sb.exec(
-            "sh",
-            &["-c", "dd if=/dev/urandom of=/more bs=1M count=110; sync"],
-        );
-        sb.wait_until_stopped(Duration::from_secs(60))
-            .expect("it has more than it may");
-        assert!(notices().contains("may have 128"), "{}", notices());
+        let fill = "dd if=/dev/urandom of=/fill bs=1M count=400 2>&1; sync; df -m / | tail -1";
+        let said = sh(&sb, fill);
+        assert!(said.contains("No space left on device"), "{said}");
+        let used = nanosb_platform::sys::file_usage_bytes(&disk, &disk.metadata().unwrap()) >> 20;
+        eprintln!("filled: {used} MB on the host");
+        assert!((200..=256).contains(&used) && mb() == 256, "{used}");
+        sh(&sb, "rm /fill; sync");
+        sound(&sb, "filled");
+        stop(&sb);
         // Larger, also past what one block of its group descriptors names (16 GiB): it grows.
         for larger in [1024u64, 64 * 1024] {
             wants("disk_quota_mb", larger.into());
@@ -225,6 +231,44 @@ pub fn check(image: &str, cli: &Path, helper: &dyn Fn(Option<&str>, Use)) {
             kept.exists() && said.contains("rw-other-size.ext4"),
             "{said}"
         );
+        stop(&sb);
+        // Something in the sandbox writes into the superblock that the disk is larger: no start
+        // believes it, whatever it is asked for again, and the file stays as it is.
+        let len_and_time = || {
+            let of = std::fs::metadata(&disk).unwrap();
+            (of.len(), of.modified().unwrap())
+        };
+        let refused = |sb: &Sandbox| {
+            let was = len_and_time();
+            for _ in 0..2 {
+                let e = sb.start().expect_err("it starts").to_string();
+                assert!(e.contains("changed inside the sandbox"), "{e}");
+                assert!(!e.contains("damaged"), "{e}");
+                assert_eq!(len_and_time(), was);
+            }
+        };
+        claim(&disk, 320);
+        refused(&sb);
+        // A larger `disk` is the user's word for it.
+        wants("disk_quota_mb", 1024.into());
+        sb.start().expect("start with a disk as large as it says");
+        assert_eq!(sh(&sb, "cat /x"), "x\n");
+        assert_eq!(mb(), 1024);
+        stop(&sb);
+        // Or a new disk, which keeps it.
+        claim(&disk, 4 << 20);
+        refused(&sb);
+        let was = std::fs::metadata(&disk).unwrap().len();
+        let out = std::process::Command::new(cli)
+            .args(["restart", "--new-disk", &name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let old = dir.join("rw-size-not-believed.ext4");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains("rw-size-not-believed.ext4"), "{said}");
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), was);
+        assert_eq!(sh(&sb, "test -e /x || echo gone; echo x > /x"), "gone\n");
         stop(&sb);
         // One at each start from now on: the one from before is kept, once.
         wants("fresh_rootfs", true.into());
