@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,7 @@ import org.junit.jupiter.api.Test;
 class HandshakeTest {
 
     /** Replies with one scripted line and records what the client writes. */
-    static final class ScriptedTransport implements Connection.Transport {
+    static class ScriptedTransport implements Connection.Transport {
         final ByteArrayOutputStream written = new ByteArrayOutputStream();
         private final ByteBuffer reply;
         boolean closed;
@@ -35,7 +36,7 @@ class HandshakeTest {
         }
 
         @Override
-        public void write(ByteBuffer src) {
+        public void write(ByteBuffer src) throws IOException {
             while (src.hasRemaining()) {
                 written.write(src.get());
             }

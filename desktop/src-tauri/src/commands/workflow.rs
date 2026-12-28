@@ -4,10 +4,11 @@
 //! only maps it onto the desktop's outcomes. `/discard` and `/apply --force`
 //! answer with a [`CommandOutcome::Confirm`]; [`command_confirm`] runs them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use nanosb_host::clone_ops;
+use nanosb_host::clone_ops::{self, Guest};
 use nanosb_host::gitcmd::UserRepo;
 use tauri::{AppHandle, Manager};
 
@@ -194,49 +195,175 @@ pub fn ask_discard(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> 
     })
 }
 
+/// The `/discard`s that run: the app does not go in the middle of one ([`discards_end`]).
+/// It would leave half of the files reset, and git's lock in a sandbox that goes on.
+#[derive(Default)]
+pub struct Discards {
+    now: Mutex<Running>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct Running {
+    /// The app is on its way out: nothing is begun any more.
+    leaving: bool,
+    /// What the user calls their panes.
+    panes: Vec<String>,
+}
+
+/// One of them, until it is dropped.
+struct Discarding<'a>(&'a Discards, String);
+
+impl Discards {
+    fn now(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.now.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `None`: the app is on its way out.
+    fn begin(&self, pane: String) -> Option<Discarding<'_>> {
+        let mut now = self.now();
+        if now.leaving {
+            return None;
+        }
+        now.panes.push(pane.clone());
+        Some(Discarding(self, pane))
+    }
+
+    fn leaving(&self) -> bool {
+        self.now().leaving
+    }
+
+    /// The app goes: what was not begun gives up, and the rest is waited for up to
+    /// `within`. Returns the panes of those that are cut off.
+    fn leave(&self, within: Duration) -> Vec<String> {
+        let mut now = self.now();
+        now.leaving = true;
+        let left = self
+            .ended
+            .wait_timeout_while(now, within, |now| !now.panes.is_empty());
+        left.unwrap_or_else(|p| p.into_inner()).0.panes.clone()
+    }
+}
+
+impl Drop for Discarding<'_> {
+    fn drop(&mut self) {
+        let mut now = self.0.now();
+        if let Some(at) = now.panes.iter().position(|p| *p == self.1) {
+            now.panes.remove(at);
+        }
+        self.0.ended.notify_all();
+    }
+}
+
+/// How long the end of the app waits for the running `/discard`s.
+const DISCARD_WAIT: Duration = Duration::from_secs(30);
+
+/// Before the app goes: wait for the running `/discard`s. One that has to be cut off is
+/// told at the next launch ([`discards_cut_off`]).
+pub fn discards_end(app: &AppHandle) {
+    let Some(discards) = app.try_state::<Discards>() else {
+        return;
+    };
+    if !discards.now().panes.is_empty() {
+        eprintln!("nanosb-desktop: waiting for /discard to end");
+        // (Not a window that does not answer.)
+        for window in app.webview_windows().values() {
+            let _ = window.hide();
+        }
+    }
+    let cut = discards.leave(DISCARD_WAIT);
+    if cut.is_empty() {
+        return;
+    }
+    eprintln!("nanosb-desktop: /discard was cut off: {}", cut.join(", "));
+    if let Err(e) = note_cut_off(&nanosb_host::supervisor::nanosb_home(), &cut) {
+        eprintln!("nanosb-desktop: that could not be noted: {e}");
+    }
+}
+
+fn cut_off_file(home: &Path) -> PathBuf {
+    home.join("desktop").join("discard-cut-off.json")
+}
+
+fn note_cut_off(home: &Path, panes: &[String]) -> std::io::Result<()> {
+    let file = cut_off_file(home);
+    std::fs::create_dir_all(home.join("desktop"))?;
+    std::fs::write(file, serde_json::to_vec(panes)?)
+}
+
+/// What the user is told at launch of a `/discard` that the last end of the app cut off.
+/// Once.
+pub fn discards_cut_off(home: &Path) -> Option<String> {
+    let file = cut_off_file(home);
+    let text = std::fs::read(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let panes: Vec<String> = serde_json::from_slice(&text).ok()?;
+    (!panes.is_empty()).then(|| {
+        format!(
+            "/discard of {} was cut off when the app was quit: the clone may be reset in part. Run it there again.",
+            panes.join(", ")
+        )
+    })
+}
+
 /// Run `/discard` after the confirm: the in-guest reset first (host git
 /// never touches agent-writable state when the guest can do it), else the
-/// hardened host reset. `guest_reset` runs `git <args>` in `sandbox` and
-/// says whether it exited 0 (`false` when exec is unavailable).
+/// hardened host reset; neither while a fork runs or starts in the clone. `guest_reset` runs `git <args>` in `sandbox` and
+/// says what came of it.
 pub fn discard(
     ws: &Workspace,
     id: u32,
-    guest_reset: impl FnOnce(&str, &[&str]) -> bool,
+    discards: &Discards,
+    guest_reset: impl FnOnce(&str, &[&str]) -> Guest,
 ) -> Result<CommandOutcome, ApiError> {
     let (clone, base) = clone_and_base(ws, id)?;
     let sandbox = ws.sandbox_of(id)?;
     let workspace = guest_workspace(&sandbox);
-    if guest_reset(
-        &sandbox,
-        &clone_ops::discard_guest_args_at(&workspace, &base),
-    ) {
-        return Ok(message(clone_ops::discarded_in_guest(&base)));
-    }
-    clone_ops::discard_host(&clone, &base, Some(&sandbox))
+    let args = clone_ops::discard_guest_args_at(&workspace, &base);
+    let guest = || guest_reset(&sandbox, &args);
+    let Some(_running) = discards.begin(pane_label(ws, id)) else {
+        return Err(conflict("The app is closing: nothing was changed."));
+    };
+    let asker = clone_ops::Asker {
+        leaves: &|| discards.leaving(),
+        // The sandbox goes on without the app.
+        down_within: std::time::Duration::ZERO,
+        host_begins: &|| {},
+    };
+    clone_ops::discard(&clone, &base, Some(&sandbox), &asker, guest)
         .map(message)
         .map_err(conflict)
 }
 
 /// `git <args>` in `sandbox` over the protocol `exec` verb, when the
 /// runtime advertises it.
-fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool + '_ {
+fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> Guest + '_ {
     move |sandbox, args| {
         let Ok((client, status)) = super::sandboxes::connect(app) else {
-            return false;
+            return Guest::NotAsked;
         };
         if !status.capabilities.iter().any(|c| c == "exec") {
-            return false;
+            return Guest::NotAsked;
         }
         // Paused: the reset would time out here and still run once it is
         // resumed, over newer work. What is said then: resume or stop it.
         if super::sandboxes::refuse_paused(&client, sandbox, "reset its clone").is_err() {
-            return false;
+            return Guest::NotAsked;
         }
-        client
-            .sandbox(sandbox.to_string())
-            .exec("git", args)
-            .map(|r| r.exit_code == 0)
-            .unwrap_or(false)
+        use nanosb_client::{protocol::ErrorCode, Error};
+        match client.sandbox(sandbox.to_string()).exec("git", args) {
+            Ok(done) if done.exit_code == 0 => Guest::Done,
+            // Refused before it ran: the sandbox is stopped, or has no agent.
+            Err(e @ (Error::Connect(_) | Error::Unsupported(_) | Error::Protocol(_)))
+                if matches!(
+                    e.code(),
+                    None | Some(ErrorCode::InvalidState | ErrorCode::Unsupported)
+                ) =>
+            {
+                Guest::NotAsked
+            }
+            _ => Guest::Failed,
+        }
     }
 }
 
@@ -313,7 +440,10 @@ pub async fn command_confirm(
     blocking(move || {
         let ws = app.state::<Workspace>();
         match action {
-            ConfirmAction::Discard { pane_id } => discard(&ws, pane_id, protocol_guest_reset(&app)),
+            ConfirmAction::Discard { pane_id } => {
+                let discards = app.state::<Discards>();
+                discard(&ws, pane_id, &discards, protocol_guest_reset(&app))
+            }
             ConfirmAction::ApplyForce { pane_id } => apply(&ws, pane_id, true),
             ConfirmAction::Destroy { pane_ids } => super::projects_cmd::destroy(&app, &pane_ids),
             ConfirmAction::Gc {
@@ -630,17 +760,18 @@ mod tests {
 
         // The guest reset wins when it works (host git is not run).
         commit(&clone, "agent.txt");
-        let out = discard(&ws, id, |sandbox, args| {
+        let discards = Discards::default();
+        let out = discard(&ws, id, &discards, |sandbox, args| {
             assert_eq!(sandbox, "sb");
             assert_eq!(args, clone_ops::discard_guest_args(&base));
-            true
+            Guest::Done
         })
         .unwrap();
         assert_eq!(text(out), clone_ops::discarded_in_guest(&base));
         assert!(clone.join("agent.txt").exists());
 
         // Without exec: the hardened host reset.
-        let out = discard(&ws, id, |_, _| false).unwrap();
+        let out = discard(&ws, id, &discards, |_, _| Guest::NotAsked).unwrap();
         assert!(text(out).starts_with("Discarded agent changes; clone reset to"));
         assert!(!clone.join("agent.txt").exists());
 
@@ -649,6 +780,49 @@ mod tests {
             ask_discard(&ws, bare).unwrap_err().code,
             ApiErrorCode::NotFound
         );
+    }
+
+    /// The app waits for a `/discard` that runs, begins none any more, and says at the
+    /// next launch which one it had to cut off.
+    #[test]
+    fn the_app_does_not_go_in_the_middle_of_a_discard() {
+        let (tmp, ws, id, _src, clone) = pane_with_clone();
+        commit(&clone, "agent.txt");
+        let discards = Discards::default();
+        assert!(discards.leave(Duration::ZERO).is_empty());
+
+        let discards = Discards::default();
+        let (runs, begun) = std::sync::mpsc::channel();
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let guest = |_: &str, _: &[&str]| {
+            runs.send(()).unwrap();
+            while !discards.leaving() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Longer than the first look at the end.
+            std::thread::sleep(Duration::from_millis(500));
+            ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            Guest::Done
+        };
+        std::thread::scope(|s| {
+            let run = s.spawn(|| discard(&ws, id, &discards, guest));
+            begun.recv().unwrap();
+            let cut = discards.leave(Duration::from_millis(50));
+            assert_eq!(cut, [pane_label(&ws, id)]);
+            assert!(discards.leave(Duration::from_secs(60)).is_empty());
+            assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+            run.join().unwrap().unwrap();
+
+            let home = tmp.path().join("home");
+            assert_eq!(discards_cut_off(&home), None);
+            note_cut_off(&home, &cut).unwrap();
+            let said = discards_cut_off(&home).unwrap();
+            assert!(said.contains(&cut[0]) && said.contains("in part"), "{said}");
+            assert_eq!(discards_cut_off(&home), None, "told once");
+        });
+        let late = discard(&ws, id, &discards, |_, _| unreachable!("it is closing"));
+        assert!(late.unwrap_err().message.contains("closing"));
+        assert!(clone.join("agent.txt").exists());
     }
 
     #[test]

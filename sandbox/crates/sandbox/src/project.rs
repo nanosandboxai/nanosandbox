@@ -2200,18 +2200,30 @@ impl Alone {
 
     /// `Ok(None)`: `stopped` said so before it was held.
     fn unless(clone: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<Self>, String> {
+        Self::within(clone, LOOKED_AT, stopped)
+    }
+
+    fn within(
+        clone: &Path,
+        wait: std::time::Duration,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, String> {
         let mut marker = None;
         if !ALONE.with_borrow(|all| all.iter().any(|c| c == clone)) {
             let name = clone.file_name().unwrap_or_default().to_string_lossy();
             let place = clone.with_file_name(format!("{SAVING_PREFIX}{name}"));
-            marker = match Removing::within(place, LOOKED_AT, stopped) {
+            marker = match Removing::within(place, wait, stopped) {
                 Ok(Some(held)) => Some(held),
                 Ok(None) if stopped() => return Ok(None),
                 Ok(None) => {
+                    let does = match reset_under_way(clone) {
+                        true => "a /discard is resetting",
+                        false => "another program is saving",
+                    };
                     return Err(format!(
-                        "another program is saving the clone {}. Try again in a moment",
+                        "{does} the clone {}. Try again in a moment",
                         clone.display()
-                    ))
+                    ));
                 }
                 // No locks here, or no folder: as it was without them.
                 Err(_) => None,
@@ -2246,16 +2258,24 @@ pub struct Resetting(
 impl Resetting {
     /// `Err`: somebody else saves or resets the clone.
     pub fn of(clone: &Path) -> Result<Self, String> {
-        let alone = Alone::with(clone)?;
+        let held = Self::unless(clone, &|| false)?;
+        held.ok_or_else(|| "it was given up".to_string())
+    }
+
+    /// `Ok(None)`: `stopped` said so before it was held.
+    pub fn unless(clone: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<Self>, String> {
+        let Some(alone) = Alone::unless(clone, stopped)? else {
+            return Ok(None);
+        };
         let name = clone.file_name().unwrap_or_default().to_string_lossy();
         let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
         // (A start that looks has it for a moment.)
         let moment = std::time::Duration::from_millis(500);
         match Removing::within(marker, moment, &|| false) {
             Ok(None) => Err("the clone is being reset already".to_string()),
-            Ok(held) => Ok(Self(held, alone)),
+            Ok(held) => Ok(Some(Self(held, alone))),
             // No locks here: as it was without them.
-            Err(_) => Ok(Self(None, alone)),
+            Err(_) => Ok(Some(Self(None, alone))),
         }
     }
 }
@@ -6777,6 +6797,28 @@ pub(crate) mod tests {
         for file in ["work.txt", "more.txt"] {
             assert!(rev(&src, &format!("refs/nanosb/goes0001:{file}")).is_some());
         }
+    }
+
+    /// Who can't save the clone, as it is held too long, is told by what.
+    #[test]
+    fn who_holds_a_clone_is_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clone = tmp.path().join("c1");
+        std::fs::create_dir(&clone).unwrap();
+        let asks = || {
+            let ask = || Alone::within(&clone, std::time::Duration::ZERO, &|| false).err();
+            std::thread::scope(|s| s.spawn(ask).join().unwrap()).unwrap()
+        };
+        let held = Alone::with(&clone).unwrap();
+        assert!(
+            asks().starts_with("another program is saving"),
+            "{}",
+            asks()
+        );
+        drop(held);
+        let held = Resetting::of(&clone).unwrap();
+        assert!(asks().starts_with("a /discard is resetting"), "{}", asks());
+        drop(held);
     }
 
     /// A clone is saved by one at a time, also in another program; whoever saves it may

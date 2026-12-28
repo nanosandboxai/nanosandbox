@@ -1245,8 +1245,8 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     assert!(shown.contains("last-Two"), "{shown:?}");
 
     // Discard by the host: not while it runs.
-    let never = |_: &str, _: &[&str]| false;
-    let e = workflow::discard(&ws, pane, never).unwrap_err();
+    let never = |_: &str, _: &[&str]| nanosb_host::clone_ops::Guest::NotAsked;
+    let e = workflow::discard(&ws, pane, &workflow::Discards::default(), never).unwrap_err();
     assert!(
         e.message.contains("did not reset its clone"),
         "{}",
@@ -1254,7 +1254,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     );
     client.sandbox(name.clone()).stop(false).unwrap();
     assert!(down(&name));
-    workflow::discard(&ws, pane, never).unwrap();
+    workflow::discard(&ws, pane, &workflow::Discards::default(), never).unwrap();
     assert!(!clone.join("d1/new.txt").exists() && clone.join("d3/f3").exists());
     client.sandbox(name.clone()).start().unwrap();
     ask(

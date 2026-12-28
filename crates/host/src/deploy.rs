@@ -1627,6 +1627,20 @@ pub(crate) fn save_by_cli_on(sandbox_dir: &Path, name: &str, windows: bool) -> S
     }
 }
 
+/// Why a sandbox can't start whose `clone` could not get files of its own. (The clone is
+/// named beside the command, which can't have every path.)
+fn not_its_own(clone: &str, why: &dyn std::fmt::Display, over_a_limit: bool) -> String {
+    let why = format!("its project clone {clone} shares files with your repository, and could not be given its own: {why}");
+    // Too large to check within the limits: it can't start, but its work can be saved.
+    match over_a_limit {
+        true => format!(
+            "{why}. `{} --no-limits`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
+            sandbox::project::cleanup_command(clone)
+        ),
+        false => why,
+    }
+}
+
 /// Before a boot: the project clones of the sandbox in `sandbox_dir` have
 /// object files of their own, no second names of the user's repository's.
 ///
@@ -1640,16 +1654,11 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
         }
         sandbox::clone_worker::met_a_limit();
         files += sandbox::clone_git::own_files(&clone, done).map_err(|e| {
-            let why = format!("its project clone shares files with your repository, and could not be given its own: {e}");
-            // Too large to check within the limits: it can't start, but its
-            // work can be saved.
-            match sandbox::clone_worker::met_a_limit() {
-                true => format!(
-                    "{why}. `{} --no-limits`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
-                    sandbox::project::cleanup_command(&clone.to_string_lossy())
-                ),
-                false => why,
-            }
+            not_its_own(
+                &clone.to_string_lossy(),
+                &e,
+                sandbox::clone_worker::met_a_limit(),
+            )
         })?;
         sandbox::project::mark_owned(&clone);
     }
@@ -2182,6 +2191,24 @@ pub(crate) mod tests {
         let name = spec.name.as_deref().unwrap_or("unnamed");
         let starting = claim(&crate::supervisor::sandbox_dir(name))?;
         super::prepare_supervisor_spawn(spec, &starting)
+    }
+
+    /// The clone is in the text where the command can't have its path.
+    #[test]
+    fn a_clone_without_files_of_its_own_is_named() {
+        for clone in ["/h/clones/a1", "-odd", r"\\srv\share\clones\a1"] {
+            let said = super::not_its_own(clone, &"too large", true);
+            assert!(
+                said.contains(&format!("its project clone {clone} shares")),
+                "{said}"
+            );
+            assert!(said.contains(" --no-limits`"), "{said}");
+            let said = super::not_its_own(clone, &"no room", false);
+            assert!(
+                said.contains(clone) && !said.contains("nanosb cleanup"),
+                "{said}"
+            );
+        }
     }
 
     /// A start only to save is asked for where work is on the sandbox's disk
