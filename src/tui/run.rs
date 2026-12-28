@@ -112,11 +112,46 @@ pub enum SessionStartMode {
 }
 
 /// The saved session `id` of `project`, as this home's: one that v0.3.0 left in
-/// another is copied ([`sandbox::session::Session::import`]).
-fn taken_over(project: &std::path::Path, id: &str) -> anyhow::Result<sandbox::session::Session> {
+/// another is copied ([`sandbox::session::Session::import`]). With what the user has to
+/// know of that.
+fn taken_over(
+    project: &std::path::Path,
+    id: &str,
+) -> anyhow::Result<(sandbox::session::Session, Option<String>)> {
+    use sandbox::session::Session;
+    // (Not of a sandbox that still runs: a resume joins it, where it works.)
+    let clone = |p: &sandbox::session::SessionPanel| {
+        let clone = p.clone_path.clone();
+        clone.filter(|_| !goes_on(&p.config.sandbox.name))
+    };
+    let clones = |s: &Session| -> Vec<_> { s.panels.iter().map(clone).collect() };
+    let was = Session::load_by_id(project, id);
     let in_use = &nanosb_host::clone_ops::written_to;
-    sandbox::session::Session::import(project, id, in_use)
-        .map_err(|why| anyhow::anyhow!("The session {id} was not resumed: {why}."))
+    let session = Session::import(project, id, in_use)
+        .map_err(|why| anyhow::anyhow!("The session {id} was not resumed: {why}."))?;
+    let was = was.map_or(Vec::new(), |was| clones(&was));
+    let now = clones(&session);
+    let copied = was.iter().zip(&now).filter(|(was, now)| was != now);
+    let copied: Vec<_> = copied
+        .filter_map(|(was, now)| Some((was.clone()?, now.clone()?)))
+        .collect();
+    Ok((session, in_a_copy_message(&copied)))
+}
+
+/// For the clones `copied` (from, to) of a session that was taken over.
+pub(crate) fn in_a_copy_message(
+    copied: &[(std::path::PathBuf, std::path::PathBuf)],
+) -> Option<String> {
+    let line = |(from, to): &(std::path::PathBuf, std::path::PathBuf)| {
+        format!("  {}\n    now {}", from.display(), to.display())
+    };
+    let lines: Vec<_> = copied.iter().map(line).collect();
+    (!copied.is_empty()).then(|| {
+        format!(
+            "This session goes on in a copy. nanosb v0.3.0 left it and its project clones in ~/.nanosandbox, which this NANOSB_HOME only reads:\n{}\nThe originals stay as they are, and get nothing of what is done here.",
+            lines.join("\n")
+        )
+    })
 }
 
 /// Result of processing a single [`AppEvent`] in the headless event core.
@@ -338,8 +373,18 @@ pub async fn run_tui(
 
     // Either resume a previous session or start fresh sandboxes.
     if let Some(ref session) = resume_session_data {
-        if let Err(e) = resume_session(&mut app, session, &resolved_configs, &tx) {
+        if let Err(e) = resume_session(&mut app, &session.0, &resolved_configs, &tx) {
             eprintln!("Warning: failed to resume session: {}", e);
+        }
+        if let Some(content) = session.1.clone() {
+            let message = ChatMessage {
+                role: MessageRole::System,
+                content,
+            };
+            match app.system_messages.is_empty() {
+                true => app.set_system_message_persistent(message),
+                false => app.add_system_message(message),
+            }
         }
     } else {
         // Auto-start sandboxes from config file.
@@ -2748,6 +2793,14 @@ pub(crate) fn restart_env(
     }
 }
 
+/// A refused restart: what to do can take several steps, so it stays until Esc.
+fn say_not_restarted(app: &mut App, panel: &str, why: &str) {
+    app.set_system_message_persistent(ChatMessage {
+        role: MessageRole::System,
+        content: format!("'{panel}' was not restarted. {why}"),
+    });
+}
+
 fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
     let Some(idx) = app.resolve_panel_target(target) else {
         app.set_status_message("No panel selected.");
@@ -2770,7 +2823,7 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
         match checked {
             Ok(found) => env = found,
             Err(why) => {
-                app.set_status_message(why);
+                say_not_restarted(app, &display, &why);
                 return;
             }
         }
@@ -2858,12 +2911,13 @@ fn rerun_panel(app: &mut App, idx: usize, tx: &mpsc::UnboundedSender<AppEvent>) 
         return;
     };
     let panel_id = panel.panel_id;
-    let refused = busy(app, panel_id).map(str::to_string).or_else(|| {
-        let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
-        nanosb_host::agent::check_restart_mounts(&dir).err()
-    });
-    if let Some(why) = refused {
+    if let Some(why) = busy(app, panel_id) {
         app.set_status_message(why);
+        return;
+    }
+    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+    if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
+        say_not_restarted(app, &config.sandbox.name, &why);
         return;
     }
     show_reconnecting(&mut app.panels[idx]);
@@ -4277,7 +4331,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                         let again = panel.start_failed && panel.project_mount.is_none();
                         let mounts = nanosb_host::agent::check_restart_mounts(&dir);
                         if let Err(why) = mounts.or_else(|why| again.then_some(()).ok_or(why)) {
-                            app.set_status_message(why);
+                            let title = panel.display_name.clone();
+                            let title = title.unwrap_or_else(|| panel.agent_name.clone());
+                            say_not_restarted(app, &title, &why);
                             return;
                         }
                         // What only its own disk has is given up on the user's
@@ -6942,6 +6998,17 @@ fn work_in_folder_message(lines: &[String]) -> String {
     )
 }
 
+/// As [`work_in_folder_message`], for panels whose sandbox still runs so.
+fn joined_in_folder_message(lines: &[String]) -> String {
+    format!(
+        "Panels that joined a sandbox which nanosb v0.3.0 started, and which still works in the \
+         project's own folder:\n{}\nAll of its work is there, and none in the panel's clone: \
+         /diff and /sync do not show it. To go on in a clone: commit it in that folder, then \
+         /kill the panel and /add the agent again; its new clone starts at your last commit.",
+        lines.join("\n")
+    )
+}
+
 /// Resume panels from a saved session.
 ///
 /// For each panel in the session, this creates a fresh sandbox with the saved config
@@ -6960,7 +7027,7 @@ pub(crate) fn resume_session(
 ) -> std::result::Result<(), String> {
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
-    let mut in_folder = Vec::<String>::new();
+    let (mut in_folder, mut joined) = (Vec::<String>::new(), Vec::<String>::new());
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -7062,14 +7129,20 @@ pub(crate) fn resume_session(
         // `kept_clone`). A clone that is gone is made again from the branch.
         if let Some(clone) = &sp.clone_path {
             // An older nanosb saved it among the mounts, without the project.
-            config.sandbox.mounts.retain(|m| m.host_path != *clone);
+            let mounts = &mut config.sandbox.mounts;
+            mounts.retain(|m| !sandbox::project::same_place(&m.host_path, clone));
             match resumed_project(sp, clone) {
                 Ok((path, mount)) => {
                     // Its start writes the mounts anew: asked before that.
                     let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
                     if mount.is_some() && sp.worked_in_the_folder(&path, &dir) {
                         let title = panel.display_name.as_ref().unwrap_or(&agent_type);
-                        in_folder.push(format!("  {title}: {}", path.display()));
+                        // (A panel joins a sandbox that runs, as it is.)
+                        let lines = match goes_on(&config.sandbox.name) {
+                            true => &mut joined,
+                            false => &mut in_folder,
+                        };
+                        lines.push(format!("  {title}: {}", path.display()));
                     }
                     let branch = sp.branches.first().map(|(_, b)| b.clone());
                     let saved = sp.config.sandbox.project.as_ref();
@@ -7189,6 +7262,9 @@ pub(crate) fn resume_session(
     }
     if !in_folder.is_empty() {
         said.insert(0, work_in_folder_message(&in_folder));
+    }
+    if !joined.is_empty() {
+        said.insert(0, joined_in_folder_message(&joined));
     }
     if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {

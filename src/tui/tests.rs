@@ -2990,16 +2990,67 @@ async fn restart_with_a_removed_clone_says_to_recreate() {
         &tx,
     )
     .await;
-    let shown = app
-        .status_message
-        .as_ref()
-        .map(|m| format!("{m:?}"))
-        .unwrap_or_default();
+    // It stays until Esc: what to do can take longer than a status line does.
+    let shown = app.system_messages.last().unwrap().content.clone();
+    assert!(app.system_message_ticks.is_none(), "{shown}");
     assert!(
         shown.contains("This sandbox's project clone was removed; recreate the sandbox."),
         "{shown}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/restart` of a fork that v0.3.0 has running: it is not stopped, and the steps are
+/// there to be read.
+#[tokio::test]
+async fn a_restart_that_an_older_run_can_not_do_says_what_to_do() {
+    ensure_fake_running_supervisor();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let name = format!("old-fork-{}", std::process::id());
+    let dir = root.join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = serde_json::json!({
+        "name": "old-source", "vsock_socket": root.join("old-source").join("exec.sock"),
+    });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+        "started_at": "2026-01-01T00:00:00Z", "config_hash": "h",
+        "supervisor_pid": std::process::id(),
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor(name.clone());
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let restart = Command::Restart {
+        target: None,
+        discard_unsaved: false,
+    };
+    handle_command(&mut app, restart, &tx).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let shown = app.system_messages.last().unwrap().content.clone();
+    assert!(app.system_message_ticks.is_none(), "{shown}");
+    assert!(shown.contains("Nothing was stopped"), "{shown}");
+    assert!(shown.contains(&format!("nanosb stop {name}")), "{shown}");
+}
+
+/// A session of another home goes on in a copy: that is said, with both places.
+#[test]
+fn a_session_that_goes_on_in_a_copy_says_so() {
+    assert_eq!(super::run::in_a_copy_message(&[]), None);
+    let said = super::run::in_a_copy_message(&[("/u/clones/a".into(), "/n/clones/a".into())]);
+    let said = said.unwrap();
+    for part in [
+        "in a copy",
+        "/u/clones/a",
+        "now /n/clones/a",
+        "originals stay",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
 }
 
 #[tokio::test]
