@@ -506,21 +506,6 @@ pub fn safe_add_disk3(
     }
 }
 
-/// Attach the root filesystem as a block device.
-///
-/// The underlying `krun_set_root_disk` only supports raw, read-write root
-/// disks; non-raw formats or read-only roots must use `safe_add_disk2`.
-#[cfg(feature = "blk")]
-pub fn safe_set_root_disk(ctx_id: u32, disk_path: &str) -> Result<(), String> {
-    let c_path = to_cstring(disk_path).ok_or_else(|| "Invalid disk_path".to_string())?;
-    let ret = unsafe { krun_set_root_disk(ctx_id as c_uint, c_path.as_ptr()) };
-    if ret < 0 {
-        Err(format!("krun_set_root_disk failed with code {}", ret))
-    } else {
-        Ok(())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Safe Rust wrappers — Filesystem
 // ---------------------------------------------------------------------------

@@ -461,13 +461,13 @@ pub struct RootfsSpec {
     /// Host path: a directory (`local_dir`) or a disk-image file (`disk_image`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Filesystem type used to mount a `disk_image` rootfs (e.g. `ext4`).
+    /// The file system of a `disk_image` rootfs: `ext4`, `ext3` or `ext2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fstype: Option<String>,
     /// Disk-image format: `raw` (default), `qcow2`, or `vmdk`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
-    /// Attach the rootfs block device read-only.
+    /// Has to be `true` for a `disk_image`, which is never written to.
     #[serde(default)]
     pub read_only: bool,
 }

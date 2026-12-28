@@ -134,13 +134,22 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 
 | Field | Type | JSON key | Default | Required | Notes |
 |---|---|---|---|---|---|
-| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. A `disk_image` root does not start on macOS and Linux yet: the start fails and says so. |
+| `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. See below for a `disk_image`. |
 | `path` | `Option<String>` | `path` | `None` (skip) | no | Directory (`local_dir`) or image file (`disk_image`). |
-| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`. A `disk_image` root on Windows can have `ext4`, `ext3` and `ext2`. |
+| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | The `disk_image`'s file system: `ext4` (when absent), `ext3` or `ext2`; another one is refused. |
 | `format` | `Option<String>` | `format` | `None` (skip) | no | `raw` (default), `qcow2`, `vmdk`. |
-| `read_only` | `bool` | `read_only` | `false` | no | Attach the rootfs block device read-only. |
+| `read_only` | `bool` | `read_only` | `false` | no | Has to be `true` for a `disk_image`. |
 
 `RootfsKind` — `oci` | `local_dir` | `disk_image` (serde `snake_case`).
+
+A **`disk_image`** root is the same on macOS, Linux and Windows. Nothing is ever written
+into the image: the sandbox gets a writable disk of its own over it, as over an image from
+a registry, which a stop keeps and a snapshot copies. So `read_only: true` has to be given,
+and several sandboxes can use one image at the same time, but no sandbox can have it as a
+writable mount meanwhile. The file system begins with the image; one with partitions is
+refused. The image needs no boot loader, kernel or init. Its architecture has to be that of
+the computer. On macOS, Linux and Windows a sandbox with such a root did not start up to
+0.4.0-rc5.
 
 ## `RootfsPatch`
 

@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use nanosb_client::{SandboxBuilder, SandboxClient};
 use nanosb_protocol::RootfsPatch;
 
+mod disk_formats;
+mod root_image;
+
 struct Daemon {
     child: Child,
     socket: PathBuf,
@@ -249,49 +252,13 @@ fn exit_code_user_share_patches_and_scripts() {
     sb.remove(true).unwrap();
 }
 
-/// The guest's one ext4 driver also mounts the older two: a root of each starts.
+/// Boots about twelve sandboxes.
 #[test]
 #[ignore = "boots WHP microVMs"]
-fn a_root_image_can_have_ext3_or_ext2() {
-    use nanosb_protocol::{RootfsKind, RootfsSpec};
-    let d = start_daemon("e");
+fn a_disk_image_can_be_the_root() {
+    let d = start_daemon("root");
     let client = SandboxClient::connect(&d.socket).unwrap();
-    let pid = std::process::id();
-    let out = d.dir.join("images");
-    std::fs::create_dir_all(&out).unwrap();
-    let run = |b: SandboxBuilder, name: &str| {
-        let sb = client
-            .create_with(b.memory_mb(512).name(format!("wdisk-e{name}-{pid}")))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        sb.wait_until_stopped(Duration::from_secs(180))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let code = sb.info().expect("info").exit_code;
-        sb.remove(true).unwrap();
-        assert_eq!(code, Some(7), "{name}");
-    };
-    // Made in a sandbox by e2fsprogs, of that sandbox's own root.
-    let make = "set -e; apk add -q e2fsprogs; \
-        mkdir -p /r/dev /r/proc /r/run /r/sys /r/tmp; \
-        cp -a /bin /etc /home /lib /root /sbin /usr /var /r/; \
-        for t in ext3 ext2; do \
-            echo $t > /r/of-the-image; truncate -s 96M /tmp/$t; \
-            mke2fs -q -t $t -d /r /tmp/$t; cp /tmp/$t /out/$t.img; \
-        done; exit 7";
-    let b = SandboxBuilder::new(image()).mount(out.to_string_lossy(), "/out");
-    run(b.command("sh", &["-c", make]), "make");
-    for fs in ["ext3", "ext2"] {
-        let root = RootfsSpec {
-            kind: RootfsKind::DiskImage,
-            path: Some(out.join(format!("{fs}.img")).to_string_lossy().into_owned()),
-            fstype: Some(fs.into()),
-            format: Some("raw".into()),
-            read_only: true,
-        };
-        let look = format!(
-            "test \"$(cat /of-the-image)\" = {fs} && echo new > /of-the-image && \
-             test \"$(cat /of-the-image)\" = new && exit 7"
-        );
-        let b = SandboxBuilder::new(image()).rootfs(root);
-        run(b.command("sh", &["-c", &look]), fs);
-    }
+    let images = d.dir.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    root_image::check(&client, &image(), &images);
 }

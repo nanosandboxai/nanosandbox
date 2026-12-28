@@ -283,7 +283,7 @@ fn kernel_line(record: &str) -> Option<&str> {
 enum Root {
     /// Disk mode: the image's shared disk and the sandbox's own.
     Image,
-    /// A disk image the user gave as the root.
+    /// Disk mode too, over a disk image the user gave as the root.
     Users,
     /// A folder: no disk of it is the sandbox's own.
     Folder,
@@ -312,8 +312,6 @@ fn root_of(config: &runtime::config::SandboxConfig) -> Root {
 /// disk and mounted disk images follow.
 const IMAGE_DISK: &str = if cfg!(windows) { "vdb" } else { "vda" };
 const OWN_DISK: &str = if cfg!(windows) { "vdc" } else { "vdb" };
-/// The guest's name of a root disk the user gave.
-const USERS_ROOT: &str = "vda";
 
 /// What ext4 says of content that is not what it should be, in the kernels the
 /// runtime ships (Linux 6.12, on Windows 7.3), lower case. Any other error of its
@@ -436,12 +434,6 @@ pub fn no_run_reason(lines: &[String], exit_code: Option<i32>, command: Option<&
     exit_reason_before("the sandbox's program ran", lines, exit_code, command)
 }
 
-/// [`no_run_reason`] when the lines name a damaged disk, else `None`.
-pub fn damage(lines: &[String], exit_code: Option<i32>) -> Option<Reason> {
-    let named = !damaged_disks(lines).is_empty();
-    named.then(|| no_run_reason(lines, exit_code, None))
-}
-
 fn exit_reason_before(
     what: &str,
     lines: &[String],
@@ -471,7 +463,7 @@ fn exit_reason_before(
 }
 
 /// Name a damaged disk first, with the way out: the sandbox's own before any
-/// other the lines mention. Or say that the user's root can't be one.
+/// other the lines mention.
 fn say_damaged(reason: String, lines: &[String]) -> Reason {
     let root = match ROOT.load(std::sync::atomic::Ordering::SeqCst) {
         r if r == Root::Users as u8 => Root::Users,
@@ -483,8 +475,8 @@ fn say_damaged(reason: String, lines: &[String]) -> Reason {
 
 fn say_damaged_of(reason: String, lines: &[String], root: Root) -> Reason {
     let disks = damaged_disks(lines);
-    let own = root == Root::Image && disks.contains(&OWN_DISK);
-    let what = if root == Root::Users && disks.contains(&USERS_ROOT) {
+    let own = root != Root::Folder && disks.contains(&OWN_DISK);
+    let what = if !own && root == Root::Users && disks.contains(&IMAGE_DISK) {
         "the disk image you gave as the sandbox's root is damaged: repair it or use another"
             .to_string()
     } else if own {
@@ -499,10 +491,6 @@ fn say_damaged_of(reason: String, lines: &[String], root: Root) -> Reason {
             "a disk mounted in the sandbox ({d}) is damaged, not its own: Docker's data disk or a \
              mounted disk image"
         )
-    } else if root == Root::Users && cfg!(unix) {
-        "a disk image can't be the sandbox's root on macOS and Linux yet: use an image from a \
-         registry, or a folder (`local_dir`)"
-            .to_string()
     } else {
         return Reason::plain(reason);
     };
@@ -841,25 +829,23 @@ mod tests {
             r.contains("(vdd)") && r.contains("Docker") && !own(&r),
             "{r}"
         );
-        // A root of the user's, or a folder: no disk is the sandbox's own.
+        // Over a root image of the user's the sandbox has its own disk too.
+        assert!(say_damaged_of("why".into(), &[lookup(OWN_DISK)], Root::Users).disk_damaged);
+        // That image, or a folder's: no disk is the sandbox's own.
         let of = |d: &str, root| {
             let r = say_damaged_of("why".into(), &[lookup(d)], root);
             assert!(!r.disk_damaged, "{r:?}");
             r.text
         };
-        assert!(of(USERS_ROOT, Root::Users).contains("you gave as the sandbox's root"));
+        assert!(of(IMAGE_DISK, Root::Users).contains("you gave as the sandbox's root"));
         for (d, root) in [
-            ("vdb", Root::Users),
+            ("vdd", Root::Users),
             ("vda", Root::Folder),
             ("vdb", Root::Folder),
         ] {
             assert!(of(d, root).contains("a disk mounted in the sandbox"), "{d}");
         }
-        // On macOS and Linux no kernel is told of such a root.
-        let r = say_damaged_of("why".into(), &[], Root::Users).text;
-        assert_eq!(r.starts_with("a disk image can't be"), cfg!(unix), "{r}");
-        assert!(r.contains("why"), "{r}");
-        for root in [Root::Image, Root::Folder] {
+        for root in [Root::Image, Root::Users, Root::Folder] {
             let r = say_damaged_of("why".into(), &[], root);
             assert_eq!(r, Reason::plain("why".into()));
         }

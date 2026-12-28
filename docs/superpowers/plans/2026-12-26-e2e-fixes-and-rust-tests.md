@@ -45,7 +45,7 @@ Found while these were fixed (Windows runs 51960991991 and 51974346051, reviews,
 |---|---|---|---|---|
 | 14 | `windows_cli_live` (Windows), once | a line of output came twice | not known; not seen again in two runs | open |
 | 15 | TUI, CLI, desktop, SDKs | `/restart` after `/stop`: "failed to start (state: Stopped)" | every wait for a start read the previous run's `state.json` | 13 |
-| 16 | a user's `disk_image` root (macOS, Linux) | never boots; could count as a success | the runtime never asks libkrun for it. It now fails with a clear message; making it work is the maintainer's decision | 5 |
+| 16 | a user's `disk_image` root (macOS, Linux) | never boots; could count as a success | the runtime never asks libkrun for it. It never started on Windows either. It boots as an image from a registry does now, on every system | 44 |
 | 17 | `NANOSB_MAX_VMS=1` | no sandbox starts | the supervisor counts itself in its admission check | open |
 | 18 | `nanosb run` under a used name | prints the last run's output first | `console.log` is appended to and read from its start | open |
 | 19 | `e2e_vm` (Windows), 6 of 13 | work not saved, changes not shown, a failed create, `\\?\` paths, no `e2fsck` | the desktop and the guest work in two clones; the rest are test and machine faults | 14, 16 |
