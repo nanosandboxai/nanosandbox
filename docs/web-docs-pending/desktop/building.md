@@ -3,7 +3,7 @@
 
 ## From source
 
-Requirements: Rust 1.94, Node 22; on Linux the WebKitGTK stack:
+Requirements: Rust 1.101.0, Node 22; on Linux the WebKitGTK stack:
 
 ```bash
 sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
@@ -48,7 +48,7 @@ npm --prefix desktop run tauri -- build \
   --config src-tauri/tauri.bundle.conf.json --bundles deb,appimage -- --profile desktop-release
 ```
 
-On Windows (Git Bash, Rust 1.100.1) the input is
+On Windows (Git Bash) the input is
 `nanosandbox-runtime-windows-amd64.zip` or an installed
 `%USERPROFILE%\.nanosandbox`. All runtime files stay together, as in the
 Windows install layout: `nanosb-runtime.exe` and `gvproxy.exe` as sidecars,

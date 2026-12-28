@@ -1,0 +1,830 @@
+Issues of the former repository nanosandboxai/nanosanbox-win, exported 2026-12-28.
+Its code is in windows/, its documents in docs/windows/. Numbers and links (#12) are of that repository.
+
+==============================================================================
+#1 WIN-1 — Run tests as a normal user, not SYSTEM
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W0
+
+**Epic:** W0 — Windows test infrastructure
+
+**Done when**
+
+A script registers two S4U scheduled tasks for `nanosbadmin` (limited = medium integrity, highest = elevated); `vm-cargo.sh --as user\|admin\|system` runs cargo in that context and returns exit code and log; `whoami /groups` output proves the integrity level of each
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: `scripts/vm/vm-exec.sh --as user` runs commands through the S4U runner with a limited token (Medium integrity, Administrators deny-only). Used for every spike run and the nanosb-platform tests (30/30).
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#2 WIN-2 — VM lifecycle scripts
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W0
+
+**Epic:** W0 — Windows test infrastructure
+
+**Done when**
+
+`vm-up.sh`, `vm-down.sh`, `vm-status.sh`, `vm-ps.sh <file.ps1>` exist and are used by the skill; `vm-up.sh` waits until run-command answers
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: `scripts/vm/` vm-up / vm-down / vm-status / vm-exec / vm-cargo / sync-to-vm / vm-put, used throughout the spike.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#3 WIN-3 — VM-backed CI job for WHP tests
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, P2, epic:W0
+
+**Epic:** W0 — Windows test infrastructure
+
+**Done when**
+
+A workflow (manual + nightly) starts the VM, syncs a ref, runs the WHP end-to-end suite as user, uploads logs, deallocates the VM even on failure
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: The VM-backed CI job needs the AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID (OIDC) secrets. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#4 WIN-4 — Testing skills kept current
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W0
+
+**Epic:** W0 — Windows test infrastructure
+
+**Done when**
+
+`.claude/skills/windows-vm-testing` and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: `.claude/skills/windows-vm-testing` and `windows-porting-rules` updated with the spike's lessons (in both repos).
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#5 Epic W0 — Windows test infrastructure
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, epic, epic:W0
+
+Tracking issue for epic W0.
+
+- [ ] #1 WIN-1 — Run tests as a normal user, not SYSTEM
+- [ ] #2 WIN-2 — VM lifecycle scripts
+- [ ] #3 WIN-3 — VM-backed CI job for WHP tests
+- [ ] #4 WIN-4 — Testing skills kept current
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+Progress: #1, #2, #4 done and closed. Epic stays open: #3 (VM-backed CI job) has never run — BLOCKED on repo secrets AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC) for `.github/workflows/windows-vm.yml`.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: #1, #2 and #4 are done; #3 (VM CI job) is not. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#6 WIN-5 — Build libkrun `main` for `x86_64-pc-windows-msvc`
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+Build steps, patches and pinned commit recorded in `spike/README.md`
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: libkrun `main` @ f6f5811 builds for x86_64-pc-windows-msvc with Rust stable 1.100.1, plus patches 0001–0003 in `deps/libkrun-patches/`.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#7 WIN-6 — Guest kernel for WHP
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+A libkrunfw kernel artifact loads on Windows; how it is located at run time is recorded
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: `libkrunfw.dll` loads through the standard DLL search order (next to the executable). Final run uses the production `-windows` config kernel built by `deps/libkrunfw/build-in-guest.sh`; guest clocksource `hyperv_clocksource_tsc_page`.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#8 WIN-7 — Boot to `SPIKE_OK` as a non-admin user
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+`spike/boot` prints `SPIKE_OK` and `uname`; median boot time of 5 runs recorded
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: Alpine boots to `SPIKE_OK` as the normal user; median boot 867 ms over 5 runs.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#9 WIN-8 — Device matrix
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+PASS/FAIL recorded for: virtio-blk root + data disk, 1/2/4 vCPU, console on pipe handles, vsock bridge to the exec-agent, virtio-net to `gvproxy.exe` with port forward (all required); TSI, virtio-fs from NTFS, pause by thread suspend (optional)
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: full device matrix 1–8 passes in one run on the patched build.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#10 WIN-9 — Verdict
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+`docs/spike-results.md` ends with GO, GO WITH FIXES (each with an upstream fix estimate) or NO-GO; roadmap updated
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+Verdict: GO. Spike status DONE; follow-ups for W3/W4 recorded at the end of `docs/spike-results.md`.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#11 Epic W1 — WHP spike (go/no-go gate)
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, epic, epic:W1
+
+Tracking issue for epic W1.
+
+- [ ] #6 WIN-5 — Build libkrun `main` for `x86_64-pc-windows-msvc`
+- [ ] #7 WIN-6 — Guest kernel for WHP
+- [ ] #8 WIN-7 — Boot to `SPIKE_OK` as a non-admin user
+- [ ] #9 WIN-8 — Device matrix
+- [ ] #10 WIN-9 — Verdict
+- [ ] #33 WIN-70 — TSI: TCP connect after a UDP DNS lookup works
+- [ ] #34 WIN-71 — virtio-fs from NTFS: POSIX semantics
+- [ ] #35 WIN-72 — Pause/resume keeps guest time correct
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+Epic W1 done: all sub-issues (#6–#10, #33–#35) PASS. Verdict GO; W3 is unblocked.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#12 WIN-17 — Cargo workspace scaffold and CI
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W3
+
+**Epic:** W3 — Windows dependency builds
+
+**Done when**
+
+Workspace with the four crates as empty libs; CI on `windows-latest` and `ubuntu-latest` runs fmt, clippy `-D warnings`, tests
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+Scope decision by the user (2026-12-11): this repository contains only the Windows implementation; macOS/Linux behaviour and CI live in nanosandbox. So the CI here runs on `windows-latest` only (no `ubuntu-latest` job).
+
+Local verification PASS (commit 2527f4c, branch `feat/w0-w1-test-infra-spike`, not pushed): workspace with the four crates; on the Windows 11 VM as normal user: `cargo fmt --check` OK, `cargo clippy --workspace --all-targets --locked -- -D warnings` OK, `cargo test --workspace --locked` 4/4.
+
+Stays OPEN: the `windows-latest` job in `.github/workflows/ci.yml` must run green on GitHub — BLOCKED on the go-ahead to push.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+PASS. The `windows-latest` CI job ran green on GitHub (run 48950121386: fmt, clippy `-D warnings`, tests). It also ran clean on the VM as the normal user earlier. Scope: Windows-only CI, per the user's decision recorded above. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+
+==============================================================================
+#13 WIN-18 — Reproducible libkrun 2.0 Windows build
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W3
+
+**Epic:** W3 — Windows dependency builds
+
+**Done when**
+
+`deps/build-libkrun.ps1` builds the pinned nanosandbox-fork commit; SHA-256 of the output recorded
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS — commit 1f525a6 (branch `feat/w0-w1-test-infra-spike`, local; not pushed yet).
+
+`deps/build-libkrun.ps1` fetches libkrun **by SHA** at the pinned commit `f6f5811a91bb44015a4c46b02e529f06e55dc166` from the fork `nanosandboxai/libkrun` (or upstream; same objects), applies the carried patches 0001–0003, and builds `krun.dll` (features `blk,net,ffi`, Rust 1.100.1, MSVC). The build is reproducible (`/Brepro`, remapped paths).
+
+Evidence, Windows 11 VM, **normal user (Medium)**: three builds (two work directories; upstream and fork URL) give identical output; 101 `krun_*` exports; 68 s build.
+```
+4d26daf584a70590b182a25b2708d02b4ce23a863ad043dafdb898710cf8513f  krun.dll
+cdd7b73ea38ebdc2e8a1f8d1548af4fd88b2e4b7fad04e6901c3dd3d15cd59fe  krun.dll.lib
+1049e598e3e578e21a80c15c0d662988306b6f1aad6b4ea685a71040dad741bb  libkrun.h
+```
+Hashes recorded in `deps/README.md` and written by the script to `SHA256SUMS` / `BUILDINFO.txt` (with patch hashes).
+
+==============================================================================
+#14 WIN-19 — libkrunfw kernel DLL
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W3
+
+**Epic:** W3 — Windows dependency builds
+
+**Done when**
+
+`deps/build-libkrunfw` produces the x86_64 kernel DLL from the pinned libkrunfw tag; loaded dynamically (LGPL boundary kept)
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS — commit a6913ed (branch `feat/w0-w1-test-infra-spike`, local; not pushed yet).
+
+`deps/build-libkrunfw.ps1` builds `libkrunfw.dll` from the pinned tag **v6.0.0** (`0197bbc4`) with the production `-windows` kernel config (Linux 7.3.6, `libkrun/linux@546a7ae2`), on Windows as a normal user, in a throwaway libkrun guest (`make OS=Windows` in an Alpine chroot). A carried patch drops the PE link timestamp, so the build is reproducible.
+
+Evidence, Windows 11 VM, **normal user (Medium)**:
+- Two builds give identical output (~13.5 min each):
+  ```
+  7f14a1bed8f3e53b95735b136db05b9b3b931573a84a09aa593b64e613410857  libkrunfw.dll
+  083489e75c8948caf19fd0881a0e9b91265d4c48cc7c86ddda63ba7e1896de64  kernel.config
+  ```
+- A VM boots with this DLL: `uname -r` → `7.3.6`; clocksource `hyperv_clocksource_tsc_page`.
+- **Dynamic load / LGPL boundary**: the VMM's imports (`dumpbin /dependents`) do not include libkrunfw. libkrun loads it with `LoadLibrary("libkrunfw.dll")` at run time, so it ships as a separate, replaceable file (documented in `deps/README.md`).
+
+==============================================================================
+#15 WIN-20 — `gvproxy.exe` build
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W3
+
+**Epic:** W3 — Windows dependency builds
+
+**Done when**
+
+Pinned gvisor-tap-vsock tag built for windows/amd64
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS — commit a6913ed (branch `feat/w0-w1-test-infra-spike`, local; not pushed yet).
+
+`deps/build-gvproxy.ps1` builds gvisor-tap-vsock **v0.9.1** (`e1615908`, commit checked) `cmd/gvproxy` for **windows/amd64**. It uses a pinned Go 1.26.12, downloaded from go.dev into the work dir and SHA-256 checked (no admin). Flags match upstream's `gvproxy-windows` target (`-H=windowsgui`), plus `-trimpath -buildid=` for reproducibility.
+
+Evidence, Windows 11 VM, **normal user (Medium)**:
+- Two builds give an identical `gvproxy.exe` `a75c63ab2bf42b715b07cd08394833dde8be46365f07c2d17351aaea00c8b7f2` (subsystem: Windows GUI).
+- A libkrun guest networked through it gets `192.168.127.2/24` with default route `192.168.127.1`; `wget http://example.com` → exit 0, `<title>Example Domain</title>`.
+- No gvproxy process is left after the VM exits.
+
+==============================================================================
+#16 WIN-21 — `deps-windows-amd64.zip` release workflow
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, P2, epic:W3
+
+**Epic:** W3 — Windows dependency builds
+
+**Done when**
+
+Tag push publishes the zip with checksums; contents listed in the release notes
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+Status: **OPEN**. Publishing is BLOCKED on a decision.
+
+**PASS**
+- Release workflow run 48951157751, on `6866b5f`: all three jobs succeeded (Linux kernel DLL, `krun.dll` + `gvproxy.exe`, package).
+- `deps-windows-amd64.zip` has `SHA256SUMS` over 12 files, plus licenses and `RELEASE_NOTES.md` with the pins.
+- `libkrunfw.dll` (`7f14a1be…`) and `gvproxy.exe` (`a75c63ab…`) match the VM builds byte for byte.
+- `krun.dll` (`5d075e48…`) differs from the VM build (`4d26daf5…`) only because GitHub's MSVC toolset version differs. That's documented in `deps/README.md`.
+- `.gitattributes` (`382197f`) keeps the patches byte-exact on Windows checkouts, so the patch SHA-256s in the release notes match the repo.
+
+**BLOCKED:** the `gh release create` step runs only on a `deps-v*` tag. Pushing a tag publishes a release, and that needs the maintainer's go-ahead.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: The workflow builds and packages (latest run 49908964632 green); publishing a `deps-v*` release is blocked on that decision. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#17 Epic W3 — Windows dependency builds
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, epic, epic:W3
+
+Tracking issue for epic W3.
+
+- [ ] #12 WIN-17 — Cargo workspace scaffold and CI
+- [ ] #13 WIN-18 — Reproducible libkrun 2.0 Windows build
+- [ ] #14 WIN-19 — libkrunfw kernel DLL
+- [ ] #15 WIN-20 — `gvproxy.exe` build
+- [ ] #16 WIN-21 — `deps-windows-amd64.zip` release workflow
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: #12–#15 are done; #16 (publishing the deps release) is not. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#18 WIN-26 — `nanosb-ext4` image writer
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W5
+
+**Epic:** W5 — ext4 disk-image rootfs (crate part)
+
+**Done when**
+
+Writes regular files, directories, symlinks, hard links, device nodes, uid/gid/mode, xattrs, timestamps into a sparse raw ext4 image of a given size; `e2fsck -fn` clean in a Linux CI job
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+PASS. `nanosb-ext4` writes regular files, directories, fast and slow symlinks, hard links, char/block/fifo/socket nodes, uid/gid/mode, xattrs (in-inode and block), and timestamps with nanoseconds into a sparse raw ext4 image of a given size.
+- 18 tests pass on macOS, the Windows VM (normal user) and GitHub `windows-latest`.
+- **e2fsck -fn clean in a Linux CI job:** in run 48950121386 the job `e2fsck -fn on the Windows-built ext4 images` checked the 8 images the Windows test job built: `images=8 bad=0`. On the VM a Linux guest found 10/10 clean, including an alpine image after a guest booted from it and wrote to it. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+
+==============================================================================
+#19 WIN-27 — OCI layers to image
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W5
+
+**Epic:** W5 — ext4 disk-image rootfs (crate part)
+
+**Done when**
+
+Applies ordered layer tarballs (gzip and zstd), honours whiteouts and opaque directories; output for `alpine`, `node:22-slim` and one agent image matches a reference extraction file-for-file (path, mode, owner, link target, content hash)
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+PASS. Ordered gzip/zstd/plain layer tarballs; whiteouts, opaque directories and cross-layer hard links honoured; content is spooled, so memory stays bounded (15 MB peak for a 9-layer image). Output was compared against an independent Python reference extraction (`scripts/ref_manifest.py`, fields: path, type, mode, uid, gid, link target, size, SHA-256):
+- `alpine:latest` (1 layer): 521 entries, identical; e2fsck clean.
+- `node:22-slim` (5 layers): 7,293 entries, identical; e2fsck clean.
+- **agent image** `ghcr.io/nanosandboxai/nanosandbox/claude:latest` linux/amd64 (`sha256:222db876…`, 9 layers, including a real whiteout): 11,511 entries, image manifest == reference **byte-for-byte**; `e2fsck -fn` exit 0 (11,518 inodes / 221,093 blocks).
+- Synthetic whiteout/opaque/hard-link layers: identical to the reference. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+
+==============================================================================
+#20 WIN-28 — Windows correctness
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W5
+
+**Epic:** W5 — ext4 disk-image rootfs (crate part)
+
+**Done when**
+
+Same tests pass on `windows-latest` with no admin rights: case-distinct names, names illegal on NTFS, paths over 260 chars, symlinks
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+PASS. The same 18 tests pass on Windows without admin, both on the Azure VM as the normal user (Medium) and on GitHub `windows-latest`. They cover case-distinct names, names illegal on NTFS (`aux`, `a:b`, trailing dot/space, non-UTF-8), paths over 260 characters, and symlinks. The images Windows produced are e2fsck-clean (CI `images=8 bad=0`; VM guest 10/10), and a WHP guest boots an alpine image built by `oci2ext4.exe` as its root disk (owners, modes, symlinks correct; writable). PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+
+==============================================================================
+#21 Epic W5 — ext4 disk-image rootfs (crate part)
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, epic, epic:W5
+
+Tracking issue for epic W5.
+
+- [ ] #18 WIN-26 — `nanosb-ext4` image writer
+- [ ] #19 WIN-27 — OCI layers to image
+- [ ] #20 WIN-28 — Windows correctness
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+All sub-issues PASS: #18 (WIN-26), #19 (WIN-27), #20 (WIN-28), with evidence in each. The integration part (WIN-29–31: the guest init with overlay, the driver using the image) is tracked in nanosandbox (nanosandboxai/nanosandbox#325).
+
+==============================================================================
+#22 WIN-32 — `nanosb-win-vmm`: spec, boot subprocess, wait
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+A test boots Alpine from an ext4 image and reads `ok` from the console; exit code propagated
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `boots_alpine_and_reads_ok_from_the_console`: Alpine on an ext4 block root, `ok` read from the console; boot to exit 1835 ms.
+- `guest_exit_code_is_the_vm_exit_code`: 7, 0, 1, 255 propagated; `kill -9` → 137; missing command → 127.
+- `boot_errors_are_typed`, `a_broken_krun_dll_is_a_boot_error`: missing image / kernel / `krun-init` / broken `krun.dll` are typed `VmError`s.
+- Fixed upstream behaviour in our build: patch 0004 (init exit code with a block root).
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#23 WIN-33 — Console on pipes
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+stdin/stdout/stderr pipes and a tty mode; stdin close reaches the guest
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `console_pipes_stdin_eof_and_separate_stderr`: stdin, stdout, stderr on separate pipes; closing stdin reaches the guest as EOF.
+- `console_tty_mode`: `tty` prints `/dev/console`, `stty size` reports the requested 30 100 (patch 0005 reopens `/dev/console` after `/dev` is mounted).
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#24 WIN-34 — vsock bridge
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+Guest vsock port bridged to a host endpoint usable through `nanosb-platform` `LocalStream`; round trip with the exec-agent
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `vsock_bridge_round_trip_with_the_exec_agent`: guest vsock port bridged to a host endpoint opened with `nanosb_platform::local::LocalStream`; exec-agent round trip in 5 ms, ~200 KB each way ×5, guest exit code 3 returned over the protocol.
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#25 WIN-35 — Pause, resume, stop, exit codes
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+Pause freezes the guest clock source without killing it; graceful stop exits 143, kill 137; child tree dies with the owner
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `pause_freezes_the_guest_and_its_clock_follows_the_host`: paused guest makes no progress and stays alive; clock skew after resume ≤ 4 ms.
+- `graceful_stop_exits_143_and_kill_exits_137`: graceful stop → 143 (20 ms), kill → 137.
+- `vm_dies_with_its_owner`: killing the owner process kills the VM subprocess (Job Object, kill-on-close).
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#26 WIN-36 — `nanosb-win-net`: gvproxy sidecar
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P1, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+Start/stop `gvproxy.exe`, link to the VM, guest reaches the internet, `expose(port)` and `unexpose(port)` work on 127.0.0.1 only
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `virtio_net_to_gvproxy`: `gvproxy.exe` started and stopped by `nanosb-win-net`, linked to the VM's virtio-net.
+- `guest_internet_and_port_forward` (commit `3d0bb65`): guest DHCP + DNS, `wget http://example.com/` exit 0 with "Example Domain"; `expose(8080)` binds 127.0.0.1 only and a host connect reads the guest's `forwarded-hello`; `unexpose` removes the forward and a new connect fails; VM then stops with 143.
+- `cargo test -p nanosb-win-net` passes.
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#27 WIN-37 — Limits
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-12
+labels: windows, P2, epic:W6
+
+**Epic:** W6 — WHP VM and network crates
+
+**Done when**
+
+vCPU cap from the backend, memory cap, clear typed errors when exceeded
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+**PASS**
+
+- `vcpu_cap_and_memory_reach_the_guest`: `nproc` and `MemTotal` match the spec for 1/256, 4/1024, 16/2048 (vCPU/MiB).
+- `limits::tests::check_bounds`, `host_limits_are_sane`: over-host vCPUs → `VmError::TooManyCpus`, too much / too little memory → `TooMuchMemory` / `TooLittleMemory`, checked before boot.
+
+Verified on the Azure Windows 11 VM (build 26200) as the normal user (`--as user`, Medium integrity), branch `feat/w0-w1-test-infra-spike` at `a674e06` (PR #36): `NANOSB_LIVE_VM=1 cargo test -p nanosb-win-vmm` → 15 passed, 1 ignored by design; fmt and clippy `-D warnings` clean.
+
+==============================================================================
+#28 Epic W6 — WHP VM and network crates
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, epic, epic:W6
+
+Tracking issue for epic W6.
+
+- [ ] #22 WIN-32 — `nanosb-win-vmm`: spec, boot subprocess, wait
+- [ ] #23 WIN-33 — Console on pipes
+- [ ] #24 WIN-34 — vsock bridge
+- [ ] #25 WIN-35 — Pause, resume, stop, exit codes
+- [ ] #26 WIN-36 — `nanosb-win-net`: gvproxy sidecar
+- [ ] #27 WIN-37 — Limits
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+All sub-issues (#22–#27) are done and closed.
+
+==============================================================================
+#29 WIN-63 — `install.ps1` / `uninstall.ps1`
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, P1, epic:W10
+
+**Epic:** W10 — Installer and release (this repo's part)
+
+**Done when**
+
+Per-user install into `%USERPROFILE%\.nanosandbox`; checks prerequisites via `nanosb-win-setup`; offers to enable `HypervisorPlatform` with an elevation prompt; uninstall removes everything it added
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+Status: **OPEN**. Commits `439284b` and `cb55f77` on #36 (branch `feat/w0-w1-test-infra-spike`).
+
+**PASS**, on the Windows 11 VM as the normal user (Medium integrity), via `install/test-install.ps1` → `INSTALL_TEST_OK`:
+- Per-user install into `%USERPROFILE%\.nanosandbox\bin`, or `$env:NANOSB_HOME\bin`. No admin needed.
+- Every `bin\` file is checked against `SHA256SUMS` before anything is copied. A tampered release is refused and leaves nothing behind.
+- The prerequisite check runs through `nanosb-win-setup check --json`. On the VM all 7 checks pass: build 26200, x64, firmware, HypervisorPlatform, WHP partition created as this user, deps present, disk.
+- Reinstalling is idempotent: the PATH entry is added only once.
+- Uninstall removes exactly the files it recorded and the PATH text it appended. The user PATH comes back byte-identical, with or without a trailing `;`. User data is kept unless `-RemoveData` is given.
+- `-RemoveData` deletes the home only if install created it (marker `.nanosb-created`). A home that existed before the install is left in place.
+
+**OPEN**
+1. The release doesn't contain `nanosb.exe` yet. The installer takes whatever is listed in `SHA256SUMS`, so it only needs adding to the zip, but that depends on the W8 full build.
+2. The HypervisorPlatform offer and its elevation prompt are untested: the test VM already has the feature on. Next step: turn the feature off on the VM, restart, check that `nanosb-win-setup` reports it with the fix and that the installer offers to enable it, then turn it back on.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+PASS. `test-install.ps1` → INSTALL_TEST_OK on the VM as the normal user, all cases including the non-ASCII home (case 9, 5a5937f). install.ps1 / uninstall.ps1 / nanosb-win-setup interoperate (INTEROP_OK).
+
+==============================================================================
+#30 WIN-64 — winget manifest
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, P2, epic:W10
+
+**Epic:** W10 — Installer and release (this repo's part)
+
+**Done when**
+
+`winget install` works from a local manifest; submission checklist written
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-12:
+
+Status: **OPEN**. Commits `d839619` and `9993c10` on #36.
+
+**PASS** on the Windows 11 VM as the normal user, winget 1.11.510:
+- `New-WingetManifest.ps1` writes the 1.10.0 manifests (zip with nested portable commands, one alias per `bin\*.exe`, installer SHA-256 taken from the zip). `winget validate --manifest` passes with no warnings. That needed one fix: `Scope` isn't supported for portable installers.
+- `winget install --manifest` downloads the zip from a localhost server and verifies the installer hash.
+- The submission checklist is in `install/winget/README.md`.
+
+**OPEN**
+1. **The install fails after the hash check**, with `0x8A150001` (internal error). The winget log ends while it applies the mark of the web through `IAttachmentExecute`. The test runs as the user in a non-interactive session (S4U, no desktop), which probably explains it, but that isn't proven. Next step: reproduce in a real interactive session on the VM. If it passes there, find out what that step needs and give the test session it. If it fails there too, fix the packaging.
+2. Running `nanosb --version` through the alias waits for `nanosb.exe` (W8).
+
+Setup done on the test VM: App Installer registered for the test user, and the admin setting `LocalManifestFiles` enabled.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+PASS. winget now uses the nested exe installer `nanosb-win-setup install` (commits c2df1c0 and 5a5937f, PR #36). `test-winget.ps1` → WINGET_TEST_OK on the Windows 11 VM as the normal user: install, 4 commands on PATH, Apps & features 0.3.0, `winget list`, and `winget uninstall` leaves no files, PATH entry or ARP key behind.
+
+==============================================================================
+#31 WIN-65 — Authenticode signing
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, P1, epic:W10
+
+**Epic:** W10 — Installer and release (this repo's part)
+
+**Done when**
+
+Signing step in the release workflow for every `.exe` and `.dll`; unsigned build fails the release job
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: Authenticode signing needs a signing decision and a certificate. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#32 Epic W10 — Installer and release (this repo's part)
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-16
+labels: windows, epic, epic:W10
+
+Tracking issue for epic W10.
+
+- [ ] #29 WIN-63 — `install.ps1` / `uninstall.ps1`
+- [ ] #30 WIN-64 — winget manifest
+- [ ] #31 WIN-65 — Authenticode signing
+
+---
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+
+----------------------------------------
+jvaca92Code, 2026-12-16:
+
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: #29 and #30 are done; #31 (signing) is not. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+
+==============================================================================
+#33 WIN-70 — TSI: TCP connect after a UDP DNS lookup works
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+Root cause of "could not watch connect completion: handle already registered" in libkrun's Windows TSI fixed (fork patch + upstream PR); in the guest `nslookup example.com` followed by `wget http://example.com` succeeds 20/20 times, plus mixed UDP/TCP stress; run as the normal user
+
+---
+Roadmap: `docs/roadmap.md`; spike evidence: `docs/spike-results.md` in this repo. Rule: every item must reach PASS (AGENTS.md).
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: patch 0001 fixes stale epoll watches on reused SOCKET values. 20/20 sequential lookup+wget by name; 6 parallel workers 300/300; no WARN/ERROR in libkrun log.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#34 WIN-71 — virtio-fs from NTFS: POSIX semantics
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+In the guest on a share from an NTFS directory, as the normal user without Developer Mode or symlink privilege: `ln -s` creates a symlink that reads back and survives a remount, two names differing only in case are distinct files, `chmod +x` persists, `git status` on a 10,000-file repo completes in under 2 s warm; any host-side setup (e.g. per-directory case sensitivity) is applied by our code, not by hand
+
+---
+Roadmap: `docs/roadmap.md`; spike evidence: `docs/spike-results.md` in this repo. Rule: every item must reach PASS (AGENTS.md).
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: patch 0002 (LX_SYMLINK reparse points, no privilege needed) + share setup (`spike/boot/src/share.rs`, per-directory case sensitivity with delete-child self-grant). Symlinks survive remount, case-distinct names, chmod persists, warm `git status` on 10k files 0.23–0.40 s.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
+
+==============================================================================
+#35 WIN-72 — Pause/resume keeps guest time correct
+closed, by jvaca92Code, 2026-12-11, closed 2026-12-11
+labels: windows, P1, epic:W1
+
+**Epic:** W1 — WHP spike (go/no-go gate)
+
+**Done when**
+
+After a 10 s pause and resume, guest wall clock is within 1 s of the host (measured 10 times), with the production kernel config; mechanism (clocksource, time resync on resume) implemented in our code
+
+---
+Roadmap: `docs/roadmap.md`; spike evidence: `docs/spike-results.md` in this repo. Rule: every item must reach PASS (AGENTS.md).
+
+----------------------------------------
+jvaca92Code, 2026-12-11:
+
+PASS: production kernel (Hyper-V TSC page clocksource) + patch 0003 (timesync on Windows). After each of 10 × 10 s pauses the guest clock is within 11 ms of the host.
+
+Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).

@@ -942,7 +942,7 @@ pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     // Asked for by name: one that a removal left aside gets its name back. (One
     // that still looks at it finds that, and leaves the clone.)
     let roots = sandbox::project::clones_roots();
-    let above = path.parent().and_then(&real);
+    let above = path.parent().and_then(real);
     let in_clones = above.is_some_and(|above| {
         let mut roots = roots.iter().filter_map(|r| real(r));
         roots.any(|root| above.parent() == Some(&root))

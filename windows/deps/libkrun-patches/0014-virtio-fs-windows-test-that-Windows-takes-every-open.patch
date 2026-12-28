@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:14:00 +0100
+Subject: [PATCH] virtio/fs/windows: test that Windows takes every open the
+ server makes
+
+Windows refuses some create options together, and some of them only for a
+folder or only for a file. Ask it, for a folder and a file, with each kind of
+access and the options the server uses.
+
+Test: a_folder_and_a_file_open_with_every_access.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 34 +++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 1be5e00..201835c 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -6548,6 +6548,40 @@ mod tests {
+         assert_eq!(set(1_000_000_000), 1_000_000_000);
+     }
+ 
++    /// Windows refuses some options together, so ask it, with those the server uses.
++    #[test]
++    fn a_folder_and_a_file_open_with_every_access() {
++        let share = Share::new("open-access");
++        let file = share.root.join("sub").join("inside.txt");
++        let kinds = [
++            (&share.root, FILE_DIRECTORY_FILE),
++            (&share.root, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT),
++            (&share.root, FILE_OPEN_REPARSE_POINT),
++            (&file, 0),
++            (&file, FILE_OPEN_REPARSE_POINT),
++            (&file, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT),
++        ];
++        for (path, options) in kinds {
++            for desired_access in [
++                FILE_READ_ATTRIBUTES,
++                FILE_WRITE_ATTRIBUTES,
++                FILE_READ_EA | FILE_WRITE_EA,
++                DELETE,
++                GENERIC_READ,
++                GENERIC_READ | GENERIC_WRITE,
++            ] {
++                let flags = OpenFlags {
++                    desired_access,
++                    create_disposition: FILE_OPEN,
++                    create_options: options | FILE_SYNCHRONOUS_IO_NONALERT,
++                };
++                if let Err(e) = open_handle(path, &flags).map(HandleGuard) {
++                    panic!("{path:?} {desired_access:#x} {options:#x}: {e}");
++                }
++            }
++        }
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

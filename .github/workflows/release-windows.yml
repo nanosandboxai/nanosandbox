@@ -13,15 +13,12 @@ name: Release (Windows)
 # and Linux assets. Pull requests that touch the Windows packaging, and
 # manual runs, build and install-test the same assets without publishing.
 #
-# Pins (move them together; see docs/windows.md#release-pins):
-#   - nanosanbox-win commit: the `rev` of the nanosb-win-* crates in
-#     runtime/crates/runtime/Cargo.toml. nanosb-win-setup.exe and
-#     install.ps1 / uninstall.ps1 come from that same commit.
-#   - deps-windows-amd64.zip: until nanosanbox-win publishes a `deps-v*`
-#     release, the `deps-windows-amd64` artifact of the successful
-#     release-deps.yml run WIN_DEPS_RUN_ID (built from that same commit),
-#     checked against WIN_DEPS_SHA256. Set WIN_DEPS_RELEASE to the deps-v*
-#     tag once it exists; the zip then comes from that release.
+# nanosb-win-setup.exe and install.ps1 / uninstall.ps1 come from windows/ of the
+# same commit. One pin (see docs/windows.md#release-pins):
+#   - deps-windows-amd64.zip: until a `windows-deps-v*` release exists, the
+#     `deps-windows-amd64` artifact of the successful deps run WIN_DEPS_RUN_ID
+#     in WIN_DEPS_REPO, checked against WIN_DEPS_SHA256. Set WIN_DEPS_RELEASE to
+#     the tag once it exists; the zip then comes from that release.
 
 on:
   workflow_call:
@@ -35,6 +32,9 @@ on:
     paths:
       - '.github/workflows/release-windows.yml'
       - 'scripts/release/windows/**'
+      - 'windows/install/**'
+      - 'windows/crates/nanosb-win-setup/**'
+      - 'windows/deps/check-pe-imports.ps1'
       - 'scripts/sdk/build-runtime-bundle.ps1'
       - 'scripts/sdk/ensure-runtime.ps1'
       - 'scripts/sdk/with-helper.ps1'
@@ -53,9 +53,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  WIN_REPO: nanosandboxai/nanosanbox-win
-  # deps-windows-amd64.zip: release-deps.yml run 52242102021 on nanosanbox-win
-  # f0187c2c (pull request 42; the crates' rev). Its artifact expires 2027-03-28.
+  WIN_DEPS_REPO: nanosandboxai/nanosanbox-win
+  # deps-windows-amd64.zip: release-deps.yml run 52242102021 of the former
+  # nanosanbox-win repository (f0187c2c: the sources in windows/deps).
+  # Its artifact expires 2027-03-28.
   WIN_DEPS_RUN_ID: '52242102021'
   WIN_DEPS_RELEASE: ''
   WIN_DEPS_SHA256: 'ae49e079f39c07147bdb907ba1580b6413b6798bd2728afbf0f102327a327055'
@@ -72,7 +73,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           targets: x86_64-unknown-linux-musl
       - name: Set version from tag (or the dispatch input)
@@ -102,16 +103,12 @@ jobs:
     needs: exec-agent
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
-      # 1.100, as in ci.yml's windows-host job.
-      RUSTUP_TOOLCHAIN: "1.100.1"
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve version and the nanosanbox-win pin
+      - name: Resolve version
         id: version
         shell: pwsh
         env:
@@ -121,26 +118,15 @@ jobs:
           if (-not $v -and $env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF.Substring('refs/tags/v'.Length) }
           $v = $v -replace '^v', ''
           if (-not $v) { $v = (Get-Content VERSION -Raw).Trim() }
-          $toml = Get-Content runtime/crates/runtime/Cargo.toml -Raw
-          $revs = @([regex]::Matches($toml, 'nanosanbox-win", rev = "([0-9a-f]{40})"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-          if ($revs.Count -ne 1) { throw "expected one nanosanbox-win rev in runtime/crates/runtime/Cargo.toml, found: $($revs -join ', ')" }
           "version=$v" >> $env:GITHUB_OUTPUT
-          "win_rev=$($revs[0])" >> $env:GITHUB_OUTPUT
-          Write-Host "version $v, nanosanbox-win $($revs[0])"
+          Write-Host "version $v"
 
       - name: Set version from tag (or the dispatch input)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         shell: bash
         run: bash scripts/set-version.sh "${{ steps.version.outputs.version }}"
 
-      - name: Checkout nanosanbox-win at the pinned commit
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.WIN_REPO }}
-          ref: ${{ steps.version.outputs.win_rev }}
-          path: _win
-
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           # rustfmt: libkrun-via-libc's build script formats generated code.
           components: rustfmt
@@ -157,22 +143,22 @@ jobs:
         run: cargo build --release -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
 
       - name: Build nanosb-win-setup.exe
-        run: cargo build --release --manifest-path _win/Cargo.toml -p nanosb-win-setup
+        run: cargo build --release -p nanosb-win-setup
 
-      - name: deps-windows-amd64.zip from the deps-v* release
+      - name: deps-windows-amd64.zip from the windows-deps-v* release
         if: env.WIN_DEPS_RELEASE != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download $env:WIN_DEPS_RELEASE --repo $env:WIN_REPO --pattern deps-windows-amd64.zip --dir _deps
+        run: gh release download $env:WIN_DEPS_RELEASE --repo $env:WIN_DEPS_REPO --pattern deps-windows-amd64.zip --dir _deps
 
-      - name: deps-windows-amd64.zip from the pinned release-deps run
+      - name: deps-windows-amd64.zip from the pinned deps run
         if: env.WIN_DEPS_RELEASE == ''
         uses: actions/download-artifact@v4
         with:
           name: deps-windows-amd64
           path: _deps
-          repository: ${{ env.WIN_REPO }}
+          repository: ${{ env.WIN_DEPS_REPO }}
           run-id: ${{ env.WIN_DEPS_RUN_ID }}
           github-token: ${{ github.token }}
 
@@ -195,12 +181,12 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $src = if ($env:WIN_DEPS_RELEASE) { "($env:WIN_REPO release $env:WIN_DEPS_RELEASE)" } else { "($env:WIN_REPO release-deps run $env:WIN_DEPS_RUN_ID)" }
+          $src = if ($env:WIN_DEPS_RELEASE) { "($env:WIN_DEPS_REPO release $env:WIN_DEPS_RELEASE)" } else { "($env:WIN_DEPS_REPO deps run $env:WIN_DEPS_RUN_ID)" }
           ./scripts/release/windows/package.ps1 -Version "${{ steps.version.outputs.version }}" `
             -Nanosb target/release/nanosb.exe -Runtime target/release/nanosb-runtime.exe `
-            -Setup _win/target/release/nanosb-win-setup.exe -ExecAgent _agent/exec-agent-x86_64 `
-            -DepsZip _deps/deps-windows-amd64.zip -InstallerDir _win/install -OutDir dist `
-            -PeCheck _win/deps/check-pe-imports.ps1 `
+            -Setup target/release/nanosb-win-setup.exe -ExecAgent _agent/exec-agent-x86_64 `
+            -DepsZip _deps/deps-windows-amd64.zip -InstallerDir windows/install -OutDir dist `
+            -PeCheck windows/deps/check-pe-imports.ps1 `
             -DepsSource $src
           Get-ChildItem dist | Format-Table Name, Length
 
