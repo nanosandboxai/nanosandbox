@@ -1198,12 +1198,18 @@ fn pull(m: &Machine) {
         // Docker Hub on a new machine (fixed since, ad118644).
         let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
         let curl = windows.join("System32").join("curl.exe");
+        // (Or from the registry that the image names.)
+        let named = config().image.split('/').next().unwrap_or_default();
+        let named = Some(named).filter(|host| host.contains('.') && *host != "docker.io");
         for host in [
             "index.docker.io",
             "auth.docker.io",
             "registry-1.docker.io",
             "production.cloudflare.docker.com",
-        ] {
+        ]
+        .into_iter()
+        .chain(named)
+        {
             let url = format!("https://{host}/v2/");
             let args = ["-sS", "-m", "30", "-o", "NUL", "-w", "%{http_code}", &url];
             eprintln!("{host}: {:?}", run(&mut command(&curl, &args), 40));

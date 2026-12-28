@@ -3,6 +3,10 @@
 //! out, programs run with a time limit, and the table of cases.
 #![allow(dead_code)]
 
+#[path = "../live_common/hub.rs"]
+mod hub;
+use hub::hub;
+
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -269,10 +273,9 @@ pub fn config() -> &'static Config {
             // On Windows a project on the sandbox's own disk needs git in it.
             image: if cfg!(windows) {
                 std::env::var("NANOSB_GIT_TEST_IMAGE")
-                    .unwrap_or_else(|_| "docker.io/alpine/git:latest".into())
+                    .unwrap_or_else(|_| hub("docker.io/alpine/git:latest"))
             } else {
-                std::env::var("NANOSB_TEST_IMAGE")
-                    .unwrap_or_else(|_| "library/alpine:latest".into())
+                std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
             },
             new,
             keep: var("NANOSB_UPGRADE_KEEP").is_some(),
