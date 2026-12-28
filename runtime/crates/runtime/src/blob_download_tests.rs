@@ -1,6 +1,7 @@
 //! Against a registry of our own on this computer: what a real one does when
 //! its connection breaks or a server of it has trouble.
 use super::*;
+use crate::auth::CredentialStore;
 use crate::config::RegistryConfig;
 use crate::image::LayerProgress;
 use sha2::{Digest, Sha256};
@@ -40,14 +41,18 @@ enum How {
     /// The manifest, not the blob: this status so many times, with these words. (0: half
     /// an answer.)
     Manifest(u16, usize, &'static str),
-    /// It gives a token first, and nothing without one. So many times that it is asked
-    /// for one: this.
-    Token(u16, usize, &'static str),
+    /// It has a token server, and gives nothing without a token unless it is `true`. So
+    /// many times that it is asked for a token: this. (0: no answer.)
+    Token(u16, usize, &'static str, bool),
 }
 
 struct Registry {
     host: String,
     asked: Arc<AtomicUsize>,
+    /// How often a password came.
+    passwords: Arc<AtomicUsize>,
+    /// Pull from it with one.
+    password: bool,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -66,17 +71,30 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = listener.local_addr().unwrap().to_string();
     let asked = Arc::new(AtomicUsize::new(0));
-    let count = asked.clone();
+    let passwords = Arc::new(AtomicUsize::new(0));
+    let (count, seen) = (asked.clone(), passwords.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let count = count.clone();
-            std::thread::spawn(move || serve(stream, how, parts, config_too, &count));
+            let (count, seen) = (count.clone(), seen.clone());
+            std::thread::spawn(move || serve(stream, how, parts, config_too, &count, &seen));
         }
     });
-    Registry { host, asked }
+    Registry {
+        host,
+        asked,
+        passwords,
+        password: false,
+    }
 }
 
-fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &AtomicUsize) {
+fn serve(
+    stream: TcpStream,
+    how: How,
+    parts: bool,
+    config_too: bool,
+    asked: &AtomicUsize,
+    passwords: &AtomicUsize,
+) {
     let mut from = BufReader::new(stream.try_clone().unwrap());
     let mut to = stream;
     let (blob, config) = (layer(), b"{}".to_vec());
@@ -95,6 +113,9 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
             }
             let line = line.to_lowercase();
             token |= line.trim() == "authorization: bearer t0";
+            if line.starts_with("authorization: basic ") {
+                passwords.fetch_add(1, Ordering::SeqCst);
+            }
             if let Some(r) = line.trim().strip_prefix("range: bytes=") {
                 range = r.trim_end_matches('-').parse::<usize>().ok();
             }
@@ -119,9 +140,10 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
             let (digest, size) = (sha(bytes), bytes.len());
             format!(r#"{{"mediaType":"{kind}","digest":"{digest}","size":{size}}}"#)
         };
-        if let How::Token(code, times, says) = how {
+        if let How::Token(code, times, says, open) = how {
             if path.starts_with("/token") {
                 match asked.fetch_add(1, Ordering::SeqCst) {
+                    n if n < times && code == 0 => return,
                     n if n < times => {
                         answer(&format!("{code} No"), "", says.as_bytes(), says.len())
                     }
@@ -130,7 +152,7 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
                 .ok();
                 continue;
             }
-            if !token {
+            if !token && (!open || path == "/v2/") {
                 let here = from.get_ref().local_addr().unwrap();
                 let where_ = format!("Bearer realm=\"http://{here}/token\",service=\"s\"");
                 let more = format!("WWW-Authenticate: {where_}\r\n");
@@ -246,9 +268,13 @@ const SILENCE: Duration = Duration::from_secs(2);
 /// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
 async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
     READ_IN_TESTS.set(silent.then_some(SILENCE));
+    let mut credentials = CredentialStore::empty();
+    if r.password {
+        credentials.add_credentials(&r.host, "u".into(), "p".into());
+    }
     let manager = ImageManager::with_options(
         home.to_path_buf(),
-        None,
+        Some(credentials),
         vec![RegistryConfig {
             host: r.host.clone(),
             insecure: true,
@@ -437,20 +463,64 @@ async fn a_pull_limit_says_what_helps() {
 /// The registry only says 401 then: `oci-client` asks it without a token.
 #[tokio::test]
 async fn a_token_that_does_not_come_is_asked_for_again() {
-    let home = tempfile::tempdir().unwrap();
-    let r = registry(How::Token(503, 1, "<html>busy</html>"), true, false);
-    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
-    assert_eq!(
-        r.asked.load(Ordering::SeqCst),
-        3,
-        "two for it, and the layer"
-    );
-    // A refusal is one: what it says is told.
+    // (The body says nothing about the kind of a failure.)
+    for (code, says) in [
+        (503, "<html>busy</html>"),
+        (
+            503,
+            r#"{"errors":[{"code":"UNAVAILABLE","message":"busy"}]}"#,
+        ),
+        (401, "denied"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Token(code, 2, says, false), true, false);
+        assert_eq!(
+            pull(&r, home.path(), false).await.0,
+            Ok(()),
+            "{code} {says}"
+        );
+        let asked = r.asked.load(Ordering::SeqCst);
+        assert_eq!(asked, 4, "three for it, and the layer");
+    }
+    // An image that needs none comes without, whatever the token server does.
+    for code in [503, 401, 0] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Token(code, usize::MAX, "{}", true), true, false);
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{code}");
+    }
+}
+
+/// An account may be locked after a few wrong ones.
+#[tokio::test]
+async fn a_password_is_sent_once_when_there_is_any_answer() {
     let says = r#"{"details":"incorrect username or password"}"#;
-    let r = registry(How::Token(401, usize::MAX, says), true, false);
-    let why = pull(&r, home.path(), false).await.0.unwrap_err();
-    assert!(why.contains("Not authorized"), "{why}");
-    assert!(why.contains("incorrect username"), "{why}");
+    let long = format!("<html>\n{}</html>", "no \n".repeat(500));
+    let long: &'static str = long.leak();
+    for (code, says, told) in [
+        (401, says, "incorrect username or password"),
+        (401, "wrong password", "wrong password"),
+        (503, long, "<html> no no no"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut r = registry(How::Token(code, usize::MAX, says, false), true, false);
+        r.password = true;
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert!(why.contains("Not authorized"), "{why}");
+        assert!(why.contains(told), "{why}");
+        assert!(why.len() < 600 && !why.contains('\n'), "{why}");
+        assert_eq!(r.passwords.load(Ordering::SeqCst), 1, "{why}");
+        // A public image comes all the same, its layer too.
+        let mut r = registry(How::Token(code, usize::MAX, says, true), true, false);
+        r.password = true;
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+        assert_eq!(r.passwords.load(Ordering::SeqCst), 1);
+    }
+    // No answer at all: it may be sent again. One that works gets the image.
+    let home = tempfile::tempdir().unwrap();
+    let mut r = registry(How::Token(0, 2, "", false), true, false);
+    r.password = true;
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(r.passwords.load(Ordering::SeqCst), 3);
 }
 
 /// The config is a blob too; and the layers that came stay when it does not.

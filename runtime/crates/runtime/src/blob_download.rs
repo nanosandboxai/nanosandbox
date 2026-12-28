@@ -118,20 +118,68 @@ fn passes(e: &OciDistributionError) -> bool {
     }
 }
 
-/// The manifest of `image` for this computer, and its digest.
+/// `text` on one line, and no more of it than fits there.
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Whether a server answered `e`, and not the connection.
+fn answered(e: &OciDistributionError) -> bool {
+    match e {
+        OciDistributionError::RequestError(e) => e.is_body() || e.is_decode(),
+        _ => true,
+    }
+}
+
+/// The manifest of `image` for this computer, and its digest. When the sign-in `auth` is
+/// refused, `client` becomes what `stranger` makes: one that knows no sign-in.
+///
+/// The token that most registries want is asked for first: `oci-client` goes on without
+/// one that does not come, and says no more than 401.
 pub(crate) async fn manifest(
-    client: &Client,
+    client: &mut Client,
+    stranger: impl Fn() -> Result<Client, String>,
     image: &Reference,
     auth: &RegistryAuth,
 ) -> Result<(OciImageManifest, String), String> {
+    let mut auth = auth;
+    let mut refused = None;
     let mut tries = 0;
     loop {
-        let why = match manifest_once(client, image, auth).await {
-            Ok(manifest) => return Ok(manifest),
-            Err(Failed::Final(why)) => return Err(why),
-            Err(Failed::Passing(why)) => why,
-        };
         tries += 1;
+        let mut no_token = refused.clone();
+        if refused.is_none() {
+            if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
+                let why = format!("No token: {}", short(&said(&e)));
+                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                    // Never the same password again: a few wrong ones can lock an
+                    // account. The image may be a public one.
+                    warn!("{image}: the sign-in is not taken; going on without it. {why}");
+                    (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
+                    refused = Some(why.clone());
+                } else if tries < TRIES {
+                    warn!("{image}: {why}; trying again");
+                    tokio::time::sleep(PAUSE / 2 * tries).await;
+                    continue;
+                }
+                no_token = Some(why);
+            }
+        }
+        let e = match client.pull_image_manifest(image, auth).await {
+            Ok(manifest) => return Ok(manifest),
+            Err(e) => e,
+        };
+        let why = match no_token {
+            Some(no_token) if answered(&e) => format!("{}. {no_token}", said(&e)),
+            _ => said(&e),
+        };
+        if !passes(&e) {
+            return Err(why);
+        }
         if tries >= TRIES {
             return Err(format!("{why} (tried {TRIES} times)"));
         }
@@ -139,33 +187,6 @@ pub(crate) async fn manifest(
         // (Shorter than for a blob: an image that is here already waits for it.)
         tokio::time::sleep(PAUSE / 2 * tries).await;
     }
-}
-
-async fn manifest_once(
-    client: &Client,
-    image: &Reference,
-    auth: &RegistryAuth,
-) -> Result<(OciImageManifest, String), Failed> {
-    // Without a token the client asks for the manifest all the same, and hears no more
-    // than 401: so the token first, which it keeps.
-    let token = client.auth(image, auth, RegistryOperation::Pull).await;
-    let refused = match token {
-        Ok(_) => None,
-        Err(e) if passes(&e) => return Err(Failed::Passing(said(&e))),
-        // This error has no status. A refusal is JSON, a broken server's page is not.
-        Err(OciDistributionError::AuthenticationFailure(why))
-            if !why.trim_start().starts_with('{') =>
-        {
-            return Err(Failed::Passing(format!("it gives no token: {why}")));
-        }
-        Err(e) => Some(e),
-    };
-    let asked = client.pull_image_manifest(image, auth).await;
-    asked.map_err(|e| match (passes(&e), refused) {
-        (true, _) => Failed::Passing(said(&e)),
-        (false, Some(refused)) => Failed::Final(format!("{}. {refused}", said(&e))),
-        (false, None) => Failed::Final(said(&e)),
-    })
 }
 
 /// Of a blob.
