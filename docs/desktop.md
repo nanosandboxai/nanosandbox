@@ -858,8 +858,8 @@ waits for (`discards_hold`; closing it asks `discards_run` first); when macOS it
 ends the app (the Dock's Quit, logging out), it is hidden.
 `$NANOSB_HOME/desktop/discard-cut-off.json` names the panes from before the wait until
 all have ended, so a forced quit leaves it too: the next launch says what was cut off,
-and one while the app still waits says that. Kill (and `/destroy`, and a remove on the
-Sandboxes page) of a pane cuts its reset in the guest off as well: the host finishes it
+and one while the app still waits says that. Kill (and `/destroy`, a remove on the
+Sandboxes page and a recreate) of a pane cuts its reset in the guest off as well: the host finishes it
 once the sandbox is down, before the kill saves the clone.
 
 **Quit (decision R1).** When the app exits (⌘Q, closing the window, any

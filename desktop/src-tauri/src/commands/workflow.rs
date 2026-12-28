@@ -1039,6 +1039,28 @@ mod tests {
         assert!(!discards.killed(id) && !clone.join("agent.txt").exists());
     }
 
+    /// Nor does a recreate, which saves the clone as well.
+    #[test]
+    fn a_recreate_counts_as_leaving_for_a_discard() {
+        struct Asks<'a>(&'a Discards, u32);
+        impl crate::agents::SandboxKiller for Asks<'_> {
+            fn kill(&self, _: &str) -> Result<(), ApiError> {
+                assert!(self.0.killed(self.1), "before its guest is cut off");
+                Ok(())
+            }
+            fn wait_down(&self, _: &str, _: Duration) -> bool {
+                assert!(self.0.killed(self.1));
+                true
+            }
+        }
+        let (_tmp, ws, id, _src, clone) = pane_with_clone();
+        commit(&clone, "agent.txt");
+        let discards = Discards::default();
+        ws.stop_for_recreate(&discards, id, &Asks(&discards, id))
+            .unwrap();
+        assert!(!discards.killed(id), "the new sandbox can be reset");
+    }
+
     #[test]
     fn apply_fast_forwards_and_force_asks_first() {
         let (_tmp, ws, id, src, clone) = pane_with_clone();

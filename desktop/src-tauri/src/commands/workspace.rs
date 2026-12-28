@@ -1192,13 +1192,16 @@ impl Workspace {
     /// teardown the clone stays with the pane and the error says where it
     /// is (nothing is recreated). The caller closes the terminal and creates
     /// the sandbox again in the same pane. Returns the sandbox and the
-    /// teardown's notes (work saved under a `-moved-` ref).
+    /// teardown's notes (work saved under a `-moved-` ref). A `/discard` in the
+    /// sandbox, which the kill cuts off, is finished by the host first.
     pub fn stop_for_recreate(
         &self,
+        discards: &super::workflow::Discards,
         id: u32,
         killer: &dyn crate::agents::SandboxKiller,
     ) -> Result<(String, Vec<String>), ApiError> {
         let sandbox = self.sandbox_of(id)?;
+        let _discards = discards.ending(self, &sandbox);
         match self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))? {
             Ok(Teardown::Failed { error }) => {
                 let clone = self.clone_path(id);
