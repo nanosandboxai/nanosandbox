@@ -2218,7 +2218,7 @@ struct BootedVm {
     stdout_read: std::io::PipeReader,
     stderr_read: std::io::PipeReader,
     vm_pid: Option<i32>,
-    /// What this boot says, when it is not in this process's log (Windows).
+    /// What this boot says, but for what is in this process's log.
     said: Option<vm_log::Said>,
 }
 

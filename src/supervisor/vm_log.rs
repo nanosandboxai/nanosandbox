@@ -7,10 +7,10 @@
 //! `[vm-<id>] <line>` / `[vm-<id>-stdout] <line>`; [`VmLogTail`] is a
 //! `tracing` layer that keeps the last [`KEEP`] such lines.
 //!
-//! On Windows nothing is forwarded: the guest agent writes to the console's
-//! stderr, which the workload has after it, and the kernel to the VM process's
-//! own log. There [`Said`] keeps what a boot says until the agent says that it is
-//! over. A workload's lines never count: it could claim that its disk is damaged.
+//! The guest agent writes to the console's stderr, which the workload has after
+//! it (and on Windows the kernel to the VM process's own log). [`Said`] keeps what a
+//! boot says until the agent says that it is over. A workload's lines never count: it
+//! could claim that its disk is damaged.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -28,6 +28,9 @@ pub const KEEP: usize = 16;
 
 /// How many of the last lines a failure reason quotes.
 pub const QUOTED: usize = 2;
+
+/// How the guest agent's last line begins when it ends the boot itself.
+const AGENT_ENDS: &str = "exec-agent boot: ";
 
 static TAIL: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
@@ -71,6 +74,7 @@ pub fn vm_line(message: &str) -> Option<&str> {
 
 fn push(line: &str) {
     // Quoted in `state.json` and shown in terminals.
+    let line = kernel_line(line).unwrap_or(line);
     let mut tail = TAIL.lock().unwrap_or_else(|e| e.into_inner());
     keep(&mut tail, super::guest_text::clean(line));
 }
@@ -96,10 +100,9 @@ pub fn forget() {
     TAIL.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// What one boot says before anything but itself runs in the VM, where the VM's
-/// lines are not in this process's log ([`BootOutput`]). Nothing counts that is
-/// not proven to be the boot's: the console's stderr has to be read to its end
-/// without the line that says the boot is over.
+/// What one boot says before anything but itself runs in the VM ([`BootOutput`]). Of
+/// the console nothing counts that is not proven to be the boot's: its stderr has to
+/// be read to its end without the line that says the boot is over.
 #[derive(Debug, Clone)]
 pub struct Said {
     at: BootOutput,
@@ -156,21 +159,34 @@ impl Said {
 
     /// Look at the kernel's lines now: the VM process's log goes with the VM.
     pub fn note_kernel(&self) {
-        let lines = kernel_lines(&self.at);
+        let lines = self.kernel();
         self.heard().kernel = Some(lines);
     }
 
-    /// The kernel's last lines and then the guest agent's; none unless the VM
-    /// ended while it booted.
+    fn kernel(&self) -> Vec<String> {
+        match &self.at.kernel_log {
+            Some(log) => kernel_lines(log, self.at.kernel_log_from),
+            // No workload writes there.
+            None => tail(),
+        }
+    }
+
+    /// The kernel's last lines and then the guest agent's: these only when the VM ended
+    /// while it booted. Otherwise there are only the kernel's that are in this
+    /// process's log.
     pub fn lines(&self) -> Vec<String> {
         let mut heard = self.heard();
         // (The agent's other word for it, in a file.)
         let ran = std::fs::metadata(&self.at.ran_sign).is_ok_and(|m| m.len() > 0);
-        if heard.over || !heard.ended || ran {
+        let booting = heard.ended && !heard.over && !ran;
+        if !booting && self.at.kernel_log.is_some() {
             return Vec::new();
         }
         let kernel = heard.kernel.take();
-        let mut all = kernel.unwrap_or_else(|| kernel_lines(&self.at));
+        let mut all = kernel.unwrap_or_else(|| self.kernel());
+        if !booting {
+            return all;
+        }
         all.extend(heard.lines.iter().cloned());
         all
     }
@@ -252,11 +268,11 @@ const KERNEL_LOG_READ: u64 = 256 * 1024;
 
 /// The guest console's last lines in the VM process's log, since this start.
 /// libkrun writes them as `[<time> ERROR init_or_kernel] <line>`.
-fn kernel_lines(at: &BootOutput) -> Vec<String> {
+fn kernel_lines(log: &std::path::Path, start: u64) -> Vec<String> {
     let read = || -> std::io::Result<Vec<u8>> {
-        let mut log = std::fs::File::open(&at.kernel_log)?;
+        let mut log = std::fs::File::open(log)?;
         let end = log.metadata()?.len();
-        let from = at.kernel_log_from.max(end.saturating_sub(KERNEL_LOG_READ));
+        let from = start.max(end.saturating_sub(KERNEL_LOG_READ));
         log.seek(SeekFrom::Start(from))?;
         let mut text = Vec::new();
         log.take(KERNEL_LOG_READ).read_to_end(&mut text)?;
@@ -449,7 +465,11 @@ fn exit_reason_before(
     };
     let quoted = match program {
         Some(_) => &[],
-        None => &lines[lines.len().saturating_sub(QUOTED)..],
+        // The agent ended the boot, and its last word says why.
+        None => {
+            let all = lines.last().is_some_and(|l| l.starts_with(AGENT_ENDS));
+            &lines[lines.len().saturating_sub(if all { 1 } else { QUOTED })..]
+        }
     };
     let mut reason = program.unwrap_or_else(|| match exit_code {
         Some(code) => format!("the VM exited (code {code}) before {what}"),
@@ -534,6 +554,7 @@ mod tests {
 
     #[test]
     fn the_layer_keeps_the_last_vm_lines() {
+        let _guard = TAIL_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let subscriber = tracing_subscriber::registry().with(VmLogTail);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("not a vm line");
@@ -558,6 +579,9 @@ mod tests {
 
     const MARK: &str = "nanosb-boot-end-1";
 
+    /// [`TAIL`] is one for the process.
+    static TAIL_TEST: Mutex<()> = Mutex::new(());
+
     /// A Windows start: its console and the log of its VM process.
     struct Boot {
         said: Said,
@@ -571,21 +595,25 @@ mod tests {
             let at = BootOutput {
                 end_mark: MARK.to_string(),
                 ran_sign: dir.path().join("workload-ran"),
-                kernel_log: dir.path().join("vm.log"),
+                kernel_log: Some(dir.path().join("vm.log")),
                 kernel_log_from: before.len() as u64,
             };
-            std::fs::write(&at.kernel_log, before).unwrap();
+            std::fs::write(at.kernel_log.as_ref().unwrap(), before).unwrap();
             Self {
                 said: Said::new(at),
                 _dir: dir,
             }
         }
 
+        fn kernel_log(&self) -> &std::path::Path {
+            self.said.at.kernel_log.as_ref().unwrap()
+        }
+
         fn log(&self, line: &str) {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
-                .open(&self.said.at.kernel_log)
+                .open(self.kernel_log())
                 .unwrap();
             writeln!(
                 f,
@@ -627,9 +655,9 @@ mod tests {
             let boot = Boot::new(&old);
             boot.log("[    0.2] a line");
             let log = "[nanosb-vm +12ms] running\n[t WARN  devices] init_or_kernel] no\n";
-            let mut text = std::fs::read_to_string(&boot.said.at.kernel_log).unwrap();
+            let mut text = std::fs::read_to_string(boot.kernel_log()).unwrap();
             text.push_str(log);
-            std::fs::write(&boot.said.at.kernel_log, text).unwrap();
+            std::fs::write(boot.kernel_log(), text).unwrap();
             boot.log(&damaged_line());
             let mount = format!("exec-agent boot: mount /dev/{OWN_DISK} on /.nanosb/rw: Structure needs cleaning (os error 117)");
             // (The last line looks as if the mark began.)
@@ -696,7 +724,7 @@ mod tests {
         guest.write_all(b"exec-agent boot: no git\n").unwrap();
         boot.log("before");
         boot.said.note_kernel();
-        std::fs::remove_file(&boot.said.at.kernel_log).unwrap();
+        std::fs::remove_file(boot.kernel_log()).unwrap();
         // A VM still has it: not for ever, and nothing is proven.
         let half = Said::new(boot.said.at.clone());
         half.read_rest(stderr.try_clone().unwrap(), Duration::from_millis(300));
@@ -707,6 +735,37 @@ mod tests {
         drop(guest);
         boot.said.read_rest(stderr, Duration::from_secs(60));
         assert_eq!(boot.said.lines(), ["before", "exec-agent boot: no git"]);
+    }
+
+    /// macOS and Linux: the kernel's lines are in this process's log, and stay there when
+    /// the workload speaks.
+    #[test]
+    fn a_failed_boot_says_the_agents_reason_after_the_forwarded_lines() {
+        let _guard = TAIL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let boot = |console: &str| {
+            let mut boot = Boot::new("");
+            boot.said.at.kernel_log = None;
+            forget();
+            push("[2026-12-28T07:42:47.753337Z ERROR init_or_kernel] eth0 is up");
+            assert_eq!(
+                boot.console(console, 7),
+                console.replace(&format!("{MARK}\n"), "")
+            );
+            boot.said.lines()
+        };
+        let why = "exec-agent boot: rootfs patches: remove /etc: Is a directory";
+        let lines = boot(&format!("{why} \u{1b}[31m\n"));
+        assert_eq!(lines, ["eth0 is up", &format!("{why} [31m")]);
+        let said = exit_reason(&lines, Some(125), None).text;
+        assert!(said.contains("code 125") && said.contains(why), "{said}");
+        assert!(!said.contains("eth0"), "what is not the reason: {said}");
+        // The boot of a kernel that gave up has no word of the agent.
+        let lines = boot("");
+        assert_eq!(lines, ["eth0 is up"]);
+        assert_eq!(
+            boot(&format!("{MARK}\n{}\n", damaged_line())),
+            ["eth0 is up"]
+        );
     }
 
     /// The lines of the kernels the runtime ships.

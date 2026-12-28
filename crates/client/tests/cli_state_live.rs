@@ -461,6 +461,87 @@ fn a_guest_that_is_behind_gets_the_hosts_time() {
     }
 }
 
+/// A boot that ends before the workload says why, in the same words on every system.
+/// What the workload says itself is never taken for that.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_boot_that_the_guest_ends_says_why() {
+    use nanosb_protocol::{RootfsPatch, SandboxSpec};
+    let _turn = turn();
+    let daemon = start_daemon("state-why");
+    let client = nanosb_client::SandboxClient::connect(&daemon.socket).unwrap();
+    let spec = |sb: &Named, script: &str| {
+        let mut spec = SandboxSpec::new(image());
+        spec.name = Some(sb.0.clone());
+        spec.cpus = Some(1);
+        spec.memory_mb = Some(512);
+        spec.command = Some("/bin/sh".into());
+        spec.command_args = vec!["-c".into(), script.into()];
+        spec
+    };
+    let failure = |sb: &Named| {
+        let state = sb.state();
+        assert_eq!(state["state"], "error", "{state}");
+        state["failure"]["reason"].as_str().unwrap().to_string()
+    };
+
+    // The guest's agent refuses a patch.
+    let files = tempfile::tempdir().unwrap();
+    let note = files.path().join("note.txt");
+    std::fs::write(&note, "note").unwrap();
+    let copy = RootfsPatch::CopyFile {
+        from: note.to_str().unwrap().into(),
+        to: "/proc/nsb/note.txt".into(),
+        mode: None,
+    };
+    let remove = RootfsPatch::Remove {
+        path: "/etc".into(),
+        recursive: false,
+    };
+    for (what, patch, says) in [
+        ("copy", copy, "copy a file to /proc/nsb/note.txt: "),
+        ("remove", remove, "remove /etc: "),
+    ] {
+        let sb = Named::new(&format!("why-{what}"));
+        let mut spec = spec(&sb, "sleep 600");
+        spec.patches = vec![patch];
+        let created = client.create(spec).expect_err(what).to_string();
+        let stored = failure(&sb);
+        let again = fails(&mut nanosb(&["restart", &sb.0]));
+        for told in [&created, &stored, &again, &failure(&sb)] {
+            eprintln!("{what}: {told}");
+            for part in ["(code 125)", "exec-agent boot: rootfs patches: ", says] {
+                assert!(told.contains(part), "no {part:?} in: {told}");
+            }
+        }
+    }
+
+    // Its program is not there.
+    let sb = Named::new("why-none");
+    let mut none = spec(&sb, "");
+    none.command = Some("/no/such/program".into());
+    let told = client.create(none).expect_err("no program").to_string();
+    let why = "\"/no/such/program\" was not found in the sandbox";
+    assert!(told.contains(why) && failure(&sb).contains(why), "{told}");
+
+    // A workload that says the same and ends the same.
+    let sb = Named::new("why-own");
+    let its = "echo 'exec-agent boot: rootfs patches: its own' >&2; exit 125";
+    let sandbox = client.create(spec(&sb, its)).expect("a workload that ran");
+    sandbox.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    let state = sb.state();
+    assert_eq!(state["state"], "stopped", "{state}");
+    assert_eq!(state["exit_code"], 125, "{state}");
+    assert!(state["failure"].is_null(), "{state}");
+    let dir = nanosb_client::sandbox_dir(&sb.0).join("logs");
+    let mut logs = String::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        logs += &String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap());
+    }
+    assert!(logs.contains("patches: its own"), "{logs}");
+    assert!(!logs.contains("nanosb-boot-end"), "{logs}");
+}
+
 /// Whoever asks for the end or the state of a sandbox that is being stopped is told
 /// it, at every moment of the stop, by the helper and by the sandbox itself.
 #[test]

@@ -1383,6 +1383,20 @@ struct SandboxState {
     boot_env_file: Option<PathBuf>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// With what line the last start's agent ends its boot.
+    boot_end: Option<String>,
+}
+
+impl SandboxState {
+    /// The sandbox's variables, and the agent's line for the end of the boot.
+    fn boot_env(&self) -> HashMap<String, String> {
+        let mut env = self.env.clone();
+        // (It is ours to say.)
+        env.remove(runtime_config::BOOT_END_ENV);
+        let mark = self.boot_end.clone();
+        env.extend(mark.map(|m| (runtime_config::BOOT_END_ENV.to_string(), m)));
+        env
+    }
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -2012,6 +2026,19 @@ impl LibkrunRuntime {
         code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
 
+    /// See [`super::VmDriver::boot_output`].
+    pub fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let sandboxes = self.lock_sandboxes();
+        let s = sandboxes.get(id)?;
+        let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        Some(super::BootOutput {
+            end_mark: s.boot_end.clone()?,
+            ran_sign: s.rootfs_path.join(sign),
+            kernel_log: None,
+            kernel_log_from: 0,
+        })
+    }
+
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         let sandboxes = self.lock_sandboxes();
@@ -2360,6 +2387,7 @@ impl LibkrunRuntime {
             killed: false,
             boot_env_file: None,
             boot_notices: Vec::new(),
+            boot_end: None,
         };
 
         info!(
@@ -3017,6 +3045,14 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            let agent = state
+                .boot
+                .disk
+                .is_some()
+                .then(|| disk_agent_host_path(&extra_mounts));
+            state.boot_end = agent.and_then(|a| super::disk_boot::boot_end_mark(&a));
+        }
         // Before the workload does anything.
         if let Err(e) = self.publish_ports(id).await {
             let _ = self.destroy(id).await;
@@ -3056,7 +3092,7 @@ impl LibkrunRuntime {
                     .gvproxy
                     .as_ref()
                     .map(|g| g.socket_path().to_string_lossy().to_string()),
-                state.env.clone(),
+                state.boot_env(),
                 state.user.clone(),
                 state.home.clone(),
                 state.workdir.clone(),

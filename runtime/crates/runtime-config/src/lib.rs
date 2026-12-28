@@ -120,9 +120,8 @@ pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
 
 /// The line `exec-agent boot` writes to its stderr when the boot is over, before
-/// anything but itself can write there. A host that asks for it (Windows, where
-/// the workload has the same stream next) knows by it what the boot said, and
-/// takes it out. Never in the workload's environment. Every agent that writes it
+/// anything but itself can write there. The workload has the same stream next: a host
+/// that asks for the line knows by it what the boot said, and takes it out. Never in the workload's environment. Every agent that writes it
 /// has this name in its file ([`agent_marks_boot_end`]).
 pub const BOOT_END_ENV: &str = "NANOSB_BOOT_END_MARK";
 
