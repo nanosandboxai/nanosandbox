@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(3);
 
 /// How deep backing files are followed.
-const MAX_CHAIN: usize = 16;
+pub(super) const MAX_CHAIN: usize = 16;
 
 /// An image a VM gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,13 +304,13 @@ fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
 }
 
 #[cfg(unix)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     use std::os::unix::fs::FileTypeExt;
     kind.is_file() || kind.is_block_device()
 }
 
 #[cfg(windows)]
-fn is_disk(kind: std::fs::FileType) -> bool {
+pub(super) fn is_disk(kind: std::fs::FileType) -> bool {
     kind.is_file()
 }
 
