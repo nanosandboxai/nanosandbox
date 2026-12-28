@@ -34,6 +34,10 @@ fn nanosb(args: &[&str]) -> Command {
     };
     let mut cmd = Command::new(cli);
     cmd.args(args).stdin(Stdio::null());
+    // With these its errors end with a backtrace, and the tests look at what a user reads.
+    for name in ["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"] {
+        cmd.env_remove(name);
+    }
     cmd
 }
 
