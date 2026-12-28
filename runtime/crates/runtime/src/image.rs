@@ -4,12 +4,12 @@
 //! and extracting them to create container rootfs.
 
 use crate::auth::CredentialStore;
-use crate::blob_download;
-use crate::config::RegistryConfig;
+use crate::blob_download::{self, NoManifest};
+use crate::config::{PullPolicy, RegistryConfig};
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
 use oci_client::client::{ClientConfig, ClientProtocol};
-use oci_client::manifest::{ImageIndexEntry, OciDescriptor};
+use oci_client::manifest::{ImageIndexEntry, OciDescriptor, OciImageManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use serde::{Deserialize, Serialize};
@@ -728,6 +728,10 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// How long [`ImageManager::prune`] waits for its turn.
+const PRUNE_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
+
 /// Advisory-lock `path` (created if missing): exclusive or shared, optionally
 /// non-blocking (`WouldBlock` when held). Released when the `File` drops.
 ///
@@ -1003,6 +1007,8 @@ pub struct ImageManager {
     credentials: Arc<CredentialStore>,
     /// Per-registry configurations (stored for future use)
     registry_configs: Vec<RegistryConfig>,
+    /// What the user has to know of a start with an older image than the registry has.
+    older: std::sync::Mutex<Option<String>>,
     /// Per-image pull coordination: serializes concurrent pulls of the same image
     /// so only the first caller downloads while others wait and use cached blobs.
     inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -1065,6 +1071,7 @@ impl ImageManager {
             registry_clients,
             credentials,
             registry_configs,
+            older: Default::default(),
             inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
     }
@@ -1086,6 +1093,14 @@ impl ImageManager {
         self.registry_clients
             .get(registry)
             .unwrap_or(&self.default_client)
+    }
+
+    /// Whether the registry is asked without TLS.
+    fn is_http(&self, registry: &str) -> bool {
+        match self.registry_configs.iter().rfind(|c| c.host == registry) {
+            Some(own) => own.insecure,
+            None => self.registry_clients.contains_key(registry),
+        }
     }
 
     /// [`Self::get_client`], a new one that has no sign-in.
@@ -1111,6 +1126,12 @@ impl ImageManager {
     /// ([`CredentialStore::notice`]).
     pub fn sign_in_notice(&self) -> Option<String> {
         self.credentials.notice()
+    }
+
+    /// The notice of a start that goes on with the image that is here, as the newer one
+    /// of the registry did not come whole.
+    pub fn older_notice(&self) -> Option<String> {
+        self.older.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Get the cache directory
@@ -1178,6 +1199,16 @@ impl ImageManager {
     /// Take the cache lock shared (what a pull holds), blocking.
     pub fn lock_cache_shared(&self) -> std::io::Result<File> {
         lock_cache(&self.cache_lock_path(), false, false)
+    }
+
+    /// [`Self::lock_cache_shared`] for async code: until it is dropped, no removal takes
+    /// what is in the cache.
+    pub async fn hold_cache(&self) -> Result<File> {
+        let path = self.cache_lock_path();
+        tokio::task::spawn_blocking(move || lock_cache(&path, false, false))
+            .await
+            .map_err(|e| Error::ImagePullFailed(format!("cache lock task: {e}")))?
+            .map_err(|e| Error::ImagePullFailed(format!("lock image cache: {e}")))
     }
 
     /// Get the extracted layers directory
@@ -1319,6 +1350,17 @@ impl ImageManager {
         image: &str,
         on_progress: Option<PullProgressFn>,
     ) -> Result<PulledImage> {
+        self.pull_as(image, on_progress, false).await
+    }
+
+    /// [`Self::pull_with_progress`]; `for_start`: an image that is here already waits
+    /// [`blob_download::ASK`] for the registry, and is used as it is then.
+    async fn pull_as(
+        &self,
+        image: &str,
+        on_progress: Option<PullProgressFn>,
+        for_start: bool,
+    ) -> Result<PulledImage> {
         let image_ref = ImageRef::parse(image)?;
 
         // Acquire per-image lock to serialize concurrent pulls of the same image.
@@ -1338,52 +1380,68 @@ impl ImageManager {
         // manifest write, so `image_remove`/`image_prune` (exclusive) can never
         // delete a blob this pull counted as cached. Shared, because concurrent
         // pulls are already safe with each other (atomic temp+rename per blob).
-        let lock_path = self.cache_lock_path();
-        let _cache_lock = tokio::task::spawn_blocking(move || lock_cache(&lock_path, false, false))
-            .await
-            .map_err(|e| Error::ImagePullFailed(format!("cache lock task: {e}")))?
-            .map_err(|e| Error::ImagePullFailed(format!("lock image cache: {e}")))?;
+        let _cache_lock = self.hold_cache().await?;
 
         let reference = image_ref.to_reference()?;
         let start = Instant::now();
 
         info!("Pulling image: {}", image_ref.full_ref());
 
-        // Get appropriate client and auth for this registry
-        let mut client = self.get_client(&image_ref.registry).clone();
-        let auth = self.get_auth(&image_ref.registry).await;
-
-        match &auth {
-            RegistryAuth::Anonymous => debug!("Using anonymous auth for {}", image_ref.registry),
-            RegistryAuth::Basic(user, _) => {
-                debug!(
-                    "Using authenticated pull as {} for {}",
-                    user, image_ref.registry
-                )
-            }
-            RegistryAuth::Bearer(_) => {
-                debug!("Using bearer token auth for {}", image_ref.registry)
-            }
-        }
-
         // Step 1: Pull manifest only (fast metadata operation)
         // This also handles multi-arch image index resolution via platform_resolver
         let manifest_start = Instant::now();
-        let stranger = || {
-            let client = self.stranger(&image_ref.registry);
-            client.map_err(|e| e.to_string())
+        let mut client = self.get_client(&image_ref.registry).clone();
+        let auth = self.get_auth(&image_ref.registry).await;
+        let got = if for_start && self.whole(&image_ref).is_some() {
+            let limit = blob_download::ASK;
+            let http = self.is_http(&image_ref.registry);
+            let reached = blob_download::reachable(&reference, http, limit);
+            let ask = self.manifest(&mut client, &image_ref, &auth, 1);
+            let ask = tokio::time::timeout(limit, ask);
+            tokio::pin!(reached, ask);
+            let mut there = false;
+            // (Both have the same limit, and the answer ends it.)
+            let got = tokio::select! {
+                got = &mut ask => got,
+                is = &mut reached => {
+                    there = is;
+                    ask.await
+                }
+            };
+            got.unwrap_or_else(|_| {
+                Err(NoManifest {
+                    why: format!("no answer within {} s", limit.as_secs()),
+                    nobody: !there,
+                })
+            })
+        } else {
+            let tries = blob_download::TRIES;
+            self.manifest(&mut client, &image_ref, &auth, tries).await
         };
-        let got = blob_download::manifest(&mut client, stranger, &reference, &auth).await;
         let client = &client;
         let (manifest, manifest_digest) = match got {
             Ok(got) => got,
-            Err(mut msg) => {
-                if let Some(notice) = self.sign_in_notice() {
-                    msg = format!("{msg}. {notice}");
-                }
-                // Registry unreachable or the reference is gone: an image whose
-                // manifest record and every layer are cached can still start.
-                if let Some(cached) = self.cached_pull(&image_ref) {
+            Err(NoManifest { why, nobody }) => {
+                let msg = match self.sign_in_notice() {
+                    Some(notice) => format!("{why}. {notice}"),
+                    None => why.clone(),
+                };
+                // Registry unreachable or the reference is gone: an image that is
+                // whole here can still start.
+                if let Some(cached) = self.whole(&image_ref) {
+                    let confirmed = self.confirmed(&image_ref);
+                    let age = confirmed.and_then(|at| at.elapsed().ok());
+                    let lately = age.is_some_and(|age| age < blob_download::OFFLINE);
+                    if for_start && !(nobody && lately) {
+                        let day = confirmed.map(chrono::DateTime::<chrono::Utc>::from);
+                        let day = day.map(|at| at.format("%Y-%m-%d").to_string());
+                        self.goes_on_with_the_older(format!(
+                            "The registry could not be asked for a newer {image} ({why}). The sandbox started with \
+                             the one that is here, which the registry last confirmed on {}. `nanosb pull {image}` \
+                             gets a newer one.",
+                            day.as_deref().unwrap_or("an unknown day")
+                        ));
+                    }
                     warn!(
                         "Registry unavailable for {} ({}); using the cached image",
                         image_ref.full_ref(),
@@ -1404,6 +1462,22 @@ impl ImageManager {
             }
         };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
+
+        // A start can go on with what is here when the newer image does not come.
+        let here = for_start.then(|| self.whole(&image_ref)).flatten();
+        let instead = |why: Error| {
+            let Some(here) = here.clone() else {
+                return Err(why);
+            };
+            let notice = format!(
+                "The registry has a newer {}, which could not be pulled whole. The sandbox \
+                 started with the older one that is here. {why}",
+                image_ref.full_ref()
+            );
+            warn!("{notice}");
+            self.goes_on_with_the_older(notice);
+            Ok(here)
+        };
 
         // Step 2: Check which layers are already cached locally
         let mut missing_layers = Vec::new();
@@ -1470,7 +1544,7 @@ impl ImageManager {
                 failed = failed.or(done.err());
             }
             if let Some(e) = failed {
-                return Err(e);
+                return instead(e);
             }
 
             info!("All layers downloaded in {:?}", download_start.elapsed());
@@ -1485,14 +1559,11 @@ impl ImageManager {
 
         if !config_path.exists() {
             debug!("Downloading config blob: {}", config_digest_short);
-            fetch_blob(
-                client,
-                &reference,
-                &manifest.config,
-                &self.blobs_dir(),
-                &None,
-            )
-            .await?;
+            let config = &manifest.config;
+            let got = fetch_blob(client, &reference, config, &self.blobs_dir(), &None).await;
+            if let Err(e) = got {
+                return instead(e);
+            }
         }
 
         let total_size: u64 = manifest.layers.iter().map(|l| l.size as u64).sum();
@@ -1521,13 +1592,50 @@ impl ImageManager {
         Ok(pulled)
     }
 
+    fn goes_on_with_the_older(&self, notice: String) {
+        *self.older.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
+    }
+
+    /// When the registry last confirmed the image that is here: each pull writes its
+    /// record, also one that finds nothing newer.
+    fn confirmed(&self, image_ref: &ImageRef) -> Option<std::time::SystemTime> {
+        let record = self.manifest_dir(image_ref).join(&image_ref.tag);
+        fs::metadata(record).ok()?.modified().ok()
+    }
+
+    /// What the registry has for `image_ref`, asked with the user's sign-in for it
+    /// ([`blob_download::manifest`]).
+    async fn manifest(
+        &self,
+        client: &mut Client,
+        image_ref: &ImageRef,
+        auth: &RegistryAuth,
+        tries: u32,
+    ) -> std::result::Result<(OciImageManifest, String), NoManifest> {
+        let registry = &image_ref.registry;
+        let reference = image_ref.to_reference().map_err(|e| e.to_string())?;
+        match auth {
+            RegistryAuth::Anonymous => debug!("Using anonymous auth for {registry}"),
+            RegistryAuth::Basic(user, _) => {
+                debug!("Using authenticated pull as {user} for {registry}")
+            }
+            RegistryAuth::Bearer(_) => debug!("Using bearer token auth for {registry}"),
+        }
+        let stranger = || self.stranger(registry).map_err(|e| e.to_string());
+        blob_download::manifest(client, stranger, &reference, auth, tries).await
+    }
+
     /// The image for a sandbox start: the cached copy when the registry
     /// confirmed its tag less than [`cached_tag_max_age`] ago (every
     /// successful [`Self::pull`] rewrites the record), otherwise
-    /// [`Self::pull`]. Saves the registry round trip (about 1 s) on
+    /// [`Self::pull`], which does not wait long for the registry when the image is
+    /// here. Saves the registry round trip (about 1 s) on
     /// repeated starts; `nanosb pull` always asks the registry.
-    pub async fn pull_for_start(&self, image: &str) -> Result<PulledImage> {
-        self.pull_for_start_with_progress(image, None).await
+    ///
+    /// `policy` [`PullPolicy::Missing`] asks the registry only when the image is not
+    /// whole here, and [`PullPolicy::Never`] refuses such an image.
+    pub async fn pull_for_start(&self, image: &str, policy: PullPolicy) -> Result<PulledImage> {
+        self.pull_for_start_with_progress(image, policy, None).await
     }
 
     /// [`Self::pull_for_start`], reporting per-blob [`LayerProgress`] to
@@ -1535,9 +1643,26 @@ impl ImageManager {
     pub async fn pull_for_start_with_progress(
         &self,
         image: &str,
+        policy: PullPolicy,
         on_progress: Option<PullProgressFn>,
     ) -> Result<PulledImage> {
         let image_ref = ImageRef::parse(image)?;
+        // A removal is either over, or comes after this.
+        let _cache_lock = self.hold_cache().await?;
+        match policy {
+            PullPolicy::Always => {}
+            PullPolicy::Never => return self.only_here(image),
+            PullPolicy::Missing => {
+                // (A record of an earlier version names no config, which has the image's
+                // PATH: that one is pulled.)
+                let here = self.whole(&image_ref);
+                if let Some(here) = here.filter(|i| i.image_config_digest.is_some()) {
+                    info!("Image {} is here; using it", image_ref.full_ref());
+                    return Ok(here);
+                }
+                return self.pull_as(image, on_progress, true).await;
+            }
+        }
         let max_age = cached_tag_max_age();
         if let Some(cached) = self.confirmed_cached_pull(&image_ref, max_age) {
             info!(
@@ -1547,31 +1672,43 @@ impl ImageManager {
             );
             return Ok(cached);
         }
-        self.pull_with_progress(image, on_progress).await
+        self.pull_as(image, on_progress, true).await
     }
 
-    /// [`Self::cached_pull`], when the registry confirmed the tag less than
+    /// The image as it is here, whole; for [`PullPolicy::Never`], which pulls nothing.
+    pub fn only_here(&self, image: &str) -> Result<PulledImage> {
+        let image_ref = ImageRef::parse(image)?;
+        self.whole(&image_ref).ok_or_else(|| {
+            let image = image_ref.full_ref();
+            Error::ImageNotFound(format!(
+                "{image} is not here, or not whole, and the pull policy is 'never'. \
+                 Pull it first: nanosb pull {image}"
+            ))
+        })
+    }
+
+    /// [`Self::cached_pull`] with the image's config, which has its environment.
+    fn whole(&self, image_ref: &ImageRef) -> Option<PulledImage> {
+        let here = self.cached_pull(image_ref)?;
+        let config = here.image_config_digest.as_ref();
+        config.is_none_or(|d| self.layer_exists(d)).then_some(here)
+    }
+
+    /// [`Self::whole`], when the registry confirmed the tag less than
     /// `max_age` ago (the record's modification time).
     fn confirmed_cached_pull(
         &self,
         image_ref: &ImageRef,
         max_age: std::time::Duration,
     ) -> Option<PulledImage> {
-        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
-        let age = fs::metadata(manifest_path)
-            .ok()?
-            .modified()
-            .ok()?
-            .elapsed()
-            .ok()?;
-        if age >= max_age {
+        if self.confirmed(image_ref)?.elapsed().ok()? >= max_age {
             return None;
         }
-        self.cached_pull(image_ref)
+        self.whole(image_ref)
     }
 
     /// The cached image for `image_ref`, if its manifest record and every
-    /// layer blob are in the cache. Used when the registry cannot be reached.
+    /// layer blob are in the cache ([`Self::whole`] asks for its config too).
     fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
         // Same path `save_manifest` writes (a registry port's ':' is mapped
         // on Windows).
@@ -2057,8 +2194,15 @@ impl ImageManager {
     /// Default (`all=false`): removes orphaned bundles, decompressed `.tar` files,
     /// and stale temp files. Compressed blobs are kept for fast re-extraction.
     ///
-    /// With `all=true`: also removes all blobs and manifests (full cache reset).
+    /// With `all=true`: also removes all blobs and manifests, and the disks made of the
+    /// images but those that a sandbox has as its root, from its start on.
+    ///
+    /// Waits for pulls and for starts that read an image, and is an error when they do
+    /// not end within [`PRUNE_WAIT`].
     pub fn prune(&self, all: bool) -> Result<PruneResult> {
+        let Some(_alone) = self.try_lock_cache_exclusive(PRUNE_WAIT)? else {
+            return Err(Error::ImageCacheBusy);
+        };
         let mut result = PruneResult::default();
 
         // 1. Remove the bundles of sandboxes that are over
@@ -2138,9 +2282,12 @@ impl ImageManager {
         if all {
             let ext4_dir = self.ext4_dir();
             if let Ok(entries) = fs::read_dir(&ext4_dir) {
+                let in_use = crate::oci::root_disks_in_use(&bundles);
                 for entry in entries.flatten() {
+                    if in_use.contains(&entry.file_name()) {
+                        continue;
+                    }
                     let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    // An image attached to a running sandbox stays (in use).
                     if fs::remove_file(entry.path()).is_ok() {
                         result.golden_rootfs += 1;
                         result.golden_rootfs_bytes += size;
@@ -3937,6 +4084,30 @@ mod tests {
 
         assert_eq!(result.blobs, 0);
         assert!(blobs_dir.join("abc123").exists());
+    }
+
+    /// A sandbox has its root's path before its VM opens the disk, and a restart in place
+    /// opens it again: `--all` leaves it until the sandbox is over.
+    #[test]
+    fn prune_all_keeps_the_root_disk_of_a_sandbox() {
+        let home = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(home.path().to_path_buf()).unwrap();
+        std::fs::create_dir_all(manager.ext4_dir()).unwrap();
+        let disk = |name: &str| {
+            let disk = manager.ext4_dir().join(name);
+            std::fs::write(&disk, "disk").unwrap();
+            disk
+        };
+        let (mine, other) = (disk("mine.ext4"), disk("other.ext4"));
+        let bundles = home.path().join("bundles");
+        let bundle = crate::oci::OciBundle::create(&bundles, "web").unwrap();
+        bundle.has_root_disk(&mine).unwrap();
+        manager.prune(true).unwrap();
+        assert!(mine.exists() && !other.exists());
+        // Its process was killed: the bundle stays for an hour, the disk does not.
+        drop(bundle);
+        manager.prune(true).unwrap();
+        assert!(!mine.exists() && bundles.join("web").exists());
     }
 
     #[test]

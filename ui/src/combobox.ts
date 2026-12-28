@@ -317,7 +317,7 @@ export class NsbCombobox extends KindField {
           @keydown=${this.onKey}
           @blur=${() => {
             this.hide();
-            this.touched = true;
+            this.left();
             this.commit();
           }}
         />

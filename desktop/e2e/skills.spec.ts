@@ -212,6 +212,29 @@ test("the_built_in_public_catalog_can_be_removed", async ({ page }) => {
   await expect(sheet.locator(".item")).toHaveCount(1);
 });
 
+// The Name field has the focus and is empty: leaving it shows its message, which moves the
+// button. A click at the button's edge is a click all the same.
+test("a_click_that_leaves_an_empty_field_is_not_lost", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await view.getByRole("button", { name: "New skill" }).click();
+  const dialog = view.locator("nsb-skill-dialog");
+  const name = dialog.getByLabel("Name", { exact: true });
+  await expect(name).toBeFocused();
+  const button = dialog.getByRole("button", { name: "From a file" });
+  // (Once the dialog stands still.)
+  await button.click({ trial: true });
+  await expect.poll(() => dialog.locator("dialog").evaluate((d) => d.getAnimations({ subtree: true }).length)).toBe(0);
+  const box = (await button.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 2);
+  await page.mouse.down();
+  await expect(name).not.toBeFocused();
+  // Two frames: whatever the blur changes is drawn.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.mouse.up();
+  await expect(name).toHaveValue("notes");
+});
+
 test("new_skill_fills_its_fields_from_a_skill_file", async ({ page }) => {
   await openScreen(page, "skills");
   const view = page.locator("nsb-skills");
