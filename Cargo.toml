@@ -18,12 +18,18 @@ members = [
     "crates/monitor",
     # Export of the activity log: OCSF mapping, cloud storage archive.
     "crates/monitor-export",
+    # Shared slash-command parser/help/completion (no TUI, no FFI).
+    "crates/commands",
+    # Host-side MCP OAuth sign-in broker + proxy (no TUI, no FFI, no Tauri).
+    "crates/mcp-broker",
     # OS-specific code behind one seam (local IPC, ...).
     "crates/platform",
     # ext4 disk images built in user space (disk mode).
     "crates/ext4",
     # Language SDKs.
     "sdk/rust",
+    # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.
+    "desktop/src-tauri",
 ]
 resolver = "2"
 
@@ -47,7 +53,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/nanosandboxai/nanosandbox"
@@ -96,6 +102,7 @@ nanosb-monitor = { path = "crates/monitor" }
 nanosb-monitor-export = { path = "crates/monitor-export", optional = true }
 # OTLP push for `nanosb monitor otlp` (gated with monitor-export).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+nanosb-commands = { path = "crates/commands" }
 nanosb-platform = { path = "crates/platform" }
 
 # Async runtime
@@ -141,6 +148,10 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 libc = "0.2"
 
 [dev-dependencies]
+filetime = "0.2"
+# A pack with a delta, written by hand (tests/clone_worker.rs).
+flate2 = "1"
+sha1-checked = "0.10"
 tempfile = "3"
 # Paused-clock tests (`#[tokio::test(start_paused = true)]`) for TUI frame pacing.
 tokio = { version = "1", features = ["full", "test-util"] }
@@ -156,3 +167,14 @@ lto = false
 codegen-units = 1
 opt-level = "s"
 strip = true
+
+# The desktop app's release builds (`tauri build ... -- --profile
+# desktop-release`, CI and release.yml). nanosb-desktop links no libkrun, so it
+# can take fat LTO; with opt-level "z" this keeps nanosb-desktop under its
+# budget (docs/desktop.md: macOS arm64 22.6 -> 13.2 MiB, 15 MB budget;
+# Windows x64 24.5 -> 19.5 MiB, 22 MB budget for its MSVC unwind code). The
+# CLI and the helper keep `release`.
+[profile.desktop-release]
+inherits = "release"
+lto = "fat"
+opt-level = "z"

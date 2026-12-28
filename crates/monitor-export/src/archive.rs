@@ -124,7 +124,7 @@ impl Archiver {
     }
 
     fn activity_dir(&self, sandbox: &str) -> PathBuf {
-        self.sandboxes_root.join(sandbox).join("activity")
+        nanosb_protocol::dir_of(&self.sandboxes_root, sandbox).join("activity")
     }
 
     async fn sandbox(

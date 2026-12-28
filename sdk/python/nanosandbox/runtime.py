@@ -52,7 +52,8 @@ _EMBEDDED_PROVISIONER = r'''#!/usr/bin/env bash
 #   NANOSB_HOME              install root (default ~/.nanosandbox)
 #   NANOSB_VERSION           runtime version to install (required to download)
 #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
-#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (default: the checksum
+#                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #   NANOSB_VERIFY_COSIGN=1   verify the cosign signature when available
 set -euo pipefail
@@ -85,13 +86,32 @@ url="$base/v${ver}/${asset}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# The bundle is installed only if it has the expected sha256: the caller's, else
+# the one published beside it.
+want="${NANOSB_RUNTIME_SHA256:-}"
+if [ -z "$want" ]; then
+  curl -fsSL -o "$tmp/$asset.sha256" "$url.sha256" || {
+    echo "ensure-runtime: cannot get the runtime's checksum $url.sha256; without it, set NANOSB_RUNTIME_SHA256 to the sha256 of $asset" >&2
+    exit 1
+  }
+  want="$(awk 'NR == 1 { print $1 }' "$tmp/$asset.sha256")"
+fi
+want="$(printf '%s' "$want" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+case "$want" in *[!0-9a-f]*) want="" ;; esac
+[ "${#want}" -eq 64 ] || {
+  echo "ensure-runtime: no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset" >&2
+  exit 1
+}
+
 echo "ensure-runtime: downloading $url" >&2
 curl -fsSL -o "$tmp/$asset" "$url"
 
-if [ -n "${NANOSB_RUNTIME_SHA256:-}" ]; then
+if command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+else
   got="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
-  [ "$got" = "$NANOSB_RUNTIME_SHA256" ] || { echo "ensure-runtime: sha256 mismatch (got $got)" >&2; exit 1; }
 fi
+[ "$got" = "$want" ] || { echo "ensure-runtime: sha256 mismatch for $url (expected $want, got $got)" >&2; exit 1; }
 
 if [ "${NANOSB_VERIFY_COSIGN:-0}" = "1" ] && command -v cosign >/dev/null 2>&1; then
   if curl -fsSL -o "$tmp/$asset.sig" "$url.sig" 2>/dev/null; then
@@ -103,28 +123,90 @@ if [ "${NANOSB_VERIFY_COSIGN:-0}" = "1" ] && command -v cosign >/dev/null 2>&1; 
   fi
 fi
 
-mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
-# A stale firmware marker (Docker netfilter, eBPF sensor) would keep a capability
-# advertised for firmware without the overlay; the bundle carries fresh ones when
-# they apply. The replaced audit overlay's marker enables nothing: removed too.
-rm -f "$home/libs/libkrunfw.docker-netfilter" "$home/libs/libkrunfw.activity-ebpf" "$home/libs/libkrunfw.activity-audit"
-tar xzf "$tmp/$asset" -C "$home"
-chmod +x "$home/bin/nanosb-runtime" 2>/dev/null || true
-[ -f "$home/bin/gvproxy" ] && chmod +x "$home/bin/gvproxy" || true
-[ -f "$home/guest-bin/exec-agent" ] && chmod +x "$home/guest-bin/exec-agent" || true
+# Unpacked beside its place and renamed into it, the helper last: a full disk or a
+# kill in the middle leaves no half of a runtime that the next call takes for
+# installed.
+mkdir -p "$home"
+find "$home" -maxdepth 1 -name '.ensure-runtime.??????' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+stage="$(mktemp -d "$home/.ensure-runtime.XXXXXX")"
+trap 'rm -rf "$tmp" "$stage"' EXIT
+tar xzf "$tmp/$asset" -C "$stage"
+[ -f "$stage/bin/nanosb-runtime" ] || { echo "ensure-runtime: install failed (no bin/nanosb-runtime in $asset)" >&2; exit 1; }
+chmod +x "$stage/bin/nanosb-runtime"
+[ -f "$stage/bin/gvproxy" ] && chmod +x "$stage/bin/gvproxy" || true
+[ -f "$stage/guest-bin/exec-agent" ] && chmod +x "$stage/guest-bin/exec-agent" || true
 
 if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
   # Re-sign ad-hoc. macOS requires the com.apple.security.hypervisor entitlement
   # for Hypervisor.framework; pass it when the bundle (or repo) ships a plist so
   # the re-sign does not strip it.
-  ent="$home/entitlements.plist"
+  ent="$stage/entitlements.plist"
   [ -f "$ent" ] || ent="$(cd "$(dirname "$0")/.." && pwd)/../entitlements.plist"
   if [ -f "$ent" ]; then
-    codesign --force --sign - --entitlements "$ent" "$home/bin/nanosb-runtime" 2>/dev/null || true
+    codesign --force --sign - --entitlements "$ent" "$stage/bin/nanosb-runtime" 2>/dev/null || true
   else
-    codesign --force --sign - "$home/bin/nanosb-runtime" 2>/dev/null || true
+    codesign --force --sign - "$stage/bin/nanosb-runtime" 2>/dev/null || true
   fi
 fi
+
+# One call at a time puts its files in place; one that comes after another has done
+# so leaves them, as the helper may run by then. The lock is a folder that every
+# system has: a call puts a file with a name of its own into it, and has the lock
+# if no other one is there then. It is held for a moment only: a file whose process
+# is gone, or that is minutes old, is left from a call that was killed, and removed.
+# That can never hit the file of another call, whoever has the lock by then.
+# Two can still install at once when the one with the lock looks gone and is not: its
+# computer slept, it is another user's, it runs on another computer that shares this
+# folder, or a file server's clock is minutes off. Both then put their files in place,
+# each by a rename, and the helper last: the same files if both are of one version,
+# else a mix of two.
+lock="$home/.ensure-runtime.lock"
+mine="$lock/$$.${stage##*.}"
+holder=""
+held_by_another() {
+  local file
+  for file in "$lock"/*; do
+    if [ "$file" = "$mine" ] || [ ! -e "$file" ]; then continue; fi
+    holder="${file##*/}"
+    holder="${holder%%.*}"
+    if kill -0 "$holder" 2>/dev/null && [ -z "$(find "$file" -mmin +1 2>/dev/null)" ]; then return 0; fi
+    rm -f "$file"
+  done
+  return 1
+}
+trap 'rm -rf "$tmp" "$stage"; rm -f "$mine"; rmdir "$lock" 2>/dev/null || true' EXIT
+tries=0
+while :; do
+  # The one that is waited for has done it.
+  [ -x "$bin" ] && exit 0
+  if ! held_by_another; then
+    if mkdir -p "$lock" 2>/dev/null && { : > "$mine"; } 2>/dev/null && ! held_by_another; then break; fi
+    rm -f "$mine"
+  fi
+  tries=$((tries + 1))
+  if [ "$tries" -gt 900 ]; then
+    echo "ensure-runtime: cannot take the lock $lock (process ${holder:-unknown})" >&2
+    exit 1
+  fi
+  # Not in step with another call that gave way at the same time.
+  sleep "0.$((RANDOM % 20 + 10))"
+done
+[ -x "$bin" ] && exit 0
+
+mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
+# A stale firmware marker (Docker netfilter, eBPF sensor) would keep a capability
+# advertised for firmware without the overlay; the bundle carries the ones that
+# apply. The replaced audit overlay's marker enables nothing: removed too.
+stale=""
+for marker in docker-netfilter activity-ebpf activity-audit; do
+  [ -f "$stage/libs/libkrunfw.$marker" ] || stale="$stale $marker"
+done
+(cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
+  mkdir -p "$home/$(dirname "$file")"
+  mv -f "$stage/$file" "$home/$file"
+done
+for marker in $stale; do rm -f "$home/libs/libkrunfw.$marker"; done
+mv -f "$stage/bin/nanosb-runtime" "$bin"
 
 [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }
 echo "ensure-runtime: installed $ver into $home" >&2
@@ -149,16 +231,82 @@ _EMBEDDED_PROVISIONER_PS1 = r'''# ensure-runtime.ps1 - provision the nanosandbox
 #   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
 #   NANOSB_VERSION           runtime version to install (required to download)
 #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
-#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (default: the checksum
+#                            published beside it, <bundle>.sha256)
 #   NANOSB_OFFLINE=1         never download (fail if missing)
 #
-# Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+# Needs no administrator rights; works on Windows PowerShell 5.1 and 7. No
+# commands of modules that load on demand (Get-FileHash, Expand-Archive): started
+# by a program that runs in PowerShell 7, 5.1 inherits its PSModulePath, finds the
+# modules of 7 first and can't load them.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 function Fail([string]$msg) {
   [Console]::Error.WriteLine("ensure-runtime: $msg")
   exit 1
+}
+
+function Get-Sha256([string]$path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $file = [IO.File]::OpenRead($path)
+  try {
+    return [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $file.Dispose()
+    $sha.Dispose()
+  }
+}
+
+# Unpack; nothing outside $into.
+function Expand-Zip([string]$path, [string]$into) {
+  [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $root = [IO.Path]::GetFullPath($into).TrimEnd($sep) + $sep
+  $archive = [IO.Compression.ZipFile]::OpenRead($path)
+  try {
+    $files = [Collections.ArrayList]::new()
+    foreach ($entry in $archive.Entries) {
+      $to = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $entry.FullName.Replace([char]92, [char]47)))
+      if (-not $to.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        Fail "the bundle has a file outside its folder: $($entry.FullName)"
+      }
+      if (-not $to.EndsWith($sep)) { [void]$files.Add(@($entry, $to)) }
+    }
+    foreach ($file in $files) {
+      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file[1]))
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($file[0], $file[1], $true)
+    }
+  } finally {
+    $archive.Dispose()
+  }
+}
+
+# Rename $file, which is in $from, to its place in $into, over what is there.
+function Move-File([string]$file, [string]$from, [string]$into) {
+  $to = [IO.Path]::Combine($into, $file.Substring($from.Length + 1))
+  [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+  [IO.File]::Delete($to)
+  [IO.File]::Move($file, $to)
+}
+
+# The file $path as a lock: gone with whoever holds it.
+function Enter-Lock([string]$path) {
+  foreach ($try in 1..300) {
+    try {
+      return [IO.FileStream]::new($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch {
+      $e = $_.Exception.GetBaseException()
+      # 32, 33: somebody has it. 5: it is just being deleted, or can't be made.
+      $code = $e.HResult -band 0xFFFF
+      if (-not ($code -eq 32 -or $code -eq 33 -or ($code -eq 5 -and $try -le 10))) {
+        Fail "cannot make the lock $path ($($e.Message))"
+      }
+      [Threading.Thread]::Sleep(200)
+    }
+  }
+  Fail "another call is installing the runtime and does not end ($path)"
 }
 
 $home_ = $env:NANOSB_HOME
@@ -192,31 +340,76 @@ $url = "$($base.TrimEnd('/'))/v$ver/$asset"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
+$stage = $null
+$lock = $null
 try {
   $zip = Join-Path $tmp $asset
+  # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+  # The bundle is installed only if it has the expected sha256: the caller's,
+  # else the one published beside it.
+  $want = "$env:NANOSB_RUNTIME_SHA256".Trim()
+  if ($want -eq '') {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$zip.sha256"
+    } catch {
+      Fail "cannot get the runtime's checksum $url.sha256 ($($_.Exception.Message)); without it, set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+    }
+    $want = "$(Get-Content -LiteralPath "$zip.sha256" -TotalCount 1)".Trim().Split(' ')[0]
+  }
+  if ($want -notmatch '^[0-9a-fA-F]{64}$') {
+    Fail "no sha256 in NANOSB_RUNTIME_SHA256 or $url.sha256; set NANOSB_RUNTIME_SHA256 to the sha256 of $asset"
+  }
+
   [Console]::Error.WriteLine("ensure-runtime: downloading $url")
   try {
-    # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
   } catch {
     Fail "download failed: $($_.Exception.Message)"
   }
 
-  if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
-    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-    if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
-      Fail "sha256 mismatch (got $got)"
-    }
+  $got = Get-Sha256 $zip
+  if ($got -ne $want.ToLowerInvariant()) {
+    Fail "sha256 mismatch for $url (expected $want, got $got)"
   }
 
+  # Unpacked beside its place and renamed into it, the helper last: a full disk or
+  # a kill in the middle leaves no half of a runtime that the next call takes for
+  # installed.
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+  foreach ($left in [IO.Directory]::GetDirectories($home_, '.ensure-runtime-*')) {
+    if ([IO.Directory]::GetCreationTimeUtc($left) -lt [DateTime]::UtcNow.AddHours(-1)) {
+      Remove-Item -LiteralPath $left -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  $stage = [IO.Path]::GetFullPath([IO.Path]::Combine($home_, '.ensure-runtime-' + [Guid]::NewGuid().ToString('N')))
+  Expand-Zip $zip $stage
+  $helper = [IO.Path]::Combine($stage, 'bin', 'nanosb-runtime.exe')
+  if (-not [IO.File]::Exists($helper)) { Fail "install failed (no bin\nanosb-runtime.exe in $asset)" }
+
+  # One call at a time puts its files in place; one that comes after another has
+  # done so leaves them: a helper that runs can't be replaced.
+  $lock = Enter-Lock ([IO.Path]::Combine($home_, '.ensure-runtime.lock'))
+  if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
   # A stale Docker-netfilter marker would keep bridge networking advertised for
-  # firmware without the overlay; the bundle carries a fresh one when it applies.
-  Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
-  Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+  # firmware without the overlay; the bundle carries one when it applies.
+  $marker = [IO.Path]::Combine('bin', 'libkrunfw.docker-netfilter')
+  $stale = -not [IO.File]::Exists([IO.Path]::Combine($stage, $marker))
+  foreach ($file in [IO.Directory]::GetFiles($stage, '*', [IO.SearchOption]::AllDirectories)) {
+    if ($file -ne $helper) { Move-File $file $stage $home_ }
+  }
+  if ($stale) { [IO.File]::Delete([IO.Path]::Combine($home_, $marker)) }
+  Move-File $helper $stage $home_
+} catch {
+  $why = $_.Exception.Message
+  # (An installer that knows no lock can have been faster.)
+  if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+  Fail "install failed: $why"
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($lock) { $lock.Dispose() }
+  if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
@@ -279,7 +472,7 @@ def _sdk_version() -> str:
 
         return _dist_version("nanosandbox-sdk")
     except Exception:
-        return "0.3.0"
+        return "0.4.0"
 
 
 def _provisioner_env() -> dict:

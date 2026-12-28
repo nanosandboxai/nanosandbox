@@ -1,0 +1,348 @@
+//! Asking a registry for an image's manifest, and
+//! downloading one blob of an image (a layer, its config) so that a
+//! connection that breaks or goes silent costs a pause, not the image: each
+//! client has timeouts ([`with_timeouts`]), and a blob is tried again from
+//! where it stopped. Each try asks the registry itself: the address it sent the
+//! last one to may have expired, or not be there yet.
+
+use std::io::SeekFrom;
+use std::path::Path;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use oci_client::client::{BlobResponse, ClientConfig, SizedStream};
+use oci_client::errors::{DigestError, OciDistributionError, OciErrorCode};
+use oci_client::manifest::{OciDescriptor, OciImageManifest};
+use oci_client::secrets::RegistryAuth;
+use oci_client::{Client, Reference, RegistryOperation};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tracing::warn;
+
+use crate::image::{report, ImageManager, PullProgressFn};
+
+/// How long a connection may take to be made.
+const CONNECT: Duration = Duration::from_secs(15);
+
+/// How long a connection may go without a byte.
+const READ: Duration = Duration::from_secs(30);
+
+/// How often a manifest is tried, and a blob without getting any further.
+const TRIES: u32 = 3;
+
+/// The pause after the first failure; the next is twice as long.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+
+/// Report every this many bytes.
+const PROGRESS_STEP: u64 = 256 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// The read timeout of clients made on this thread, for tests.
+    pub(crate) static READ_IN_TESTS: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `config` with the timeouts every registry client has: by default
+/// `oci-client` waits for ever.
+pub(crate) fn with_timeouts(mut config: ClientConfig) -> ClientConfig {
+    config.connect_timeout = Some(CONNECT);
+    config.read_timeout = Some(READ);
+    #[cfg(test)]
+    if let Some(read) = READ_IN_TESTS.get() {
+        config.read_timeout = Some(read);
+    }
+    config
+}
+
+/// Why a try did not get the blob.
+enum Failed {
+    /// The connection, or a server that has trouble: another try may do.
+    Passing(String),
+    /// It will be the same the next time.
+    Final(String),
+}
+
+/// Whether `e` is no answer in time.
+fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut at = Some(e);
+    while let Some(e) = at {
+        let io = e.downcast_ref::<std::io::Error>();
+        if io.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
+            return true;
+        }
+        // (An error of `reqwest`, whose version is `oci-client`'s, and of
+        // `io::Error::other`, which hides what is in it from `source`.)
+        if let Some(inner) = io.and_then(|e| e.get_ref()) {
+            if timed_out(inner) {
+                return true;
+            }
+        }
+        if e.to_string().contains("operation timed out") {
+            return true;
+        }
+        at = e.source();
+    }
+    false
+}
+
+/// What the user reads of `e`.
+fn said(e: &OciDistributionError) -> String {
+    if timed_out(e) {
+        return "it went silent".to_string();
+    }
+    let limit = match e {
+        OciDistributionError::ServerError { code, .. } => *code == 429,
+        OciDistributionError::RegistryError { envelope, .. } => {
+            let mut errors = envelope.errors.iter();
+            errors.any(|e| e.code == OciErrorCode::Toomanyrequests)
+        }
+        _ => false,
+    };
+    match limit {
+        true => format!(
+            "{e}. The registry allows only so many pulls for each address in a certain time. \
+             Try again later, or sign in with `docker login`: an account has a limit of its own"
+        ),
+        false => e.to_string(),
+    }
+}
+
+/// No answer, one that broke off, or a server that has trouble: another try may do. (Not
+/// 429: a limit is not over in a few seconds, and each try counts.)
+fn passes(e: &OciDistributionError) -> bool {
+    match e {
+        OciDistributionError::RequestError(e) => e.status().is_none(),
+        OciDistributionError::ServerError { code, .. } => *code >= 500,
+        OciDistributionError::IoError(_) => true,
+        _ => false,
+    }
+}
+
+/// `text` on one line, and no more of it than fits there.
+fn short(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// Whether a server answered `e`, and not the connection.
+fn answered(e: &OciDistributionError) -> bool {
+    match e {
+        OciDistributionError::RequestError(e) => e.is_body() || e.is_decode(),
+        _ => true,
+    }
+}
+
+/// The manifest of `image` for this computer, and its digest. When the sign-in `auth` is
+/// refused, `client` becomes what `stranger` makes: one that knows no sign-in.
+///
+/// The token that most registries want is asked for first: `oci-client` goes on without
+/// one that does not come, and says no more than 401.
+pub(crate) async fn manifest(
+    client: &mut Client,
+    stranger: impl Fn() -> Result<Client, String>,
+    image: &Reference,
+    auth: &RegistryAuth,
+) -> Result<(OciImageManifest, String), String> {
+    let mut auth = auth;
+    let mut refused = None;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let mut no_token = refused.clone();
+        if refused.is_none() {
+            if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
+                let why = format!("No token: {}", short(&said(&e)));
+                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                    // Never the same password again: a few wrong ones can lock an
+                    // account. The image may be a public one.
+                    warn!("{image}: the sign-in is not taken; going on without it. {why}");
+                    (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
+                    refused = Some(why.clone());
+                } else if tries < TRIES {
+                    warn!("{image}: {why}; trying again");
+                    tokio::time::sleep(PAUSE / 2 * tries).await;
+                    continue;
+                }
+                no_token = Some(why);
+            }
+        }
+        let e = match client.pull_image_manifest(image, auth).await {
+            Ok(manifest) => return Ok(manifest),
+            Err(e) => e,
+        };
+        let why = match no_token {
+            Some(no_token) if answered(&e) => format!("{}. {no_token}", said(&e)),
+            _ => said(&e),
+        };
+        if !passes(&e) {
+            return Err(why);
+        }
+        if tries >= TRIES {
+            return Err(format!("{why} (tried {TRIES} times)"));
+        }
+        warn!("manifest of {image}: {why}; trying again");
+        // (Shorter than for a blob: an image that is here already waits for it.)
+        tokio::time::sleep(PAUSE / 2 * tries).await;
+    }
+}
+
+/// Of a blob.
+impl From<OciDistributionError> for Failed {
+    fn from(e: OciDistributionError) -> Self {
+        // The manifest names a blob: it is there, or will be.
+        let missing = match &e {
+            OciDistributionError::ServerError { code, .. } => *code == 404,
+            OciDistributionError::RegistryError { envelope, .. } => {
+                let mut errors = envelope.errors.iter();
+                errors.any(|e| e.code == OciErrorCode::BlobUnknown)
+            }
+            _ => false,
+        };
+        match missing || passes(&e) {
+            true => Failed::Passing(said(&e)),
+            false => Failed::Final(said(&e)),
+        }
+    }
+}
+
+/// Download the blob `what` of `image` to the new file `at`, and check its
+/// digest. Returns its size. Progress goes to `on_progress`, only forward.
+pub(crate) async fn download(
+    client: &Client,
+    image: &Reference,
+    what: &OciDescriptor,
+    at: &Path,
+    on_progress: &Option<PullProgressFn>,
+) -> Result<u64, String> {
+    let total = what.size.max(0) as u64;
+    let on_disk = |e: std::io::Error| format!("writing {}: {e}", at.display());
+    let mut file = tokio::fs::File::create(at).await.map_err(on_disk)?;
+    let mut blob = Blob {
+        what,
+        total,
+        here: 0,
+        reported: 0,
+        on_progress,
+    };
+    report(on_progress, &what.digest, 0, total, false);
+    let mut furthest = 0;
+    let mut tries = 0;
+    let mut again_whole = true;
+    loop {
+        let from = blob.here;
+        let mut failed = blob.once(client, image, &mut file).await.err();
+        if failed.is_none() {
+            file.flush().await.map_err(on_disk)?;
+            file.sync_all().await.map_err(on_disk)?;
+            let (path, digest) = (at.to_path_buf(), what.digest.clone());
+            let checked = tokio::task::spawn_blocking(move || {
+                ImageManager::verify_blob_sha256(&path, &digest)
+            });
+            let checked = checked.await.map_err(|e| e.to_string())?;
+            match checked {
+                Ok(()) => return Ok(blob.here),
+                // Two halves that do not fit: once more, in one piece.
+                Err(e) if from > 0 && again_whole => {
+                    again_whole = false;
+                    blob.start_over(&mut file).await.map_err(on_disk)?;
+                    failed = Some(Failed::Passing(e.to_string()));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        let why = match failed {
+            Some(Failed::Passing(why)) => why,
+            Some(Failed::Final(why)) => return Err(why),
+            None => continue,
+        };
+        // A slow connection that breaks every now and then gets there.
+        if blob.here > furthest {
+            (furthest, tries) = (blob.here, 0);
+        }
+        tries += 1;
+        if tries >= TRIES {
+            return Err(format!(
+                "the download stalled: {why} (tried {TRIES} times without getting any further). \
+                 Try again: it goes on with the parts that are here already"
+            ));
+        }
+        warn!(
+            "blob {} at {}/{total}: {why}; trying again",
+            what.digest, blob.here
+        );
+        tokio::time::sleep(PAUSE * tries).await;
+    }
+}
+
+struct Blob<'a> {
+    what: &'a OciDescriptor,
+    total: u64,
+    /// Bytes in the file.
+    here: u64,
+    reported: u64,
+    on_progress: &'a Option<PullProgressFn>,
+}
+
+impl Blob<'_> {
+    async fn start_over(&mut self, file: &mut tokio::fs::File) -> std::io::Result<()> {
+        self.here = 0;
+        file.set_len(0).await?;
+        file.seek(SeekFrom::Start(0)).await.map(|_| ())
+    }
+
+    /// Get what is missing.
+    async fn once(
+        &mut self,
+        client: &Client,
+        image: &Reference,
+        file: &mut tokio::fs::File,
+    ) -> Result<(), Failed> {
+        let on_disk = |e: std::io::Error| Failed::Final(format!("writing it: {e}"));
+        let mut stream: SizedStream = if self.here == 0 {
+            client.pull_blob_stream(image, self.what).await?
+        } else if self.here == self.total {
+            return Ok(());
+        } else {
+            let answer = client
+                .pull_blob_stream_partial(image, self.what, self.here, None)
+                .await?;
+            match answer {
+                BlobResponse::Partial(rest) => rest,
+                // This registry only sends all of it.
+                BlobResponse::Full(all) => {
+                    self.start_over(file).await.map_err(on_disk)?;
+                    all
+                }
+            }
+        };
+        while let Some(bytes) = stream.next().await {
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    // What came is kept.
+                    file.flush().await.map_err(on_disk)?;
+                    let wrong = e.get_ref().is_some_and(|e| e.is::<DigestError>());
+                    return Err(match wrong {
+                        true => Failed::Final(e.to_string()),
+                        false => OciDistributionError::IoError(e).into(),
+                    });
+                }
+            };
+            file.write_all(&bytes).await.map_err(on_disk)?;
+            self.here += bytes.len() as u64;
+            let now = self.here.min(self.total);
+            if now >= self.reported + PROGRESS_STEP {
+                self.reported = now;
+                report(self.on_progress, &self.what.digest, now, self.total, false);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "blob_download_tests.rs"]
+mod tests;

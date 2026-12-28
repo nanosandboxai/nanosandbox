@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
-use runtime::{
+use runtime_config::{
     Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, PortMapping, ProjectConfig,
     SandboxConfig, WorkspaceMode,
 };
@@ -151,10 +151,10 @@ pub struct NetworkDef {
 #[serde(deny_unknown_fields)]
 pub struct DockerDef {
     pub enabled: Option<bool>,
-    pub runtime: Option<runtime::config::DockerRuntime>,
-    pub storage_driver: Option<runtime::config::DockerStorageDriver>,
+    pub runtime: Option<runtime_config::DockerRuntime>,
+    pub storage_driver: Option<runtime_config::DockerStorageDriver>,
     pub data_size_bytes: Option<u64>,
-    pub network: Option<runtime::config::DockerNetwork>,
+    pub network: Option<runtime_config::DockerNetwork>,
     pub daemon_json: Option<HashMap<String, serde_json::Value>>,
     pub preload_images: Option<Vec<String>>,
     pub rootless: Option<bool>,
@@ -172,7 +172,7 @@ pub struct MonitorDef {
     /// Which layers run; every unset layer is on.
     pub layers: Option<MonitorLayersDef>,
     /// Deprecated and ignored: accepted so old files still load.
-    pub require: Option<Vec<runtime::config::MonitorSource>>,
+    pub require: Option<Vec<runtime_config::MonitorSource>>,
     pub keep: Option<bool>,
     pub max_size_bytes: Option<u64>,
     pub redact: Option<MonitorRedactDef>,
@@ -237,6 +237,15 @@ pub fn parse_sandbox_file(content: &str) -> Result<SandboxFile, String> {
 /// Expand `${VAR}` references in a string from the host environment.
 /// Returns an error if a referenced variable is not set.
 pub fn expand_env_vars(input: &str) -> Result<String, String> {
+    expand_env_vars_with(input, &|name| std::env::var(name).ok())
+}
+
+/// [`expand_env_vars`] reading variables through `lookup` instead of the
+/// process environment.
+pub fn expand_env_vars_with(
+    input: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     let mut result = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
 
@@ -253,9 +262,9 @@ pub fn expand_env_vars(input: &str) -> Result<String, String> {
                     }
                 }
             }
-            match std::env::var(&var_name) {
-                Ok(val) => result.push_str(&val),
-                Err(_) => return Err(format!("Environment variable '{}' is not set", var_name)),
+            match lookup(&var_name) {
+                Some(val) => result.push_str(&val),
+                None => return Err(format!("Environment variable '{}' is not set", var_name)),
             }
         } else {
             result.push(c);
@@ -263,6 +272,38 @@ pub fn expand_env_vars(input: &str) -> Result<String, String> {
     }
 
     Ok(result)
+}
+
+/// Expand `${VAR}` references that are set in the host environment and leave
+/// the others as written.
+///
+/// Used for MCP `env`, `headers` and `url`: before expansion existed these
+/// values reached the agent's config verbatim, and several agents expand
+/// `${VAR}` themselves from the guest environment, so an unset host variable
+/// must not become an error.
+pub fn expand_env_vars_lenient(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        result.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(val) if !name.is_empty() => result.push_str(&val),
+                    _ => result.push_str(&rest[start..start + 2 + end + 1]),
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                result.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    result.push_str(rest);
+    result
 }
 
 /// Load environment variables from a .env file.
@@ -317,13 +358,174 @@ fn parse_port(s: &str) -> Result<PortMapping, String> {
 
 /// Resolve a SandboxFile into a list of (sandbox_key, AgentSandboxConfig) pairs.
 ///
-/// `config_dir` is the directory containing the sandbox.yml file,
-/// used to resolve relative `project.path` values.
+/// `config_dir` is the directory containing the sandbox.yml file: relative
+/// `project.path` and `mounts` paths start there, and become whole paths.
 pub fn resolve_sandbox_configs(
     file: &SandboxFile,
     config_dir: &Path,
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
+    resolve_with_scope(file, config_dir, &mut EnvFileScope::Process)
+}
+
+/// `env_file` values not already in the process environment, which
+/// [`resolve_sandbox_configs_isolated`] uses for `${VAR}` expansion in
+/// place of exporting them.
+pub type EnvFileVars = HashMap<String, String>;
+
+/// [`resolve_sandbox_configs`] without touching the process environment:
+/// `env_file` values are kept in a local overlay for `${VAR}` expansion
+/// (process environment first, as when they are exported only if unset)
+/// and returned, so a caller can expand later references (e.g. registry MCP
+/// env) the same way. For long-lived multi-threaded hosts (the desktop app).
+pub fn resolve_sandbox_configs_isolated(
+    file: &SandboxFile,
+    config_dir: &Path,
+) -> Result<(Vec<(String, AgentSandboxConfig)>, EnvFileVars), String> {
+    let mut scope = EnvFileScope::Local(HashMap::new());
+    let configs = resolve_with_scope(file, config_dir, &mut scope)?;
+    let EnvFileScope::Local(vars) = scope else {
+        unreachable!("the scope stays local")
+    };
+    Ok((configs, vars))
+}
+
+/// The entry `name` of the config file at `path`, for a start of a sandbox that it
+/// made: variables of its `env` whose value can't be had any more (an unset
+/// `${VAR}`, an `env_file` that is gone) are left out, and why is returned. `host`
+/// looks up variables in place of the process environment, and `rest` those that
+/// neither it nor an `env_file` has.
+pub fn manifest_sandbox(
+    path: &Path,
+    name: &str,
+    host: &dyn Fn(&str) -> Option<String>,
+    rest: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AgentSandboxConfig, Vec<String>), String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let mut file = parse_sandbox_file(&content)?;
+    file.sandboxes
+        .retain(|key, def| def.name.as_deref().unwrap_or(key) == name);
+    let mut scope = EnvFileScope::Restart {
+        vars: HashMap::new(),
+        host,
+        rest,
+        problems: Vec::new(),
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut configs = resolve_with_scope(&file, dir, &mut scope)?;
+    let EnvFileScope::Restart { problems, .. } = scope else {
+        unreachable!("the scope stays what it is")
+    };
+    match (configs.pop(), configs.is_empty()) {
+        (Some((_, config)), true) => Ok((config, problems)),
+        (None, _) => Err(format!("{} has no sandbox '{name}'", path.display())),
+        _ => Err(format!(
+            "Sandbox name '{name}' is defined more than once in {}",
+            path.display()
+        )),
+    }
+}
+
+/// Where `env_file` values go so `${VAR}` in `env:` resolves.
+enum EnvFileScope<'a> {
+    /// Exported into the process environment when unset (the CLI).
+    Process,
+    /// Kept in a local overlay (never exported).
+    Local(EnvFileVars),
+    /// As `Local`, with another lookup than the process environment, and what
+    /// can't be had noted instead of refused ([`manifest_sandbox`]).
+    Restart {
+        vars: EnvFileVars,
+        host: &'a dyn Fn(&str) -> Option<String>,
+        rest: &'a dyn Fn(&str) -> Option<String>,
+        problems: Vec<String>,
+    },
+}
+
+impl EnvFileScope<'_> {
+    fn absorb(&mut self, vars: &HashMap<String, String>) {
+        for (k, v) in vars {
+            let set = match self {
+                EnvFileScope::Restart { host, .. } => host(k).is_some(),
+                _ => std::env::var(k).is_ok(),
+            };
+            if set {
+                continue;
+            }
+            match self {
+                EnvFileScope::Process => std::env::set_var(k, v),
+                EnvFileScope::Local(local) | EnvFileScope::Restart { vars: local, .. } => {
+                    local.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+
+    fn expand(&self, input: &str) -> Result<String, String> {
+        match self {
+            EnvFileScope::Process => expand_env_vars(input),
+            EnvFileScope::Local(local) => expand_env_vars_with(input, &|name| {
+                std::env::var(name)
+                    .ok()
+                    .or_else(|| local.get(name).cloned())
+            }),
+            EnvFileScope::Restart {
+                vars, host, rest, ..
+            } => expand_env_vars_with(input, &|name| {
+                let of_file = || vars.get(name).cloned();
+                host(name).or_else(of_file).or_else(|| rest(name))
+            }),
+        }
+    }
+
+    /// Add an `env_file`, then the `env` beside it, to `env`.
+    fn merge(
+        &mut self,
+        env: &mut HashMap<String, String>,
+        env_file: Option<&str>,
+        vars: Option<&HashMap<String, String>>,
+        config_dir: &Path,
+    ) -> Result<(), String> {
+        if let Some(path) = env_file {
+            match load_env_file(path, config_dir) {
+                Ok(file_vars) => {
+                    self.absorb(&file_vars);
+                    env.extend(file_vars);
+                }
+                Err(why) => self.lacks(why)?,
+            }
+        }
+        for (k, v) in vars.into_iter().flatten() {
+            match self.expand(v) {
+                Ok(v) => drop(env.insert(k.clone(), v)),
+                Err(why) => {
+                    self.lacks(why)?;
+                    env.remove(k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lacks(&mut self, why: String) -> Result<(), String> {
+        match self {
+            EnvFileScope::Restart { problems, .. } => {
+                problems.push(why);
+                Ok(())
+            }
+            _ => Err(why),
+        }
+    }
+}
+
+fn resolve_with_scope(
+    file: &SandboxFile,
+    config_dir: &Path,
+    scope: &mut EnvFileScope<'_>,
+) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut results = Vec::new();
+    // What is saved must mean the same folder wherever it is read.
+    let config_dir = &whole_dir(config_dir)?;
 
     for (key, def) in &file.sandboxes {
         let defaults = &file.defaults;
@@ -375,6 +577,7 @@ pub fn resolve_sandbox_configs(
             .or_else(|| defaults.workspace.as_ref().and_then(|w| w.mode))
         {
             config.workspace_mode = mode;
+            agent_config.own_disk = mode == WorkspaceMode::Isolated;
         }
         if let Some(fr) = def
             .workspace
@@ -391,34 +594,13 @@ pub fn resolve_sandbox_configs(
         // Env vars merge order: defaults env_file → defaults env → per-sandbox env_file → per-sandbox env
         // env_file vars are injected into the process environment so that ${VAR} references
         // in env: sections resolve correctly without requiring the user to export them first.
+        // (The isolated variant keeps them in a local overlay instead.)
         let mut env = HashMap::new();
-        if let Some(ref path) = defaults.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            for (k, v) in &file_vars {
-                if std::env::var(k).is_err() {
-                    std::env::set_var(k, v);
-                }
-            }
-            env.extend(file_vars);
-        }
-        if let Some(ref defaults_env) = defaults.env {
-            for (k, v) in defaults_env {
-                env.insert(k.clone(), expand_env_vars(v)?);
-            }
-        }
-        if let Some(ref path) = def.env_file {
-            let file_vars = load_env_file(path, config_dir)?;
-            for (k, v) in &file_vars {
-                if std::env::var(k).is_err() {
-                    std::env::set_var(k, v);
-                }
-            }
-            env.extend(file_vars);
-        }
-        if let Some(ref def_env) = def.env {
-            for (k, v) in def_env {
-                env.insert(k.clone(), expand_env_vars(v)?);
-            }
+        for (file, vars) in [
+            (&defaults.env_file, &defaults.env),
+            (&def.env_file, &def.env),
+        ] {
+            scope.merge(&mut env, file.as_deref(), vars.as_ref(), config_dir)?;
         }
         config.env = env;
 
@@ -489,7 +671,7 @@ pub fn resolve_sandbox_configs(
         // explicitly-set field.
         let docker_def = def.docker.as_ref().or(defaults.docker.as_ref());
         if let Some(dd) = docker_def {
-            let mut docker = runtime::config::DockerConfig::default();
+            let mut docker = runtime_config::DockerConfig::default();
             if let Some(enabled) = dd.enabled {
                 docker.enabled = enabled;
             }
@@ -532,12 +714,12 @@ pub fn resolve_sandbox_configs(
         // Monitor: per-sandbox REPLACES defaults (same rule as docker). Absent
         // stays None, which means "defaults" (monitoring on).
         if let Some(md) = def.monitor.as_ref().or(defaults.monitor.as_ref()) {
-            let mut monitor = runtime::config::MonitorConfig::default();
+            let mut monitor = runtime_config::MonitorConfig::default();
             if let Some(enabled) = md.enabled {
                 monitor.enabled = enabled;
             }
             if let Some(l) = &md.layers {
-                monitor.layers = runtime::config::MonitorLayers {
+                monitor.layers = runtime_config::MonitorLayers {
                     net: l.net,
                     fs: l.fs,
                     proc: l.proc,
@@ -609,6 +791,15 @@ pub fn resolve_sandbox_configs(
         if let Some(ref def_mcp) = def.mcp {
             for (k, v) in def_mcp {
                 mcp.insert(k.clone(), v.clone());
+            }
+        }
+        for (name, srv) in mcp.iter_mut() {
+            srv.validate(name)?;
+            for v in srv.env.values_mut().chain(srv.headers.values_mut()) {
+                *v = expand_env_vars_lenient(v);
+            }
+            if let Some(url) = srv.url.as_mut() {
+                *url = expand_env_vars_lenient(url);
             }
         }
         agent_config.mcp_servers = mcp;
@@ -746,10 +937,52 @@ pub fn resolve_sandbox_configs(
         }
 
         agent_config.sandbox = config;
+        agent_config.config_dir = Some(config_dir.clone());
         results.push((key.clone(), agent_config));
     }
 
     Ok(results)
+}
+
+/// The whole path of the folder `dir` (`""` is the current one), without `.` and
+/// `..`: one text for a folder however it was named from wherever.
+fn whole_dir(dir: &Path) -> Result<std::path::PathBuf, String> {
+    use nanosb_platform::fs::path_file_id;
+    use std::path::Component;
+    let named = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let whole = std::path::absolute(named).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !whole.components().any(|c| c == Component::ParentDir) {
+        return Ok(whole);
+    }
+    let mut short = std::path::PathBuf::new();
+    for c in whole.components() {
+        match c {
+            Component::ParentDir => drop(short.pop()),
+            c => short.push(c),
+        }
+    }
+    // Not so where a link comes before the `..`.
+    match (path_file_id(&short), path_file_id(&whole)) {
+        (Ok(a), Ok(b)) if a == b => Ok(short),
+        _ => Ok(match whole.canonicalize() {
+            Ok(real) => nanosb_platform::path::simplify(&real),
+            Err(_) => whole,
+        }),
+    }
+}
+
+/// The whole path of the config file `file`, in the folder its relative paths
+/// start at.
+pub fn whole_config_file(file: &Path) -> Result<std::path::PathBuf, String> {
+    let dir = whole_dir(file.parent().unwrap_or(Path::new("")))?;
+    Ok(match file.file_name() {
+        Some(name) => dir.join(name),
+        None => dir,
+    })
 }
 
 /// A path from a config file: `~` expanded, absolute paths kept (`/x`, and on
@@ -831,6 +1064,36 @@ pub fn load_sandbox_file(path: &Path) -> Result<Vec<(String, AgentSandboxConfig)
 pub fn load_sandbox_files(
     paths: &[std::path::PathBuf],
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
+    load_files_with(paths, &mut |file| load_sandbox_file(file))
+}
+
+/// [`load_sandbox_files`] without touching the process environment (see
+/// [`resolve_sandbox_configs_isolated`]); also returns the `env_file`
+/// values of all files for later `${VAR}` expansion.
+pub fn load_sandbox_files_isolated(
+    paths: &[std::path::PathBuf],
+) -> Result<(Vec<(String, AgentSandboxConfig)>, EnvFileVars), String> {
+    let mut vars = EnvFileVars::new();
+    let configs = load_files_with(paths, &mut |file| {
+        let content = std::fs::read_to_string(file)
+            .map_err(|e| format!("Failed to read {}: {}", file.display(), e))?;
+        let parsed = parse_sandbox_file(&content)?;
+        let config_dir = file.parent().unwrap_or(Path::new("."));
+        let (configs, file_vars) = resolve_sandbox_configs_isolated(&parsed, config_dir)?;
+        for (k, v) in file_vars {
+            vars.entry(k).or_insert(v);
+        }
+        Ok(configs)
+    })?;
+    Ok((configs, vars))
+}
+
+type LoadOne<'a> = dyn FnMut(&Path) -> Result<Vec<(String, AgentSandboxConfig)>, String> + 'a;
+
+fn load_files_with(
+    paths: &[std::path::PathBuf],
+    load_one: &mut LoadOne<'_>,
+) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut all_configs = Vec::new();
     let mut seen_names: HashMap<String, String> = HashMap::new();
 
@@ -844,7 +1107,7 @@ pub fn load_sandbox_files(
             path.clone()
         };
 
-        let configs = load_sandbox_file(&file_path)?;
+        let configs = load_one(&file_path)?;
         let source = file_path.display().to_string();
 
         for (key, config) in configs {
@@ -1047,6 +1310,7 @@ sandboxes:
             .unwrap();
         assert_eq!(a.sandbox.workspace_mode, WorkspaceMode::Shared);
         assert_eq!(b.sandbox.workspace_mode, WorkspaceMode::Isolated);
+        assert!(!a.own_disk && b.own_disk);
         assert!(!a.sandbox.fresh_rootfs);
         assert!(b.sandbox.fresh_rootfs);
     }
@@ -1847,21 +2111,21 @@ sandboxes:
         assert_eq!(docker.enabled, Some(true));
         assert_eq!(
             docker.runtime,
-            Some(runtime::config::DockerRuntime::Containerd)
+            Some(runtime_config::DockerRuntime::Containerd)
         );
         assert_eq!(
             docker.storage_driver,
-            Some(runtime::config::DockerStorageDriver::FuseOverlayfs)
+            Some(runtime_config::DockerStorageDriver::FuseOverlayfs)
         );
         assert_eq!(docker.data_size_bytes, Some(10737418240));
-        assert_eq!(docker.network, Some(runtime::config::DockerNetwork::Bridge));
+        assert_eq!(docker.network, Some(runtime_config::DockerNetwork::Bridge));
         assert_eq!(docker.daemon_json.as_ref().unwrap().len(), 2);
         assert_eq!(docker.preload_images.as_ref().unwrap().len(), 2);
         assert_eq!(docker.rootless, Some(true));
         assert_eq!(docker.socket.as_deref(), Some("/run/docker.sock"));
     }
 
-    fn resolve_monitor_yaml(yaml: &str) -> Result<runtime::SandboxConfig, String> {
+    fn resolve_monitor_yaml(yaml: &str) -> Result<runtime_config::SandboxConfig, String> {
         let file = parse_sandbox_file(yaml)?;
         let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp"))?;
         Ok(configs
@@ -1889,7 +2153,7 @@ sandboxes:
         .unwrap();
         let m = cfg.monitor.clone().unwrap();
         assert!(m.enabled && m.layers.pty == Some(false));
-        assert_eq!(m.require, vec![runtime::config::MonitorSource::Net]);
+        assert_eq!(m.require, vec![runtime_config::MonitorSource::Net]);
         assert_eq!(m.max_size_bytes, Some(33_554_432));
         assert_eq!(m.redact_extra_patterns, vec!["ACME-[0-9]{6}".to_string()]);
     }
@@ -1949,15 +2213,15 @@ sandboxes:
         )
         .unwrap();
         let m = cfg.monitor.unwrap();
-        assert_eq!(m.layers, runtime::config::MonitorLayers::default());
+        assert_eq!(m.layers, runtime_config::MonitorLayers::default());
     }
 
     #[test]
     fn monitor_absent_resolves_to_none_meaning_default_on() {
         let cfg = resolve_monitor_yaml("sandboxes:\n  a:\n    image: alpine\n").unwrap();
         assert!(cfg.monitor.is_none());
-        let local = cfg.monitor_effective(runtime::config::FrontDoor::Local);
-        let cloud = cfg.monitor_effective(runtime::config::FrontDoor::Supervised);
+        let local = cfg.monitor_effective(runtime_config::FrontDoor::Local);
+        let cloud = cfg.monitor_effective(runtime_config::FrontDoor::Supervised);
         assert!(local.enabled && local.pty && cloud.enabled && !cloud.pty);
         assert_eq!(local.max_size_bytes, 268_435_456);
     }
@@ -1977,7 +2241,7 @@ sandboxes:
         .unwrap();
         let m = cfg.monitor.unwrap();
         assert!(!m.keep && m.layers.pty.is_none());
-        assert_eq!(m.require, vec![runtime::config::MonitorSource::Fs]);
+        assert_eq!(m.require, vec![runtime_config::MonitorSource::Fs]);
         let inherited = resolve_monitor_yaml(
             "defaults:\n  monitor: { keep: true }\nsandboxes:\n  a:\n    image: alpine\n",
         )
@@ -2052,15 +2316,15 @@ sandboxes:
         // Per-sandbox docker REPLACES the defaults block entirely, so
         // defaults.enabled=true is not inherited.
         assert!(!docker.enabled);
-        assert_eq!(docker.runtime, runtime::config::DockerRuntime::Containerd);
+        assert_eq!(docker.runtime, runtime_config::DockerRuntime::Containerd);
         assert_eq!(docker.socket, "/run/docker.sock");
         // Epic defaults for the rest.
         assert_eq!(
             docker.storage_driver,
-            runtime::config::DockerStorageDriver::Overlay2
+            runtime_config::DockerStorageDriver::Overlay2
         );
         assert_eq!(docker.data_size_bytes, 20 * 1024 * 1024 * 1024);
-        assert_eq!(docker.network, runtime::config::DockerNetwork::Host);
+        assert_eq!(docker.network, runtime_config::DockerNetwork::Host);
         assert!(docker.daemon_json.is_empty());
         assert!(docker.preload_images.is_empty());
         assert!(!docker.rootless);
@@ -2199,7 +2463,7 @@ sandboxes:
         let file = parse_sandbox_file(yaml).unwrap();
         let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
         let docker = configs[0].1.sandbox.docker.as_ref().unwrap();
-        assert_eq!(docker.network, runtime::config::DockerNetwork::Bridge);
+        assert_eq!(docker.network, runtime_config::DockerNetwork::Bridge);
         assert!(
             docker.validate().is_ok(),
             "bridge + enabled must validate, got: {:?}",
@@ -2247,7 +2511,7 @@ sandboxes:
         let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
         let docker = configs[0].1.sandbox.docker.as_ref().unwrap();
         assert!(!docker.enabled);
-        assert_eq!(docker.network, runtime::config::DockerNetwork::Bridge);
+        assert_eq!(docker.network, runtime_config::DockerNetwork::Bridge);
     }
 
     #[test]
@@ -2285,6 +2549,111 @@ sandboxes:
 "#;
         let err = parse_sandbox_file(yaml).unwrap_err();
         assert!(err.contains("memroy"), "got: {err}");
+    }
+
+    #[test]
+    fn test_resolve_remote_mcp_server() {
+        std::env::set_var("NANOSB_TEST_MCP_TOKEN", "tok-123");
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      linear:
+        type: http
+        url: https://mcp.linear.app/mcp
+        headers:
+          Authorization: "Bearer ${NANOSB_TEST_MCP_TOKEN}"
+      legacy:
+        type: sse
+        url: https://example.com/sse
+      fetch:
+        command: uvx
+        args: [mcp-server-fetch]
+        env:
+          KEEP: "${NANOSB_TEST_MCP_UNSET_VAR}"
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        let mcp = &configs[0].1.mcp_servers;
+        assert_eq!(mcp["linear"].transport, crate::config::McpTransport::Http);
+        assert_eq!(
+            mcp["linear"].url.as_deref(),
+            Some("https://mcp.linear.app/mcp")
+        );
+        assert_eq!(mcp["linear"].headers["Authorization"], "Bearer tok-123");
+        assert_eq!(mcp["legacy"].transport, crate::config::McpTransport::Sse);
+        assert_eq!(mcp["fetch"].transport, crate::config::McpTransport::Stdio);
+        // An unset host variable stays as written for the agent to expand.
+        assert_eq!(mcp["fetch"].env["KEEP"], "${NANOSB_TEST_MCP_UNSET_VAR}");
+    }
+
+    #[test]
+    fn test_stdio_mcp_args_optional() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      memory:
+        command: mcp-memory
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        assert!(configs[0].1.mcp_servers["memory"].args.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_rejects_mismatched_mcp_fields() {
+        for (server, want) in [
+            ("type: http", "needs a url"),
+            (
+                "type: http\n        url: ftp://x",
+                "must start with https://",
+            ),
+            (
+                "type: http\n        url: https://x\n        command: npx",
+                "not command",
+            ),
+            ("args: [x]", "needs a command"),
+            (
+                "command: npx\n        url: https://x",
+                "need type http or sse",
+            ),
+        ] {
+            let yaml = format!(
+                "sandboxes:\n  s:\n    image: alpine\n    mcp:\n      bad:\n        {server}\n"
+            );
+            let file = parse_sandbox_file(&yaml).unwrap();
+            let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+            assert!(
+                err.contains("'bad'") && err.contains(want),
+                "{server}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_mcp_type() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      x:
+        type: websocket
+        url: https://x
+"#;
+        assert!(parse_sandbox_file(yaml).is_err());
+    }
+
+    #[test]
+    fn test_expand_env_vars_lenient() {
+        std::env::set_var("NANOSB_TEST_LENIENT", "v");
+        assert_eq!(
+            expand_env_vars_lenient("a ${NANOSB_TEST_LENIENT} ${NANOSB_TEST_NOPE_42} ${} ${x"),
+            "a v ${NANOSB_TEST_NOPE_42} ${} ${x"
+        );
     }
 
     #[test]
@@ -2518,6 +2887,41 @@ sandboxes:
         assert!(parse_sandbox_file(yaml).is_ok());
     }
 
+    #[test]
+    fn isolated_load_expands_env_file_vars_without_exporting_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("iso.env"),
+            "NANOSB_ISO_TEST_A1B2=from-file\n",
+        )
+        .unwrap();
+        let file = dir.path().join("sandbox.yml");
+        std::fs::write(
+            &file,
+            "defaults:\n  image: t:latest\n  env_file: iso.env\nsandboxes:\n  a:\n    env:\n      COPY: \"x-${NANOSB_ISO_TEST_A1B2}\"\n",
+        )
+        .unwrap();
+        let (configs, vars) = load_sandbox_files_isolated(std::slice::from_ref(&file)).unwrap();
+        assert!(
+            std::env::var_os("NANOSB_ISO_TEST_A1B2").is_none(),
+            "the process environment is untouched"
+        );
+        let env = &configs[0].1.sandbox.env;
+        assert_eq!(env.get("COPY").map(String::as_str), Some("x-from-file"));
+        assert_eq!(
+            env.get("NANOSB_ISO_TEST_A1B2").map(String::as_str),
+            Some("from-file")
+        );
+        assert_eq!(
+            vars.get("NANOSB_ISO_TEST_A1B2").map(String::as_str),
+            Some("from-file")
+        );
+        // Same configs as the exporting loader (which the CLI keeps).
+        let exported = load_sandbox_files(&[file]).unwrap();
+        assert_eq!(exported[0].1.sandbox.env, *env);
+        std::env::remove_var("NANOSB_ISO_TEST_A1B2");
+    }
+
     // ---- WIN-51: config paths on every OS ----
 
     #[test]
@@ -2608,6 +3012,31 @@ sandboxes:
             c.sandbox.project.as_ref().unwrap().path,
             Path::new(r"E:\code\my repo")
         );
+    }
+
+    #[test]
+    fn a_folder_has_one_whole_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join("app")).unwrap();
+        for named in ["work", "work/.", "work/app/..", "./work/../work"] {
+            let whole = whole_dir(&root.join(named)).unwrap();
+            assert_eq!(whole.as_os_str(), work.as_os_str(), "{named}");
+        }
+        assert_eq!(
+            whole_config_file(&root.join("work/../work/sandbox.yml")).unwrap(),
+            work.join("sandbox.yml")
+        );
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(whole_dir(Path::new("")).unwrap(), here);
+        assert_eq!(whole_dir(Path::new("a")).unwrap(), here.join("a"));
+        // `..` after a link is above what the link leads to.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(work.join("app"), root.join("link")).unwrap();
+            assert_eq!(whole_dir(&root.join("link/..")).unwrap(), work);
+        }
     }
 
     /// `--config sandbox.yml` run from the directory that holds it names the

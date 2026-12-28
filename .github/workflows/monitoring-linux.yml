@@ -52,7 +52,7 @@ env:
   CARGO_TERM_COLOR: always
   LIBKRUN_TAG: nanosandbox
   # The pinned `nanosandbox` commit of the libkrun fork (see build-libkrun.sh).
-  LIBKRUN_SHA: ed09d7a86f48acc3087c6d43ec44e39b47a6ab08
+  LIBKRUN_SHA: fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4
 
 jobs:
   kvm-probe:
@@ -163,7 +163,7 @@ jobs:
           path: krun-out
           key: libkrun-${{ env.LIBKRUN_SHA }}
 
-      - name: Build libkrun (fork tap branch)
+      - name: Build libkrun (pinned fork commit)
         if: steps.krun-cache.outputs.cache-hit != 'true'
         run: |
           export PATH="/usr/local/go/bin:$PATH"

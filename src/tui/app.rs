@@ -1,5 +1,6 @@
 //! Application state for the TUI.
 
+use crate::gitcmd::{At, CloneGit, NO_SUBMODULES};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -230,6 +231,36 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A command that waits for a yes ([`App::offered_end`]).
+pub struct OfferedEnd {
+    /// The panel it is about; none for `/quit` and `/destroy`. (Its number is another
+    /// panel's once one closes.)
+    pub panel_id: Option<u64>,
+    pub command: super::commands::Command,
+    /// The sandboxes whose run it ends.
+    pub sandboxes: Vec<String>,
+    /// As it is shown in the system popup.
+    pub question: String,
+}
+
+/// A panel to remove once its sandbox is down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kill {
+    pub panel_id: u64,
+    /// What to say once it is gone.
+    pub said: String,
+    /// The user asked for it (`/kill`), not a sandbox that ended by itself.
+    /// Keys are dropped meanwhile: the next panel takes the focus then, and
+    /// an Enter meant for this one must not confirm something there.
+    pub asked: bool,
+    /// `/kill --keep-clone`: leave the clone as it is, unsaved.
+    pub keep_clone: bool,
+}
+
+/// Saves of panels' project work that run in the background: the panel and its
+/// clone.
+pub type Saving = HashMap<u64, std::path::PathBuf>;
+
 /// Which file list tab is active in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarFilesTab {
@@ -289,18 +320,18 @@ pub enum PanelBackend {
 
 /// Live resource sample for a single sandbox, formatted for sidebar display.
 ///
-/// `memory_used_bytes` is the supervisor/VMM process RSS (host-side), not the
-/// guest's internal usage; `disk_used_bytes` is the logical size of the sandbox
-/// state directory. `memory_limit_bytes` is the configured VM memory limit.
+/// `memory_used_bytes` is what the programs in the guest use (the VM process's
+/// memory on the host when the guest does not say); `disk_used_bytes` is what
+/// the sandbox's folder takes on the disk. `memory_limit_bytes` is the configured VM memory limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SandboxMetrics {
-    /// Supervisor process CPU utilization (percent).
+    /// CPU use in percent of all the sandbox's vCPUs (0 to 100).
     pub cpu_percent: f64,
-    /// Supervisor process resident set size (bytes).
+    /// Memory in use (bytes).
     pub memory_used_bytes: u64,
     /// Configured VM memory limit (bytes); 0 when unknown.
     pub memory_limit_bytes: u64,
-    /// Logical size of the sandbox state directory (bytes).
+    /// Disk space the sandbox's folder takes (bytes).
     pub disk_used_bytes: u64,
 }
 
@@ -321,12 +352,25 @@ pub struct AgentPanel {
     pub input: TextInput,
     /// Short identifier for the sandbox.
     pub sandbox_id_short: String,
-    /// Per-panel environment variables (e.g., API keys).
-    /// Merged with host env when sending messages (panel env takes priority).
+    /// Per-panel environment variables (e.g., API keys), as its sandbox gets
+    /// them when it starts.
     pub env: HashMap<String, String>,
-    /// Env keys that came from startup runtime env pool for this invocation.
-    /// These keys are runtime-only and must not be persisted into sessions.
-    pub runtime_env_keys: HashSet<String>,
+    /// Where the values in `env` came from; none for a derived one.
+    pub env_from: HashMap<String, sandbox::session::EnvFrom>,
+    /// What a resume did not get, to be saved again.
+    pub lacks: Option<Lacks>,
+    /// The saved panel this is, if it was not resumed: it is saved again as it was.
+    pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
+    /// Its sandbox has the work of the resumed session on its own disk
+    /// ([`nanosb_host::deploy::project_on_its_disk`]): it is started as it is, until
+    /// that work is given up (`/restart --discard-unsaved`).
+    pub own_disk: bool,
+    /// `/stop` was asked for, and no start since.
+    pub stop_asked: bool,
+    /// The last start of its sandbox failed.
+    pub start_failed: bool,
+    /// `/env` changed `env` since the sandbox was last started.
+    pub env_changed: bool,
     /// Current operating mode of the panel.
     pub mode: PanelMode,
     /// Last rendered input width (set by renderer, used by key handler for cursor movement).
@@ -346,11 +390,19 @@ pub struct AgentPanel {
     /// Terminal output arrived since the screen was last scanned for auth
     /// URLs. The scan runs once per frame (and on Tick), not once per chunk.
     pub url_scan_dirty: bool,
+    /// When sign-in pages were opened for this panel lately.
+    pub sign_ins: Vec<std::time::Instant>,
     /// OAuth callback ports already forwarded to the guest for this panel, so
     /// the same port is not re-exposed on every tick.
     pub forwarded_ports: HashSet<u16>,
     /// Active project mount for this panel's sandbox.
     pub project_mount: Option<sandbox::ProjectMount>,
+    /// Its clone was made by another program, whose sandbox this panel joined: only
+    /// `/kill` removes it.
+    pub made_elsewhere: bool,
+    /// What the user was told that removing that clone deletes for good (empty:
+    /// nothing): the next `/kill` does it.
+    pub told_lost: Option<String>,
     /// Last known HEAD SHA in the clone (for commit auto-sync detection).
     pub last_known_head: Option<String>,
     /// Initial HEAD SHA of the clone at creation (base for committed files diff).
@@ -423,7 +475,13 @@ impl AgentPanel {
             input: TextInput::new(),
             sandbox_id_short: String::new(),
             env: HashMap::new(),
-            runtime_env_keys: HashSet::new(),
+            env_from: HashMap::new(),
+            lacks: None,
+            not_resumed: None,
+            own_disk: false,
+            stop_asked: false,
+            start_failed: false,
+            env_changed: false,
             mode: PanelMode::Loading,
             last_input_width: 40,
             terminal: None,
@@ -432,8 +490,11 @@ impl AgentPanel {
             opened_urls: HashSet::new(),
             pending_urls: HashMap::new(),
             url_scan_dirty: false,
+            sign_ins: Vec::new(),
             forwarded_ports: HashSet::new(),
             project_mount: None,
+            made_elsewhere: false,
+            told_lost: None,
             last_known_head: None,
             base_commit: None,
             sync_override: None,
@@ -459,6 +520,19 @@ impl AgentPanel {
             notification: None,
             exited: None,
             metrics: None,
+        }
+    }
+
+    /// Give the panel's sandbox a variable, in place of an earlier value.
+    pub fn set_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        self.env.insert(key.to_string(), value.to_string());
+        self.env_from.insert(key.to_string(), from);
+    }
+
+    /// [`Self::set_env`], unless it has the variable already.
+    pub fn default_env(&mut self, key: &str, value: &str, from: sandbox::session::EnvFrom) {
+        if !self.env.contains_key(key) {
+            self.set_env(key, value, from);
         }
     }
 
@@ -497,6 +571,14 @@ impl AgentPanel {
         }
     }
 
+    /// The name of the panel's sandbox, also of one that never ran.
+    pub fn sandbox_name(&self) -> Option<&str> {
+        let config = self.original_config.as_ref();
+        self.supervisor_name()
+            .or(config.map(|c| c.sandbox.name.as_str()))
+            .filter(|name| !name.is_empty())
+    }
+
     pub fn set_supervisor(&mut self, name: String) {
         self.backend = Some(PanelBackend::Supervisor { name });
     }
@@ -518,16 +600,108 @@ impl AgentPanel {
     }
 }
 
+/// What a panel's saved session names and a resume found no value for.
+pub struct Lacks {
+    /// Variables, and where their value came from, if that is known.
+    pub env: Vec<(String, Option<sandbox::session::EnvFrom>)>,
+    /// MCP servers, as in `config`.
+    pub servers: Vec<String>,
+    /// The config as it was saved.
+    pub config: Box<sandbox::AgentSandboxConfig>,
+}
+
+/// The start of a panel's sandbox, from its first step until the event that
+/// says how it ended is handled. Nobody else knows of what it made meanwhile.
+pub struct PanelStart {
+    pub sandbox: String,
+    /// The save of the last run's work that it waits for.
+    pub backup: Option<StopBackup>,
+    /// Set to `true`, it is given up and undone.
+    pub cancel: tokio::sync::watch::Sender<bool>,
+    pub task: tokio::task::JoinHandle<StartEnd>,
+}
+
+/// The save in the background of the work of a sandbox that ended by itself.
+pub struct Backup {
+    pub stop: StopBackup,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+/// A `/discard` that runs beside the event loop.
+pub struct Discard {
+    /// Whose clone it resets.
+    pub panel_id: Option<u64>,
+    /// Set: nothing is begun any more. What was begun is brought to its end.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The host resets the files now: that is waited for to its end.
+    pub by_host: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What it came to, for who does not hear the event any more.
+    pub task: tokio::task::JoinHandle<Result<String, String>>,
+}
+
+/// Ends a [`Backup`].
+#[derive(Clone)]
+pub struct StopBackup {
+    pub clone: std::path::PathBuf,
+    /// Asked for before the save itself began.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopBackup {
+    /// What was saved stays saved, and the clone is as it was. Its task ends then.
+    pub fn stop(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        sandbox::clone_worker::stop_saving(&self.clone);
+    }
+}
+
+/// A [`PanelStart`] that is being undone.
+pub struct PanelUndo {
+    pub panel_id: u64,
+    pub sandbox: String,
+    /// `Err`: what is left of it.
+    pub task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+/// How a [`PanelStart`] ended.
+#[derive(Debug)]
+pub enum StartEnd {
+    /// The sandbox runs; its panel hears of it.
+    Ready,
+    /// It failed or was given up, and nothing of it is left.
+    Undone,
+    /// The same, but this is left.
+    Left(String),
+}
+
 /// Top-level application state.
 pub struct App {
     /// The set of agent panels.
     pub panels: Vec<AgentPanel>,
+    /// The panels whose sandbox is being started, by `panel_id`.
+    pub starts: HashMap<u64, PanelStart>,
+    /// The start a `/kill` undoes, until its end is handled: leaving waits for it.
+    pub undoing: Option<PanelUndo>,
     /// Monotonic counter used to assign stable `panel_id`s to new panels.
     pub next_panel_id: u64,
     /// Index of the currently focused panel.
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// The rules of Windows are in force for where a sandbox works (a test sets it).
+    pub windows: bool,
+    /// The panel whose sandbox is being killed.
+    pub killing: Option<Kill>,
+    /// See [`Saving`].
+    pub saving: Saving,
+    /// The work of sandboxes that ended by themselves, which goes to the project
+    /// while its clone stays, by panel.
+    pub backups: HashMap<u64, Backup>,
+    /// The `/discard`s that may still run: nobody leaves in the middle of a reset.
+    pub discards: Vec<Discard>,
+    /// Panels whose sandbox ended while another was being killed: they are
+    /// next, one at a time.
+    pub kill_next: std::collections::VecDeque<Kill>,
     /// Whether the MCP sidebar is visible.
     pub show_mcp_sidebar: bool,
     /// Whether the sandbox sidebar is visible.
@@ -558,6 +732,16 @@ pub struct App {
     pub sidebar_modified_files: Vec<String>,
     /// Cached list of committed files for the focused panel's project mount.
     pub sidebar_committed_files: Vec<String>,
+    /// Why there are none: git was not run on the clone, or was stopped.
+    pub sidebar_files_note: Option<String>,
+    /// The panel (its `panel_id`) those lists are of.
+    pub sidebar_files_of: Option<u64>,
+    /// They are to be read at the next tick, once no look runs.
+    pub sidebar_files_due: bool,
+    /// A look at the focused panel's files runs.
+    pub files_look: InFlight,
+    /// A look for new commits runs.
+    pub commits_look: InFlight,
     /// Active tab in the files section of the sidebar.
     pub sidebar_files_tab: SidebarFilesTab,
     /// Scroll offset for the committed files section.
@@ -588,9 +772,15 @@ pub struct App {
     pub destroy_on_quit: bool,
     /// Command history for shell-like Up/Down navigation in the global bar.
     pub command_history: CommandHistory,
-    /// Pending confirmation prompt: message + list of panel indices to reconnect on 'y'.
-    /// Shown as a system popup; 'y' triggers reconnect, 'n'/Esc dismisses.
-    pub pending_reconnect: Option<Vec<usize>>,
+    /// The restart `/env` offers: the `panel_id`, and the question as it is shown
+    /// in the system popup. 'y' restarts, 'n'/Esc doesn't; the offer goes with
+    /// the question.
+    pub offered_restart: Option<(u64, String)>,
+    /// The same for a `/kill` that deletes what is saved nowhere.
+    pub offered_kill: Option<(u64, String)>,
+    /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
+    /// 'y' carries it out, for the sandboxes that were asked about.
+    pub offered_end: Option<OfferedEnd>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -618,33 +808,21 @@ impl Default for App {
     }
 }
 
-/// Snapshot of the per-panel data needed to detect and sync new commits.
-/// Built on the async side and consumed by [`compute_project_commits`] on
-/// a blocking thread, so git subprocesses never run on the event loop.
-pub struct CommitSyncInput {
-    /// Clone worktree path (None when the panel has no project mount).
-    pub worktree: Option<std::path::PathBuf>,
-    /// (source repo, branch) pairs created for this panel's clone.
-    pub created_branches: Vec<(std::path::PathBuf, String)>,
-    /// Last known HEAD SHA in the clone.
-    pub last_known_head: Option<String>,
-    /// Per-panel sync override (None = use global setting).
-    pub sync_override: Option<bool>,
+/// Moved to [`nanosb_host::clone_ops`] (shared with the desktop app).
+pub use nanosb_host::clone_ops::{compute_project_commits, CommitSyncInput, CommitSyncResult};
+
+/// A kind of look at the clones that runs in the background: at most one.
+#[derive(Debug, Clone, Default)]
+pub struct InFlight(Arc<AtomicBool>);
+
+impl InFlight {
+    /// `None` while one runs; else this one does, until that is dropped.
+    pub fn begin(&self) -> Option<Running> {
+        let ran = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!ran).then(|| Running(self.0.clone()))
+    }
 }
 
-/// Result of a commit-sync pass, applied back to the app on the async side.
-pub struct CommitSyncResult {
-    /// (panel_idx, message) pairs for system notifications.
-    pub notifications: Vec<(usize, String)>,
-    /// (panel_idx, new_head) pairs to record as `last_known_head`.
-    pub updated_heads: Vec<(usize, String)>,
-    /// (panel_idx, new_base) pairs to record as `base_commit` (first poll).
-    pub updated_bases: Vec<(usize, String)>,
-}
-
-/// Compute the modified files list for a worktree without touching `App`.
-/// Returns (files, refusal message) where the refusal message is set when
-/// the clone's `.git` is not a real directory.
 /// How many findings the live detector stored for a sandbox, and the highest
 /// severity among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -684,164 +862,49 @@ pub fn read_findings_badge(sandbox_dir: &std::path::Path) -> Option<FindingsBadg
     (count > 0).then_some(FindingsBadge { count, highest })
 }
 
-pub fn compute_sidebar_modified_files(
-    worktree_path: Option<&std::path::Path>,
-) -> (Vec<String>, Option<String>) {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return (
-                Vec::new(),
-                Some("Refusing: clone .git is not a real directory".to_string()),
-            );
-        }
+/// The look [`InFlight::begin`] let run.
+#[derive(Debug)]
+pub struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
     }
-    let files = match worktree_path {
-        Some(wt) => {
-            let output = crate::gitcmd::host_git()
-                .args(["status", "--porcelain"])
-                .current_dir(wt)
-                .output();
-            match output {
-                Ok(out) => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        }
-        None => Vec::new(),
-    };
-    (files, None)
 }
 
-/// Compute the committed files list (`git diff <base>..HEAD`) for a
-/// worktree without touching `App`.
-pub fn compute_sidebar_committed_files(
+/// The files of a clone for the sidebar: those with uncommitted changes
+/// (`git status --porcelain`), and those its commits since `base` changed.
+/// Never on the event loop: it runs git. `Err`: why git was not run, or was
+/// stopped.
+pub fn look_at_files(
     worktree_path: Option<&std::path::Path>,
     base: Option<&str>,
-) -> Vec<String> {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return Vec::new();
-        }
-    }
-    match (worktree_path, base) {
-        (Some(wt), Some(base_sha)) => {
-            let range = format!("{}..HEAD", base_sha);
-            let output = crate::gitcmd::host_git()
-                .args(["diff", "--name-only", &range])
-                .current_dir(wt)
-                .output();
-            match output {
-                Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                _ => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Detect new commits in each panel's clone and sync them to source repos,
-/// without touching `App`. Returns the notifications plus the per-panel
-/// head/base updates that the async side must apply.
-pub fn compute_project_commits(
-    panels: &[CommitSyncInput],
-    global_auto_sync: bool,
-    notify_on_commit: bool,
-) -> CommitSyncResult {
-    let mut result = CommitSyncResult {
-        notifications: Vec::new(),
-        updated_heads: Vec::new(),
-        updated_bases: Vec::new(),
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let Some(clone) = worktree_path else {
+        return Ok(Default::default());
     };
-    for (panel_idx, panel) in panels.iter().enumerate() {
-        let wt_base = match panel.worktree.as_ref() {
-            Some(wt) => wt,
-            None => continue,
-        };
-        if !crate::gitcmd::has_real_git_dir(wt_base) {
-            continue;
-        }
-        let output = match crate::gitcmd::host_git()
-            .args(["rev-parse", "HEAD"])
-            .current_dir(wt_base)
-            .output()
-        {
-            Ok(out) if out.status.success() => out,
-            _ => continue,
-        };
-        let current_head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if current_head.is_empty() {
-            continue;
-        }
-        if panel.last_known_head.is_none() {
-            result.updated_bases.push((panel_idx, current_head.clone()));
-            result.updated_heads.push((panel_idx, current_head));
-            continue;
-        }
-        if panel.last_known_head.as_deref() == Some(&current_head) {
-            continue;
-        }
-        let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
-        let subject = crate::gitcmd::host_git()
-            .args(["log", "--format=%s", "-1"])
-            .current_dir(wt_base)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        let short_sha = &current_head[..7.min(current_head.len())];
-        if auto_sync {
-            let (source_path, branch_name) = match panel.created_branches.first() {
-                Some((src, branch)) => (src.clone(), branch.clone()),
-                None => {
-                    if notify_on_commit {
-                        result.notifications.push((
-                            panel_idx,
-                            format!(
-                                "New commit {}: {} (use /gitsync now to sync)",
-                                short_sha, subject
-                            ),
-                        ));
-                    }
-                    result.updated_heads.push((panel_idx, current_head));
-                    continue;
-                }
-            };
-            let short_id = branch_name
-                .trim_start_matches("refs/heads/")
-                .trim_start_matches("nanosb/");
-            let nanosb_ref = format!("refs/nanosb/{}", short_id);
-            let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-            let fetch_ok = crate::gitcmd::host_git()
-                .args(["fetch", &wt_base.to_string_lossy(), &refspec])
-                .current_dir(&source_path)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if fetch_ok {
-                result.notifications.push((
-                    panel_idx,
-                    format!("Synced {} to {}: {}", short_sha, nanosb_ref, subject),
-                ));
-            }
-        } else if notify_on_commit {
-            result.notifications.push((
-                panel_idx,
-                format!(
-                    "New commit {}: {} (use /gitsync now to sync)",
-                    short_sha, subject
-                ),
-            ));
-        }
-        result.updated_heads.push((panel_idx, current_head));
-    }
-    result
+    let git = CloneGit::look(clone)?;
+    let lines = |args: &[&str]| -> Result<Vec<String>, String> {
+        let out = At::Clone(&git).git().args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines = text.lines().filter(|l| !l.is_empty());
+        Ok(match out.status.success() {
+            true => lines.map(str::to_string).collect(),
+            false => Vec::new(),
+        })
+    };
+    let modified = lines(&["status", "--porcelain", NO_SUBMODULES])?;
+    let committed = match base {
+        Some(base) => lines(&[
+            "diff",
+            "--name-only",
+            NO_SUBMODULES,
+            &format!("{base}..HEAD"),
+        ])?,
+        None => Vec::new(),
+    };
+    Ok((modified, committed))
 }
 
 impl App {
@@ -854,6 +917,12 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            windows: cfg!(windows),
+            killing: None,
+            saving: HashMap::new(),
+            backups: HashMap::new(),
+            discards: Vec::new(),
+            kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
             zoomed: false,
@@ -869,6 +938,11 @@ impl App {
             sidebar_files_focused: false,
             sidebar_modified_files: Vec::new(),
             sidebar_committed_files: Vec::new(),
+            sidebar_files_note: None,
+            sidebar_files_of: None,
+            sidebar_files_due: false,
+            files_look: InFlight::default(),
+            commits_look: InFlight::default(),
             sidebar_files_tab: SidebarFilesTab::Modified,
             sidebar_committed_scroll: 0,
             sidebar_tick_counter: 0,
@@ -882,8 +956,12 @@ impl App {
             registry: None,
             image_manager: None,
             destroy_on_quit: false,
+            starts: HashMap::new(),
+            undoing: None,
             command_history: CommandHistory::new(),
-            pending_reconnect: None,
+            offered_restart: None,
+            offered_kill: None,
+            offered_end: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,
@@ -931,6 +1009,16 @@ impl App {
         self.system_message_ticks = None;
     }
 
+    /// Show a message nobody asked for: with one that stays until **Esc**, if there
+    /// is one, else in place of the last.
+    pub fn add_system_message(&mut self, msg: ChatMessage) {
+        if !self.system_messages.is_empty() && self.system_message_ticks.is_none() {
+            self.system_messages.push(msg);
+        } else {
+            self.set_system_message(msg);
+        }
+    }
+
     /// Show a system message popup that auto-dismisses after the given number of
     /// ticks (each tick ≈ 250 ms). ESC still dismisses immediately.
     pub fn set_system_message_timed(&mut self, msg: ChatMessage, ticks: u8) {
@@ -939,39 +1027,47 @@ impl App {
         self.system_message_ticks = Some(ticks);
     }
 
-    /// Refresh the cached modified files list from the focused panel's project mount.
-    pub fn refresh_sidebar_modified_files(&mut self) {
-        let worktree_path = self
-            .panels
-            .get(self.focused_panel)
-            .and_then(|p| p.project_mount.as_ref())
-            .and_then(|pm| pm.worktree_base.as_deref());
-        let (files, refusal) = compute_sidebar_modified_files(worktree_path);
-        self.sidebar_modified_files = files;
-        // Reset scroll if list shrank
-        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
-            self.sidebar_files_scroll = 0;
-        }
-        if let Some(msg) = refusal {
-            self.set_status_message(msg);
+    /// Have the sidebar's file lists read for the focused panel, at the next
+    /// tick and off the event loop. Those of another panel go at once.
+    pub fn look_at_files_soon(&mut self) {
+        self.sidebar_files_due = true;
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if self.sidebar_files_of != focused {
+            self.sidebar_modified_files.clear();
+            self.sidebar_committed_files.clear();
+            self.sidebar_files_note = None;
+            self.sidebar_files_of = focused;
         }
     }
 
-    /// Refresh the cached committed files list from the focused panel's project mount.
-    ///
-    /// Runs `git diff --name-only <base_commit>..HEAD` in the clone to find all
-    /// files changed by sandbox commits since the branch starting point.
-    pub fn refresh_sidebar_committed_files(&mut self) {
-        let (worktree_path, base) = {
-            let panel = self.panels.get(self.focused_panel);
-            let wt = panel
-                .and_then(|p| p.project_mount.as_ref())
-                .and_then(|pm| pm.worktree_base.as_deref());
-            let base = panel.and_then(|p| p.base_commit.as_deref());
-            (wt, base)
-        };
-        self.sidebar_committed_files = compute_sidebar_committed_files(worktree_path, base);
-        // Reset scroll if list shrank
+    /// Show what a look at the clone of panel `panel_id` found, if that is
+    /// still the focused one.
+    pub fn show_files(
+        &mut self,
+        panel_id: u64,
+        looked: Result<(Vec<String>, Vec<String>), String>,
+    ) {
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if focused != Some(panel_id) {
+            return;
+        }
+        self.sidebar_files_of = focused;
+        match looked {
+            Ok((modified, committed)) => {
+                self.sidebar_modified_files = modified;
+                self.sidebar_committed_files = committed;
+                self.sidebar_files_note = None;
+            }
+            // What was listed is old now.
+            Err(why) => {
+                self.sidebar_modified_files.clear();
+                self.sidebar_committed_files.clear();
+                self.sidebar_files_note = Some(why);
+            }
+        }
+        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
+            self.sidebar_files_scroll = 0;
+        }
         if self.sidebar_committed_scroll >= self.sidebar_committed_files.len() {
             self.sidebar_committed_scroll = 0;
         }
@@ -1055,7 +1151,7 @@ impl App {
             self.focused_panel = next;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }
@@ -1066,7 +1162,7 @@ impl App {
             self.focused_panel = prev;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }

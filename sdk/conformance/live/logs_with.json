@@ -1,0 +1,10 @@
+{
+  "why": "logs of one source, and from a line on",
+  "steps": [
+    {"op": "create", "box": "${run}-a", "spec": {"command": "sh", "command_args": ["-c", "echo 'log one'; sleep 0.5; echo 'log two' >&2; sleep 0.5; echo 'log three'; sleep 1000"]}},
+    {"op": "logs_follow", "box": "${run}-a", "start": "f", "prefix": "log "},
+    {"op": "seen", "of": "f", "text": "log three\n"},
+    {"op": "logs_with", "box": "${run}-a", "source": "stderr", "prefix": "log ", "expect": [{"source": "stderr", "data": "log two"}]},
+    {"op": "logs_with", "box": "${run}-a", "after": "log one", "prefix": "log ", "expect": [{"source": "stderr", "data": "log two"}, {"source": "stdout", "data": "log three"}]}
+  ]
+}

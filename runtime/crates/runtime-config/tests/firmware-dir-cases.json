@@ -1,0 +1,13 @@
+[
+  {"name": "library in both: NANOSB_HOME", "nanosb_home": "nsb", "home": "home", "dirs": [], "libs": ["nsb", "home"], "expect": "nanosb_home", "install_root": true},
+  {"name": "library only in NANOSB_HOME", "nanosb_home": "nsb", "home": "home", "dirs": [], "libs": ["nsb"], "expect": "nanosb_home", "install_root": true},
+  {"name": "library only in ~/.nanosandbox/libs while NANOSB_HOME is set", "nanosb_home": "nsb", "home": "home", "dirs": ["nsb/libs"], "libs": ["home"], "expect": "home", "install_root": true},
+  {"name": "library nowhere: NANOSB_HOME, where it is expected", "nanosb_home": "nsb", "home": "home", "dirs": ["nsb", "home/.nanosandbox/libs"], "libs": [], "expect": "nanosb_home", "install_root": true},
+  {"name": "NANOSB_HOME without HOME", "nanosb_home": "nsb", "home": null, "dirs": ["nsb"], "libs": [], "expect": "nanosb_home", "install_root": true},
+  {"name": "no NANOSB_HOME: HOME", "nanosb_home": null, "home": "home", "dirs": [], "libs": ["home"], "expect": "home", "install_root": false},
+  {"name": "no NANOSB_HOME, no library: HOME", "nanosb_home": null, "home": "home", "dirs": [], "libs": [], "expect": "home", "install_root": false},
+  {"name": "empty NANOSB_HOME: HOME", "nanosb_home": "empty", "home": "home", "dirs": [], "libs": [], "expect": "home", "install_root": false},
+  {"name": "relative NANOSB_HOME: HOME", "nanosb_home": "relative", "home": "home", "dirs": [], "libs": ["nsb"], "expect": "home", "install_root": false},
+  {"name": "missing NANOSB_HOME folder: HOME", "nanosb_home": "nsb", "home": "home", "dirs": [], "libs": [], "expect": "home", "install_root": false},
+  {"name": "neither", "nanosb_home": null, "home": null, "dirs": [], "libs": [], "expect": null, "install_root": false}
+]

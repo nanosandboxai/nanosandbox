@@ -14,14 +14,25 @@
 #
 # Environment variables:
 #   DEPS_VERSION  - Version to install (default: latest)
-#   NANOSANDBOX_HOME - Base directory (default: ~/.nanosandbox)
+#   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
+#                      is still accepted)
+#   DEPS_BUNDLE   - A local deps-<os>-<arch>.tar.gz of that version, used
+#                      instead of downloading it; checked like a download
+#   NANOSB_CHECKSUMS - A local checksums file ("<sha256>  <name>" lines) used
+#                      instead of the release's checksums.sha256
+#
+# The download is checked against the release's checksums.sha256; without a
+# matching checksum nothing is installed and the exit code is 3.
 
 set -euo pipefail
 
 # ─── Configuration ───────────────────────────────────────────────────────────
 
 GITHUB_REPO="nanosandboxai/nanosandbox"
-NANOSANDBOX_HOME="${NANOSANDBOX_HOME:-$HOME/.nanosandbox}"
+# NANOSB_HOME is the name every nanosb component reads; NANOSANDBOX_HOME is
+# still accepted (older docs and scripts).
+NANOSANDBOX_HOME="${NANOSB_HOME:-${NANOSANDBOX_HOME:-$HOME/.nanosandbox}}"
+export NANOSB_HOME="$NANOSANDBOX_HOME"
 LIB_DIR="${NANOSANDBOX_HOME}/libs"
 BIN_DIR="${NANOSANDBOX_HOME}/bin"
 
@@ -120,11 +131,14 @@ resolve_version() {
     # Try /releases/latest (stable + flagged-as-latest)
     resp="$(curl -fsSL -H "$hdr" "${api}/releases/latest" 2>&1)" || resp=""
     tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n1)"
+    # An SDK release marked as latest is not a product release.
+    case "$tag" in sdk-*) tag="" ;; esac
 
-    # Fall back to first entry in /releases (prerelease-only repos)
+    # Fall back to the newest product release in /releases (prerelease-only
+    # repos). SDK releases (`sdk-v*`) have no runtime assets: skip them.
     if [ -z "$tag" ]; then
-        resp="$(curl -fsSL -H "$hdr" "${api}/releases?per_page=1" 2>&1)" || resp=""
-        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n1)"
+        resp="$(curl -fsSL -H "$hdr" "${api}/releases?per_page=30" 2>&1)" || resp=""
+        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | grep -v '^sdk-' | head -n1)"
     fi
 
     if [ -z "$tag" ]; then
@@ -139,6 +153,47 @@ resolve_version() {
 
 # ─── Download & install ──────────────────────────────────────────────────────
 
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# Expected sha256 of <name> in a sha256sum-format file ("<hash>  ./<name>"
+# or "<hash>  <name>", also in upper case or with Windows line ends); empty when
+# there is no entry.
+expected_sha256() {  # <checksums> <name>
+    awk -v n="$2" '{ sub(/\r$/, ""); f = $2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f == n) { print tolower($1); exit } }' "$1"
+}
+
+# Check a downloaded release asset; exits with 3 when it can't be verified.
+verify() {  # <file> <asset> <work dir>
+    local sums="${NANOSB_CHECKSUMS:-}" want got
+    if [ -z "$sums" ]; then
+        sums="$3/checksums.sha256"
+        curl -fsSL -o "$sums" "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/checksums.sha256" || {
+            error "Could not download checksums.sha256 of release ${VERSION}; refusing to install $2 unverified. Set NANOSB_CHECKSUMS to a file with its checksum."
+            exit 3
+        }
+    elif [ ! -f "$sums" ]; then
+        error "NANOSB_CHECKSUMS not found: $sums"
+        exit 3
+    fi
+    want="$(expected_sha256 "$sums" "$2")"
+    if [ -z "$want" ]; then
+        error "No checksum for $2 of release ${VERSION}; refusing to install it. Set NANOSB_CHECKSUMS to a file with its checksum."
+        exit 3
+    fi
+    got="$(sha256_of "$1")"
+    if [ "$got" != "$want" ]; then
+        error "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
+        exit 3
+    fi
+    success "Checksum verified: $2"
+}
+
 download_and_install() {
     header "Installing dependencies for ${PLATFORM}"
 
@@ -148,14 +203,21 @@ download_and_install() {
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir:-}"' EXIT
 
-    info "Downloading ${bundle}..."
-    if ! curl -fsSL -o "${tmpdir}/${bundle}" "$url"; then
-        error "Failed to download ${bundle}"
-        info "URL: $url"
-        info "Verify ${VERSION} has a ${PLATFORM} build at:"
-        info "  https://github.com/${GITHUB_REPO}/releases/tag/${VERSION}"
-        exit 1
+    if [ -n "${DEPS_BUNDLE:-}" ]; then
+        info "Using ${DEPS_BUNDLE}"
+        cp "$DEPS_BUNDLE" "${tmpdir}/${bundle}"
+    else
+        info "Downloading ${bundle}..."
+        if ! curl -fsSL -o "${tmpdir}/${bundle}" "$url"; then
+            error "Failed to download ${bundle}"
+            info "URL: $url"
+            info "Verify ${VERSION} has a ${PLATFORM} build at:"
+            info "  https://github.com/${GITHUB_REPO}/releases/tag/${VERSION}"
+            exit 1
+        fi
     fi
+
+    verify "${tmpdir}/${bundle}" "$bundle" "$tmpdir"
 
     info "Extracting..."
     tar xzf "${tmpdir}/${bundle}" -C "$tmpdir"

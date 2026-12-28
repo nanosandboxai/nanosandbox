@@ -72,7 +72,9 @@ byte init enables the cgroup controllers `KRUN_MONITOR_CGROUPS` lists for
 the workload's cgroups (unset: all); `cpu` only when listed or unset, i.e.
 in Docker mode (user decision 2026-12-24, "cpu only with Docker"), and
 then it stops the VM (122) before the workload starts when it cannot. The
-relay holds `cpu.weight` 10000 only when that controller is on. The relay passes the host's `Stop`
+relay holds `cpu.weight` 10000 only when that controller is on. (**OPEN:** the
+pinned init does not have this yet, fork commit `ed09d7a8`: it enables `cpu`
+for every monitored sandbox.) The relay passes the host's `Stop`
 frame to init as `S`: init sends the workload SIGTERM, SIGKILL 3 s later,
 then its own kill, reap and drain run.
 
@@ -83,7 +85,7 @@ After the hello's Ack the host may send, on the same stream:
 | Kind | Payload | Meaning |
 |---|---|---|
 | 2 `Ack` | empty | the final heartbeat arrived (the relay waits up to 2 s for it before it answers init's `E`) |
-| 6 `Drain` | empty | a forced stop is coming (timeout, disk quota, `--force`, a second stop): send every record in the ring and a final heartbeat now, then go on forwarding. The host waits at most 2 s, then kills the VM; without the final heartbeat it records `sensor.gap` (`reason: "stopped by the host before the final drain"`) |
+| 6 `Drain` | empty | a forced stop is coming (timeout, disk quota, `--force`, a Kill): send every record in the ring and a final heartbeat now, then go on forwarding. The host waits at most 2 s, then kills the VM; without the final heartbeat it records `sensor.gap` (`reason: "stopped by the host before the final drain"`) |
 | 7 `Stop` | empty | a graceful stop (`nanosb stop`, a stop signal, an in-place restart): the relay passes it to init (`S`), which ends the workload; init's drain follows, and the host waits up to 16 s for the VM to end on its own; without the final heartbeat by then that end is `sensor.dead` and a monitoring failure |
 
 A `poweroff` or `reboot` from an exec session (or a `reboot(2)` from the

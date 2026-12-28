@@ -1,319 +1,37 @@
 name: CI
 
-# Build and test checks for every push to main and every PR.
+# Build and test checks on GitHub's runners for every commit of every pull
+# request, every push to main, and by hand (docs/ci.md). Four groups: the
+# runtime runs first, and the TUI, desktop and SDK groups need it.
+# e2e.yml, linux-kvm.yml and release-windows.yml still have triggers of
+# their own until the live layer replaces them (docs/ci.md).
 # Releases are handled separately by release.yml on v* tags.
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit replaces its pull request's older run; a push to main or a
+# manual run never cancels another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
+# Every job has a timeout-minutes of about twice its usual time (with room for
+# a cold cache), so a hang fails fast instead of running to GitHub's 6 h limit.
 jobs:
-  workspace-check:
-    name: Workspace check (no libkrun build)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-mono-cargo-
-
-      # runtime/crates/libkrun-sys/build.rs tolerates a missing libkrun.a, so a
-      # plain `cargo check` needs neither libkrun nor libclang. Building libkrun
-      # (and the tests that link it) is the `rust` job's responsibility.
-      - name: Check full workspace
-        run: cargo check --workspace
-
-  rust:
-    name: Rust workspace checks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build dependencies
-        run: bash runtime/scripts/ci/install-deps-apt.sh
-
-      # The guest-kernel eBPF overlay (enable/check-activity-ebpf) against the
-      # five libkrunfw configs of the checked-out submodule. The tests fail,
-      # rather than skip, when the submodule is missing.
-      - name: Test the eBPF firmware overlay scripts
-        run: python3 -m unittest discover -v -s runtime/scripts/ci -p 'test_activity_ebpf.py'
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-mono-cargo-
-
-      - name: Resolve libclang for the libkrun build
-        run: |
-          set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
-                   \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
-                   -print 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$lib" ]; then
-            echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
-            dpkg -L $(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}') 2>/dev/null | grep -i 'libclang' || true
-            exit 1
-          fi
-          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
-
-      - name: Build upstream libkrun
-        run: bash runtime/scripts/build-libkrun.sh
-
-      - name: Check full workspace
-        run: cargo check --workspace
-
-      - name: Unit tests (CLI/TUI)
-        run: cargo test -p nanosb-cli
-
-      - name: Unit tests (sandbox SDK + gateway)
-        run: cargo test -p sandbox -p gateway -p nanosb-monitor -p nanosb-monitor-export
-
-      - name: Unit tests (runtime)
-        run: cargo test -p runtime --lib
-
-      - name: Unit tests (protocol)
-        run: cargo test -p nanosb-protocol
-
-      # The ext4 builder's image tests run e2fsck -fn on what they build
-      # (e2fsprogs is on the runner) and the sparse-file tests use ext4 holes.
-      - name: Tests (ext4 image builder, sparse files)
-        run: cargo test -p nanosb-ext4 -p nanosb-platform
-
-  host-layer:
-    name: Host layer (FFI/TUI-free)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      - name: Build nanosb-host
-        run: cargo build -p nanosb-host
-
-      - name: Assert nanosb-host is engine/TUI-free
-        run: |
-          tree="$(cargo tree -p nanosb-host -e normal)"
-          if echo "$tree" | grep -qE 'libkrun-sys|ratatui|tui-term|arboard'; then
-            echo "::error::nanosb-host must not depend on the VM engine or the TUI"
-            echo "$tree" | grep -E 'libkrun-sys|ratatui|tui-term|arboard'
-            exit 1
-          fi
-
-      - name: Assert slim helper pulls no TUI deps
-        run: |
-          tree="$(cargo tree -p nanosb-cli --no-default-features --features runtime-host -e normal)"
-          if echo "$tree" | grep -qE 'ratatui|tui-term|arboard'; then
-            echo "::error::the slim helper (runtime-host) must not pull TUI deps"
-            echo "$tree" | grep -E 'ratatui|tui-term|arboard'
-            exit 1
-          fi
-
-  windows-host:
-    name: Windows host crates + slim helper
-    runs-on: windows-latest
-    env:
-      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
-      # 1.100; this overrides rust-toolchain.toml for this job only.
-      RUSTUP_TOOLCHAIN: "1.100.1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          # rustfmt: libkrun-via-libc's build script formats generated code.
-          components: clippy, rustfmt
-          # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
-          targets: x86_64-unknown-linux-musl
-
-      # clang + ld.lld for that musl cross-build (LLVM is preinstalled).
-      - name: LLVM on PATH
-        shell: pwsh
-        run: |
-          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-
-      # Built first: nanosb-client's windows_helper_hello test runs this binary.
-      - name: Build slim helper for Windows
-        run: cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
-
-      # Includes nanosb-client's windows_helper_hello (helper answers hello on
-      # a named pipe), so it is not run as a separate step.
-      - name: Test host-side crates
-        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-ext4
-
-      # Hosted runners have no WHP, so the live microVM tests run on the
-      # Windows test VM; the driver's and CLI's unit tests run here.
-      # pwsh fails a step only on its last command's exit code: a failing
-      # command must stop the step (multi-command steps below).
-      - name: Test the WHP driver and the CLI (unit)
-        run: |
-          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
-          cargo test -p runtime --lib
-          cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
-
-      - name: Clippy (Windows)
-        run: |
-          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
-          cargo clippy -p runtime --lib --tests -- -D warnings
-          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
-          cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
-
-  docker-coverage:
-    name: Docker-only modules at 100% line coverage
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Script tests (installer inode replacement, netfilter overlay)
-        run: |
-          bash test/test_install_replace.sh
-          bash test/test_netfilter_overlay.sh
-
-      - name: Install build dependencies
-        run: bash runtime/scripts/ci/install-deps-apt.sh
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          components: llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-            guest/crates/exec-agent/target
-          key: ${{ runner.os }}-docker-cov-${{ hashFiles('Cargo.lock', 'guest/crates/exec-agent/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-docker-cov-
-
-      - name: Resolve libclang for the libkrun build
-        run: |
-          set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
-                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$lib" ]; then
-            echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
-            exit 1
-          fi
-          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
-
-      - name: Build upstream libkrun
-        run: bash runtime/scripts/build-libkrun.sh
-
-      - name: Coverage (runtime firmware)
-        run: cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
-
-      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
-      # rust-src + bpf-linker) for Linux targets.
-      - name: Install the eBPF sensor toolchain
-        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
-
-      # The exec-agent is excluded from the workspace (see root Cargo.toml), so
-      # cargo resolves it standalone here; its pure modules live in the lib target.
-      - name: Coverage (guest exec-agent pure modules)
-        working-directory: guest/crates/exec-agent
-        run: cargo llvm-cov --lib --json --output-path "$GITHUB_WORKSPACE/cov-guest.json"
-
-      - name: Require 100% line coverage on the Docker-only modules
-        run: |
-          python3 scripts/ci/check-coverage.py \
-            --json cov-runtime.json cov-guest.json \
-            --require \
-              guest/crates/exec-agent/src/docker_plan.rs \
-              guest/crates/exec-agent/src/workload_user.rs \
-              runtime/crates/runtime/src/firmware.rs
-
-  # The exec-agent is excluded from the workspace (linux-only, own version), so
-  # nothing else exercises its bin target or the guest release builds.
-  exec-agent:
-    name: Guest exec-agent (tests + musl cross-builds)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            guest/crates/exec-agent/target
-          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock', 'guest/crates/ksensor-ebpf/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-exec-agent-
-
-      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
-      # rust-src + bpf-linker) for Linux targets.
-      - name: Install the eBPF sensor toolchain
-        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
-
-      - name: Unit tests (lib + bin)
-        working-directory: guest/crates/exec-agent
-        run: cargo test --lib --bins
-
-      - name: Kernel-sensor record ABI (ksensor-common, own workspace)
-        working-directory: guest/crates/ksensor-common
-        run: cargo test && cargo clippy --all-targets -- -D warnings
-
-      - name: Build release (aarch64-unknown-linux-musl)
-        working-directory: guest/crates/exec-agent
-        env:
-          RUSTFLAGS: -D warnings -C linker=rust-lld
-        run: cargo build --release --target aarch64-unknown-linux-musl
-
-      - name: Build release (x86_64-unknown-linux-musl)
-        working-directory: guest/crates/exec-agent
-        env:
-          RUSTFLAGS: -D warnings -C linker=rust-lld
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
   docs:
     name: Docs accuracy gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -335,9 +53,35 @@ jobs:
           name: cli-surface
           path: scripts/docs/cli-surface.json
 
+  models:
+    name: Models registry gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML + pytest
+        run: pip install pyyaml pytest
+
+      - name: Validate models registry (schema v2 + provider prefixes)
+        run: python3 scripts/models/validate.py
+
+      - name: Unit tests (models tooling)
+        run: python -m pytest scripts/models -q
+
+      - name: Assert registry is in sync with its sources
+        run: python3 scripts/models/sync.py --check --offline
+
   agent-image-deps:
     name: Agent image dependency gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -367,27 +111,47 @@ jobs:
             exit 1
           fi
 
-  models:
-    name: Models registry gate
+  version-drift:
+    name: version drift
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - run: scripts/set-sdk-version.sh --check
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+  runtime:
+    name: Runtime
+    uses: ./.github/workflows/checks-runtime.yml
 
-      - name: Install PyYAML + pytest
-        run: pip install pyyaml pytest
+  tui:
+    name: TUI
+    needs: runtime
+    uses: ./.github/workflows/checks-tui.yml
 
-      - name: Validate models registry (schema v2 + provider prefixes)
-        run: python3 scripts/models/validate.py
+  desktop:
+    name: Desktop
+    needs: runtime
+    uses: ./.github/workflows/checks-desktop.yml
 
-      - name: Unit tests (models tooling)
-        run: python -m pytest scripts/models -q
+  sdk:
+    name: SDK
+    needs: runtime
+    uses: ./.github/workflows/checks-sdk.yml
 
-      - name: Assert registry is in sync with its sources
-        run: python3 scripts/models/sync.py --check --offline
-
+  # The one result to require if branch protection is added: it fails when
+  # any check failed, was cancelled, or was skipped because the runtime
+  # group failed.
+  ci-ok:
+    name: All checks
+    if: always()
+    needs: [docs, models, agent-image-deps, version-drift, runtime, tui, desktop, sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null \
+            || { echo "::error::a check failed, was cancelled or was skipped"; exit 1; }

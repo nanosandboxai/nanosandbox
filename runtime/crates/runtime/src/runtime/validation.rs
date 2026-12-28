@@ -334,12 +334,11 @@ async fn validate_linux_detailed() -> ValidationResult {
 fn find_linux_libkrunfw() -> Option<String> {
     const SONAME: &str = "libkrunfw.so.5";
 
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
+    // The runtime's firmware folder (`$NANOSB_HOME/libs`, else
+    // `~/.nanosandbox/libs`), then system.
     let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = nanosb_platform::sys::nanosb_home();
-    search_dirs.push(format!("{}/libs", nanosb_home.display()));
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
+    if let Some(dir) = crate::config::firmware_dir() {
+        search_dirs.push(dir.to_string_lossy().into_owned());
     }
     search_dirs.extend([
         "/usr/lib".to_string(),
@@ -395,7 +394,7 @@ async fn validate_macos_detailed() -> ValidationResult {
     } else {
         result.add_error(
             "libkrunfw Kernel Firmware",
-            "libkrunfw.5.dylib not found in ~/.nanosandbox/libs/, /opt/homebrew/lib, or /usr/local/lib",
+            "libkrunfw.5.dylib not found in $NANOSB_HOME/libs (else ~/.nanosandbox/libs), /opt/homebrew/lib, or /usr/local/lib",
             Some("Run: bash <(curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.sh)".to_string()),
         );
     }
@@ -440,12 +439,11 @@ async fn validate_macos_detailed() -> ValidationResult {
 /// able to load the firmware at VM boot time.
 #[cfg(target_os = "macos")]
 fn find_macos_libkrunfw() -> Option<String> {
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
+    // The runtime's firmware folder (`$NANOSB_HOME/libs`, else
+    // `~/.nanosandbox/libs`), then system.
     let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = nanosb_platform::sys::nanosb_home();
-    search_dirs.push(format!("{}/libs", nanosb_home.display()));
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
+    if let Some(dir) = crate::config::firmware_dir() {
+        search_dirs.push(dir.to_string_lossy().into_owned());
     }
     search_dirs.extend([
         "/opt/homebrew/lib".to_string(),
@@ -518,9 +516,17 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[tokio::test]
-    async fn windows_doctor_runs_every_machine_check() {
-        let r = validate_runtime_prerequisites_detailed().await;
+    #[test]
+    fn windows_doctor_runs_every_machine_check() {
+        // The checks read NANOSB_DEPS_DIR, which the driver tests change.
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let r = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(validate_runtime_prerequisites_detailed());
         let ids: Vec<&str> = r.checks.iter().map(|c| c.id.as_str()).collect();
         for id in [
             "windows_build",

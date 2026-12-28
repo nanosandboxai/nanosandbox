@@ -20,6 +20,8 @@ use tracing::{debug, warn};
 
 const BUF: usize = 256 * 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
+/// How often a client that ended its writing is looked for.
+const CLIENT_LOOK: Duration = Duration::from_millis(100);
 
 pub struct ExecProxy {
     stop: Arc<AtomicBool>,
@@ -128,6 +130,7 @@ fn spawn_pumps(
     tap: Option<ExecTap>,
 ) -> io::Result<()> {
     let left = Arc::new(AtomicU8::new(2));
+    let ends = (left.clone(), client.try_clone()?, guest.try_clone()?);
     let (c_read, c_write) = (client.try_clone()?, client);
     let (g_read, g_write) = (guest.try_clone()?, guest);
     let done = {
@@ -147,6 +150,7 @@ fn spawn_pumps(
         .name(format!("exec-proxy-{conn}-in"))
         .spawn(move || {
             pump(c_read, g_write, conn, Dir::ToGuest, tap.as_ref(), false);
+            tell_of_a_client_that_left(&ends.0, ends.1, &ends.2);
             done();
         })?;
     std::thread::Builder::new()
@@ -158,6 +162,20 @@ fn spawn_pumps(
             done2();
         })?;
     Ok(())
+}
+
+/// The client ended its writing, and the guest was told that. A client that is
+/// gone for good, now or later, is told as well, as it is without a proxy: the
+/// guest's agent ends then what runs for nobody. Until the guest side is over.
+fn tell_of_a_client_that_left(left: &AtomicU8, client: UnixStream, guest: &UnixStream) {
+    let client = nanosb_platform::local::LocalStream::from(client);
+    while left.load(Ordering::SeqCst) > 1 {
+        if client.peer_gone() {
+            let _ = guest.shutdown(Shutdown::Both);
+            return;
+        }
+        std::thread::sleep(CLIENT_LOOK);
+    }
 }
 
 /// Copies `src` to `dst` until EOF or an error. Tap first, then forward: the
@@ -505,13 +523,52 @@ mod tests {
         h.join().unwrap();
     }
 
+    /// A client that leaves while its command says nothing: the guest's side is
+    /// closed. One that only ended its writing still gets the answer.
+    #[test]
+    fn a_client_that_leaves_is_told_to_the_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let (public, raw) = (d.path().join("exec.sock"), d.path().join("exec-raw.sock"));
+        let guest = UnixListener::bind(&raw).unwrap();
+        let proxy = ExecProxy::start(&public, &raw, None).unwrap();
+        for leaves in [true, false] {
+            let mut client = UnixStream::connect(&public).unwrap();
+            client.write_all(b"sleep").unwrap();
+            let (mut agent, _) = guest.accept().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client.shutdown(Shutdown::Write).unwrap();
+            let mut asked = Vec::new();
+            agent.read_to_end(&mut asked).unwrap();
+            assert_eq!(asked, b"sleep");
+            std::thread::sleep(CLIENT_LOOK * 3);
+            if leaves {
+                drop(client);
+                let start = Instant::now();
+                while agent.write_all(b"x").is_ok() {
+                    assert!(start.elapsed() < Duration::from_secs(5), "not told");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                agent.write_all(b"done").unwrap();
+                drop(agent);
+                let mut got = Vec::new();
+                client.read_to_end(&mut got).unwrap();
+                assert_eq!(got, b"done");
+            }
+        }
+        proxy.stop();
+    }
+
     #[test]
     fn a_client_before_the_guest_listens_is_closed_not_hung() {
         let d = tempfile::tempdir().unwrap();
         let (public, raw) = (d.path().join("exec.sock"), d.path().join("exec-raw.sock"));
         let proxy = ExecProxy::start(&public, &raw, None).unwrap();
         let mut c = UnixStream::connect(&public).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // (Refused on macOS when it is closed already.)
+        let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
         let mut b = [0u8; 1];
         assert_eq!(
             c.read(&mut b).unwrap(),

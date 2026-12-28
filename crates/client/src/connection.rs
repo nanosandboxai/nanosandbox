@@ -1,8 +1,8 @@
 //! The wire connection: dial, handshake, and request/response exchange.
 
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
@@ -21,15 +21,49 @@ pub struct Connection {
     reader: BufReader<LocalStream>,
     capabilities: HelloResponse,
     scratch: String,
+    /// The last send failed because the other side had hung up. (Not by its
+    /// timeout: then that one is still there, and says nothing.)
+    pub(crate) hung_up: bool,
+}
+
+/// Notes whether a write failed because the other side hung up.
+struct Noting<'a> {
+    to: &'a mut LocalStream,
+    hung_up: bool,
+}
+
+impl Write for Noting<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.to
+            .write(buf)
+            .inspect_err(|e| self.hung_up = is_hang_up(e))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+fn is_hang_up(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
+    // ERROR_PIPE_NOT_CONNECTED has no kind.
+    let not_connected = cfg!(windows) && e.raw_os_error() == Some(233);
+    not_connected || matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected)
 }
 
 impl Connection {
     /// Dial `path` and complete the `hello` handshake.
     pub fn dial(path: &Path) -> Result<Self> {
+        Self::dial_with_timeout(path, DEFAULT_TIMEOUT)
+    }
+
+    /// [`Connection::dial`] with a custom read/write timeout (covers the
+    /// handshake and every later call on this connection).
+    pub fn dial_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
         let stream = LocalStream::connect(path)
             .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
-        stream.set_read_timeout(Some(DEFAULT_TIMEOUT)).ok();
-        stream.set_write_timeout(Some(DEFAULT_TIMEOUT)).ok();
+        stream.set_read_timeout(Some(timeout)).ok();
+        stream.set_write_timeout(Some(timeout)).ok();
         let reader = BufReader::new(stream.try_clone()?);
         let mut conn = Self {
             stream,
@@ -40,6 +74,7 @@ impl Connection {
                 capabilities: Vec::new(),
             },
             scratch: String::new(),
+            hung_up: false,
         };
         conn.handshake(nanosb_protocol::CLIENT_NAME)?;
         Ok(conn)
@@ -98,8 +133,24 @@ impl Connection {
 
     /// Send a request without reading a response.
     pub fn send(&mut self, req: &Request) -> Result<()> {
-        write_message(&mut self.stream, req)?;
-        Ok(())
+        let mut to = Noting {
+            to: &mut self.stream,
+            hung_up: false,
+        };
+        let sent = write_message(&mut to, req);
+        self.hung_up = to.hung_up;
+        Ok(sent?)
+    }
+
+    /// The next response frame of a stream without a read timeout, waited for until
+    /// `deadline` at most.
+    pub(crate) fn next_response_until(&mut self, deadline: Instant) -> Result<Option<Response>> {
+        // (macOS sets nothing on a socket whose other side is gone; a read of it
+        // ends by itself.)
+        let _ = self.set_read_timeout(deadline.saturating_duration_since(Instant::now()));
+        let next = self.next_response();
+        let _ = self.clear_read_timeout();
+        next
     }
 
     /// Read the next response frame (`None` on clean EOF).
@@ -131,12 +182,56 @@ impl Connection {
         }
     }
 
+    /// Take the connection apart into its write half and its buffered read
+    /// half (plus the read scratch buffer). Both halves refer to the same
+    /// socket, so a frame buffered by the reader is never lost.
+    pub(crate) fn into_parts(self) -> (LocalStream, BufReader<LocalStream>, String) {
+        (self.stream, self.reader, self.scratch)
+    }
+
     /// Disable read timeouts (for long-lived streams).
     pub fn clear_read_timeout(&mut self) -> Result<()> {
         self.stream.set_read_timeout(None)?;
         Ok(())
     }
+
+    /// Bound the next reads by `timeout`.
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<()> {
+        self.stream
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))?;
+        Ok(())
+    }
 }
+
+/// Probe a helper socket: dial it, send `hello` with an open-ended protocol
+/// range, and return the helper's reply **without** checking that its protocol
+/// version is one this client speaks. Front ends use this to tell "nothing is
+/// listening" ([`Error::Connect`]) apart from "a helper is listening but is
+/// incompatible" (an `Ok` whose `protocol` is out of range), so they can report
+/// the incompatible helper instead of replacing it. Every read/write is bounded
+/// by `timeout`.
+pub fn probe_hello(path: &Path, timeout: Duration) -> Result<HelloResponse> {
+    let stream = LocalStream::connect(path)
+        .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    let mut hello = HelloRequest::new(nanosb_protocol::CLIENT_NAME, PROTOCOL_VERSION);
+    hello.protocol_min = "0.0.0".to_string();
+    hello.protocol_max = PROBE_PROTOCOL_MAX.to_string();
+    write_message(&mut writer, &Request::Hello(hello))?;
+    let mut scratch = String::new();
+    match read_message::<_, Response>(&mut reader, &mut scratch)? {
+        Some(Response::HelloOk(h)) => Ok(h),
+        Some(Response::Error(e)) => Err(Error::Protocol(e)),
+        Some(other) => Err(Error::unexpected(format!("{other:?}"))),
+        None => Err(Error::Unexpected("connection closed".into())),
+    }
+}
+
+/// Upper bound sent by [`probe_hello`]: high enough that any helper answers.
+const PROBE_PROTOCOL_MAX: &str = "65535.65535.65535";
 
 /// Resolve the default helper daemon socket path (`<nanosb home>/helper.sock`;
 /// a per-user named pipe derived from that path on Windows).
@@ -150,9 +245,10 @@ pub fn sandbox_control_socket(name: &str) -> PathBuf {
     sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
 
-/// Resolve a sandbox's state directory.
+/// Resolve a sandbox's state directory. For text that is no sandbox name, a
+/// path that can't be used ([`nanosb_protocol::dir_of`]).
 pub fn sandbox_dir(name: &str) -> PathBuf {
-    nanosb_home().join("sandboxes").join(name)
+    nanosb_protocol::dir_of(&nanosb_home().join("sandboxes"), name)
 }
 
 /// The nanosandbox state home: `NANOSB_HOME` if set and non-empty, else

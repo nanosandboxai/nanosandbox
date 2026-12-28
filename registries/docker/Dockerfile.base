@@ -13,11 +13,15 @@ LABEL org.opencontainers.image.description="Shared base image for nanosandbox ag
 LABEL org.opencontainers.image.licenses="MIT"
 
 # Minimal system dependencies for the agent CLIs and their installers.
+# procps provides `ps`: Codex (0.171+) checks its pid-managed background app
+# server with it and fails to start without it.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     git \
+    git-lfs \
     bash \
+    procps \
     && rm -rf /var/lib/apt/lists/*
 
 # Python 3 + uv/uvx (runtime for Python-based MCP servers like mcp-server-fetch)

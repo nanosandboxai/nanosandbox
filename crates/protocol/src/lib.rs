@@ -23,6 +23,7 @@ pub mod exec_v2;
 pub mod frame;
 pub mod guest_fs;
 pub mod hello;
+pub mod name;
 pub mod types;
 pub mod utf8_carry;
 pub mod verbs;
@@ -34,6 +35,7 @@ pub use guest_fs::{FsRequest, FsResponse};
 pub use hello::{
     capabilities_for, cmp_version, version_in_range, Capability, HelloRequest, HelloResponse,
 };
+pub use name::{check_sandbox_name, dir_of, folder_named, is_plain_name};
 pub use types::*;
 pub use utf8_carry::Utf8Carry;
 pub use verbs::*;
@@ -65,6 +67,12 @@ pub const EXEC_SOCKET_FILE: &str = "exec.sock";
 
 /// The global helper daemon socket file name, relative to `$HOME/.nanosandbox`.
 pub const HELPER_SOCKET_FILE: &str = "helper.sock";
+
+/// The lock file in the runtime's support files folder (`$NANOSB_HOME\bin`
+/// on Windows) that guards the set of runtime files against a swap: a
+/// sandbox start holds it shared while it loads them, an install of a new
+/// set holds it exclusive while it renames them into place.
+pub const RUNTIME_SWAP_LOCK_FILE: &str = "runtime.swap.lock";
 
 /// The state directory (`state.json`) file name.
 pub const STATE_FILE: &str = "state.json";

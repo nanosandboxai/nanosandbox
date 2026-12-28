@@ -42,8 +42,10 @@ jobs:
         id: kernel-cache
         uses: actions/cache@v6
         with:
-          path: kernel-aarch64.c
-          key: kernel-bundle-aarch64-${{ hashFiles('runtime/deps/libkrunfw/**') }}
+          path: |
+            kernel-aarch64.c
+            kernel-aarch64.activity-ebpf
+          key: kernel-bundle-aarch64-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/enable-activity-ebpf.py', 'runtime/scripts/ci/check-activity-ebpf-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
 
       - name: Install kernel build dependencies
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -53,13 +55,19 @@ jobs:
             build-essential curl ca-certificates git \
             python3 python3-pyelftools \
             bc flex bison libelf-dev cpio libssl-dev xz-utils \
-            gcc-aarch64-linux-gnu
+            dwarves gcc-aarch64-linux-gnu
 
       - name: Build aarch64 kernel bundle (cross-compile)
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           cd runtime/deps/libkrunfw
+          # The release kernel's overlays: without the eBPF one no sandbox
+          # starts with the `proc` monitoring layer, which is on by default.
+          python3 ../../scripts/ci/enable-docker-netfilter.py --all
+          python3 ../../scripts/ci/enable-activity-ebpf.py --all
           make kernel.c ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
+          python3 ../../scripts/ci/check-activity-ebpf-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.activity-ebpf
           cp kernel.c ../../../kernel-aarch64.c
           echo "=== aarch64 kernel.c ==="
           ls -lh ../../../kernel-aarch64.c
@@ -68,7 +76,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: kernel-bundles
-          path: kernel-aarch64.c
+          path: |
+            kernel-aarch64.c
+            kernel-aarch64.activity-ebpf
           retention-days: 7
 
   # ==========================================================================
@@ -121,6 +131,7 @@ jobs:
         run: |
           sudo mkdir -p /usr/local/lib
           sudo cp runtime/deps/libkrunfw/libkrunfw*.dylib /usr/local/lib/
+          sudo cp kernel-aarch64.activity-ebpf /usr/local/lib/libkrunfw.activity-ebpf
           ls -la /usr/local/lib/libkrunfw*
 
       - name: Build upstream libkrun
@@ -160,13 +171,13 @@ jobs:
       - name: Live conformance (Epic 1 AC5/AC6/AC9)
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
-          NANOSB_TEST_IMAGE: library/alpine:latest
+          NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
         run: cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture
 
       - name: Epic 5 live assertions (S1-S9)
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
-          NANOSB_TEST_IMAGE: library/alpine:latest
+          NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
         run: cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
 
   # ==========================================================================
@@ -209,9 +220,16 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
+          # The release kernel's overlays: without the eBPF one no sandbox
+          # starts with the `proc` monitoring layer, which is on by default.
+          python3 runtime/scripts/ci/enable-docker-netfilter.py --all
+          python3 runtime/scripts/ci/enable-activity-ebpf.py --all
           ( cd runtime/deps/libkrunfw && make )
-          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
-            cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
+          config=runtime/deps/libkrunfw/linux-6.12.76/.config
+          python3 runtime/scripts/ci/check-activity-ebpf-config.py --built "$config"
+          bash runtime/scripts/ci/write-netfilter-marker.sh "$config" libkrunfw.activity-ebpf
+          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* libkrunfw.activity-ebpf /usr/local/lib/ 2>/dev/null || \
+            cp runtime/deps/libkrunfw/libkrunfw.so.5.* libkrunfw.activity-ebpf "$HOME/.nanosandbox/libs/" 2>/dev/null || true
           sudo ldconfig 2>/dev/null || true
           ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
 
@@ -221,11 +239,24 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib" cargo build --release -p nanosb-cli
 
-      - name: Live E2E harness
+      - name: Build and stage the guest exec agent
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          target="$(uname -m)-unknown-linux-musl"
+          rustup target add "$target"
+          # The agent embeds the eBPF kernel sensor (built by its build.rs).
+          bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+          ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo build --release --target "$target" )
+          mkdir -p "$HOME/.nanosandbox/guest-bin"
+          install -m 755 "guest/crates/exec-agent/target/$target/release/exec-agent" "$HOME/.nanosandbox/guest-bin/exec-agent"
+
+      - name: Live suite supervise_live
         if: steps.kvm.outputs.available == 'true'
         run: |
           export PATH="$HOME/.nanosandbox/bin:$HOME/.cargo/bin:$PATH"
-          NANOSB_BINARY="$PWD/target/release/nanosb" runtime/scripts/linux-kvm-e2e.sh
+          NANOSB_CLI="$PWD/target/release/nanosb" \
+            cargo test -p nanosb-client --test supervise_live -- --ignored --nocapture
 
       - name: Skipped (no KVM)
         if: steps.kvm.outputs.available != 'true'

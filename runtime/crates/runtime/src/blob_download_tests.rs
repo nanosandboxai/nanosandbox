@@ -1,0 +1,545 @@
+//! Against a registry of our own on this computer: what a real one does when
+//! its connection breaks or a server of it has trouble.
+use super::*;
+use crate::auth::CredentialStore;
+use crate::config::RegistryConfig;
+use crate::image::LayerProgress;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const SIZE: usize = 2 << 20;
+
+/// What the registry does with the requests for one blob.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum How {
+    /// The first time: half of it, then nothing any more.
+    SilentOnce,
+    /// The same, every time.
+    Silent,
+    /// The first time: half of it, then the end.
+    BreaksOnce,
+    /// Not even an answer.
+    Mute,
+    /// 256 KB more each time, then the end.
+    Drops,
+    /// An answer that stays the same.
+    Status(u16),
+    /// 404 with the registry's own word for it, every time.
+    Unknown,
+    /// The first time: this answer.
+    StatusOnce(u16),
+    /// It sends each request to an address of its own, and the first of them answers
+    /// this.
+    ElsewhereOnce(u16),
+    /// Whole, and not what was asked for.
+    Wrong,
+    /// Its first half is not that of the rest.
+    WrongHalf,
+    /// The manifest, not the blob: this status so many times, with these words. (0: half
+    /// an answer.)
+    Manifest(u16, usize, &'static str),
+    /// It has a token server, and gives nothing without a token unless it is `true`. So
+    /// many times that it is asked for a token: this. (0: no answer.)
+    Token(u16, usize, &'static str, bool),
+}
+
+struct Registry {
+    host: String,
+    asked: Arc<AtomicUsize>,
+    /// How often a password came.
+    passwords: Arc<AtomicUsize>,
+    /// Pull from it with one.
+    password: bool,
+}
+
+fn sha(bytes: &[u8]) -> String {
+    let hex = Sha256::digest(bytes);
+    let hex: String = hex.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+fn layer() -> Vec<u8> {
+    (0..SIZE).map(|i| (i * 31 / 7) as u8).collect()
+}
+
+/// A registry with one image: the layer comes as `how` says, in parts if
+/// `parts`.
+fn registry(how: How, parts: bool, config_too: bool) -> Registry {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let passwords = Arc::new(AtomicUsize::new(0));
+    let (count, seen) = (asked.clone(), passwords.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (count, seen) = (count.clone(), seen.clone());
+            std::thread::spawn(move || serve(stream, how, parts, config_too, &count, &seen));
+        }
+    });
+    Registry {
+        host,
+        asked,
+        passwords,
+        password: false,
+    }
+}
+
+fn serve(
+    stream: TcpStream,
+    how: How,
+    parts: bool,
+    config_too: bool,
+    asked: &AtomicUsize,
+    passwords: &AtomicUsize,
+) {
+    let mut from = BufReader::new(stream.try_clone().unwrap());
+    let mut to = stream;
+    let (blob, config) = (layer(), b"{}".to_vec());
+    loop {
+        let mut request = String::new();
+        if from.read_line(&mut request).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut range = None;
+        let mut token = false;
+        loop {
+            let mut line = String::new();
+            from.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            let line = line.to_lowercase();
+            token |= line.trim() == "authorization: bearer t0";
+            if line.starts_with("authorization: basic ") {
+                passwords.fetch_add(1, Ordering::SeqCst);
+            }
+            if let Some(r) = line.trim().strip_prefix("range: bytes=") {
+                range = r.trim_end_matches('-').parse::<usize>().ok();
+            }
+        }
+        let mut answer = |status: &str, more: &str, body: &[u8], len: usize| {
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\n{more}\r\n");
+            to.write_all(head.as_bytes())
+                .and_then(|()| to.write_all(body))
+                .and_then(|()| to.flush())
+        };
+        let path = request.split(' ').nth(1).unwrap_or("").to_string();
+        if let Some(nth) = path.strip_prefix("/downloads/") {
+            match how {
+                How::ElsewhereOnce(code) if nth == "0" => {
+                    answer(&format!("{code} No"), "", b"", 0).ok()
+                }
+                _ => answer("200 OK", "", &blob, blob.len()).ok(),
+            };
+            continue;
+        }
+        let descriptor = |bytes: &[u8], kind: &str| {
+            let (digest, size) = (sha(bytes), bytes.len());
+            format!(r#"{{"mediaType":"{kind}","digest":"{digest}","size":{size}}}"#)
+        };
+        if let How::Token(code, times, says, open) = how {
+            if path.starts_with("/token") {
+                match asked.fetch_add(1, Ordering::SeqCst) {
+                    n if n < times && code == 0 => return,
+                    n if n < times => {
+                        answer(&format!("{code} No"), "", says.as_bytes(), says.len())
+                    }
+                    _ => answer("200 OK", "", br#"{"token":"t0"}"#, 14),
+                }
+                .ok();
+                continue;
+            }
+            if !token && (!open || path == "/v2/") {
+                let here = from.get_ref().local_addr().unwrap();
+                let where_ = format!("Bearer realm=\"http://{here}/token\",service=\"s\"");
+                let more = format!("WWW-Authenticate: {where_}\r\n");
+                answer("401 No", &more, b"", 0).ok();
+                continue;
+            }
+        }
+        if let (true, How::Manifest(code, times, says)) = (path.contains("/manifests/"), how) {
+            if asked.fetch_add(1, Ordering::SeqCst) < times {
+                if code == 0 {
+                    answer("200 OK", "", b"{", 100).ok();
+                    return;
+                }
+                answer(&format!("{code} No"), "", says.as_bytes(), says.len()).ok();
+                continue;
+            }
+        }
+        if path.contains("/manifests/") {
+            let kind = "application/vnd.oci.image.manifest.v1+json";
+            let manifest = format!(
+                r#"{{"schemaVersion":2,"mediaType":"{kind}","config":{},"layers":[{}]}}"#,
+                descriptor(&config, "application/vnd.oci.image.config.v1+json"),
+                descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+            );
+            let more = format!(
+                "Content-Type: {kind}\r\nDocker-Content-Digest: {}\r\n",
+                sha(manifest.as_bytes())
+            );
+            answer("200 OK", &more, manifest.as_bytes(), manifest.len()).ok();
+            continue;
+        }
+        let is_config = path.ends_with(&sha(&config));
+        if !path.contains("/blobs/") || (is_config && !config_too) {
+            let body: &[u8] = if is_config { &config } else { b"" };
+            answer("200 OK", "", body, body.len()).ok();
+            continue;
+        }
+        let whole = if is_config {
+            config.clone()
+        } else {
+            blob.clone()
+        };
+        let nth = asked.fetch_add(1, Ordering::SeqCst);
+        let start = range.filter(|_| parts).unwrap_or(0);
+        let (status, more) = match start {
+            0 => ("200 OK", String::new()),
+            n => (
+                "206 Partial Content",
+                format!(
+                    "Content-Range: bytes {n}-{}/{}\r\n",
+                    whole.len() - 1,
+                    whole.len()
+                ),
+            ),
+        };
+        let mut rest = whole[start..].to_vec();
+        let half = whole.len() / 2;
+        let silence = || std::thread::sleep(Duration::from_secs(20));
+        match how {
+            How::Silent | How::SilentOnce | How::BreaksOnce | How::WrongHalf
+                if nth == 0 || how == How::Silent =>
+            {
+                let part = half.saturating_sub(start);
+                if how == How::WrongHalf {
+                    rest[0] ^= 1;
+                }
+                answer(status, &more, &rest[..part], rest.len()).ok();
+                if matches!(how, How::Silent | How::SilentOnce) {
+                    silence();
+                }
+                return;
+            }
+            How::Drops => {
+                let part = rest.len().min(256 << 10);
+                answer(status, &more, &rest[..part], rest.len()).ok();
+                return;
+            }
+            How::Mute => {
+                silence();
+                return;
+            }
+            How::Status(code) => {
+                answer(&format!("{code} No"), "", b"{}", 2).ok();
+            }
+            How::StatusOnce(code) if nth == 0 => {
+                answer(&format!("{code} No"), "", b"{}", 2).ok();
+            }
+            How::Unknown => {
+                let said = br#"{"errors":[{"code":"BLOB_UNKNOWN","message":"not here"}]}"#;
+                answer("404 No", "", said, said.len()).ok();
+            }
+            How::ElsewhereOnce(_) => {
+                let to = format!("Location: /downloads/{nth}\r\n");
+                answer("307 Elsewhere", &to, b"", 0).ok();
+            }
+            How::Wrong => {
+                rest[0] ^= 1;
+                answer(status, &more, &rest, rest.len()).ok();
+            }
+            _ => {
+                answer(status, &more, &rest, rest.len()).ok();
+            }
+        }
+    }
+}
+
+type Seen = Vec<(u64, u64, bool)>;
+
+/// How long a client waits for a registry that says nothing. One that answers
+/// has much longer, so that a busy computer is no silence.
+const SILENCE: Duration = Duration::from_secs(2);
+
+/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
+async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
+    READ_IN_TESTS.set(silent.then_some(SILENCE));
+    let mut credentials = CredentialStore::empty();
+    if r.password {
+        credentials.add_credentials(&r.host, "u".into(), "p".into());
+    }
+    let manager = ImageManager::with_options(
+        home.to_path_buf(),
+        Some(credentials),
+        vec![RegistryConfig {
+            host: r.host.clone(),
+            insecure: true,
+            skip_tls_verify: false,
+        }],
+    );
+    READ_IN_TESTS.set(None);
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let to = seen.clone();
+    let on: PullProgressFn = Arc::new(move |p: LayerProgress| {
+        to.lock().unwrap().push((p.current, p.total, p.done));
+    });
+    let image = format!("{}/test/image:v1", r.host);
+    let done = manager
+        .unwrap()
+        .pull_with_progress(&image, Some(on))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let seen = seen.lock().unwrap().clone();
+    let forward = seen.windows(2).all(|w| w[0].0 <= w[1].0);
+    let within = seen.iter().all(|s| s.0 <= s.1 && s.1 == SIZE as u64);
+    assert!(forward && within, "{seen:?}");
+    (done, seen)
+}
+
+fn blobs(home: &Path) -> Vec<String> {
+    let all = std::fs::read_dir(home.join("blobs/sha256")).unwrap();
+    let mut all: Vec<_> = all
+        .map(|e| format!("sha256:{}", e.unwrap().file_name().to_string_lossy()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[tokio::test]
+async fn a_layer_that_breaks_off_is_gone_on_with() {
+    let cases = [
+        (How::SilentOnce, true, 2),
+        (How::SilentOnce, false, 2),
+        (How::BreaksOnce, true, 2),
+        (How::BreaksOnce, false, 2),
+        // More breaks than tries, each with something new.
+        (How::Drops, true, 8),
+        // Its first half was wrong: once more, whole.
+        (How::WrongHalf, true, 3),
+    ];
+    // At the same time: the silent ones wait.
+    let all = cases.map(|(how, parts, asked)| async move {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, parts, false);
+        let silent = how == How::SilentOnce;
+        let (done, seen) = pull(&r, home.path(), silent).await;
+        assert_eq!(done, Ok(()), "{how:?} {parts}");
+        assert_eq!(seen.last(), Some(&(SIZE as u64, SIZE as u64, true)));
+        let n = r.asked.load(Ordering::SeqCst);
+        // (A computer that is very busy may be silent once more.)
+        let enough = n == asked || (silent && n > asked);
+        assert!(enough, "{how:?} {parts}: {n}");
+        let mut both = vec![sha(b"{}"), sha(&layer())];
+        both.sort();
+        assert_eq!(blobs(home.path()), both);
+    });
+    futures_util::future::join_all(all).await;
+}
+
+#[tokio::test]
+async fn a_download_that_stays_silent_says_so() {
+    let cases = [(How::Silent, true), (How::Silent, false), (How::Mute, true)];
+    let all = cases.map(|(how, parts)| async move {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, parts, false);
+        let (done, _) = pull(&r, home.path(), true).await;
+        let why = done.unwrap_err();
+        assert!(
+            why.contains("the download stalled: it went silent"),
+            "{why}"
+        );
+        assert!(
+            why.contains("goes on with the parts that are here"),
+            "{why}"
+        );
+        assert_eq!(blobs(home.path()), Vec::<String>::new(), "no half ones");
+        // The registry is back: the pull goes through.
+        let well = registry(How::BreaksOnce, true, false);
+        assert_eq!(pull(&well, home.path(), false).await.0, Ok(()));
+    });
+    // An end at all is what this is about: without a limit there is none.
+    futures_util::future::join_all(all).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_stays_the_same_is_asked_for_once() {
+    for how in [
+        How::Status(401),
+        How::Status(403),
+        How::Status(429),
+        How::Wrong,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let (done, _) = pull(&r, home.path(), false).await;
+        let why = done.unwrap_err();
+        assert!(!why.contains("stalled"), "{how:?}: {why}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 1, "{how:?}: {why}");
+        assert_eq!(blobs(home.path()), Vec::<String>::new());
+    }
+}
+
+/// The registry is asked again, and not the address it sent the first request to.
+#[tokio::test]
+async fn a_server_that_has_trouble_once_costs_no_image() {
+    for how in [
+        How::ElsewhereOnce(404),
+        How::ElsewhereOnce(503),
+        How::StatusOnce(404),
+        How::StatusOnce(500),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{how:?}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 2, "{how:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_layer_that_stays_away_is_asked_for_three_times() {
+    for (how, says) in [(How::Status(404), "404"), (How::Unknown, "not here")] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert!(why.contains(says), "{how:?}: {why}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 3, "{how:?}: {why}");
+        assert_eq!(blobs(home.path()), Vec::<String>::new());
+    }
+}
+
+const LIMIT: &str = r#"{"errors":[{"code":"TOOMANYREQUESTS","message":"You have reached your unauthenticated pull rate limit."}]}"#;
+
+#[tokio::test]
+async fn a_manifest_is_asked_for_again_only_when_that_may_help() {
+    const GONE: &str = r#"{"errors":[{"code":"MANIFEST_UNKNOWN","message":"no such tag"}]}"#;
+    let always = usize::MAX;
+    for (how, asked, says) in [
+        // Half an answer, and the server's own trouble. (The fourth is the layer.)
+        (How::Manifest(0, 2, ""), 4, None),
+        (How::Manifest(503, 2, "busy"), 4, None),
+        (How::Manifest(502, always, "busy"), 3, Some("busy")),
+        (How::Manifest(404, always, GONE), 1, Some("no such tag")),
+        (How::Manifest(404, always, "gone"), 1, Some("gone")),
+        (How::Manifest(401, always, ""), 1, Some("Not authorized")),
+        (
+            How::Manifest(403, always, "not yours"),
+            1,
+            Some("not yours"),
+        ),
+        (How::Manifest(429, always, LIMIT), 1, Some("rate limit")),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let done = pull(&r, home.path(), false).await.0;
+        match says {
+            None => assert_eq!(done, Ok(()), "{how:?}"),
+            Some(says) => {
+                let why = done.unwrap_err();
+                assert!(why.contains(says), "{how:?}: {why}");
+            }
+        }
+        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?}");
+    }
+}
+
+/// Of the manifest and of a layer alike.
+#[tokio::test]
+async fn a_pull_limit_says_what_helps() {
+    for how in [How::Manifest(429, 1, LIMIT), How::Status(429)] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        for part in ["for each address", "in a certain time", "docker login"] {
+            assert!(why.contains(part), "{how:?}, no {part:?}: {why}");
+        }
+    }
+}
+
+/// The registry only says 401 then: `oci-client` asks it without a token.
+#[tokio::test]
+async fn a_token_that_does_not_come_is_asked_for_again() {
+    // (The body says nothing about the kind of a failure.)
+    for (code, says) in [
+        (503, "<html>busy</html>"),
+        (
+            503,
+            r#"{"errors":[{"code":"UNAVAILABLE","message":"busy"}]}"#,
+        ),
+        (401, "denied"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Token(code, 2, says, false), true, false);
+        assert_eq!(
+            pull(&r, home.path(), false).await.0,
+            Ok(()),
+            "{code} {says}"
+        );
+        let asked = r.asked.load(Ordering::SeqCst);
+        assert_eq!(asked, 4, "three for it, and the layer");
+    }
+    // An image that needs none comes without, whatever the token server does.
+    for code in [503, 401, 0] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(How::Token(code, usize::MAX, "{}", true), true, false);
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{code}");
+    }
+}
+
+/// An account may be locked after a few wrong ones.
+#[tokio::test]
+async fn a_password_is_sent_once_when_there_is_any_answer() {
+    let says = r#"{"details":"incorrect username or password"}"#;
+    let long = format!("<html>\n{}</html>", "no \n".repeat(500));
+    let long: &'static str = long.leak();
+    for (code, says, told) in [
+        (401, says, "incorrect username or password"),
+        (401, "wrong password", "wrong password"),
+        (503, long, "<html> no no no"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut r = registry(How::Token(code, usize::MAX, says, false), true, false);
+        r.password = true;
+        let why = pull(&r, home.path(), false).await.0.unwrap_err();
+        assert!(why.contains("Not authorized"), "{why}");
+        assert!(why.contains(told), "{why}");
+        assert!(why.len() < 600 && !why.contains('\n'), "{why}");
+        assert_eq!(r.passwords.load(Ordering::SeqCst), 1, "{why}");
+        // A public image comes all the same, its layer too.
+        let mut r = registry(How::Token(code, usize::MAX, says, true), true, false);
+        r.password = true;
+        assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+        assert_eq!(r.passwords.load(Ordering::SeqCst), 1);
+    }
+    // No answer at all: it may be sent again. One that works gets the image.
+    let home = tempfile::tempdir().unwrap();
+    let mut r = registry(How::Token(0, 2, "", false), true, false);
+    r.password = true;
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(r.passwords.load(Ordering::SeqCst), 3);
+}
+
+/// The config is a blob too; and the layers that came stay when it does not.
+#[tokio::test]
+async fn the_config_is_tried_again_too() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Status(503), true, true);
+    let why = pull(&r, home.path(), false).await.0.unwrap_err();
+    assert!(why.contains("stalled"), "{why}");
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, false, true);
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3, "the layer's two, and it");
+}
+
+#[test]
+fn every_client_has_timeouts() {
+    let config = with_timeouts(ClientConfig::default());
+    assert_eq!(config.connect_timeout, Some(CONNECT));
+    assert_eq!(config.read_timeout, Some(READ));
+}

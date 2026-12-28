@@ -47,11 +47,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   WIN_REPO: nanosandboxai/nanosanbox-win
-  # deps-windows-amd64.zip: release-deps.yml run 49844866540 on nanosanbox-win
-  # 5a5937f (== the crates' rev). Its artifact expires 2027-03-16.
-  WIN_DEPS_RUN_ID: '49844866540'
+  # deps-windows-amd64.zip: release-deps.yml run 52242102021 on nanosanbox-win
+  # f0187c2c (pull request 42; the crates' rev). Its artifact expires 2027-03-28.
+  WIN_DEPS_RUN_ID: '52242102021'
   WIN_DEPS_RELEASE: ''
-  WIN_DEPS_SHA256: 'cdb1204c029b6d949beee86b69462adbf2a70cf07f5445a09a40ee91ed1f19fc'
+  WIN_DEPS_SHA256: 'ae49e079f39c07147bdb907ba1580b6413b6798bd2728afbf0f102327a327055'
 
 permissions:
   contents: read
@@ -61,18 +61,22 @@ jobs:
   exec-agent:
     name: exec-agent (x86_64 musl)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: x86_64-unknown-linux-musl
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: bash scripts/set-version.sh "${GITHUB_REF#refs/tags/v}"
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          bash scripts/set-version.sh "${v#v}"
       # The agent embeds the eBPF kernel sensor (built by its build.rs).
       - name: Install the eBPF sensor toolchain
         run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
-
       - name: Build
         working-directory: guest/crates/exec-agent
         env:
@@ -97,6 +101,7 @@ jobs:
     name: Build + package (windows-amd64)
     needs: exec-agent
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
       # 1.100, as in ci.yml's windows-host job.
@@ -123,8 +128,8 @@ jobs:
           "win_rev=$($revs[0])" >> $env:GITHUB_OUTPUT
           Write-Host "version $v, nanosanbox-win $($revs[0])"
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         shell: bash
         run: bash scripts/set-version.sh "${{ steps.version.outputs.version }}"
 
@@ -210,6 +215,7 @@ jobs:
     name: Install test (windows-amd64)
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

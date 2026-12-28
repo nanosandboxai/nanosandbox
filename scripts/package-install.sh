@@ -7,6 +7,7 @@
 #   $NANOSB_HOME/bin/gvproxy
 #   $NANOSB_HOME/libs/libkrunfw.5.dylib
 #   $NANOSB_HOME/libs/libkrunfw.docker-netfilter  (if bundled)
+#   $NANOSB_HOME/libs/libkrunfw.activity-ebpf     (if bundled)
 #   $NANOSB_HOME/guest-bin/exec-agent
 #   $NANOSB_HOME/LICENSE
 # and re-signs the helper lazily if its signature is missing/invalid.
@@ -36,12 +37,16 @@ if ls "$HERE"/libs/libkrunfw*.dylib >/dev/null 2>&1; then
     replace_file "$f" "$NANOSB_HOME/libs/$(basename "$f")"
   done
 fi
-# Marker for the Docker-netfilter firmware build; optional. A stale marker from
-# a previous install must go with the firmware it described.
-rm -f "$NANOSB_HOME/libs/libkrunfw.docker-netfilter"
-if [ -f "$HERE/libs/libkrunfw.docker-netfilter" ]; then
-  cp -f "$HERE/libs/libkrunfw.docker-netfilter" "$NANOSB_HOME/libs/"
-fi
+# Markers of the firmware's Docker-netfilter and eBPF-sensor overlays; optional.
+# A stale marker from a previous install must go with the firmware it described
+# (the replaced audit overlay's enables nothing).
+rm -f "$NANOSB_HOME/libs/libkrunfw.activity-audit"
+for marker in docker-netfilter activity-ebpf; do
+  rm -f "$NANOSB_HOME/libs/libkrunfw.$marker"
+  if [ -f "$HERE/libs/libkrunfw.$marker" ]; then
+    cp -f "$HERE/libs/libkrunfw.$marker" "$NANOSB_HOME/libs/"
+  fi
+done
 if [ -f "$HERE/guest-bin/exec-agent" ]; then
   replace_file "$HERE/guest-bin/exec-agent" "$NANOSB_HOME/guest-bin/exec-agent"; chmod +x "$NANOSB_HOME/guest-bin/exec-agent"
 fi
@@ -80,4 +85,4 @@ PLIST
 fi
 
 echo "runtime installed into $NANOSB_HOME"
-echo "  bin/nanosb-runtime, bin/gvproxy, libs/libkrunfw.5.dylib (+ libkrunfw.docker-netfilter if bundled), guest-bin/exec-agent"
+echo "  bin/nanosb-runtime, bin/gvproxy, libs/libkrunfw.5.dylib (+ its markers if bundled), guest-bin/exec-agent"

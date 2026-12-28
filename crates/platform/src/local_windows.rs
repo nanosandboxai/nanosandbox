@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use windows_sys::Wdk::Storage::FileSystem::{
+    FilePipeLocalInformation, NtQueryInformationFile, FILE_PIPE_CONNECTED_STATE,
+    FILE_PIPE_LOCAL_INFORMATION,
+};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
@@ -47,7 +51,9 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
     OpenThreadToken, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED,
+};
 
 const PIPE_PREFIX: &str = r"\\.\pipe\nanosb-";
 const PIPE_BUFFER: u32 = 64 * 1024;
@@ -656,18 +662,23 @@ impl LocalStream {
         Ok(())
     }
 
-    /// Named pipes cannot half-close. `Read` is a no-op. `Write`/`Both`
-    /// flush pending data to the peer, then disconnect (server side) or mark
-    /// this stream and its clones closed and cancel their pending I/O
-    /// (client side; the peer sees EOF once every clone is dropped).
+    /// Named pipes cannot half-close. `Read` is a no-op. `Write`/`Both`:
+    /// server side, flush pending data to the peer, then disconnect (which
+    /// would discard what the client has not read); client side, mark this
+    /// stream and its clones closed and cancel their pending I/O, so a read
+    /// waiting in another thread ends at once (the peer sees EOF once every
+    /// clone is dropped). The client side never waits for its peer: what it
+    /// wrote is in the pipe already and stays readable after it closes,
+    /// while `FlushFileBuffers` would block until the peer has read it all,
+    /// for ever if the peer stopped reading (a silent guest).
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         if how == Shutdown::Read {
             return Ok(());
         }
         let h = handle_of(&self.handle);
         unsafe {
-            FlushFileBuffers(h);
             if self.server {
+                FlushFileBuffers(h);
                 if DisconnectNamedPipe(h) == 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -789,6 +800,37 @@ impl LocalStream {
         Ok(n + got as usize)
     }
 
+    /// Whether the peer has hung up, also behind data that is still unread. Never
+    /// blocks and takes nothing, so any clone may ask while another reads.
+    pub fn hung_up(&self) -> bool {
+        if self.shared.shut.load(Ordering::SeqCst) {
+            return true;
+        }
+        let h = handle_of(&self.handle);
+        // The pipe's own state: a peek succeeds as long as there is data.
+        let mut about = FILE_PIPE_LOCAL_INFORMATION::default();
+        let mut done = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtQueryInformationFile(
+                h,
+                &mut done,
+                (&mut about as *mut FILE_PIPE_LOCAL_INFORMATION).cast(),
+                std::mem::size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+                FilePipeLocalInformation,
+            )
+        };
+        if status >= 0 {
+            return about.NamedPipeState != FILE_PIPE_CONNECTED_STATE;
+        }
+        // Could not be asked: at least a pipe that is broken and empty.
+        unsafe { PeekNamedPipe(h, null_mut(), 0, null_mut(), null_mut(), null_mut()) == 0 }
+    }
+
+    /// Whether the peer is gone for good. A pipe has no half that ends alone.
+    pub fn peer_gone(&self) -> bool {
+        self.hung_up()
+    }
+
     /// Whether the peer runs as the current token user.
     ///
     /// Server side (an accepted stream): the client's token user, read by
@@ -826,6 +868,21 @@ impl LocalStream {
         })
         .map(|n| n as usize)
     }
+}
+
+/// See [`crate::local::server_pid`]. Only meaningful while the connection
+/// is live; use it before dropping the stream.
+pub fn server_pid(stream: &LocalStream) -> io::Result<u32> {
+    let h = handle_of(&stream.handle);
+    if !stream.server {
+        // Same check as `connect`: never name an impostor server.
+        verify_server_user(h, "server")?;
+    }
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 fn timeout_ms(t: Option<Duration>) -> io::Result<u32> {

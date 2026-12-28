@@ -1,12 +1,14 @@
 //! Windows process control: named stop events, `TerminateProcess`,
-//! `NtSuspendProcess`/`NtResumeProcess` and kill-on-close Job Objects.
+//! `SuspendThread`/`NtResumeProcess` and kill-on-close Job Objects, plus
+//! the process table (Toolhelp32) and the boot time (`GetTickCount64`).
 
-use crate::process::{StopKind, EXIT_KILLED};
-use std::ffi::OsStr;
+use crate::process::{ProcInfo, StopKind, EXIT_KILLED};
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -14,27 +16,38 @@ use std::sync::OnceLock;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     GetLastError, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
-    ERROR_FILE_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
     STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+    JobObjectBasicAndIoAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcess, SetEvent,
-    TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
-    DETACHED_PROCESS, EVENT_MODIFY_STATE, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_SUSPEND_RESUME,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessIdOfThread, GetProcessTimes,
+    OpenEventW, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread, SetEvent,
+    SuspendThread, TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, EVENT_MODIFY_STATE, INFINITE,
+    PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
 #[link(name = "ntdll")]
 extern "system" {
-    fn NtSuspendProcess(process: HANDLE) -> i32;
     fn NtResumeProcess(process: HANDLE) -> i32;
 }
 
@@ -42,7 +55,68 @@ extern "system" {
 /// the child, so dropping it (or the owner dying) kills the child tree.
 #[derive(Debug)]
 pub struct OwnedChildGuard {
-    _job: OwnedHandle,
+    job: OwnedHandle,
+}
+
+impl OwnedChildGuard {
+    /// The CPU time all processes of the job used so far (100 ns) and the bytes
+    /// they read and wrote, as one number that grows, and the memory committed by
+    /// those that run.
+    pub fn usage(&self) -> io::Result<(u64, u64)> {
+        let query = |class, to: *mut core::ffi::c_void, size: usize| {
+            // SAFETY: the job is held; the buffer is of the size given.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    raw(&self.job),
+                    class,
+                    to,
+                    size as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            match ok {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        };
+        // SAFETY: plain data; all-zero is a valid value.
+        let mut used: JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        query(
+            JobObjectBasicAndIoAccountingInformation,
+            (&mut used as *mut JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&used),
+        )?;
+        // SAFETY: as above.
+        let mut ids: JobPids = unsafe { std::mem::zeroed() };
+        query(
+            JobObjectBasicProcessIdList,
+            (&mut ids as *mut JobPids).cast(),
+            std::mem::size_of_val(&ids),
+        )?;
+        let n = (ids.listed as usize).min(ids.pids.len());
+        let memory = ids.pids[..n].iter().filter_map(|pid| {
+            let handle = open_process(*pid as i32, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+            // SAFETY: plain data; all-zero is a valid value.
+            let mut memory: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            // SAFETY: the handle is held; the buffer is of the size given.
+            let ok = unsafe { K32GetProcessMemoryInfo(raw(&handle), &mut memory, size) };
+            (ok != 0).then_some(memory.PagefileUsage as u64)
+        });
+        let times = used.BasicInfo;
+        let cpu = (times.TotalUserTime.wrapping_add(times.TotalKernelTime) as u64)
+            .wrapping_add(used.IoInfo.ReadTransferCount)
+            .wrapping_add(used.IoInfo.WriteTransferCount);
+        Ok((cpu, memory.sum()))
+    }
+}
+
+/// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than one.
+#[repr(C)]
+struct JobPids {
+    assigned: u32,
+    listed: u32,
+    pids: [usize; 256],
 }
 
 fn own(h: HANDLE) -> io::Result<OwnedHandle> {
@@ -120,6 +194,174 @@ pub fn terminate(pid: i32, kind: StopKind) -> io::Result<()> {
     }
 }
 
+/// A process held by a handle (see `process.rs`): its pid cannot be reused
+/// while this is open.
+#[derive(Debug)]
+pub struct ProcessHandle {
+    pid: i32,
+    h: OwnedHandle,
+}
+
+impl ProcessHandle {
+    /// Open `pid` for query, wait and terminate. `NotFound` when there is no
+    /// such process, or it has exited.
+    pub fn open(pid: i32) -> io::Result<Self> {
+        let h = open_process(
+            pid,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+        )
+        .map_err(|e| {
+            // OpenProcess on a pid nobody has: ERROR_INVALID_PARAMETER.
+            if e.raw_os_error() == Some(87) {
+                io::Error::new(io::ErrorKind::NotFound, format!("no process {pid}"))
+            } else {
+                e
+            }
+        })?;
+        // One that has exited can be opened as long as anybody holds it, such as
+        // the process that started it.
+        // SAFETY: a valid process handle opened with SYNCHRONIZE.
+        if unsafe { WaitForSingleObject(raw(&h), 0) } == WAIT_OBJECT_0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("process {pid} has exited"),
+            ));
+        }
+        Ok(Self { pid, h })
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    /// The kernel's record of when the process was created, as an opaque
+    /// number: the raw `GetProcessTimes` creation FILETIME (100 ns ticks
+    /// since 1601-01-01 UTC) as `(dwHighDateTime << 32) | dwLowDateTime`.
+    /// The encoding is a contract between runtime versions (`state.json`
+    /// `supervisor_created`, `docs/protocol/protocol.md`) and never changes
+    /// without a new field name.
+    /// Stamped once at creation, so later clock changes never alter it:
+    /// equal for the same process every time it is read, different for a
+    /// later process with the same pid.
+    pub fn creation_stamp(&self) -> io::Result<u64> {
+        let created = self.times()?;
+        Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    fn times(&self) -> io::Result<FILETIME> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a valid process handle and four writable FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                raw(&self.h),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(created)
+    }
+
+    /// When the process was created (`GetProcessTimes`), in wall-clock time.
+    pub fn creation_time(&self) -> io::Result<std::time::SystemTime> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a valid process handle and four writable FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                raw(&self.h),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        // FILETIME: 100 ns since 1601-01-01; the Unix epoch is 11644473600 s later.
+        const EPOCH_DIFF_TICKS: u64 = 11_644_473_600 * 10_000_000;
+        let since_epoch = ticks
+            .checked_sub(EPOCH_DIFF_TICKS)
+            .ok_or_else(|| io::Error::other("creation time before 1970"))?;
+        Ok(std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(since_epoch / 10_000_000)
+            + std::time::Duration::from_nanos((since_epoch % 10_000_000) * 100))
+    }
+
+    /// The CPU time (user and system) the process has used since it started.
+    pub fn cpu_time(&self) -> io::Result<std::time::Duration> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a valid process handle and four writable FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                raw(&self.h),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        // 100 ns each.
+        let ticks = ticks(kernel).saturating_add(ticks(user));
+        Ok(std::time::Duration::from_nanos(ticks.saturating_mul(100)))
+    }
+
+    /// Wait up to `timeout` for the process to exit; `true` once it has.
+    pub fn wait_exit(&self, timeout: std::time::Duration) -> io::Result<bool> {
+        let ms = timeout.as_millis().min(u128::from(INFINITE - 1)) as u32;
+        // SAFETY: a valid process handle opened with SYNCHRONIZE.
+        match unsafe { WaitForSingleObject(raw(&self.h), ms) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Stop the held process: its stop event (graceful; `NotFound` when it
+    /// installed no stop handler; the event is named by the pid, which the
+    /// open handle keeps from being reused) or `TerminateProcess` on the
+    /// handle (force). A process that already exited is `Ok`.
+    pub fn terminate(&self, kind: StopKind) -> io::Result<()> {
+        if self.wait_exit(std::time::Duration::ZERO)? {
+            return Ok(());
+        }
+        match kind {
+            StopKind::Graceful => terminate(self.pid, StopKind::Graceful),
+            StopKind::Force => {
+                // SAFETY: a valid handle opened with PROCESS_TERMINATE.
+                if unsafe { TerminateProcess(raw(&self.h), EXIT_KILLED as u32) } == 0 {
+                    if self.wait_exit(std::time::Duration::ZERO)? {
+                        return Ok(());
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 fn nt_call(pid: i32, f: unsafe extern "system" fn(HANDLE) -> i32, what: &str) -> io::Result<()> {
     let h = open_process(pid, PROCESS_SUSPEND_RESUME)?;
     let status = unsafe { f(raw(&h)) };
@@ -132,22 +374,123 @@ fn nt_call(pid: i32, f: unsafe extern "system" fn(HANDLE) -> i32, what: &str) ->
     Ok(())
 }
 
+/// How long [`suspend`] waits for the threads to stand still.
+const SUSPEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Suspend every thread of `pid`, each once: one [`resume`] is enough, however
+/// often this was called.
+///
+/// Not `NtSuspendProcess`: it goes through the threads once, and one that a
+/// thread is just creating (a process that starts, a thread pool that grows) can
+/// come after that and runs on. So the threads are looked at until all stand
+/// still. One that is in the kernel only does so on its way out of there; if that
+/// takes longer than [`SUSPEND_WAIT`], that it will is enough.
+///
+/// `Err`: the process goes on as before, a pause that was there before included.
 pub fn suspend(pid: i32) -> io::Result<()> {
-    nt_call(pid, NtSuspendProcess, "NtSuspendProcess")
+    // Held, so the pid stays this process's.
+    let _process = open_process(pid, PROCESS_SUSPEND_RESUME)?;
+    let until = std::time::Instant::now() + SUSPEND_WAIT;
+    // The threads that were suspended here.
+    let mut ours: Vec<OwnedHandle> = Vec::new();
+    let undone = |ours: &[OwnedHandle], e: io::Error| {
+        for thread in ours {
+            // SAFETY: a valid thread handle.
+            unsafe { ResumeThread(raw(thread)) };
+        }
+        e
+    };
+    loop {
+        let threads = threads_of(&[pid]).map_err(|e| undone(&ours, e))?;
+        let threads = threads.into_iter().next().map(|(_, threads)| threads);
+        let Some(threads) = threads.filter(|t| !t.is_empty()) else {
+            let gone = format!("process {pid} has ended");
+            return Err(io::Error::new(io::ErrorKind::NotFound, gone));
+        };
+        let before = ours.len();
+        let (mut still, mut failed) = (true, None);
+        for (tid, _) in threads.iter().filter(|(_, suspended)| !suspended) {
+            still = false;
+            match suspend_thread(pid, *tid) {
+                Ok(thread) => ours.extend(thread),
+                // One that is ending can't be suspended, and is gone in a moment.
+                Err(e) => failed = Some(e),
+            }
+        }
+        if still {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= until {
+            let why = match failed {
+                Some(e) => e,
+                None if ours.len() == before => return Ok(()),
+                None => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("process {pid} starts threads faster than they can be suspended"),
+                ),
+            };
+            return Err(undone(&ours, why));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Suspend the thread `tid` of `pid`, which is returned; `None` when it was
+/// suspended already, or has ended.
+fn suspend_thread(pid: i32, tid: u32) -> io::Result<Option<OwnedHandle>> {
+    let access = THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION;
+    // SAFETY: no pointers; the handle is owned below.
+    let thread = match own(unsafe { OpenThread(access, 0, tid) }) {
+        Ok(thread) => thread,
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // SAFETY: a valid thread handle, here and below.
+    if unsafe { GetProcessIdOfThread(raw(&thread)) } != pid as u32 {
+        return Ok(None);
+    }
+    match unsafe { SuspendThread(raw(&thread)) } {
+        u32::MAX => Err(io::Error::last_os_error()),
+        0 => Ok(Some(thread)),
+        _ => {
+            // It was, and has not come to stand still yet: once is enough.
+            unsafe { ResumeThread(raw(&thread)) };
+            Ok(None)
+        }
+    }
 }
 
 pub fn resume(pid: i32) -> io::Result<()> {
     nt_call(pid, NtResumeProcess, "NtResumeProcess")
 }
 
-/// Whether `pid` is suspended (e.g. after [`suspend`], `NtSuspendProcess`):
-/// it has threads and every one of them is waiting with the `Suspended` wait
-/// reason, read from `NtQuerySystemInformation(SystemProcessInformation)`.
+/// Whether `pid` is suspended (e.g. after [`suspend`]): it has threads and every
+/// one of them is waiting with the `Suspended` wait reason, read from
+/// `NtQuerySystemInformation(SystemProcessInformation)`.
 /// A pid with no such process is not suspended.
 pub fn is_suspended(pid: i32) -> io::Result<bool> {
-    if pid <= 0 {
-        return Ok(false);
+    Ok(suspended_among(&[pid])?.contains(&pid))
+}
+
+/// Which of `pids` are suspended ([`is_suspended`]), from one snapshot of
+/// the process table.
+pub fn suspended_among(pids: &[i32]) -> io::Result<Vec<i32>> {
+    let all = |threads: &[(u32, bool)]| !threads.is_empty() && threads.iter().all(|(_, s)| *s);
+    let mut found = threads_of(pids)?;
+    found.retain(|(_, threads)| all(threads));
+    Ok(found.into_iter().map(|(pid, _)| pid).collect())
+}
+
+/// The ids of a process's threads, and whether each stands still suspended.
+type Threads = Vec<(u32, bool)>;
+
+/// The threads of those of `pids` that are there, from one snapshot of the process
+/// table. Threads that have ended are left out.
+fn threads_of(pids: &[i32]) -> io::Result<Vec<(i32, Threads)>> {
+    if !pids.iter().any(|p| *p > 0) {
+        return Ok(Vec::new());
     }
+    let mut found = Vec::new();
     let buf = system_process_information()?;
     let bytes = buf.len() * 8;
     let base = buf.as_ptr() as *const u8;
@@ -166,23 +509,23 @@ pub fn is_suspended(pid: i32) -> io::Result<bool> {
     let mut off = 0usize;
     loop {
         let next = read_u32(off + SPI_NEXT_ENTRY_OFFSET)? as usize;
-        if read_usize(off + SPI_UNIQUE_PROCESS_ID)? == pid as usize {
-            let threads = read_u32(off + SPI_NUMBER_OF_THREADS)? as usize;
-            if threads == 0 {
-                return Ok(false);
-            }
-            for i in 0..threads {
+        let pid = read_usize(off + SPI_UNIQUE_PROCESS_ID)? as i32;
+        if pid > 0 && pids.contains(&pid) {
+            let mut threads = Vec::new();
+            for i in 0..read_u32(off + SPI_NUMBER_OF_THREADS)? as usize {
                 let t = off + SPI_SIZE + i * STI_SIZE;
-                if read_u32(t + STI_THREAD_STATE)? != THREAD_STATE_WAITING
-                    || read_u32(t + STI_WAIT_REASON)? != WAIT_REASON_SUSPENDED
-                {
-                    return Ok(false);
+                let state = read_u32(t + STI_THREAD_STATE)?;
+                if state == THREAD_STATE_TERMINATED {
+                    continue;
                 }
+                let suspended = state == THREAD_STATE_WAITING
+                    && read_u32(t + STI_WAIT_REASON)? == WAIT_REASON_SUSPENDED;
+                threads.push((read_usize(t + STI_UNIQUE_THREAD_ID)? as u32, suspended));
             }
-            return Ok(true);
+            found.push((pid, threads));
         }
         if next == 0 {
-            return Ok(false);
+            return Ok(found);
         }
         off += next;
     }
@@ -195,9 +538,12 @@ const SPI_NEXT_ENTRY_OFFSET: usize = 0x00;
 const SPI_NUMBER_OF_THREADS: usize = 0x04;
 const SPI_UNIQUE_PROCESS_ID: usize = 0x50;
 const SPI_SIZE: usize = 0x100;
+const STI_UNIQUE_THREAD_ID: usize = 0x30;
 const STI_THREAD_STATE: usize = 0x44;
 const STI_WAIT_REASON: usize = 0x48;
 const STI_SIZE: usize = 0x50;
+/// `KTHREAD_STATE::Terminated`.
+const THREAD_STATE_TERMINATED: u32 = 4;
 /// `KTHREAD_STATE::Waiting`.
 const THREAD_STATE_WAITING: u32 = 5;
 /// `KWAIT_REASON::Suspended`.
@@ -313,7 +659,7 @@ pub fn install_stop_handler(flag: &'static AtomicBool) {
 /// (see [`configure_detached`]).
 pub fn detach_current_process() {}
 
-/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, plus
+/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, plus
 /// `CREATE_BREAKAWAY_FROM_JOB` unless the caller sits in a Job Object that
 /// forbids breakaway: there that flag makes `CreateProcess` fail with
 /// access denied, so the child is spawned inside the caller's job instead.
@@ -325,9 +671,15 @@ pub fn detach_current_process() {}
 /// SDK) would block until the sandbox ends, as `setsid` plus redirected
 /// stdio prevent on Unix. Children spawned with `Stdio::inherit` are not
 /// affected: std hands them inheritable duplicates.
+///
+/// This is the combined path for a GUI that spawns a detached child: the
+/// child never gets a console window. (`DETACHED_PROCESS` alone already
+/// gives it none, and Windows ignores `CREATE_NO_WINDOW` next to it; the
+/// flag is set so the "no console" promise does not rest on that.) Do not
+/// call [`command_no_window`] as well: it would replace these flags.
 pub fn configure_detached(cmd: &mut std::process::Command) {
     stop_inheriting_std_handles();
-    let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
     if breakaway_allowed() {
         flags |= CREATE_BREAKAWAY_FROM_JOB;
     }
@@ -388,7 +740,7 @@ pub fn own_child(child: &std::process::Child) -> io::Result<OwnedChildGuard> {
         if AssignProcessToJobObject(raw(&job), child.as_raw_handle() as HANDLE) == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(OwnedChildGuard { _job: job })
+        Ok(OwnedChildGuard { job })
     }
 }
 
@@ -397,6 +749,90 @@ pub fn own_child(child: &std::process::Child) -> io::Result<OwnedChildGuard> {
 pub fn contract_exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
+
+/// The host's processes from one Toolhelp32 snapshot (a consistent view: a
+/// process that exits meanwhile is either listed or absent, never an
+/// error). `exe` is the full image path when the process can be opened
+/// (`PROCESS_QUERY_LIMITED_INFORMATION`), else the bare image name.
+pub fn list_processes() -> io::Result<Vec<ProcInfo>> {
+    // SAFETY: plain call; the result is checked before use.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snap = own(snap)?;
+    // SAFETY: PROCESSENTRY32W is plain data; all-zero is a valid value.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut path_buf = vec![0u16; 32 * 1024];
+    let mut procs = Vec::new();
+    // SAFETY: valid snapshot handle and a sized entry.
+    let mut ok = unsafe { Process32FirstW(raw(&snap), &mut entry) };
+    while ok != 0 {
+        let name_len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = OsString::from_wide(&entry.szExeFile[..name_len]);
+        let pid = entry.th32ProcessID;
+        procs.push(ProcInfo {
+            pid,
+            ppid: entry.th32ParentProcessID,
+            exe: image_path(pid, &mut path_buf).unwrap_or_else(|| PathBuf::from(name)),
+            cmdline: None,
+        });
+        // SAFETY: as above.
+        ok = unsafe { Process32NextW(raw(&snap), &mut entry) };
+    }
+    let err = unsafe { GetLastError() };
+    if err != ERROR_NO_MORE_FILES {
+        return Err(io::Error::from_raw_os_error(err as i32));
+    }
+    Ok(procs)
+}
+
+/// Full Win32 path of `pid`'s image, or `None` if the process cannot be
+/// opened (exited, protected, or another user's).
+fn image_path(pid: u32, buf: &mut [u16]) -> Option<PathBuf> {
+    if pid == 0 {
+        return None; // the idle process
+    }
+    let h = own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).ok()?;
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` is writable for `len` u16s; `len` is updated in place.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(raw(&h), PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    (ok != 0).then(|| PathBuf::from(OsString::from_wide(&buf[..len as usize])))
+}
+
+/// Host boot time in milliseconds since the Unix epoch: now minus
+/// `GetTickCount64` (milliseconds since boot, sleep included).
+pub fn boot_time_ms() -> io::Result<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| io::Error::other(format!("system clock before 1970: {e}")))?
+        .as_millis() as u64;
+    // SAFETY: no preconditions.
+    let up = unsafe { GetTickCount64() };
+    now.checked_sub(up)
+        .ok_or_else(|| io::Error::other("uptime is longer than the system clock"))
+}
+
+/// Starts `cmd` without a console window (`CREATE_NO_WINDOW`), so a GUI
+/// app's `git` / `gh` call shows no console flash.
+///
+/// This **sets** the creation flags, replacing any set earlier. A caller
+/// that also detaches the child must use [`configure_detached`] instead
+/// (it includes `CREATE_NO_WINDOW`), not both.
+pub fn command_no_window(cmd: &mut std::process::Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// No-op on Windows: std creates every handle non-inheritable, so a child
+/// gets only the stdio handles it is given (see the Unix version).
+pub fn no_inherited_fds(_cmd: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

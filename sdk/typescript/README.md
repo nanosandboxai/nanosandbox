@@ -53,6 +53,9 @@ try {
 }
 ```
 
+`remove(true)` stops the sandbox first. `remove(false)` of a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -136,6 +139,10 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 connection for the duration of the stream: an opening `ok` ack, then frames
 until the terminal frame (`guest exit/error` or `event done`).
 
+**Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. They may overlap: a pending read and a send share the connection. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
+**Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime.start()` locates and starts the real `nanosb-runtime` helper so
@@ -166,6 +173,11 @@ release version. Config comes from the environment: `NANOSB_HOME`,
 `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never download, and
 `NANOSB_PROVISIONER`. So `npm install nanosandbox-sdk` is the only setup step
 needed.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 
@@ -320,12 +332,17 @@ node sdk/typescript/conformance/run.mjs
 # Windows: target\debug\nanosb-conformance.exe is the default
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0.
+Expected output: `42 passed, 0 failed` (the 40 scenarios,
+`builders.json` and `late_error.json`), exit code 0.
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 node --test sdk/typescript/tests/e2e.test.mjs
+python3 scripts/sdk/live.py typescript   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 node --test --test-name-pattern=attach sdk/typescript/tests/live.test.mjs   # one case
 ```
 
 ## Layout
@@ -351,7 +368,11 @@ sdk/typescript/
 │   ├── winpipe.test.mjs    # pipe-name vectors, checker, pins, Windows dial
 │   ├── runtime.test.mjs    # ManagedRuntime OS decisions, embedded-script sync
 │   ├── windows-helper.test.mjs # opt-in: real helper (NANOSB_HELPER_SOCKET)
-│   ├── e2e.test.mjs        # opt-in: live microVM (NANOSB_E2E=1)
+│   ├── e2e.test.mjs        # opt-in: live smoke test (NANOSB_E2E=1)
+│   ├── live.test.mjs       # opt-in: the live corpus, one test per case
+│   ├── first-use.test.mjs  # opt-in: download, install, start from an empty home
+│   ├── live.mjs            # support of the live tests + the steps of the live corpus
+│   ├── live-support.test.mjs # unit tests of live.mjs
 │   ├── endpoint.mjs        # test support: serve an endpoint on every OS
 │   └── fake-checker.mjs    # test stand-in for pipe-identity.ps1
 ├── examples/

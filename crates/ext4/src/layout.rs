@@ -20,6 +20,7 @@ pub const SUPER_MAGIC: u16 = 0xEF53;
 pub const EXTENT_MAGIC: u16 = 0xF30A;
 pub const XATTR_MAGIC: u32 = 0xEA02_0000;
 
+pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 pub const COMPAT_EXT_ATTR: u32 = 0x0008;
 pub const INCOMPAT_FILETYPE: u32 = 0x0002;
 pub const INCOMPAT_EXTENTS: u32 = 0x0040;

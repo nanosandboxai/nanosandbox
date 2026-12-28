@@ -276,6 +276,9 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             overlay: false,
         });
     }
+    if let Some(rootfs) = &config.rootfs {
+        rootfs.check_users_image().map_err(anyhow::Error::msg)?;
+    }
     config.patches = spec.patches.iter().map(rootfs_patch_to_config).collect();
 
     let create_secrets: HashMap<String, String> = spec
@@ -296,7 +299,45 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
         config.env.insert(env_key.clone(), value);
     }
 
+    check_boot_texts(&config)?;
     Ok(config)
+}
+
+/// The most that `patches`, and `scripts`, can have: each reaches the guest's agent as one
+/// variable, and Linux starts no program with one of 128 KiB.
+const BOOT_TEXT_MAX: usize = 127 * 1024;
+
+fn check_boot_texts(config: &SandboxConfig) -> anyhow::Result<()> {
+    // The host itself applies them to a folder.
+    let folder = match config.rootfs.as_ref().map(|r| &r.source) {
+        Some(runtime_config::RootfsSource::LocalDir) => true,
+        Some(runtime_config::RootfsSource::DiskImage) => false,
+        _ => runtime_config::image_root_is_folder(),
+    };
+    if folder {
+        return Ok(());
+    }
+    // As the guest gets them: a source is on its boot disk, whatever it is called here.
+    let mut patches = config.patches.clone();
+    for (n, patch) in patches.iter_mut().enumerate() {
+        use runtime_config::RootfsPatchConfig::{CopyDir, CopyFile};
+        if let CopyFile { from, .. } | CopyDir { from, .. } = patch {
+            *from = format!("{}/{n}", runtime_config::PATCH_STAGE_DIR);
+        }
+    }
+    for (field, len) in [
+        ("patches", serde_json::to_string(&patches)?.len()),
+        ("scripts", serde_json::to_string(&config.scripts)?.len()),
+    ] {
+        anyhow::ensure!(
+            len <= BOOT_TEXT_MAX,
+            "the texts of `{field}` take {} KiB, and all of them together can have {} KiB: \
+             put long ones into files, and copy them with a `copy_file` patch",
+            len.div_ceil(1024),
+            BOOT_TEXT_MAX / 1024
+        );
+    }
+    Ok(())
 }
 
 fn format_rlimit(r: &nanosb_protocol::Rlimit) -> String {
@@ -350,6 +391,53 @@ mod tests {
 
     fn spec(json: &str) -> SandboxSpec {
         serde_json::from_str(json).expect("valid spec json")
+    }
+
+    /// They reach the guest as one variable each, and Linux takes none of 128 KiB.
+    #[test]
+    fn patches_and_scripts_that_are_too_long_are_refused() {
+        let said = |spec: &SandboxSpec| spec_to_config(spec).map(drop).map_err(|e| e.to_string());
+        let text = |kib: usize| nanosb_protocol::RootfsPatch::Text {
+            path: "/f".into(),
+            content: "x".repeat(kib << 10),
+            mode: None,
+        };
+        let mut spec = SandboxSpec::new("alpine");
+        spec.patches = vec![text(60), text(60)];
+        assert_eq!(said(&spec), Ok(()));
+        spec.patches.push(text(60));
+        let why = said(&spec).unwrap_err();
+        assert!(
+            why.contains("`patches`") && why.contains("181 KiB"),
+            "{why}"
+        );
+        // A folder root gets them from the host.
+        spec.rootfs = Some(nanosb_protocol::RootfsSpec {
+            kind: nanosb_protocol::RootfsKind::LocalDir,
+            path: Some("/r".into()),
+            fstype: None,
+            format: None,
+            read_only: false,
+        });
+        assert_eq!(said(&spec), Ok(()));
+        let mut spec = SandboxSpec::new("alpine");
+        spec.scripts.insert("s".into(), "x".repeat(200 << 10));
+        assert!(said(&spec).unwrap_err().contains("`scripts`"));
+        // An image's root that is a folder gets them from the host too.
+        std::env::set_var("NANOSB_OCI_ROOTFS", "dir");
+        let folder = said(&spec);
+        std::env::remove_var("NANOSB_OCI_ROOTFS");
+        assert_eq!(folder.is_ok(), !cfg!(windows), "{folder:?}");
+        // The guest is not told where a source is on the host.
+        let mut spec = SandboxSpec::new("alpine");
+        spec.patches = (0..600)
+            .map(|n| nanosb_protocol::RootfsPatch::CopyFile {
+                from: format!("/{}/{n}", "x".repeat(200)),
+                to: format!("/opt/{n}"),
+                mode: None,
+            })
+            .collect();
+        assert_eq!(said(&spec), Ok(()));
     }
 
     #[test]

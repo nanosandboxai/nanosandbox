@@ -15,6 +15,31 @@ pub enum AppEvent {
     Terminal(CrosstermEvent),
     /// Periodic tick for UI refresh.
     Tick,
+    /// A killed panel's project work was saved, in the background, or why not. `mount`:
+    /// the panel's project mount as the save left it.
+    PanelSaved {
+        panel_id: u64,
+        mount: Box<sandbox::ProjectMount>,
+        saved: Result<Vec<String>, String>,
+    },
+    /// What git said for a panel (`/diff`, `/status`), off the event loop; `Err`
+    /// goes to the status line.
+    PanelText {
+        panel_id: Option<u64>,
+        text: Result<String, String>,
+    },
+    /// A kill of a panel's sandbox is over: it stopped, or why it did not.
+    PanelDown {
+        /// Stable panel id (never changes when other panels are removed).
+        panel_id: u64,
+        /// `Err`: it still runs.
+        down: Result<(), String>,
+    },
+    /// What the clone of the panel being killed has that a save does not save, if
+    /// anything.
+    KillLoses { panel_id: u64, what: Option<String> },
+    /// Like [`AppEvent::Notice`], in the popup until Esc.
+    StayingNotice(String),
     /// Sandbox creation started for a panel: index and status message.
     SandboxCreating {
         /// Stable panel id (never changes when other panels are removed).
@@ -70,6 +95,8 @@ pub enum AppEvent {
         short_id: String,
         /// Host-side project mount for gitsync / edit, if a project is set.
         project_mount: Option<sandbox::ProjectMount>,
+        /// Another program started it, and made that clone.
+        joined: bool,
         /// Interactive exec session: (host exec socket, agent program, args).
         /// `Some` means attach via the in-guest exec-agent PTY instead of the console.
         exec_pty: Option<(std::path::PathBuf, String, Vec<String>)>,
@@ -118,18 +145,19 @@ pub enum AppEvent {
     },
     /// Sidebar file lists refreshed off the event loop (git subprocesses).
     SidebarFilesUpdated {
-        /// Modified files (`git status --porcelain`) for the focused panel.
-        modified: Vec<String>,
-        /// Committed files (`git diff <base>..HEAD`) for the focused panel.
-        committed: Vec<String>,
-        /// Refusal message when the clone's `.git` is not a real directory.
-        refusal: Option<String>,
+        /// The panel they are of.
+        panel_id: u64,
+        /// Modified and committed files, or why they were not read
+        /// ([`super::app::look_at_files`]).
+        looked: Result<(Vec<String>, Vec<String>), String>,
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),
     /// Live detection findings re-read for each supervised panel, by
     /// supervisor name.
     FindingsUpdated(Vec<(String, Option<super::app::FindingsBadge>)>),
+    /// Something the user should know of a panel that is gone.
+    Notice(String),
 }
 
 /// Fold a paste that arrived as key presses into one `Paste` event.

@@ -124,6 +124,7 @@ extern "C" {
     // --- VM configuration ---
     pub fn krun_set_vm_config(ctx_id: c_uint, num_vcpus: u8, ram_mib: c_uint) -> c_int;
     pub fn krun_set_root(ctx_id: c_uint, root_path: *const c_char) -> c_int;
+    pub fn krun_set_workload_ran_file(ctx_id: c_uint, path: *const c_char) -> c_int;
 
     // --- Disk management (requires blk feature in libkrun) ---
     #[cfg(feature = "blk")]
@@ -162,6 +163,13 @@ extern "C" {
 
     // --- Filesystem ---
     pub fn krun_add_virtiofs(ctx_id: c_uint, tag: *const c_char, path: *const c_char) -> c_int;
+    pub fn krun_add_virtiofs3(
+        ctx_id: c_uint,
+        tag: *const c_char,
+        path: *const c_char,
+        shm_size: u64,
+        read_only: bool,
+    ) -> c_int;
     pub fn krun_add_virtiofs2(
         ctx_id: c_uint,
         tag: *const c_char,
@@ -403,6 +411,21 @@ pub fn safe_set_root(ctx_id: u32, root_path: &str) -> Result<(), String> {
     }
 }
 
+/// The host file that gets a `1` once the guest's init has executed the
+/// workload's program. Only for a root that is a folder. It must not exist.
+pub fn safe_set_workload_ran_file(ctx_id: u32, path: &str) -> Result<(), String> {
+    let c_path = to_cstring(path).ok_or_else(|| "Invalid workload-ran path".to_string())?;
+    let ret = unsafe { krun_set_workload_ran_file(ctx_id as c_uint, c_path.as_ptr()) };
+    if ret < 0 {
+        Err(format!(
+            "krun_set_workload_ran_file failed with code {}",
+            ret
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Safe Rust wrappers — Disk management
 // ---------------------------------------------------------------------------
@@ -487,31 +510,31 @@ pub fn safe_add_disk3(
     }
 }
 
-/// Attach the root filesystem as a block device.
-///
-/// The underlying `krun_set_root_disk` only supports raw, read-write root
-/// disks; non-raw formats or read-only roots must use `safe_add_disk2`.
-#[cfg(feature = "blk")]
-pub fn safe_set_root_disk(ctx_id: u32, disk_path: &str) -> Result<(), String> {
-    let c_path = to_cstring(disk_path).ok_or_else(|| "Invalid disk_path".to_string())?;
-    let ret = unsafe { krun_set_root_disk(ctx_id as c_uint, c_path.as_ptr()) };
-    if ret < 0 {
-        Err(format!("krun_set_root_disk failed with code {}", ret))
-    } else {
-        Ok(())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Safe Rust wrappers — Filesystem
 // ---------------------------------------------------------------------------
 
-pub fn safe_add_virtiofs(ctx_id: u32, tag: &str, path: &str) -> Result<(), String> {
+/// Share a host folder. `read_only` is enforced by the device, on the host: a
+/// root guest that remounts the share still cannot write to it.
+pub fn safe_add_virtiofs(
+    ctx_id: u32,
+    tag: &str,
+    path: &str,
+    read_only: bool,
+) -> Result<(), String> {
     let c_tag = to_cstring(tag).ok_or_else(|| "Invalid virtiofs tag".to_string())?;
     let c_path = to_cstring(path).ok_or_else(|| "Invalid virtiofs path".to_string())?;
-    let ret = unsafe { krun_add_virtiofs(ctx_id as c_uint, c_tag.as_ptr(), c_path.as_ptr()) };
+    let ret = unsafe {
+        krun_add_virtiofs3(
+            ctx_id as c_uint,
+            c_tag.as_ptr(),
+            c_path.as_ptr(),
+            0,
+            read_only,
+        )
+    };
     if ret < 0 {
-        Err(format!("krun_add_virtiofs failed with code {}", ret))
+        Err(format!("krun_add_virtiofs3 failed with code {}", ret))
     } else {
         Ok(())
     }

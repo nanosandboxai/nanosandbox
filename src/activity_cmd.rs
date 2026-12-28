@@ -1,8 +1,9 @@
 //! `nanosb activity`: read, verify, scan and run detection over a sandbox's
 //! local activity log. Read-only; no network and no configuration.
 
+use crate::cli::SandboxName;
 use clap::Subcommand;
-use nanosb_host::supervisor::{nanosb_home, sandboxes_root};
+use nanosb_host::supervisor::nanosb_home;
 use nanosb_monitor::{
     detect_with, max_severity, sanitize_for_display, scan_dir, verify, ActivityReader, Profile,
     StoredEvent,
@@ -14,12 +15,12 @@ pub enum ActivityAction {
     /// Show which monitoring layers ran for this sandbox
     Status {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
     },
     /// Print recorded events (control characters escaped unless --raw)
     Show {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
         /// Only events with seq >= this
         #[arg(long, default_value_t = 0)]
         since: u64,
@@ -33,17 +34,17 @@ pub enum ActivityAction {
     /// Check the hash chain and head anchor
     Verify {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
     },
     /// Report secret-shaped values stored unredacted (should find none)
     Scan {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
     },
     /// Run detection rules over the log and report findings
     Detect {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
         /// Print findings as JSON
         #[arg(long)]
         json: bool,
@@ -51,15 +52,12 @@ pub enum ActivityAction {
     /// Add this sandbox's runs to its agent's behaviour baseline
     Learn {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
     },
 }
 
 fn activity_dir(sandbox: &str) -> anyhow::Result<PathBuf> {
-    if sandbox.is_empty() || sandbox.contains(['/', '\\']) {
-        anyhow::bail!("invalid sandbox name");
-    }
-    let dir = sandboxes_root().join(sandbox).join("activity");
+    let dir = nanosb_host::supervisor::sandbox_dir(sandbox).join("activity");
     if !dir.is_dir() {
         anyhow::bail!("no activity log for sandbox '{sandbox}'");
     }

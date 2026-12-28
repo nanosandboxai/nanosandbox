@@ -262,6 +262,7 @@ fn create_agent_sandbox_config(sandbox_name: &str, image: &str) -> SandboxConfig
         host_path: agent_dir.to_string_lossy().to_string(),
         target: "/agent".to_string(),
         readonly: false,
+        give: false,
     });
     // Mirror the product's layout (project at the guest HOME, agent state nested
     // inside). Two or more extra mounts is the path that regressed.
@@ -270,12 +271,14 @@ fn create_agent_sandbox_config(sandbox_name: &str, image: &str) -> SandboxConfig
         host_path: stage_mount_dir("project").to_string_lossy().to_string(),
         target: "/home/developer".to_string(),
         readonly: false,
+        give: false,
     });
     config.extra_mounts.push(runtime::config::ExtraMount {
         tag: "nanosb-1".to_string(),
         host_path: stage_mount_dir("state").to_string_lossy().to_string(),
         target: "/home/developer/.config/opencode".to_string(),
         readonly: false,
+        give: false,
     });
     let exec_sock = std::env::temp_dir().join(format!("nanosb-e2e-{}.sock", sandbox_name));
     let _ = std::fs::remove_file(&exec_sock);

@@ -11,7 +11,7 @@
 //! evaluator; splitting it would scatter one driver across files.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -19,14 +19,16 @@ use std::thread;
 use std::time::Duration;
 
 use nanosb_client::connection::Connection;
-use nanosb_client::{Error, SandboxClient};
+use nanosb_client::{AttachSession, Error, SandboxClient};
 use nanosb_conformance::matcher::required_capability;
+use nanosb_conformance::server::FINISH;
 use nanosb_conformance::Scenario;
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
     base64_decode, base64_encode, Capability, ErrorCode, ExecRequest, ExecResult, FsEntry, FsStat,
-    GuestEvent, LogLine, LogSource, LogsSpec, Metrics, ModifySpec, MountSpec, Request, Response,
-    SandboxInfo, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, StreamEvent, VolumeInfo,
-    VolumeSpec,
+    GuestEvent, ImageInfo, ImagePruneResult, ImagePullProgress, LogLine, LogSource, LogsSpec,
+    Metrics, ModifySpec, MountSpec, Request, Response, SandboxInfo, SandboxSpec, SandboxState,
+    SecretEntry, SnapshotInfo, VolumeInfo, VolumeSpec,
 };
 use serde_json::Value;
 
@@ -35,6 +37,18 @@ const SCENARIOS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../sdk/conformance/scenarios"
 );
+
+/// Beside the corpus: no command makes a real helper answer like this, so it
+/// has no live counterpart.
+const LATE_ERROR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../sdk/conformance/late_error.json"
+);
+
+/// Helper-only scenarios (verbs no language SDK wraps yet, e.g. `images`).
+/// Kept out of the shared corpus so the per-language drivers, which run every
+/// file in `SCENARIOS_DIR`, are unaffected.
+const HELPER_SCENARIOS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenarios");
 
 /// Accumulated observations from driving a scenario, consumed by the assert
 /// evaluator.
@@ -69,11 +83,17 @@ struct DriverState {
     snapshots: Option<Vec<SnapshotInfo>>,
     attach_events: Vec<String>,
     attach_exit_code: Option<i32>,
+    session: Option<AttachSession>,
+    session_output: Vec<String>,
+    logs_expect: Option<Value>,
     chunks_acked: usize,
     ping_ok: bool,
     timeout_code: Option<String>,
     wait_exit_code: Option<i32>,
     wait_state: Option<String>,
+    images: Option<Vec<ImageInfo>>,
+    pull_progress: Vec<ImagePullProgress>,
+    pruned: Option<ImagePruneResult>,
 }
 
 /// Run a client call, recording a protocol error into `state` instead of
@@ -250,9 +270,9 @@ fn drive_step(
             });
             if let Some(code) = result? {
                 state.stream_exit = Some(code);
-                state.stream_stdout = stdout;
-                state.stream_stderr = stderr;
             }
+            state.stream_stdout = stdout;
+            state.stream_stderr = stderr;
         }
         "shell" => {
             let script = expect["script"].as_str().unwrap();
@@ -263,7 +283,7 @@ fn drive_step(
         "attach" => {
             let mut events = Vec::new();
             let mut exit_code = None;
-            if drive(state, || {
+            drive(state, || {
                 sb.unwrap().attach(|ev| match ev {
                     GuestEvent::Started { .. } => events.push("started".to_string()),
                     GuestEvent::Stdout { .. } => events.push("stdout".to_string()),
@@ -274,46 +294,22 @@ fn drive_step(
                     }
                     GuestEvent::Error { .. } => events.push("error".to_string()),
                 })
-            })?
-            .is_some()
-            {
-                state.attach_events = events;
-                state.attach_exit_code = exit_code;
-            }
+            })?;
+            state.attach_events = events;
+            state.attach_exit_code = exit_code;
         }
         "attach_input" => {
             let data = expect["data"].as_str().unwrap();
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::AttachInput {
-                data: data.to_string(),
-            })
-            .map_err(|e| e.to_string())?;
-            state.acked.insert("input_acked");
+            let mut session = state.session.take().ok_or("no attach session")?;
+            ack(state, || session.send_input(data.as_bytes()), "input_acked")?;
+            state.session = Some(session);
         }
         "attach_resize" => {
             let cols = expect["cols"].as_u64().unwrap() as u16;
             let rows = expect["rows"].as_u64().unwrap() as u16;
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::AttachResize { cols, rows })
-                .map_err(|e| e.to_string())?;
-            state.acked.insert("resize_acked");
-        }
-        "exec_input" => {
-            let data = expect["data"].as_str().unwrap();
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::ExecInput {
-                data: data.to_string(),
-            })
-            .map_err(|e| e.to_string())?;
-            state.acked.insert("input_acked");
-        }
-        "exec_resize" => {
-            let cols = expect["cols"].as_u64().unwrap() as u16;
-            let rows = expect["rows"].as_u64().unwrap() as u16;
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
-            conn.call(&Request::ExecResize { cols, rows })
-                .map_err(|e| e.to_string())?;
-            state.acked.insert("resize_acked");
+            let mut session = state.session.take().ok_or("no attach session")?;
+            ack(state, || session.resize(cols, rows), "resize_acked")?;
+            state.session = Some(session);
         }
         "fs_read" => {
             let path = expect["path"].as_str().unwrap();
@@ -406,43 +402,29 @@ fn drive_step(
             let tail = expect["tail"].as_u64().map(|v| v as usize);
             let cursor = expect["cursor"].as_u64();
             let source = expect["source"].as_str().map(parse_log_source);
-            let spec = LogsSpec {
-                name: name.map(str::to_string),
-                follow,
-                tail,
-                cursor,
-                source,
-            };
-            let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
             if follow {
-                conn.call_stream(&Request::Logs(spec))
-                    .map_err(|e| e.to_string())?;
                 let mut lines = Vec::new();
-                loop {
-                    match conn.next_response().map_err(|e| e.to_string())? {
-                        Some(Response::Event(StreamEvent::Log(line))) => lines.push(line),
-                        Some(Response::Event(StreamEvent::Done)) => break,
-                        Some(Response::Error(e)) => {
-                            return Err(format!("logs follow error: {}", e.code.as_str()))
-                        }
-                        Some(other) => {
-                            return Err(format!("unexpected logs follow frame: {other:?}"))
-                        }
-                        None => return Err("logs follow stream ended without done".into()),
-                    }
-                }
+                let sb = sb.unwrap();
+                drive(state, || {
+                    sb.logs_follow_with(tail, cursor, source, |line| lines.push(line))
+                })?;
                 state.follow_logs_lines = lines;
-            } else {
+            } else if state.logs_expect.as_ref() == Some(expect) {
+                // The same request again: raw, for the frame's next_cursor.
+                let spec: LogsSpec =
+                    serde_json::from_value(expect.clone()).map_err(|e| e.to_string())?;
+                let mut conn = Connection::dial(server_path).map_err(|e| e.to_string())?;
                 match conn.call(&Request::Logs(spec)).map_err(|e| e.to_string())? {
-                    Response::Logs { lines, next_cursor } => {
-                        if state.logs_lines.is_none() {
-                            state.logs_lines = Some(lines);
-                            state.next_cursor = next_cursor;
-                        } else {
-                            state.resume_logs_lines = Some(lines);
-                        }
-                    }
+                    Response::Logs { next_cursor, .. } => state.next_cursor = next_cursor,
                     other => return Err(format!("unexpected logs response: {other:?}")),
+                }
+            } else {
+                state.logs_expect = Some(expect.clone());
+                let lines = drive(state, || sb.unwrap().logs_with(tail, cursor, source))?;
+                if state.logs_lines.is_none() {
+                    state.logs_lines = lines;
+                } else {
+                    state.resume_logs_lines = lines;
                 }
             }
         }
@@ -454,35 +436,48 @@ fn drive_step(
         "metrics_stream" => {
             let interval = expect["interval_ms"].as_u64();
             let mut samples = Vec::new();
-            if drive(state, || {
+            drive(state, || {
                 sb.unwrap().metrics_stream(interval, |m| samples.push(m))
-            })?
-            .is_some()
-            {
-                state.metrics_samples = samples;
-            }
+            })?;
+            state.metrics_samples = samples;
         }
         "volume_create" => {
             let volume: VolumeSpec = serde_json::from_value(expect["volume"].clone())
                 .map_err(|e| format!("bad volume spec: {e}"))?;
-            if let Some(info) = drive(state, || sb.unwrap().volume_create(volume))? {
+            // No `name` in the step = the host-level form (helper registry).
+            let created = match &sb {
+                Some(sb) => drive(state, || sb.volume_create(volume))?,
+                None => drive(state, || client.volume_create(volume))?,
+            };
+            if let Some(info) = created {
                 state.volume_created = Some(info.name);
             }
         }
         "volume_list" => {
-            if let Some(vols) = drive(state, || sb.unwrap().volume_list())? {
+            let listed = match &sb {
+                Some(sb) => drive(state, || sb.volume_list())?,
+                None => drive(state, || client.volume_list())?,
+            };
+            if let Some(vols) = listed {
                 state.volumes = Some(vols);
             }
         }
         "volume_get" => {
             let volume = expect["volume"].as_str().unwrap();
-            if let Some(info) = drive(state, || sb.unwrap().volume_get(volume))? {
+            let got = match &sb {
+                Some(sb) => drive(state, || sb.volume_get(volume))?,
+                None => drive(state, || client.volume_get(volume))?,
+            };
+            if let Some(info) = got {
                 state.volume_get = Some(info);
             }
         }
         "volume_remove" => {
             let volume = expect["volume"].as_str().unwrap();
-            ack(state, || sb.unwrap().volume_remove(volume), "remove_acked")?;
+            match &sb {
+                Some(sb) => ack(state, || sb.volume_remove(volume), "remove_acked")?,
+                None => ack(state, || client.volume_remove(volume), "remove_acked")?,
+            }
         }
         "mount_add" => {
             let mount: MountSpec = serde_json::from_value(expect["mount"].clone())
@@ -539,6 +534,33 @@ fn drive_step(
             let sb = client.sandbox("");
             ack(state, || sb.snapshot_remove(snapshot), "remove_acked")?;
         }
+        "image_list" => {
+            if let Some(images) = drive(state, || client.image_list())? {
+                state.images = Some(images);
+            }
+        }
+        "image_pull" => {
+            let reference = expect["reference"].as_str().unwrap_or_default();
+            let mut frames = Vec::new();
+            if drive(state, || client.image_pull(reference, |p| frames.push(p)))?.is_some() {
+                state.acked.insert("pull_acked");
+            }
+            state.pull_progress.extend(frames);
+        }
+        "image_remove" => {
+            let reference = expect["reference"].as_str().unwrap_or_default();
+            let force = expect["force"].as_bool().unwrap_or(false);
+            ack(
+                state,
+                || client.image_remove(reference, force),
+                "image_remove_acked",
+            )?;
+        }
+        "image_prune" => {
+            if let Some(r) = drive(state, || client.image_prune())? {
+                state.pruned = Some(r);
+            }
+        }
         other => return Err(format!("unmapped verb {other}")),
     }
     Ok(())
@@ -561,6 +583,17 @@ fn check_eq<T: PartialEq + std::fmt::Debug>(
 /// Evaluate the scenario's `assert` block against the recorded observations.
 fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
     let a = assert.as_object().ok_or("assert must be an object")?;
+
+    if !["error_code", "error_codes", "expects_unsupported"]
+        .iter()
+        .any(|key| a.contains_key(*key))
+        && !state.errors.is_empty()
+    {
+        return Err(format!(
+            "unexpected errors: {:?} {:?}",
+            state.errors, state.error_messages
+        ));
+    }
 
     if let Some(expected) = a.get("exit_code").and_then(Value::as_i64) {
         let actual = state
@@ -655,6 +688,8 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
         "input_acked",
         "resize_acked",
         "write_stream_acked",
+        "pull_acked",
+        "image_remove_acked",
     ];
     for key in ACK_KEYS {
         if a.get(*key).and_then(Value::as_bool) == Some(true) && !state.acked.contains(key) {
@@ -916,6 +951,63 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
             .ok_or("assert snapshot_created: no snapshot_create result")?;
         check_eq("snapshot_created", expected, actual.as_str())?;
     }
+    if let Some(needles) = a.get("images_contain").and_then(Value::as_array) {
+        let images = state
+            .images
+            .as_ref()
+            .ok_or("assert images_contain: no image_list result")?;
+        for n in needles {
+            let n = n.as_str().unwrap_or_default();
+            if !images.iter().any(|i| i.reference == n) {
+                return Err(format!("assert images_contain: {n:?} not listed"));
+            }
+        }
+    }
+    if let Some(map) = a.get("image_used_by").and_then(Value::as_object) {
+        let images = state
+            .images
+            .as_ref()
+            .ok_or("assert image_used_by: no image_list result")?;
+        for (reference, want) in map {
+            let img = images
+                .iter()
+                .find(|i| &i.reference == reference)
+                .ok_or(format!("assert image_used_by: {reference} not listed"))?;
+            let want: Vec<String> = serde_json::from_value(want.clone())
+                .map_err(|e| format!("assert image_used_by: {e}"))?;
+            check_eq("image_used_by", want, img.used_by.clone())?;
+        }
+    }
+    if let Some(n) = a.get("pull_progress_frames").and_then(Value::as_u64) {
+        check_eq(
+            "pull_progress_frames",
+            n as usize,
+            state.pull_progress.len(),
+        )?;
+    }
+    if let Some(true) = a.get("pull_last_done").and_then(Value::as_bool) {
+        if !state.pull_progress.last().is_some_and(|p| p.done) {
+            return Err("assert pull_last_done: last progress frame not done".into());
+        }
+    }
+    if let Some(needles) = a.get("prune_removed").and_then(Value::as_array) {
+        let r = state
+            .pruned
+            .as_ref()
+            .ok_or("assert prune_removed: no image_prune result")?;
+        let want: Vec<String> = needles
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        check_eq("prune_removed", want, r.removed.clone())?;
+    }
+    if let Some(n) = a.get("prune_freed_bytes").and_then(Value::as_u64) {
+        let r = state
+            .pruned
+            .as_ref()
+            .ok_or("assert prune_freed_bytes: no image_prune result")?;
+        check_eq("prune_freed_bytes", n, r.freed_bytes)?;
+    }
     if let Some(needles) = a.get("snapshots_contain").and_then(Value::as_array) {
         let snaps = state
             .snapshots
@@ -938,6 +1030,24 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
             .attach_exit_code
             .ok_or("assert attach_exit_code: no attach exit")?;
         check_eq("attach_exit_code", expected, actual as i64)?;
+    }
+    if let Some(expected) = a.get("session_output").and_then(Value::as_array) {
+        let actual: Vec<&str> = state.session_output.iter().map(|s| s.as_str()).collect();
+        let expected: Vec<&str> = expected.iter().map(|v| v.as_str().unwrap()).collect();
+        check_eq("session_output", expected, actual)?;
+    }
+    if let Some(expected) = a.get("exec_exit_code").and_then(Value::as_i64) {
+        let exec = state.last_exec.as_ref().ok_or("assert: no exec result")?;
+        check_eq("exec_exit_code", expected, exec.exit_code as i64)?;
+    }
+    if let Some(expected) = a.get("exec_stdout").and_then(Value::as_str) {
+        let exec = state.last_exec.as_ref().ok_or("assert: no exec result")?;
+        check_eq("exec_stdout", expected, exec.stdout.as_str())?;
+    }
+    if let Some(expected) = a.get("error_codes").and_then(Value::as_array) {
+        let actual: Vec<&str> = state.errors.iter().map(|c| c.as_str()).collect();
+        let expected: Vec<&str> = expected.iter().map(|v| v.as_str().unwrap()).collect();
+        check_eq("error_codes", expected, actual)?;
     }
     if let Some(expected) = a.get("error_code").and_then(Value::as_str) {
         let actual = state
@@ -1118,8 +1228,26 @@ fn drive_scenario(
                 i = j;
                 continue;
             }
-            drive_step(expect, client, state, server_path)?;
+            let next = steps.get(i + 1).and_then(|s| s.expect.as_ref());
+            if ty == "attach"
+                && next
+                    .is_some_and(|n| n["type"].as_str().is_some_and(|t| t.starts_with("attach_")))
+            {
+                let sb = client.sandbox(expect["name"].as_str().unwrap());
+                state.session = drive(state, || sb.attach_session())?;
+            } else {
+                drive_step(expect, client, state, server_path)?;
+            }
             i += 1;
+        }
+        if let Some(mut session) = state.session.take() {
+            while let Some(ev) = session.read_events().map_err(|e| e.to_string())? {
+                match ev {
+                    GuestEvent::Stdout { data } => state.session_output.push(data),
+                    GuestEvent::Exit { .. } => {}
+                    other => return Err(format!("unexpected session event {other:?}")),
+                }
+            }
         }
     }
 
@@ -1133,7 +1261,34 @@ fn drive_scenario(
         }
     }
 
-    evaluate_assert(&scenario.assert, state)
+    evaluate_assert(&scenario.assert, state)?;
+    finish(server_path)
+}
+
+/// Ask the harness whether every step was driven, in order.
+fn finish(server_path: &Path) -> Result<(), String> {
+    let mut stream = LocalStream::connect(server_path).map_err(|e| e.to_string())?;
+    writeln!(stream, "{}", serde_json::json!({ "type": FINISH })).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let answer: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    match answer["type"].as_str() {
+        Some("ok") => Ok(()),
+        _ => Err(format!("finish: {}", answer["message"])),
+    }
+}
+
+/// Connect the client, drive the steps, and evaluate the assert block.
+fn connect_and_drive(scenario: &Scenario, socket: &Path) -> Result<(), String> {
+    let client =
+        SandboxClient::connect(socket).map_err(|e| format!("connect {}: {e}", socket.display()))?;
+    let mut state = DriverState {
+        caps: client.capabilities().to_vec(),
+        ..Default::default()
+    };
+    drive_scenario(scenario, &client, &mut state, socket)
 }
 
 /// Run one scenario end to end: spawn the harness binary, connect the client,
@@ -1143,15 +1298,15 @@ fn run_scenario(file: &Path) -> Result<(), String> {
     let scenario: Scenario =
         serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", file.display()))?;
     let (mut child, socket) = spawn_harness(file)?;
-    let result = (|| -> Result<(), String> {
-        let client = SandboxClient::connect(socket.as_path())
-            .map_err(|e| format!("connect {}: {e}", socket.display()))?;
-        let mut state = DriverState {
-            caps: client.capabilities().to_vec(),
-            ..Default::default()
-        };
-        drive_scenario(&scenario, &client, &mut state, &socket)
-    })();
+    let (tx, rx) = mpsc::channel();
+    let endpoint = socket.clone();
+    thread::spawn(move || {
+        let _ = tx.send(connect_and_drive(&scenario, &endpoint));
+    });
+    // A limit for every read of the client: past it the harness is killed.
+    let result = rx
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|e| Err(format!("no result after 60 s ({e})")));
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_file(&socket);
@@ -1160,7 +1315,23 @@ fn run_scenario(file: &Path) -> Result<(), String> {
 
 #[test]
 fn reference_client_passes_all_scenarios() {
-    let dir = Path::new(SCENARIOS_DIR);
+    run_corpus(SCENARIOS_DIR);
+}
+
+#[test]
+fn reference_client_passes_helper_only_scenarios() {
+    run_corpus(HELPER_SCENARIOS_DIR);
+}
+
+/// A stream that ends with an error frame after its ack: what came first is
+/// given out, then the call fails.
+#[test]
+fn reference_client_raises_a_late_error() {
+    run_scenario(Path::new(LATE_ERROR)).unwrap();
+}
+
+fn run_corpus(dir: &str) {
+    let dir = Path::new(dir);
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("scenarios dir")
         .filter_map(|e| e.ok())
@@ -1168,7 +1339,7 @@ fn reference_client_passes_all_scenarios() {
         .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "no scenario files in {SCENARIOS_DIR}");
+    assert!(!files.is_empty(), "no scenario files in {}", dir.display());
 
     let mut failures: Vec<(String, String)> = Vec::new();
     let mut passed = 0usize;

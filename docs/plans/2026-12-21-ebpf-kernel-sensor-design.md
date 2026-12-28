@@ -314,7 +314,7 @@ unchanged:
   supervisor as `sensor.gap` ("the activity collector did not answer
   within 7 s of a graceful stop's end…"; the same at a VM's own end). A
   forced stop
-  (the timeout, the disk quota, `--force`, a second stop) sends a host
+  (the timeout, the disk quota, `--force`, a Kill) sends a host
   `Drain` frame: the relay sends what its ring holds and a final
   heartbeat, the host waits at most 2 s for it, then kills the VM; without
   it the host records `sensor.gap` ("stopped by the host before the final
@@ -853,7 +853,7 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    relay running. A relay that stops ticking (`relay-failure-e2e`, hook
    `freeze`) is stopped by init's watchdog 2 to 3.5 s later.
    Host stops (`host-stop-e2e`): a graceful stop and an in-place restart
-   end the workload through init and drain; a timeout and a second stop
+   end the workload through init and drain; a timeout and a Kill
    drain on the host's request; a relay that cannot drain is a recorded
    `sensor.gap`.
 5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %,

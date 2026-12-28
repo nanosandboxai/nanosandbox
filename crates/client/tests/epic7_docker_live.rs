@@ -9,6 +9,9 @@
 //!
 //!   NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
 //!   cargo test -p nanosb-client --test epic7_docker_live -- --ignored --nocapture
+#[path = "live_common/hub.rs"]
+mod hub;
+use hub::hub;
 
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -141,7 +144,7 @@ fn epic7_docker_live() {
     let run = sandbox
         .exec(
             "docker",
-            &["run", "--rm", "--network", "host", "hello-world"],
+            &["run", "--rm", "--network", "host", &hub("hello-world")],
         )
         .expect("docker run");
     assert_eq!(run.exit_code, 0, "docker run failed: {}", run.stderr);
@@ -180,7 +183,7 @@ fn epic7_docker_live() {
                 "/bin/sh",
                 "developer",
                 "-c",
-                "docker run --rm --network host hello-world",
+                &format!("docker run --rm --network host {}", hub("hello-world")),
             ],
         )
         .expect("agent docker run");
@@ -271,9 +274,8 @@ fn wait_for_docker_state(
 
 /// Gracefully stop the sandbox and wait (bounded) for its supervisor control
 /// socket to disappear, then clear `state.json` so the same name can be
-/// created again over the existing directory. This mirrors `nanosb restart`
-/// (which also removes `state.json` before respawning) and keeps
-/// `docker-data.img`, which is what the persistence/resize tests need.
+/// created again over the existing directory (the helper refuses a name that
+/// has one). Keeps `docker-data.img`, which is what the persistence/resize tests need.
 fn stop_gracefully_and_reset(sandbox: &nanosb_client::Sandbox, name: &str) {
     sandbox.stop(false).expect("graceful stop");
     let socket = nanosb_client::sandbox_control_socket(name);
@@ -313,7 +315,7 @@ fn docker_reaches_ready_status() {
     let run = sandbox
         .exec(
             "docker",
-            &["run", "--rm", "--network", "host", "hello-world"],
+            &["run", "--rm", "--network", "host", &hub("hello-world")],
         )
         .expect("docker run");
     assert_eq!(run.exit_code, 0, "docker run failed: {}", run.stderr);
@@ -339,7 +341,7 @@ fn stale_socket_is_not_running() {
     let run = sandbox
         .exec(
             "docker",
-            &["run", "--rm", "--network", "host", "hello-world"],
+            &["run", "--rm", "--network", "host", &hub("hello-world")],
         )
         .expect("docker run");
     assert_eq!(run.exit_code, 0, "docker run failed: {}", run.stderr);
@@ -353,7 +355,7 @@ fn stale_socket_is_not_running() {
     wait_for_docker_state(&sandbox, DockerState::Ready, Duration::from_secs(90));
 
     let images = sandbox
-        .exec("docker", &["image", "ls", "-q", "hello-world"])
+        .exec("docker", &["image", "ls", "-q", &hub("hello-world")])
         .expect("docker image ls");
     assert_eq!(images.exit_code, 0, "image ls failed: {}", images.stderr);
     assert!(

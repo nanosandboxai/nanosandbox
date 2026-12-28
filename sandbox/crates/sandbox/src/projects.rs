@@ -43,13 +43,26 @@ pub struct ProjectRegistry {
 }
 
 impl ProjectRegistry {
-    /// Load the registry from the default location (`~/.nanosandbox/projects.json`).
+    /// Load the registry from the default location (`projects.json` in
+    /// `$NANOSB_HOME`, default `~/.nanosandbox`). While there is none, with the
+    /// projects that v0.3.0 noted in `~/.nanosandbox` also with a `NANOSB_HOME`;
+    /// the first save writes them to the default location.
     ///
     /// If the file does not exist or is corrupt, an empty registry is returned.
     /// The file is NOT created until [`save`](ProjectRegistry::save) is called.
     pub fn load() -> Self {
-        let file_path = Self::default_path();
-        let entries = match fs::read_to_string(&file_path) {
+        Self::load_at(Self::default_path())
+    }
+
+    /// Load the registry from `file_path` (missing or corrupt → empty; the
+    /// file is not created until [`save`](ProjectRegistry::save)). For the default
+    /// location see [`load`](ProjectRegistry::load).
+    pub fn load_at(file_path: PathBuf) -> Self {
+        let read = match file_path == Self::default_path() {
+            true => crate::project::file_to_read("projects.json"),
+            false => file_path.clone(),
+        };
+        let entries = match fs::read_to_string(read) {
             Ok(content) => match serde_json::from_str::<RegistryFile>(&content) {
                 Ok(reg) => reg
                     .projects
@@ -134,7 +147,7 @@ impl ProjectRegistry {
     }
 
     /// Return the default path: `~/.nanosandbox/projects.json`.
-    fn default_path() -> PathBuf {
+    pub fn default_path() -> PathBuf {
         nanosb_platform::sys::nanosb_home().join("projects.json")
     }
 
@@ -261,5 +274,22 @@ mod tests {
         assert_eq!(parsed.version, REGISTRY_VERSION);
         assert_eq!(parsed.projects.len(), 1);
         assert_eq!(parsed.projects[0].display_name, "tmp");
+    }
+
+    #[test]
+    fn test_load_at_reads_back_what_was_saved() {
+        let tmp = TempDir::new().unwrap();
+        let file_path = tmp.path().join("projects.json");
+        let project = tmp.path().join("app");
+        fs::create_dir(&project).unwrap();
+        let mut reg = ProjectRegistry::load_at(file_path.clone());
+        assert!(reg.list().is_empty());
+        let key = reg.register(&project);
+        let again = ProjectRegistry::load_at(file_path.clone());
+        assert_eq!(again.list().len(), 1);
+        assert_eq!(again.list()[0].path, key);
+        let mut again = again;
+        assert!(again.forget(&project));
+        assert!(ProjectRegistry::load_at(file_path).list().is_empty());
     }
 }

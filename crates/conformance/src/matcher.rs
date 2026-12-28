@@ -1,6 +1,6 @@
 //! Request matching, capability gating, and terminal-frame detection.
 
-use nanosb_protocol::Capability;
+use nanosb_protocol::{Capability, Request};
 use serde_json::Value;
 
 /// Whether `needle` is a partial match of `haystack`: every field in `needle`
@@ -41,14 +41,87 @@ pub fn required_capability(ty: &str) -> Option<Capability> {
         | "fs_copy" | "fs_rename" | "fs_copy_from_host" | "fs_copy_to_host" => Capability::Fs,
         "logs" => Capability::Logs,
         "metrics" | "metrics_stream" => Capability::Metrics,
+        "activity" | "activity_stream" => Capability::ActivityHost,
         "volume_create" | "volume_list" | "volume_get" | "volume_remove" | "mount_add" => {
             Capability::Volumes
         }
         "secret_set" | "secret_list" | "secret_remove" => Capability::Secrets,
         "snapshot_create" | "snapshot_list" | "snapshot_restore" | "snapshot_fork"
         | "snapshot_remove" => Capability::Snapshots,
+        "image_list" | "image_pull" | "image_remove" | "image_prune" => Capability::Images,
         _ => return None,
     })
+}
+
+/// Whether `req` is a sandbox's verb that does not say which sandbox. The
+/// field is optional in the protocol (a sandbox's own socket needs no name);
+/// the helper requires it.
+pub fn names_no_sandbox(req: &Request) -> bool {
+    match req {
+        Request::Status { name }
+        | Request::Start { name, .. }
+        | Request::Restart { name, .. }
+        | Request::Stop { name, .. }
+        | Request::Kill { name, .. }
+        | Request::Wait { name, .. }
+        | Request::Remove { name, .. }
+        | Request::Modify { name, .. }
+        | Request::Drain { name }
+        | Request::Touch { name }
+        | Request::Pause { name }
+        | Request::Resume { name }
+        | Request::Attach { name }
+        | Request::AttachDefault { name }
+        | Request::Metrics { name }
+        | Request::MetricsStream { name, .. }
+        | Request::SecretList { name } => name.is_none(),
+        Request::Exec(r) | Request::ExecStream(r) => r.name.is_none(),
+        Request::ExecDefault(r) => r.name.is_none(),
+        Request::Shell(r) => r.name.is_none(),
+        Request::FsRead(r)
+        | Request::FsReadToString(r)
+        | Request::FsList(r)
+        | Request::FsStat(r)
+        | Request::FsExists(r)
+        | Request::FsRemove(r) => r.name.is_none(),
+        Request::FsWrite(r) => r.name.is_none(),
+        Request::FsWriteStream(r) => r.name.is_none(),
+        Request::FsMkdir(r) => r.name.is_none(),
+        Request::FsRemoveDir(r) => r.name.is_none(),
+        Request::FsCopy(r) | Request::FsRename(r) => r.name.is_none(),
+        Request::FsCopyFromHost(r) | Request::FsCopyToHost(r) => r.name.is_none(),
+        Request::Logs(r) => r.name.is_none(),
+        Request::Activity(r) | Request::ActivityStream(r) => r.name.is_none(),
+        Request::MountAdd(r) => r.name.is_none(),
+        Request::SecretSet(r) => r.name.is_none(),
+        Request::SecretRemove(r) => r.name.is_none(),
+        Request::SnapshotCreate(r) => r.name.is_none(),
+        // Not a sandbox's, or (volumes) also the host's own.
+        Request::Hello(_)
+        | Request::Ping
+        | Request::Create(_)
+        | Request::Get { .. }
+        | Request::List { .. }
+        | Request::AttachInput { .. }
+        | Request::AttachResize { .. }
+        | Request::ConsoleInput { .. }
+        | Request::ConsoleInputClose
+        | Request::ExecInput { .. }
+        | Request::ExecResize { .. }
+        | Request::FsData { .. }
+        | Request::VolumeCreate(_)
+        | Request::VolumeList { .. }
+        | Request::VolumeGet(_)
+        | Request::VolumeRemove(_)
+        | Request::SnapshotList
+        | Request::SnapshotRestore(_)
+        | Request::SnapshotFork(_)
+        | Request::SnapshotRemove { .. }
+        | Request::ImageList
+        | Request::ImagePull(_)
+        | Request::ImageRemove(_)
+        | Request::ImagePrune => false,
+    }
 }
 
 /// Whether a response frame terminates a streamed exchange.
@@ -115,6 +188,8 @@ mod tests {
             Some(Capability::Snapshots)
         );
         assert_eq!(required_capability("pause"), Some(Capability::Pause));
+        assert_eq!(required_capability("image_pull"), Some(Capability::Images));
+        assert_eq!(required_capability("image_prune"), Some(Capability::Images));
         assert_eq!(required_capability("bogus_verb"), None);
     }
 

@@ -1,5 +1,6 @@
 //! `nanosb monitor`: exports recorded activity to cloud storage.
 
+use crate::cli::SandboxName;
 use clap::Subcommand;
 use nanosb_host::supervisor::{nanosb_home, sandboxes_root};
 use nanosb_monitor_export::{
@@ -16,7 +17,7 @@ pub enum MonitorAction {
     /// Upload finished log segments once
     Upload {
         /// Only this sandbox (default: all)
-        sandbox: Option<String>,
+        sandbox: Option<SandboxName>,
         /// Also upload the log file still being written (use before removing a sandbox)
         #[arg(long)]
         include_active: bool,
@@ -30,12 +31,12 @@ pub enum MonitorAction {
     /// Download a sandbox's archive and check that nothing was changed or removed
     VerifyArchive {
         /// Sandbox name
-        sandbox: String,
+        sandbox: SandboxName,
     },
     /// Print one feature row per run, for analysis or ML training
     Features {
         /// Only this sandbox (default: all with a log)
-        sandbox: Option<String>,
+        sandbox: Option<SandboxName>,
         /// Print JSON (one array). Default: one compact line per run.
         #[arg(long)]
         json: bool,
@@ -43,21 +44,21 @@ pub enum MonitorAction {
     /// Print Prometheus/OpenMetrics text for recorded activity
     Metrics {
         /// Only this sandbox (default: all with a log)
-        sandbox: Option<String>,
+        sandbox: Option<SandboxName>,
     },
     /// Write OCSF JSON lines to a directory (one file per run)
     ExportFile {
         /// Output directory
         dir: String,
         /// Only this sandbox (default: all with a log)
-        sandbox: Option<String>,
+        sandbox: Option<SandboxName>,
     },
     /// Send recorded activity to an OTLP/HTTP logs endpoint
     Otlp {
         /// Collector logs endpoint, e.g. https://otel.example:4318/v1/logs
         endpoint: String,
         /// Only this sandbox (default: all with a log)
-        sandbox: Option<String>,
+        sandbox: Option<SandboxName>,
     },
 }
 
@@ -97,7 +98,7 @@ pub async fn run(action: MonitorAction) -> anyhow::Result<()> {
         } => {
             let (a, _) = archiver()?;
             let opts = PassOptions {
-                sandbox,
+                sandbox: name_of(sandbox),
                 include_active,
             };
             let r = pass(&a, &opts).await?;
@@ -115,11 +116,15 @@ pub async fn run(action: MonitorAction) -> anyhow::Result<()> {
         }
         MonitorAction::Status { json } => status(json),
         MonitorAction::VerifyArchive { sandbox } => verify(&sandbox).await,
-        MonitorAction::Features { sandbox, json } => features(sandbox, json),
-        MonitorAction::Metrics { sandbox } => metrics(sandbox),
-        MonitorAction::ExportFile { dir, sandbox } => export_file(&dir, sandbox),
-        MonitorAction::Otlp { endpoint, sandbox } => otlp(&endpoint, sandbox).await,
+        MonitorAction::Features { sandbox, json } => features(name_of(sandbox), json),
+        MonitorAction::Metrics { sandbox } => metrics(name_of(sandbox)),
+        MonitorAction::ExportFile { dir, sandbox } => export_file(&dir, name_of(sandbox)),
+        MonitorAction::Otlp { endpoint, sandbox } => otlp(&endpoint, name_of(sandbox)).await,
     }
+}
+
+fn name_of(sandbox: Option<SandboxName>) -> Option<String> {
+    sandbox.as_ref().map(String::from)
 }
 
 /// Sandboxes that have an activity log, or just the one named.
@@ -144,7 +149,7 @@ fn log_sandboxes(sandbox: Option<String>) -> Vec<String> {
 }
 
 fn activity_dir(sandbox: &str) -> PathBuf {
-    sandboxes_root().join(sandbox).join("activity")
+    nanosb_host::supervisor::sandbox_dir(sandbox).join("activity")
 }
 
 fn metrics(sandbox: Option<String>) -> anyhow::Result<()> {
@@ -236,7 +241,7 @@ fn features(sandbox: Option<String>, json: bool) -> anyhow::Result<()> {
     };
     let mut rows = Vec::new();
     for name in names {
-        let dir = root.join(&name).join("activity");
+        let dir = activity_dir(&name);
         if dir.is_dir() {
             rows.extend(extract_features(&name, &dir)?);
         }
@@ -334,7 +339,7 @@ fn status(json: bool) -> anyhow::Result<()> {
     let mut rows = Vec::new();
     for name in names {
         let cursor = home.load(&name)?.unwrap_or_default();
-        let waiting = archive::pending(&root.join(&name).join("activity"), &cursor, false)?.len();
+        let waiting = archive::pending(&activity_dir(&name), &cursor, false)?.len();
         rows.push((name, cursor, waiting));
     }
     if json {

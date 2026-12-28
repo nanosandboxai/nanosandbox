@@ -46,6 +46,9 @@ with ManagedRuntime() as rt:
     box.remove(force=True)
 ```
 
+`remove(force=True)` stops the sandbox first. Without `force` a sandbox that runs is refused
+(`invalid_state`): wait until it has stopped, or try again.
+
 Expected output:
 
 ```text
@@ -202,6 +205,10 @@ helper can advertise the `docker` / `docker_bridge` capabilities
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+**Attach sessions:** `send_input` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `read_events`, in order. If the console ends while one of them waits, it fails with code `transport`, and `read_events` still gives out the rest and then the end. One thread can read while another writes. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
+
+**Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime` locates and starts the real `nanosb-runtime` helper so you can
@@ -227,6 +234,11 @@ to the SDK's release version. So `pip install nanosandbox-sdk` is the only step
 needed. Config comes from the environment: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`,
 `NANOSB_OFFLINE=1` to never download, and `NANOSB_PROVISIONER`.
+
+The bundle is checked against the sha256 published beside it
+(`<bundle>.sha256`), or against `NANOSB_RUNTIME_SHA256` when that is set.
+A mismatch installs nothing, and neither does a mirror (`NANOSB_RUNTIME_URL`)
+without that file: set `NANOSB_RUNTIME_SHA256` for it.
 
 ## Windows
 
@@ -293,10 +305,14 @@ python3 sdk/python/conformance/run.py
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance python3 sdk/python/conformance/run.py
 ```
 
-Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
+Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a
+missing helper or image is a failure): a smoke test through `ManagedRuntime`,
+the [live corpus](../conformance/README.md#the-live-corpus) and the first use
+from an empty `NANOSB_HOME`. All of them, with the runtime in `NANOSB_HOME`:
 
 ```bash
-NANOSB_E2E=1 python3 sdk/python/tests/test_e2e.py
+python3 scripts/sdk/live.py python   # needs NANOSB_RUNTIME_BIN and NANOSB_HOME (docs/ci.md)
+NANOSB_E2E=1 python3 -m unittest sdk/python/tests/test_live.py -k attach   # one case
 ```
 
 ## Layout
@@ -313,7 +329,11 @@ sdk/python/
 │   ├── test_winpipe.py         # pipe-name vectors + identity decision (every OS)
 │   ├── test_runtime.py         # ManagedRuntime lookup/provisioning, POSIX + Windows branches
 │   ├── test_windows_helper.py  # opt-in handshake against a running helper
-│   └── test_e2e.py             # opt-in live microVM smoke
+│   ├── live.py                 # support of the live tests + the steps of the live corpus
+│   ├── test_live_support.py    # unit tests of live.py
+│   ├── test_live.py            # opt-in: the live corpus, one test per case
+│   ├── test_first_use.py       # opt-in: download, install, start from an empty home
+│   └── test_e2e.py             # opt-in: live smoke test
 └── conformance/
     └── run.py                  # conformance driver
 ```

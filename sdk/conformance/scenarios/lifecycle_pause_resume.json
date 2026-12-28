@@ -1,11 +1,19 @@
 {
   "id": "lifecycle_pause_resume",
-  "description": "pause then resume a sandbox (the pause capability gates these verbs)",
+  "description": "pause then resume a sandbox (the pause capability gates these verbs); while paused its info carries the additive `paused: true` and its state stays running, which every client keeps decoding",
   "capabilities": ["lifecycle", "pause"],
   "steps": [
     {
       "expect": { "type": "pause", "name": "box" },
       "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "expect": { "type": "get", "name": "box" },
+      "respond": { "type": "sandbox", "name": "box", "state": "running", "image": "alpine:latest", "pid": 4242, "labels": {}, "paused": true }
+    },
+    {
+      "expect": { "type": "list", "all": true },
+      "respond": { "type": "list", "sandboxes": [{ "name": "box", "state": "running", "image": "alpine:latest", "pid": 4242, "labels": {}, "paused": true }], "next_cursor": null }
     },
     {
       "expect": { "type": "resume", "name": "box" },
@@ -14,6 +22,10 @@
   ],
   "assert": {
     "pause_acked": true,
+    "get_name": "box",
+    "get_state": "running",
+    "list_names": ["box"],
+    "list_states": ["running"],
     "resume_acked": true
   }
 }

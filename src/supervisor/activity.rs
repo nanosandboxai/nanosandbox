@@ -8,6 +8,8 @@
 //! Not visible from here: processes the workload starts inside the VM, and its
 //! file access. Both are reported as `coverage.missing`.
 
+/// The text view of `/activity`, shared with the desktop.
+pub use nanosb_host::activity::activity_summary;
 #[cfg(unix)]
 use nanosb_monitor::net::FlowTracker;
 use nanosb_monitor::{
@@ -611,7 +613,7 @@ impl Capture {
         None
     }
 
-    /// A forced stop (timeout, disk quota, a second or forced stop): ask the
+    /// A forced stop (timeout, disk quota, a Kill): ask the
     /// relay to drain now and wait at most `wait` for its final heartbeat.
     /// Without it the loss is recorded (`sensor.gap`, "stopped by the host
     /// before the final drain"). Nothing to do without a relay that
@@ -674,7 +676,16 @@ impl Capture {
         } = self;
         if let Some((tap, thread)) = console {
             drop(tap);
-            let _ = thread.join();
+            // Bounded: a reader whose pipe something else still holds has a tap.
+            let start = Instant::now();
+            while !thread.is_finished() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                warn!("console recorder did not stop in time");
+            }
         }
         #[cfg(unix)]
         if let Some(p) = proc {
@@ -1006,7 +1017,9 @@ impl NetCollector {
 
 /// Share tag -> guest mount point, as the runtime registers them: the root
 /// share is `/dev/root`, `mounts` are `mount<N>` in order (virtiofs and bind
-/// mounts that are not disk images), extra mounts carry their own tag.
+/// mounts that are not disk images), extra mounts carry their own tag. A single
+/// file is shared from a folder of its own, so its tag names the folder it is
+/// seen in.
 #[cfg(unix)]
 fn fs_mounts(config: &SandboxConfig) -> std::collections::HashMap<String, String> {
     use runtime::config::MountType;
@@ -1017,7 +1030,10 @@ fn fs_mounts(config: &SandboxConfig) -> std::collections::HashMap<String, String
         if mount.disk_image.is_none()
             && (mount.mount_type == MountType::VirtioFs || mount.mount_type == MountType::Bind)
         {
-            m.insert(format!("mount{n}"), mount.container_path.clone());
+            let target = Path::new(&mount.container_path);
+            let single = mount.file || mount.host_path.is_file();
+            let seen = target.parent().filter(|_| single).unwrap_or(target);
+            m.insert(format!("mount{n}"), seen.to_string_lossy().into_owned());
             n += 1;
         }
     }
@@ -2195,62 +2211,6 @@ fn set_receive_buffer(s: &std::os::unix::net::UnixDatagram, size: i32) -> std::i
     }
 }
 
-/// A short text view of a sandbox's activity for the TUI: the last `count`
-/// events (guest strings sanitised) and the detector's findings, judged
-/// against the agent's baseline in `monitor_dir/profiles` when one exists.
-pub fn activity_summary(sandbox_dir: &Path, monitor_dir: &Path, count: usize) -> String {
-    let dir = sandbox_dir.join("activity");
-    let events: Vec<nanosb_monitor::StoredEvent> = match nanosb_monitor::ActivityReader::open(&dir)
-    {
-        Ok(r) => r.iter_from(0).filter_map(Result::ok).collect(),
-        Err(_) => return "No activity recorded for this sandbox.".to_string(),
-    };
-    let mut out = format!("Activity: {} event(s)\n", events.len());
-    for ev in events.iter().skip(events.len().saturating_sub(count)) {
-        let fields = serde_json::to_string(&ev.fields).unwrap_or_default();
-        out.push_str(&format!(
-            "{} #{} {} {}\n",
-            ev.ts.format("%H:%M:%S"),
-            ev.seq,
-            nanosb_monitor::sanitize_for_display(&ev.kind),
-            nanosb_monitor::sanitize_for_display(&truncate_chars(&fields, 160)),
-        ));
-    }
-    let baseline = events
-        .iter()
-        .find(|e| e.kind == "monitor.config")
-        .and_then(|e| e.fields.get("agent")?.as_str())
-        .and_then(|agent| nanosb_monitor::Profile::path(monitor_dir, agent))
-        .and_then(|p| nanosb_monitor::Profile::load(&p).ok().flatten());
-    let findings = nanosb_monitor::detect_with(&events, baseline.as_ref());
-    if findings.is_empty() {
-        out.push_str("No findings.");
-    } else {
-        out.push_str(&format!(
-            "{} finding(s), highest: {}\n",
-            findings.len(),
-            nanosb_monitor::max_severity(&findings).map_or("none", |s| s.as_str())
-        ));
-        for f in &findings {
-            out.push_str(&format!(
-                "[{}] {} #{} {}\n",
-                f.severity.as_str(),
-                f.rule,
-                f.seq,
-                nanosb_monitor::sanitize_for_display(&f.summary)
-            ));
-        }
-    }
-    out.trim_end().to_string()
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -2594,12 +2554,17 @@ mod tests {
                 ..mount("/data", MountType::Bind)
             },
             mount("/cache", MountType::Bind),
+            Mount {
+                file: true,
+                ..mount("/etc/app.conf", MountType::Bind)
+            },
         ];
         config.extra_mounts = vec![ExtraMount {
             tag: "agent".into(),
             host_path: "/h/agent".into(),
             target: "/agent".into(),
             readonly: false,
+            give: false,
         }];
         let m = fs_mounts(&config);
         assert_eq!(m["/dev/root"], "/");
@@ -2608,6 +2573,7 @@ mod tests {
             m["mount1"], "/cache",
             "tmpfs and disk-image mounts take no virtiofs tag"
         );
+        assert_eq!(m["mount2"], "/etc", "a single file's own folder");
         assert_eq!(m["agent"], "/agent");
     }
 

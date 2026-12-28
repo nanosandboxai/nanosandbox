@@ -82,32 +82,27 @@ fn current_integrity() -> u32 {
     }
 }
 
-/// The child's environment block: ours plus the child mode and endpoint
-/// path. Passed to the child only: set in this process, the variables
-/// would make this binary's own `xil_child` (running on another test
-/// thread) act as a child and exit the whole test run.
-fn child_env(mode: &str, path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
+/// Re-runs this test binary (only `test_name`) at integrity `rid`, with the
+/// child mode and endpoint path in the environment; returns its exit code.
+fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
+    // The child gets our environment plus its mode, in a block of its own:
+    // never set in this process, where `xil_child` of the parallel run would
+    // read them and act as a child (and end the whole run).
     let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
         .filter(|(k, _)| k != ENV_MODE && k != ENV_PATH)
         .collect();
     vars.push((ENV_MODE.into(), mode.into()));
     vars.push((ENV_PATH.into(), path.as_os_str().to_owned()));
-    let mut block = Vec::new();
-    for (k, v) in vars {
-        block.extend(k.encode_wide());
-        block.push(u16::from(b'='));
-        block.extend(v.encode_wide());
-        block.push(0);
+    vars.sort_by_key(|(k, _)| k.to_ascii_uppercase());
+    let mut env: Vec<u16> = Vec::new();
+    for (k, v) in &vars {
+        use std::os::windows::ffi::OsStrExt;
+        env.extend(k.encode_wide());
+        env.push(u16::from(b'='));
+        env.extend(v.encode_wide());
+        env.push(0);
     }
-    block.push(0);
-    block
-}
-
-/// Re-runs this test binary (only `test_name`) at integrity `rid`, with the
-/// child mode and endpoint path in its environment; returns its exit code.
-fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
-    let env = child_env(mode, path);
+    env.push(0);
     let exe = std::env::current_exe().unwrap();
     let cmdline = format!(
         "\"{}\" --exact {test_name} --nocapture --test-threads=1",

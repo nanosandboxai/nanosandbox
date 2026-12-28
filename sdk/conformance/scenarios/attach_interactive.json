@@ -1,6 +1,6 @@
 {
   "id": "attach_interactive",
-  "description": "attach to a console, send input, resize, and read the exit event",
+  "description": "attach to a console and read to the exit event; then a session with input and resize whose acks come after console output",
   "capabilities": ["lifecycle", "exec"],
   "steps": [
     {
@@ -12,18 +12,39 @@
       ]
     },
     {
+      "expect": { "type": "attach", "name": "box" },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "guest", "event": "stdout", "data": "welcome\n" }
+      ]
+    },
+    {
       "expect": { "type": "attach_input", "data": "ls\n" },
+      "respond": [
+        { "type": "guest", "event": "stdout", "data": "ls\n" },
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "guest", "event": "stdout", "data": "soubor-\u010d.txt\n" }
+      ]
+    },
+    {
+      "expect": { "type": "attach_input", "data": "\u0003" },
       "respond": { "type": "ok", "version": "1.0.0" }
     },
     {
       "expect": { "type": "attach_resize", "cols": 120, "rows": 40 },
-      "respond": { "type": "ok", "version": "1.0.0" }
+      "respond": [
+        { "type": "guest", "event": "stdout", "data": "^C\n" },
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "guest", "event": "stdout", "data": "$ " },
+        { "type": "guest", "event": "exit", "code": 0 }
+      ]
     }
   ],
   "assert": {
     "attach_events": ["stdout", "exit"],
     "attach_exit_code": 0,
     "input_acked": true,
-    "resize_acked": true
+    "resize_acked": true,
+    "session_output": ["welcome\n", "ls\n", "soubor-\u010d.txt\n", "^C\n", "$ "]
   }
 }

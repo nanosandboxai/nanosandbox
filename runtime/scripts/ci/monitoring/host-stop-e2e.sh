@@ -12,7 +12,8 @@
 #   timeout   the sandbox's timeout: the host sends Drain and waits for the
 #             final heartbeat before it kills the VM; no sensor.gap
 #   second    a workload that ignores SIGTERM, `nanosb stop` twice: the
-#             second stop is a forced one (Drain, final heartbeat, kill)
+#             second stop joins the first (init ends the workload with SIGKILL
+#             after its grace); the final heartbeat arrives
 #   rebootterm a workload that reboots on SIGTERM (`trap 'reboot -f' TERM`):
 #             the graceful stop ends the VM past init's drain, so no final
 #             heartbeat: sensor.dead "the VM ended during a graceful stop
@@ -144,7 +145,7 @@ need(st.get("state") == "stopped" and not gaps(ev), f"timeout: stopped, no senso
 need(ok, "timeout: log chain intact")
 
 st, ev, log, ok = load("second")
-need("relay drained (final heartbeat)" in log, "second: the forced stop drained the relay")
+need("relay drained (final heartbeat)" in log, "second: the stop drained the relay")
 need(not any(e["kind"] == "proc.exit" and e.get("signal") == 15 for e in ev), "second: the workload ignored SIGTERM")
 need(st.get("state") == "stopped" and not gaps(ev), f"second: stopped, no sensor gap ({[e.get('reason') for e in gaps(ev)]})")
 need(ok, "second: log chain intact")

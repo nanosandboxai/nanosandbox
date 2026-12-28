@@ -541,8 +541,10 @@ fn request(
             e = e.field(if key == "cwd" { "cwd" } else { "user" }, s);
         }
     }
-    if let Some(w) = v.get("workload_user").and_then(Value::as_bool) {
-        e = e.field("workload_user", w);
+    for key in ["workload_user", "agent_identity"] {
+        if let Some(w) = v.get(key).and_then(Value::as_bool) {
+            e = e.field(key, w);
+        }
     }
     if let Some(s) = session {
         e = e.field("session", s);

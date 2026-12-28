@@ -31,13 +31,27 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - macOS virtiofs raw-FUSE traversal hardening
 #   - background workload exec agent (KRUN_EXEC_AGENT)
 #   - workload env from NANOSB_ENV_FILE (unlinked once loaded) + KRUN_SCRUB_ENV
-#   - fail-closed kernel-sensor relay init (KRUN_MONITOR, KRUN_MONITOR_CGROUPS)
+#   - virtiofs: appends at the host's end of file, opens see the host's changes,
+#     and checks of what the guest asks for
+#   - virtiofs on Linux as an unprivileged user: the guest's owners and modes in
+#     the user.containers.override_stat xattr, as on macOS
+#   - virtiofs on Linux: `stat` of a file the host replaced describes the new one
+#   - the init says on the host that the workload's program was executed
+#     (krun_set_workload_ran_file), and reports 125 when it has no root
+#   - a host client of a vsock port that reads nothing holds up nobody else, and
+#     nothing is lost at the end of a connection
+#   - the init waits for the console's ports, which are added while the guest
+#     boots (KRUN_CONSOLE_PORTS), and always has descriptors 0-2
+#   - a guest that resets its rng device early (a shutdown does) aborts no VM
+#   - activity records: virtio-net and virtiofs audit fds, and the init's
+#     relay for them (KRUN_MONITOR), failing closed, with the workload's
+#     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
-LIBKRUN_TAG="${LIBKRUN_TAG:-nanosandbox}"
-LIBKRUN_SHA="${LIBKRUN_SHA:-ed09d7a86f48acc3087c6d43ec44e39b47a6ab08}"
 # Both can be overridden to build a fork feature branch for verification (CI
 # does this for branches not yet merged to `nanosandbox`); release builds use
-# the defaults above.
+# the defaults here.
+LIBKRUN_TAG="${LIBKRUN_TAG:-nanosandbox}"
+LIBKRUN_SHA="${LIBKRUN_SHA:-fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4}"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
@@ -127,7 +141,7 @@ sed -i.bak 's/crate-type = \["cdylib", "lib"\]/crate-type = ["staticlib"]/' "$CA
 # under /usr/lib/llvm-*/lib, which is off clang-sys's default search path.
 if [ -z "${LIBCLANG_PATH:-}" ]; then
     if [ "$(uname)" = "Darwin" ]; then
-        export LIBCLANG_PATH="$(brew --prefix llvm 2>/dev/null)/lib"
+        export LIBCLANG_PATH="$(brew --prefix 2>/dev/null)/opt/llvm/lib"
     else
         # Prefer the LLVM the toolchain actually reports: runner images often
         # leave stale `/usr/lib/llvm-<old>/lib` directories behind, and picking
@@ -180,7 +194,9 @@ if [ "$(uname)" = "Darwin" ]; then
 
     # Source the CC_LINUX from the Makefile
     GCC_TRIPLET="aarch64-linux-gnu"
-    CLANG="$(brew --prefix llvm)/bin/clang"
+    # Not `brew --prefix llvm`: looking up a name may write to Homebrew, which
+    # the release runner's user cannot.
+    CLANG="$(brew --prefix)/opt/llvm/bin/clang"
     SYSROOT_LINUX="$LIBKRUN_CACHE_DIR/linux-sysroot"
     GCC_LIB_DIR="$SYSROOT_LINUX/usr/lib/aarch64-linux-gnu"
     export CC_LINUX="$CLANG -target $GCC_TRIPLET -fuse-ld=lld -Wl,-strip-debug --sysroot $SYSROOT_LINUX -B$GCC_LIB_DIR -L$GCC_LIB_DIR -Wno-c23-extensions"

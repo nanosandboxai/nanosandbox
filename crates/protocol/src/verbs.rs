@@ -10,14 +10,16 @@
 //! global helper socket it is required. This keeps the legacy per-sandbox
 //! control frames wire-compatible.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
 use crate::hello::{HelloRequest, HelloResponse};
 use crate::types::{
-    DockerStatus, ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec,
-    MountSpec, Rlimit, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry,
-    SnapshotInfo, VolumeInfo, VolumeSpec,
+    DockerStatus, ExecResult, FsEntry, FsStat, GuestEvent, ImageInfo, ImagePruneResult,
+    ImagePullProgress, LogLine, LogSource, Metrics, ModifySpec, MountSpec, Rlimit, SandboxInfo,
+    SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, VolumeInfo, VolumeSpec,
 };
 
 /// Client -> helper request.
@@ -37,12 +39,24 @@ pub enum Request {
     Start {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The environment of a stopped sandbox, whose values are not saved: what
+        /// it was given at its create, as far as the helper can't find it again
+        /// (it then refuses, with the names). Only for a helper with
+        /// [`Capability::StartEnv`](crate::Capability::StartEnv).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<HashMap<String, String>>,
     },
     /// Re-boot the sandbox: a running sandbox is stopped and re-started in
     /// place; a stopped sandbox with a persisted spec is started by the helper.
     Restart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The environment of a stopped sandbox, whose values are not saved: what
+        /// it was given at its create, as far as the helper can't find it again
+        /// (it then refuses, with the names). Only for a helper with
+        /// [`Capability::StartEnv`](crate::Capability::StartEnv).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<HashMap<String, String>>,
     },
     Stop {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +86,10 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         force: bool,
+        /// Remove it also with a workspace on its own disk (Windows), which is
+        /// refused otherwise: what the project lacks of it is lost.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard_unsaved: bool,
     },
     Get {
         name: String,
@@ -210,6 +228,16 @@ pub enum Request {
     SnapshotRemove {
         snapshot: String,
     },
+
+    // ── images (helper-only, `images` capability) ─────────────────────
+    /// List cached OCI images.
+    ImageList,
+    /// Pull an image; streams `event: image_pull` frames until `event: done`.
+    ImagePull(ImagePullSpec),
+    /// Remove a cached image (`invalid_state` while a sandbox uses it).
+    ImageRemove(ImageRemoveSpec),
+    /// Remove every cached image no sandbox uses.
+    ImagePrune,
 }
 
 /// Helper -> client response. Exactly one non-stream `Response` answers each
@@ -303,6 +331,12 @@ pub enum Response {
         snapshots: Vec<SnapshotInfo>,
     },
 
+    // images
+    Images {
+        images: Vec<ImageInfo>,
+    },
+    ImagePruned(ImagePruneResult),
+
     // streaming
     /// A proxied guest event (exec / attach).
     Guest(GuestEvent),
@@ -320,6 +354,8 @@ pub enum StreamEvent {
     Activity {
         record: serde_json::Value,
     },
+    /// Progress of an `image_pull`.
+    ImagePull(ImagePullProgress),
     /// The stream ended cleanly.
     Done,
 }
@@ -348,6 +384,7 @@ pub struct ExecRequest {
     pub shell: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// For `exec`: all the input of the command, which then gets its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     #[serde(default)]
@@ -361,6 +398,12 @@ pub struct ExecRequest {
     /// Initial PTY rows when `tty` is set.
     #[serde(default)]
     pub rows: u16,
+    /// Run as the sandbox's workload user (the spec `user`) with that user's
+    /// home, also where the sandbox's exec runs as root (Docker, or a spec
+    /// `command`). Without a spec `user` it changes nothing. A helper that
+    /// predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 impl ExecRequest {
@@ -379,6 +422,7 @@ impl ExecRequest {
             tty: false,
             cols: 0,
             rows: 0,
+            workload_user: false,
         }
     }
 }
@@ -454,6 +498,11 @@ pub struct FsWriteStreamSpec {
     pub append: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
+    /// Act as the sandbox's workload user, so what is created is that user's,
+    /// also where file verbs are root's (Docker, or a spec `command`). A helper
+    /// that predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 /// mkdir with recursion + mode.
@@ -466,6 +515,11 @@ pub struct FsMkdirSpec {
     pub recursive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
+    /// Act as the sandbox's workload user, so what is created is that user's,
+    /// also where file verbs are root's (Docker, or a spec `command`). A helper
+    /// that predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 /// rmdir with recursion.
@@ -581,6 +635,21 @@ pub struct SnapshotRestoreSpec {
     pub name: String,
 }
 
+/// Pull an image into the helper's cache.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePullSpec {
+    pub reference: String,
+}
+
+/// Remove a cached image. `force` removes it even when stopped sandboxes use
+/// it; an image used by a running sandbox is never removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageRemoveSpec {
+    pub reference: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -651,23 +720,49 @@ mod tests {
     fn restart_round_trips_with_and_without_name() {
         assert_eq!(
             serde_json::to_string(&Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             })
             .unwrap(),
             r#"{"type":"restart","name":"box"}"#
         );
         assert_eq!(
-            serde_json::to_string(&Request::Restart { name: None }).unwrap(),
+            serde_json::to_string(&Request::Restart {
+                name: None,
+                env: None
+            })
+            .unwrap(),
             r#"{"type":"restart"}"#
         );
         assert_eq!(
             roundtrip(&Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             }),
             Request::Restart {
-                name: Some("box".into())
+                name: Some("box".into()),
+                env: None,
             }
         );
+    }
+
+    /// `env: {}` says "it has none", which is not the same as saying nothing.
+    #[test]
+    fn a_start_says_the_environment_it_is_given() {
+        for (env, wire) in [
+            (HashMap::new(), r#"{"type":"start","name":"box","env":{}}"#),
+            (
+                HashMap::from([("K".to_string(), "v".to_string())]),
+                r#"{"type":"start","name":"box","env":{"K":"v"}}"#,
+            ),
+        ] {
+            let start = Request::Start {
+                name: Some("box".into()),
+                env: Some(env),
+            };
+            assert_eq!(serde_json::to_string(&start).unwrap(), wire);
+            assert_eq!(roundtrip(&start), start);
+        }
     }
 
     #[test]
@@ -693,7 +788,13 @@ mod tests {
     #[test]
     fn legacy_lifecycle_frames_still_parse() {
         for (frame, want) in [
-            (r#"{"type":"start"}"#, Request::Start { name: None }),
+            (
+                r#"{"type":"start"}"#,
+                Request::Start {
+                    name: None,
+                    env: None,
+                },
+            ),
             (r#"{"type":"pause"}"#, Request::Pause { name: None }),
             (r#"{"type":"resume"}"#, Request::Resume { name: None }),
         ] {
@@ -806,6 +907,7 @@ mod tests {
                 tty: true,
                 cols: 120,
                 rows: 40,
+                workload_user: false,
             }))
         );
         // A legacy exec frame without tty/cols/rows must decode with defaults.
@@ -817,6 +919,21 @@ mod tests {
         assert!(!spec.tty);
         assert_eq!(spec.cols, 0);
         assert_eq!(spec.rows, 0);
+        assert!(!spec.workload_user);
+    }
+
+    /// Additive: absent from the wire unless asked for, so an older helper
+    /// sees the request it always did.
+    #[test]
+    fn exec_request_workload_user_is_optional_on_the_wire() {
+        let mut e = ExecRequest::new("id");
+        let wire = serde_json::to_string(&Request::ExecStream(Box::new(e.clone()))).unwrap();
+        assert!(!wire.contains("workload_user"), "{wire}");
+        e.workload_user = true;
+        let req = Request::ExecStream(Box::new(e));
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(wire.contains(r#""workload_user":true"#), "{wire}");
+        assert_eq!(roundtrip(&req), req);
     }
 
     #[test]
@@ -873,6 +990,84 @@ mod tests {
         ] {
             assert_eq!(roundtrip(&req), req);
         }
+    }
+
+    #[test]
+    fn image_verbs_round_trip_on_the_wire() {
+        use crate::types::{ImageInfo, ImagePruneResult, ImagePullProgress};
+        for (req, wire) in [
+            (Request::ImageList, r#"{"type":"image_list"}"#),
+            (
+                Request::ImagePull(ImagePullSpec {
+                    reference: "alpine:3.20".into(),
+                }),
+                r#"{"type":"image_pull","reference":"alpine:3.20"}"#,
+            ),
+            (
+                Request::ImageRemove(ImageRemoveSpec {
+                    reference: "alpine:3.20".into(),
+                    force: true,
+                }),
+                r#"{"type":"image_remove","reference":"alpine:3.20","force":true}"#,
+            ),
+            (Request::ImagePrune, r#"{"type":"image_prune"}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&req).unwrap(), wire);
+            assert_eq!(roundtrip(&req), req);
+        }
+        // `force` defaults to false when omitted.
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"type":"image_remove","reference":"a"}"#).unwrap(),
+            Request::ImageRemove(ImageRemoveSpec {
+                reference: "a".into(),
+                force: false
+            })
+        );
+
+        let list = Response::Images {
+            images: vec![ImageInfo {
+                reference: "docker.io/library/alpine:3.20".into(),
+                digest: "sha256:abc".into(),
+                size_bytes: 3_400_000,
+                pulled_at_ms: 1_700_000_000_000,
+                used_by: vec!["box".into()],
+                used_by_unknown: false,
+            }],
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(
+            json.starts_with(r#"{"type":"images","images":[{"reference":"#),
+            "{json}"
+        );
+        assert_eq!(roundtrip_resp(&list), list);
+        // `used_by` is optional on the wire.
+        let bare: Response = serde_json::from_str(
+            r#"{"type":"images","images":[{"reference":"r","digest":"d","size_bytes":1,"pulled_at_ms":2}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(bare, Response::Images { images } if images[0].used_by.is_empty()));
+
+        let pruned = Response::ImagePruned(ImagePruneResult {
+            removed: vec!["docker.io/library/node:20".into()],
+            freed_bytes: 42,
+        });
+        assert_eq!(
+            serde_json::to_string(&pruned).unwrap(),
+            r#"{"type":"image_pruned","removed":["docker.io/library/node:20"],"freed_bytes":42}"#
+        );
+        assert_eq!(roundtrip_resp(&pruned), pruned);
+
+        let progress = Response::Event(StreamEvent::ImagePull(ImagePullProgress {
+            layer: "sha256:l1".into(),
+            current: 10,
+            total: 20,
+            done: false,
+        }));
+        assert_eq!(
+            serde_json::to_string(&progress).unwrap(),
+            r#"{"type":"event","event":"image_pull","layer":"sha256:l1","current":10,"total":20,"done":false}"#
+        );
+        assert_eq!(roundtrip_resp(&progress), progress);
     }
 
     #[test]

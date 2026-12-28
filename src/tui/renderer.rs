@@ -597,8 +597,9 @@ fn render_mcp_sidebar(frame: &mut Frame, area: Rect, theme: &Theme) {
 /// Render the sandbox sidebar with a sandboxes list and files section.
 fn render_sandbox_sidebar(frame: &mut Frame, area: Rect, app: &App) {
     // Split sidebar into two sections: sandboxes (top) and files (bottom).
-    let has_files =
-        !app.sidebar_modified_files.is_empty() || !app.sidebar_committed_files.is_empty();
+    let has_files = !app.sidebar_modified_files.is_empty()
+        || !app.sidebar_committed_files.is_empty()
+        || app.sidebar_files_note.is_some();
     let chunks = if has_files {
         Layout::vertical([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area)
     } else {
@@ -830,9 +831,31 @@ fn truncate_to_width(s: &str, width: usize) -> String {
     out
 }
 
+/// `s` in `width` columns: whole, or its beginning and `...`.
+fn shorten(s: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    match s.width() <= width {
+        true => s.to_string(),
+        false => format!("{}...", truncate_to_width(s, width.saturating_sub(3))),
+    }
+}
+
 /// Render the files section of the sidebar with Modified/Committed tabs.
 fn render_files_section(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
+    if let Some(why) = &app.sidebar_files_note {
+        let note = Paragraph::new(format!("Files not read: {why}."))
+            .style(Style::new().fg(theme.warning))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::new().fg(theme.text_muted))
+                    .title(" Files "),
+            )
+            .wrap(Wrap { trim: true });
+        frame.render_widget(note, area);
+        return;
+    }
     let inner_height = area.height.saturating_sub(2) as usize; // border top + bottom
 
     // Build tab header line.
@@ -1242,12 +1265,7 @@ fn render_headless_panel(frame: &mut Frame, area: Rect, panel: &AgentPanel, them
         _ => theme.text_muted,
     };
 
-    let task_display = if state.task.len() > (area.width as usize).saturating_sub(20) {
-        let max = (area.width as usize).saturating_sub(23);
-        format!("{}...", &state.task[..max.min(state.task.len())])
-    } else {
-        state.task.clone()
-    };
+    let task_display = shorten(&state.task, (area.width as usize).saturating_sub(20));
 
     let header_lines = vec![
         Line::from(vec![
@@ -1615,11 +1633,7 @@ fn render_loading_animation(frame: &mut Frame, area: Rect, panel: &AgentPanel, t
     if let Some(ref msg) = panel.loading_message {
         if next_y < area.y + area.height {
             let max_width = area.width as usize;
-            let truncated = if msg.len() > max_width {
-                format!("{}...", &msg[..max_width.saturating_sub(3)])
-            } else {
-                msg.clone()
-            };
+            let truncated = shorten(msg, max_width);
             let msg_widget = Paragraph::new(truncated)
                 .style(Style::new().fg(theme.accent))
                 .alignment(Alignment::Center);
@@ -1632,11 +1646,7 @@ fn render_loading_animation(frame: &mut Frame, area: Rect, panel: &AgentPanel, t
     if let Some(ref error) = panel.loading_error {
         if next_y < area.y + area.height {
             let max_width = area.width as usize;
-            let truncated = if error.len() > max_width {
-                format!("{}...", &error[..max_width.saturating_sub(3)])
-            } else {
-                error.clone()
-            };
+            let truncated = shorten(error, max_width);
             let error_widget = Paragraph::new(truncated)
                 .style(Style::new().fg(theme.error))
                 .alignment(Alignment::Center);
@@ -1705,6 +1715,25 @@ fn render_autocomplete(
     frame.render_widget(list, popup_area);
 }
 
+/// How many rows `line` takes when it is wrapped at words into `width` columns; a
+/// word that is wider (a path) is broken.
+fn wrapped_rows(line: &str, width: usize) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    let (mut rows, mut at) = (1, 0);
+    for word in line.split_inclusive(' ') {
+        let (whole, bare) = (word.width(), word.trim_end().width());
+        if at + bare > width && at > 0 {
+            (rows, at) = (rows + 1, 0);
+        }
+        rows += bare.saturating_sub(1) / width;
+        at = match bare > width {
+            true => (bare - 1) % width + 1 + (whole - bare),
+            false => at + whole,
+        };
+    }
+    rows
+}
+
 /// Render system messages as a centered popup overlay on top of panels.
 fn render_system_popup(frame: &mut Frame, body_area: Rect, app: &App, theme: &Theme) {
     let text: String = app
@@ -1715,10 +1744,12 @@ fn render_system_popup(frame: &mut Frame, body_area: Rect, app: &App, theme: &Th
         .join("\n");
 
     let lines: Vec<Line> = text.lines().map(|l| Line::from(l.to_string())).collect();
-    let content_height = lines.len() as u16;
 
     // Size the popup to fit content, capped to 80% of body area.
     let max_w = (body_area.width * 4 / 5).max(40).min(body_area.width);
+    let inner = usize::from(max_w.saturating_sub(2)).max(1);
+    let rows: usize = text.lines().map(|l| wrapped_rows(l, inner)).sum();
+    let content_height = u16::try_from(rows).unwrap_or(u16::MAX - 2);
     let max_h = (body_area.height * 4 / 5).max(5).min(body_area.height);
     let popup_h = (content_height + 2).min(max_h); // +2 for borders
     let popup_w = max_w;

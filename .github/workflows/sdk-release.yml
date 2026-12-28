@@ -165,10 +165,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      # Never GitHub's "latest": releases/latest/download/... (install.sh
+      # fallbacks, docs links) must keep resolving to the product v* release.
       - name: create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "sdk-v${{ needs.plan.outputs.version }}" \
             --title "SDK v${{ needs.plan.outputs.version }}" \
+            --latest=false \
             --notes "SDK release v${{ needs.plan.outputs.version }} (Rust, Python, TypeScript, Go, Ruby, Java, .NET, Kotlin)."
