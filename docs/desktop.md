@@ -4836,7 +4836,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/sync now` · `/sync --dry-run` | Fetch the clone now (each sub-repo of a multi-repo project to its own `refs/nanosb/<id>`, reported per repo: "2 of 3 synced." then a line each) / say what would be fetched |
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
-| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while no sandbox runs or starts in the clone (a start that begins meanwhile waits for its end) |
+| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while the sandbox is stopped. Both are refused while a fork runs or starts in the clone, and a start that begins meanwhile waits for the end |
 | `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |

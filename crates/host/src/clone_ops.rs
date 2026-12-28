@@ -390,6 +390,17 @@ pub fn running_user_within(
     within: std::time::Duration,
     stopped: &dyn Fn() -> bool,
 ) -> Option<String> {
+    user_within(sandboxes_root, clone, None, within, stopped)
+}
+
+/// [`running_user_within`], another one than `me`.
+fn user_within(
+    sandboxes_root: &Path,
+    clone: &Path,
+    me: Option<&str>,
+    within: std::time::Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Option<String> {
     let sought = Sought::of(clone);
     let until = std::time::Instant::now() + within;
     let may = |dir: &Path| loop {
@@ -408,7 +419,7 @@ pub fn running_user_within(
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| me.is_none_or(|me| e.file_name() != me) && e.path().is_dir())
         .find(|e| may(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
@@ -986,30 +997,57 @@ pub fn discarded_in_guest(base: &str) -> String {
     )
 }
 
-/// `/discard` without the guest: `git reset --hard <base>` by the host, only
-/// while `sandbox`, and any whose config names the clone (a fork), is down (one that is
-/// paused, or being started, is not). Its agent could change a folder of the clone into
-/// a link while the host writes there. A start that begins later waits for the end
-/// ([`sandbox::project::Resetting`]).
-pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
-    discard_host_in(&crate::supervisor::sandboxes_root(), clone, base, sandbox)
+/// `/discard`: reset the clone of `sandbox` to `base`. In the guest when `guest_reset`
+/// says that it did it there (`false`: it can't), as host git never touches
+/// agent-writable state then; else by the host, and only while `sandbox` is down (one that
+/// is paused, or being started, is not): its agent could change a folder of the clone into
+/// a link while the host writes there.
+///
+/// Refused in both ways while another sandbox (a fork) runs or starts in the clone, whose
+/// work would be lost too. A start that begins later waits for the end
+/// ([`sandbox::project::Resetting`]). Once `stopped`, nothing is begun any more; what was
+/// begun is brought to its end.
+pub fn discard(
+    clone: &Path,
+    base: &str,
+    sandbox: Option<&str>,
+    stopped: &dyn Fn() -> bool,
+    guest_reset: impl FnOnce() -> bool,
+) -> Result<String, String> {
+    let root = crate::supervisor::sandboxes_root();
+    discard_in(&root, clone, base, sandbox, stopped, guest_reset)
 }
 
-fn discard_host_in(
+fn discard_in(
     root: &Path,
     clone: &Path,
     base: &str,
     sandbox: Option<&str>,
+    stopped: &dyn Fn() -> bool,
+    guest_reset: impl FnOnce() -> bool,
 ) -> Result<String, String> {
+    let given_up = || "Discard was given up: nothing was changed.".to_string();
     // Before the question: a start that it does not find looks at this later.
-    let _reset =
-        sandbox::project::Resetting::of(clone).map_err(|e| format!("Discard refused: {e}."))?;
-    let own = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name)));
-    let user = own
-        .map(str::to_string)
-        .or_else(|| running_user_of(root, clone));
-    if let Some(name) = user {
-        return Err(not_reset(root, &name));
+    let _reset = sandbox::project::Resetting::unless(clone, stopped)
+        .map_err(|e| format!("Discard refused: {e}."))?
+        .ok_or_else(given_up)?;
+    let other = user_within(root, clone, sandbox, RECORDS_WAIT, stopped);
+    if stopped() {
+        return Err(given_up());
+    }
+    if let Some(other) = other {
+        return Err(match crate::starting::under_way(&nanosb_protocol::dir_of(root, &other)) {
+            true => not_reset(root, &other),
+            false => format!(
+                "'{other}' runs in the same clone, and its work would be lost too. Stop it, and try again."
+            ),
+        });
+    }
+    if guest_reset() {
+        return Ok(discarded_in_guest(base));
+    }
+    if let Some(own) = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name))) {
+        return Err(not_reset(root, own));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     git.unsettle()
@@ -1896,7 +1934,7 @@ mod tests {
         let (_tmp, _pm, clone) = repo_with_clone();
         let base = git(&clone, &["rev-parse", "HEAD"]);
         commit(&clone, "agent.txt");
-        let msg = discard_host(&clone, &base, Some("no-such-sandbox")).unwrap();
+        let msg = discard(&clone, &base, Some("no-such-sandbox"), &|| false, || false).unwrap();
         assert_eq!(
             msg,
             format!(
@@ -1911,7 +1949,7 @@ mod tests {
         let fake = tempfile::tempdir().unwrap();
         std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
         assert_eq!(
-            discard_host(fake.path(), &base, None).unwrap_err(),
+            discard(fake.path(), &base, None, &|| false, || false).unwrap_err(),
             "Discard refused: .git is not a real directory, so git was not run on it."
         );
     }
@@ -1928,7 +1966,12 @@ mod tests {
         for (own, other) in [("web", "web"), ("web", "fork")] {
             let claim = crate::starting::claim(&root.join(other)).unwrap();
             claim.works_in(&clone);
-            let why = discard_host_in(&root, &clone, &base, Some(own)).unwrap_err();
+            // (The guest of one that only starts can't do it yet.)
+            let guest = || {
+                assert_eq!(other, own, "the fork is asked about first");
+                false
+            };
+            let why = discard_in(&root, &clone, &base, Some(own), &|| false, guest).unwrap_err();
             assert!(
                 why.contains(&format!("'{other}' is being started")),
                 "{why}"
@@ -1941,7 +1984,7 @@ mod tests {
         let claim = crate::starting::claim(&web).unwrap();
         assert!(!reset_under_way(&clone));
         std::thread::scope(|s| {
-            let discard = s.spawn(|| discard_host_in(&root, &clone, &base, None));
+            let discard = s.spawn(|| discard_in(&root, &clone, &base, None, &|| false, || false));
             let until = std::time::Instant::now() + RECORDS_WAIT;
             while !reset_under_way(&clone) {
                 assert!(std::time::Instant::now() < until && !discard.is_finished());
@@ -1951,6 +1994,40 @@ mod tests {
             discard.join().unwrap().unwrap();
         });
         assert!(!clone.join("agent.txt").exists() && !reset_under_way(&clone));
+        drop(claim);
+
+        // The guest could do it, but a fork runs there: nobody's work is lost. Without
+        // the fork the guest does it, with the clone held.
+        let fork = root.join("fork");
+        std::fs::create_dir_all(&fork).unwrap();
+        let named = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
+        for file in ["config.json", "deploy.json"] {
+            std::fs::write(fork.join(file), &named).unwrap();
+        }
+        let state = |state: &str, pid: Option<u32>| {
+            let state = serde_json::json!({
+                "sandbox_name": "fork", "state": state, "pid": null, "exit_code": null,
+                "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
+            });
+            std::fs::write(fork.join("state.json"), state.to_string()).unwrap();
+        };
+        state("running", Some(std::process::id()));
+        let asked = std::cell::Cell::new(0);
+        let guest = || {
+            assert!(reset_under_way(&clone));
+            asked.set(asked.get() + 1);
+            true
+        };
+        let why = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap_err();
+        assert!(why.contains("'fork' runs in the same clone"), "{why}");
+        assert_eq!(asked.get(), 0);
+        state("stopped", None);
+        // Who is stopped before begins nothing.
+        let why = discard_in(&root, &clone, &base, Some("web"), &|| true, guest).unwrap_err();
+        assert!(why.contains("given up"), "{why}");
+        assert_eq!(asked.get(), 0);
+        let said = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap();
+        assert_eq!((said, asked.get()), (discarded_in_guest(&base), 1));
     }
 
     #[test]

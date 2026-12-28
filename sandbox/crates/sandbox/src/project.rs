@@ -1988,16 +1988,24 @@ pub struct Resetting(
 impl Resetting {
     /// `Err`: somebody else saves or resets the clone.
     pub fn of(clone: &Path) -> Result<Self, String> {
-        let alone = Alone::with(clone)?;
+        let held = Self::unless(clone, &|| false)?;
+        held.ok_or_else(|| "it was given up".to_string())
+    }
+
+    /// `Ok(None)`: `stopped` said so before it was held.
+    pub fn unless(clone: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<Self>, String> {
+        let Some(alone) = Alone::unless(clone, stopped)? else {
+            return Ok(None);
+        };
         let name = clone.file_name().unwrap_or_default().to_string_lossy();
         let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
         // (A start that looks has it for a moment.)
         let moment = std::time::Duration::from_millis(500);
         match Removing::within(marker, moment, &|| false) {
             Ok(None) => Err("the clone is being reset already".to_string()),
-            Ok(held) => Ok(Self(held, alone)),
+            Ok(held) => Ok(Some(Self(held, alone))),
             // No locks here: as it was without them.
-            Err(_) => Ok(Self(None, alone)),
+            Err(_) => Ok(Some(Self(None, alone))),
         }
     }
 }

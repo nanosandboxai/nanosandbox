@@ -4845,22 +4845,22 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     // The guest can take its time, and a start that has not said yet what it works in
     // is waited for.
     in_background(app, tx, move || {
-        // Prefer resetting inside the guest (never run host git on agent-writable
-        // state). Fall back to a hardened host reset only when the exec channel or
-        // guest git is unavailable.
-        let sock = sandbox
-            .as_deref()
-            .map(|n| supervisor_sandbox_dir(n).join("exec.sock"));
-        if let Some(sock) = sock.filter(|p| p.exists()) {
-            let client = runtime::exec::ExecClient::new(sock);
-            if client.is_available() {
-                let args = nanosb_host::clone_ops::discard_guest_args(&base);
-                if client.exec("git", &args).is_ok_and(|r| r.exit_code == 0) {
-                    return Ok(nanosb_host::clone_ops::discarded_in_guest(&base));
-                }
-            }
-        }
-        nanosb_host::clone_ops::discard_host(&wt, &base, sandbox.as_deref())
+        let guest = || {
+            let sock = sandbox
+                .as_deref()
+                .map(|n| supervisor_sandbox_dir(n).join("exec.sock"));
+            let Some(sock) = sock.filter(|p| p.exists()) else {
+                return false;
+            };
+            // One that is paused does not answer: the reset would run once it is resumed,
+            // over newer work.
+            let answers =
+                runtime::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
+            let client = runtime::exec::ExecClient::new(&sock);
+            let args = nanosb_host::clone_ops::discard_guest_args(&base);
+            answers.probe().is_ok() && client.exec("git", &args).is_ok_and(|r| r.exit_code == 0)
+        };
+        nanosb_host::clone_ops::discard(&wt, &base, sandbox.as_deref(), &|| false, guest)
     });
 }
 
