@@ -239,6 +239,9 @@ pub fn end_clone(
             if let Some(why) = ended.as_ref().and_then(|own| own.in_use(within)) {
                 return Some(why);
             }
+            if let Some(why) = sandbox::project::being_imported(&whole) {
+                return Some(why);
+            }
             match other_user_within(&root, &whole, me.as_deref(), within) {
                 Ok(None) => None,
                 Ok(Some(with)) => {

@@ -426,6 +426,16 @@ pub fn gc_clone_candidates(
 /// one, works in it ([`crate::agent::end_clone`]).
 pub fn gc_save_clone(root: &Path, clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
     use crate::agent::{end_clone, CloneEnd, Own};
+    // Whoever looked for the sessions that name it may have done so before this one
+    // was saved.
+    let importing = sandbox::project::being_imported(clone);
+    let named = || {
+        let sessions = sandbox::session::NamedIn::all(clone);
+        sessions.first().map(|session| session.how_to_resume())
+    };
+    if let Some(why) = importing.or_else(named) {
+        return Err(format!("{} was kept: {why}", clone.display()));
+    }
     let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
         format!(
             "{} was kept: its project repository could not be found",

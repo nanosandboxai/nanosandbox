@@ -239,6 +239,19 @@ pub struct NamedIn {
 impl NamedIn {
     /// Every saved session that names `clone`, of whatever project.
     pub fn all(clone: &Path) -> Vec<NamedIn> {
+        Self::under(&sessions_root(), clone)
+    }
+
+    /// [`NamedIn::all`] of the sessions in [`crate::project::other_home`]: they are only
+    /// to be read.
+    pub fn elsewhere(clone: &Path) -> Vec<NamedIn> {
+        let other = crate::project::other_home();
+        other.map_or(Vec::new(), |home| {
+            Self::under(&home.join("sessions"), clone)
+        })
+    }
+
+    fn under(sessions: &Path, clone: &Path) -> Vec<NamedIn> {
         let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
         let same = |p: &Path| crate::project::same_place(p, clone);
         // (The home may have been written another way.)
@@ -250,7 +263,7 @@ impl NamedIn {
         };
         let written = [tail('/'), tail('\\')];
         let mut found = Vec::new();
-        for file in entries(&sessions_root()).flat_map(|dir| entries(&dir.path())) {
+        for file in entries(sessions).flat_map(|dir| entries(&dir.path())) {
             let id = file
                 .file_name()
                 .to_str()
@@ -283,6 +296,13 @@ impl NamedIn {
             let same = |p: &Path| crate::project::same_place(p, clone);
             panels.any(|p| p.clone_path.as_deref().is_some_and(same) && p.project().is_ok())
         })
+    }
+
+    /// The command that goes on in it, and the folder to run it in, for a message.
+    pub fn resume_command(&self) -> (String, String) {
+        let of = self.session.as_ref().map(|s| s.project_path.display());
+        let of = of.map_or("its project's folder".to_string(), |p| p.to_string());
+        (format!("nanosb --session {}", self.id), of)
     }
 
     /// How the user goes on in it, for a message.
@@ -567,29 +587,45 @@ impl Session {
         id: &str,
         in_use: &dyn Fn(&Path) -> Option<String>,
     ) -> Result<Session, String> {
-        let mut all = Self::list(project_path).into_iter();
-        let entry = all.find(|entry| entry.id == id);
-        let entry = entry.ok_or_else(|| format!("there is no session {id}"))?;
-        let mut session = entry.session;
-        let theirs = |p: &SessionPanel| {
-            let clone = p.clone_path.as_deref();
-            clone.is_some_and(|c| crate::project::in_other_home(c).is_some())
+        let find = || {
+            let mut all = Self::list(project_path).into_iter();
+            let entry = all.find(|entry| entry.id == id);
+            entry.ok_or_else(|| format!("there is no session {id}"))
         };
-        if !entry.elsewhere && !session.panels.iter().any(theirs) {
-            return Ok(session);
+        let own = |entry: &SessionListEntry| {
+            let theirs = |p: &SessionPanel| {
+                let clone = p.clone_path.as_deref();
+                clone.is_some_and(|c| crate::project::in_other_home(c).is_some())
+            };
+            !entry.elsewhere && !entry.session.panels.iter().any(theirs)
+        };
+        let entry = find()?;
+        if own(&entry) {
+            return Ok(entry.session);
         }
+        // Until the session is saved, nothing says whose the copies are.
+        let mut held = crate::project::Importing::of(project_path)
+            .map_err(|e| format!("its clones can't be copied: {e}"))?;
+        // (Another program may have done it meanwhile.)
+        let entry = find()?;
+        if own(&entry) {
+            return Ok(entry.session);
+        }
+        let mut session = entry.session;
         let mut made = Vec::new();
-        let copied = session.take_clones(in_use, &mut made).and_then(|()| {
-            let dir = session_dir(project_path);
-            session.save_in(&dir, id)?;
-            if !entry.elsewhere {
-                return Ok(());
-            }
-            fs::write(imported_marker(&dir, id), b"").map_err(|e| {
-                let _ = fs::remove_file(session_file_from_id(&dir, id));
-                format!("Failed to write session file: {e}")
-            })
-        });
+        let copied = session
+            .take_clones(in_use, &mut held, &mut made)
+            .and_then(|()| {
+                let dir = session_dir(project_path);
+                session.save_in(&dir, id)?;
+                if !entry.elsewhere {
+                    return Ok(());
+                }
+                fs::write(imported_marker(&dir, id), b"").map_err(|e| {
+                    let _ = fs::remove_file(session_file_from_id(&dir, id));
+                    format!("Failed to write session file: {e}")
+                })
+            });
         match copied {
             Ok(()) => Ok(session),
             Err(why) => {
@@ -605,6 +641,7 @@ impl Session {
     fn take_clones(
         &mut self,
         in_use: &dyn Fn(&Path) -> Option<String>,
+        held: &mut crate::project::Importing,
         made: &mut Vec<PathBuf>,
     ) -> Result<(), String> {
         for panel in &mut self.panels {
@@ -620,12 +657,12 @@ impl Session {
                 None => Ok(()),
             };
             free()?;
-            let own = crate::project::import_clone(&theirs)?;
+            let own = crate::project::import_clone(&theirs, held)?;
             made.push(own.clone());
             // Somebody may have started one meanwhile.
             free()?;
             for mount in &mut panel.config.sandbox.mounts {
-                if mount.host_path == theirs {
+                if crate::project::same_place(&mount.host_path, &theirs) {
                     mount.host_path = own.clone();
                 }
             }
@@ -1057,6 +1094,49 @@ mod tests {
         assert_eq!(std::fs::read(clone.join("src/work.txt")).unwrap(), b"work");
         let theirs = std::fs::read_dir(clone.parent().unwrap()).unwrap();
         assert_eq!(theirs.count(), 1);
+    }
+
+    /// Until a session names the copy, a gc or cleanup neither sweeps nor removes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_is_being_made_is_left_alone() {
+        use crate::project::{being_imported, clones_in, sweep_removed, Importing};
+        let home = crate::project::tests::TestHome::new();
+        let project = home.dir.path().join("app");
+        let clone = crate::project::clones_dir(&project).join("abcd1234");
+        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::write(clone.join("work"), "w").unwrap();
+        // The home is reached through a link, and the session has the other path.
+        let real = home.dir.path().join(".nanosandbox");
+        let moved = home.dir.path().join("moved");
+        std::fs::rename(&real, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &real).unwrap();
+        let hash = clone.parent().unwrap().file_name().unwrap().to_owned();
+        let by_the_other_path = moved.join("clones").join(&hash).join("abcd1234");
+        std::env::set_var("NANOSB_HOME", home.dir.path().join("custom"));
+
+        let mut held = Importing::of(&project).unwrap();
+        let own = crate::project::clones_dir(&project);
+        std::fs::create_dir_all(own.join(".importing-abcd1234-1")).unwrap();
+        for of in [&clone, &by_the_other_path] {
+            let copy = crate::project::import_clone(of, &mut held).unwrap();
+            assert!(sweep_removed(&own).is_empty());
+            assert!(own.join(".importing-abcd1234-1").exists());
+            assert_eq!(clones_in(&own).unwrap(), std::slice::from_ref(&copy));
+            assert!(being_imported(&copy).is_some());
+            std::fs::remove_dir_all(copy).unwrap();
+        }
+        drop(held);
+        // (A program that another test starts has the lock too, until it runs.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while being_imported(&own.join("abcd1234")).is_some() {
+            assert!(std::time::Instant::now() < until, "it is still locked");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // What is left of one that was cut short goes.
+        sweep_removed(&own);
+        assert!(!own.join(".importing-abcd1234-1").exists());
+        assert!(clone.join("work").exists());
     }
 
     /// The TUI of v0.3.0 mounted the project's folder, not the clone it made; one
