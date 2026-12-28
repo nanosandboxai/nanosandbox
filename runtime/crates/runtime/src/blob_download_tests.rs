@@ -7,7 +7,7 @@ use crate::image::LayerProgress;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const SIZE: usize = 2 << 20;
@@ -53,6 +53,8 @@ struct Registry {
     passwords: Arc<AtomicUsize>,
     /// Pull from it with one.
     password: bool,
+    /// It takes requests and says nothing, whatever it is.
+    gone: Arc<AtomicBool>,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -73,10 +75,14 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
     let asked = Arc::new(AtomicUsize::new(0));
     let passwords = Arc::new(AtomicUsize::new(0));
     let (count, seen) = (asked.clone(), passwords.clone());
+    let gone = Arc::new(AtomicBool::new(false));
+    let away = gone.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (count, seen) = (count.clone(), seen.clone());
-            std::thread::spawn(move || serve(stream, how, parts, config_too, &count, &seen));
+            let (count, seen, away) = (count.clone(), seen.clone(), away.clone());
+            std::thread::spawn(move || {
+                serve(stream, how, parts, config_too, &count, &seen, &away);
+            });
         }
     });
     Registry {
@@ -84,6 +90,7 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
         asked,
         passwords,
         password: false,
+        gone,
     }
 }
 
@@ -94,6 +101,7 @@ fn serve(
     config_too: bool,
     asked: &AtomicUsize,
     passwords: &AtomicUsize,
+    gone: &AtomicBool,
 ) {
     let mut from = BufReader::new(stream.try_clone().unwrap());
     let mut to = stream;
@@ -126,6 +134,11 @@ fn serve(
                 .and_then(|()| to.write_all(body))
                 .and_then(|()| to.flush())
         };
+        if gone.load(Ordering::SeqCst) {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
         let path = request.split(' ').nth(1).unwrap_or("").to_string();
         if let Some(nth) = path.strip_prefix("/downloads/") {
             match how {
@@ -265,8 +278,7 @@ type Seen = Vec<(u64, u64, bool)>;
 /// has much longer, so that a busy computer is no silence.
 const SILENCE: Duration = Duration::from_secs(2);
 
-/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
-async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
+fn manager(r: &Registry, home: &Path, silent: bool) -> ImageManager {
     READ_IN_TESTS.set(silent.then_some(SILENCE));
     let mut credentials = CredentialStore::empty();
     if r.password {
@@ -282,6 +294,12 @@ async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, S
         }],
     );
     READ_IN_TESTS.set(None);
+    manager.unwrap()
+}
+
+/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
+async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
+    let manager = manager(r, home, silent);
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let to = seen.clone();
     let on: PullProgressFn = Arc::new(move |p: LayerProgress| {
@@ -289,7 +307,6 @@ async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, S
     });
     let image = format!("{}/test/image:v1", r.host);
     let done = manager
-        .unwrap()
         .pull_with_progress(&image, Some(on))
         .await
         .map(|_| ())
@@ -488,6 +505,62 @@ async fn a_token_that_does_not_come_is_asked_for_again() {
         let r = registry(How::Token(code, usize::MAX, "{}", true), true, false);
         assert_eq!(pull(&r, home.path(), false).await.0, Ok(()), "{code}");
     }
+}
+
+/// A registry that is out of reach is waited for three times, and not once more for the
+/// token and for the manifest.
+#[tokio::test]
+async fn a_registry_that_says_nothing_is_asked_three_times() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Status(200), true, false);
+    r.gone.store(true, Ordering::SeqCst);
+    let why = pull(&r, home.path(), true).await.0.unwrap_err();
+    assert!(why.contains("it went silent (tried 3 times)"), "{why}");
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+}
+
+/// A start waits a few seconds for a registry when the image is here already.
+#[tokio::test]
+async fn a_start_does_not_wait_long_for_what_is_here() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
+    let image = format!("{}/test/image:v1", r.host);
+    let find = |dir: &Path| -> Vec<std::path::PathBuf> {
+        let all = std::fs::read_dir(dir).unwrap();
+        all.map(|e| e.unwrap().path()).collect()
+    };
+    // (The registry confirmed it a moment ago: as if that were long ago.)
+    let mut records = find(&home.path().join("manifests"));
+    while records.iter().any(|p| p.is_dir()) {
+        let next = records.iter().flat_map(|p| match p.is_dir() {
+            true => find(p),
+            false => vec![p.clone()],
+        });
+        records = next.collect();
+    }
+    for record in &records {
+        let file = std::fs::File::options().write(true).open(record).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    r.gone.store(true, Ordering::SeqCst);
+    r.asked.store(0, Ordering::SeqCst);
+    let manager = manager(&r, home.path(), true);
+    let start = std::time::Instant::now();
+    manager.pull_for_start(&image).await.unwrap();
+    assert!(start.elapsed() < SILENCE, "{:?}", start.elapsed());
+    assert_eq!(r.asked.load(Ordering::SeqCst), 1);
+    // Who asks for a pull by name has the three tries.
+    r.asked.store(0, Ordering::SeqCst);
+    manager.pull(&image).await.unwrap();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    // An image that is not whole here has them too.
+    let layer = sha(&layer());
+    let layer = layer.strip_prefix("sha256:").unwrap();
+    std::fs::remove_file(home.path().join("blobs/sha256").join(layer)).unwrap();
+    r.asked.store(0, Ordering::SeqCst);
+    manager.pull_for_start(&image).await.unwrap_err();
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
 }
 
 /// An account may be locked after a few wrong ones.

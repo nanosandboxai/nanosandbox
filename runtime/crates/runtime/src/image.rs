@@ -9,7 +9,7 @@ use crate::config::RegistryConfig;
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
 use oci_client::client::{ClientConfig, ClientProtocol};
-use oci_client::manifest::{ImageIndexEntry, OciDescriptor};
+use oci_client::manifest::{ImageIndexEntry, OciDescriptor, OciImageManifest};
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use serde::{Deserialize, Serialize};
@@ -1319,6 +1319,17 @@ impl ImageManager {
         image: &str,
         on_progress: Option<PullProgressFn>,
     ) -> Result<PulledImage> {
+        self.pull_as(image, on_progress, false).await
+    }
+
+    /// [`Self::pull_with_progress`]; `for_start`: an image that is here already waits
+    /// [`blob_download::ASK`] for the registry, and is used as it is then.
+    async fn pull_as(
+        &self,
+        image: &str,
+        on_progress: Option<PullProgressFn>,
+        for_start: bool,
+    ) -> Result<PulledImage> {
         let image_ref = ImageRef::parse(image)?;
 
         // Acquire per-image lock to serialize concurrent pulls of the same image.
@@ -1349,31 +1360,18 @@ impl ImageManager {
 
         info!("Pulling image: {}", image_ref.full_ref());
 
-        // Get appropriate client and auth for this registry
-        let mut client = self.get_client(&image_ref.registry).clone();
-        let auth = self.get_auth(&image_ref.registry).await;
-
-        match &auth {
-            RegistryAuth::Anonymous => debug!("Using anonymous auth for {}", image_ref.registry),
-            RegistryAuth::Basic(user, _) => {
-                debug!(
-                    "Using authenticated pull as {} for {}",
-                    user, image_ref.registry
-                )
-            }
-            RegistryAuth::Bearer(_) => {
-                debug!("Using bearer token auth for {}", image_ref.registry)
-            }
-        }
-
         // Step 1: Pull manifest only (fast metadata operation)
         // This also handles multi-arch image index resolution via platform_resolver
         let manifest_start = Instant::now();
-        let stranger = || {
-            let client = self.stranger(&image_ref.registry);
-            client.map_err(|e| e.to_string())
+        let mut client = self.get_client(&image_ref.registry).clone();
+        let got = if for_start && self.cached_pull(&image_ref).is_some() {
+            let limit = blob_download::ASK;
+            let got = tokio::time::timeout(limit, self.manifest(&mut client, &image_ref, 1)).await;
+            got.unwrap_or_else(|_| Err(format!("no answer within {} s", limit.as_secs())))
+        } else {
+            self.manifest(&mut client, &image_ref, blob_download::TRIES)
+                .await
         };
-        let got = blob_download::manifest(&mut client, stranger, &reference, &auth).await;
         let client = &client;
         let (manifest, manifest_digest) = match got {
             Ok(got) => got,
@@ -1521,10 +1519,33 @@ impl ImageManager {
         Ok(pulled)
     }
 
+    /// What the registry has for `image_ref`, asked with the user's sign-in for it
+    /// ([`blob_download::manifest`]).
+    async fn manifest(
+        &self,
+        client: &mut Client,
+        image_ref: &ImageRef,
+        tries: u32,
+    ) -> std::result::Result<(OciImageManifest, String), String> {
+        let registry = &image_ref.registry;
+        let reference = image_ref.to_reference().map_err(|e| e.to_string())?;
+        let auth = self.get_auth(registry).await;
+        match &auth {
+            RegistryAuth::Anonymous => debug!("Using anonymous auth for {registry}"),
+            RegistryAuth::Basic(user, _) => {
+                debug!("Using authenticated pull as {user} for {registry}")
+            }
+            RegistryAuth::Bearer(_) => debug!("Using bearer token auth for {registry}"),
+        }
+        let stranger = || self.stranger(registry).map_err(|e| e.to_string());
+        blob_download::manifest(client, stranger, &reference, &auth, tries).await
+    }
+
     /// The image for a sandbox start: the cached copy when the registry
     /// confirmed its tag less than [`cached_tag_max_age`] ago (every
     /// successful [`Self::pull`] rewrites the record), otherwise
-    /// [`Self::pull`]. Saves the registry round trip (about 1 s) on
+    /// [`Self::pull`], which does not wait long for the registry when the image is
+    /// here. Saves the registry round trip (about 1 s) on
     /// repeated starts; `nanosb pull` always asks the registry.
     pub async fn pull_for_start(&self, image: &str) -> Result<PulledImage> {
         self.pull_for_start_with_progress(image, None).await
@@ -1547,7 +1568,7 @@ impl ImageManager {
             );
             return Ok(cached);
         }
-        self.pull_with_progress(image, on_progress).await
+        self.pull_as(image, on_progress, true).await
     }
 
     /// [`Self::cached_pull`], when the registry confirmed the tag less than

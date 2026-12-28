@@ -54,7 +54,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `rlimits` | `Vec<Rlimit>` | `rlimits` | `[]` | no | — | See [`Rlimit`](#rlimit). |
 | `labels` | `HashMap<String,String>` | `labels` | `{}` | no | — | Arbitrary labels. |
 | `ephemeral` | `bool` | `ephemeral` | `false` | no | — | Remove automatically on stop. |
-| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. A start asks the registry for the manifest only when it last confirmed the cached tag longer ago than `NANOSB_IMAGE_MAX_AGE_SECS` (default 3600 s; `0`: every start), or when the image is not completely cached; if the registry is unreachable and the image's manifest record and every layer are cached, it starts from the cache (logging a warning). |
+| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. A start asks the registry for the manifest only when it last confirmed the cached tag longer ago than `NANOSB_IMAGE_MAX_AGE_SECS` (default 3600 s; `0`: every start), or when the image is not completely cached; if the image's manifest record and every layer are cached and the registry does not give a manifest within 5 s (one try), it starts from the cache (logging a warning). |
 | `scripts` | `HashMap<String,String>` | `scripts` | `{}` | no | — | Named scripts at `/.nanosb/scripts/<name>` (mode 0755), written anew on every boot. |
 | `detached` | `bool` | `detached` | `true` | no | — | Helper owns the lifecycle. |
 | `replace` | `bool` | `replace` | `false` | no | — | Replace an existing sandbox of the same name. |

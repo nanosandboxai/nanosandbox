@@ -112,8 +112,11 @@ it whatever the failure; then the manifest is asked for without one. A password
 is sent only once when the token server answers at all: if it is refused, the
 pull goes on without the sign-in, which is enough for a public image. A missing
 manifest, 401, 403 and 429 are told at once, a pull limit with what helps
-(`docker login`). A pull that fails keeps the layers that came, and the next
-one goes on with them. See `crates/runtime/src/blob_download.rs`.
+(`docker login`). A sandbox start whose image is complete in the cache asks the
+registry once, and waits 5 s in all for its answer: without one it starts with
+the cached image and logs `Registry unavailable`. A pull that fails keeps the
+layers that came, and the next one goes on with them. See
+`crates/runtime/src/blob_download.rs`.
 
 ### Firmware library (`libkrunfw`)
 

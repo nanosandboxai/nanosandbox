@@ -27,7 +27,11 @@ const CONNECT: Duration = Duration::from_secs(15);
 const READ: Duration = Duration::from_secs(30);
 
 /// How often a manifest is tried, and a blob without getting any further.
-const TRIES: u32 = 3;
+pub(crate) const TRIES: u32 = 3;
+
+/// How long a sandbox start waits for a registry's word on an image that is here
+/// already: the sign-in, the token and the manifest together.
+pub(crate) const ASK: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
 /// The pause after the first failure; the next is twice as long.
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
@@ -135,7 +139,18 @@ fn answered(e: &OciDistributionError) -> bool {
     }
 }
 
-/// The manifest of `image` for this computer, and its digest. When the sign-in `auth` is
+/// Whether the registry of `image` itself said nothing when it was asked where its tokens
+/// are: then it has no manifest to give either.
+fn out_of_reach(image: &Reference, e: &OciDistributionError) -> bool {
+    let OciDistributionError::RequestError(why) = e else {
+        return false;
+    };
+    let asked = why.url().filter(|_| !answered(e));
+    let host = image.resolve_registry();
+    asked.is_some_and(|url| url.path() == "/v2/" && host.starts_with(url.host_str().unwrap_or("?")))
+}
+
+/// The manifest of `image` for this computer, and its digest, in `most` tries. When the sign-in `auth` is
 /// refused, `client` becomes what `stranger` makes: one that knows no sign-in.
 ///
 /// The token that most registries want is asked for first: `oci-client` goes on without
@@ -145,6 +160,7 @@ pub(crate) async fn manifest(
     stranger: impl Fn() -> Result<Client, String>,
     image: &Reference,
     auth: &RegistryAuth,
+    most: u32,
 ) -> Result<(OciImageManifest, String), String> {
     let mut auth = auth;
     let mut refused = None;
@@ -161,10 +177,12 @@ pub(crate) async fn manifest(
                     warn!("{image}: the sign-in is not taken; going on without it. {why}");
                     (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
                     refused = Some(why.clone());
-                } else if tries < TRIES {
+                } else if tries < most {
                     warn!("{image}: {why}; trying again");
                     tokio::time::sleep(PAUSE / 2 * tries).await;
                     continue;
+                } else if out_of_reach(image, &e) {
+                    return Err(format!("{} (tried {tries} times)", said(&e)));
                 }
                 no_token = Some(why);
             }
@@ -180,8 +198,8 @@ pub(crate) async fn manifest(
         if !passes(&e) {
             return Err(why);
         }
-        if tries >= TRIES {
-            return Err(format!("{why} (tried {TRIES} times)"));
+        if tries >= most {
+            return Err(format!("{why} (tried {tries} times)"));
         }
         warn!("manifest of {image}: {why}; trying again");
         // (Shorter than for a blob: an image that is here already waits for it.)
