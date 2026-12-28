@@ -850,18 +850,42 @@ impl Sandbox {
         }
         let mut conn = self.client.open()?;
         conn.call_stream(&ExecStream(Box::new(req)))?;
+        let mut deadline = deadline;
+        // The command can end before it has read all, and the helper hangs up after it:
+        // how it ended, and what it said, is there to read then.
+        let mut cut_off = None;
         for data in input_chunks(input, INPUT_CHUNK) {
-            conn.send(&ExecInput {
-                data: data.to_string(),
-            })?;
+            let data = data.to_string();
+            if let Err(e) = conn.send(&ExecInput { data }) {
+                if !conn.hung_up {
+                    return Err(e);
+                }
+                deadline = deadline.min(Instant::now() + HANG_UP_WAIT);
+                cut_off = Some(e);
+                break;
+            }
         }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                if let Some(e) = cut_off {
+                    return Err(e);
+                }
                 return Err(Error::Timeout("the command did not end in time".into()));
             }
-            conn.set_read_timeout(left)?;
-            let resp = match conn.next_response() {
+            match conn.set_read_timeout(left) {
+                // macOS says so of a socket whose other side is gone: a read of it ends
+                // by itself.
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+                set => set?,
+            }
+            let next = conn.next_response();
+            if !matches!(next, Ok(Some(_))) {
+                if let Some(e) = cut_off {
+                    return Err(e);
+                }
+            }
+            let resp = match next {
                 Ok(r) => r,
                 // A read the deadline cut short (whatever the transport calls
                 // it; a Windows pipe's timer may fire a tick before it).
@@ -3068,6 +3092,76 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(input_chunks("", 4).count(), 0);
         assert_eq!(input_chunks("abcéd", 4).collect::<Vec<_>>(), ["abc", "éd"]);
+    }
+
+    /// A command that ends before it has read its input: the user gets its answer, not
+    /// that a pipe broke. Without one it is the broken pipe.
+    #[test]
+    fn a_command_that_refuses_its_input_is_heard() {
+        use crate::protocol::{read_message, write_message};
+        use nanosb_platform::local::LocalListener;
+        use std::io::BufReader;
+        for answers in [true, false] {
+            let file = format!("nsb-refuses-{answers}-{}.sock", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            let listener = LocalListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                for _ in 0..2 {
+                    let stream = listener.accept().unwrap();
+                    let mut w = stream.try_clone().unwrap();
+                    let mut r = BufReader::new(stream);
+                    let mut scratch = String::new();
+                    while let Ok(Some(req)) = read_message::<_, Request>(&mut r, &mut scratch) {
+                        if !matches!(req, Request::ExecStream(_)) {
+                            let hello = Response::HelloOk(HelloResponse {
+                                protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+                                helper_version: "test".into(),
+                                capabilities: Capability::all().to_vec(),
+                            });
+                            write_message(&mut w, &hello).unwrap();
+                            continue;
+                        }
+                        let ok = Response::Ok {
+                            version: "1".into(),
+                        };
+                        write_message(&mut w, &ok).unwrap();
+                        if answers {
+                            let out = GuestEvent::Stdout {
+                                data: "changed".into(),
+                            };
+                            for ev in [out, GuestEvent::Exit { code: 3 }] {
+                                write_message(&mut w, &Response::Guest(ev)).unwrap();
+                            }
+                        }
+                        // It hangs up in the middle of the input.
+                        break;
+                    }
+                }
+            });
+            let c = SandboxClient::connect(&path).unwrap();
+            let mut out = String::new();
+            let input = "x".repeat(8 << 20);
+            let ended = c.sandbox("a").exec_stream_with_input_until(
+                ExecRequest::new("head"),
+                &input,
+                Instant::now() + Duration::from_secs(20),
+                |ev| {
+                    if let GuestEvent::Stdout { data } = ev {
+                        out.push_str(&data);
+                    }
+                    true
+                },
+            );
+            match answers {
+                true => assert_eq!((ended.unwrap(), &*out), (Some(3), "changed")),
+                false => {
+                    let why = ended.unwrap_err().to_string();
+                    assert!(why.contains("write: "), "{why}");
+                }
+            }
+            server.join().unwrap();
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     #[test]
