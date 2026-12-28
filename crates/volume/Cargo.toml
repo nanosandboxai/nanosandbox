@@ -1,0 +1,31 @@
+[package]
+name = "nanosb-volume"
+description = "Save a disk image as encrypted, content-addressed blocks and restore it exactly (volume checkpoints)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+getrandom = { version = "0.3", features = ["std"] }
+hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
+nanosb-platform = { path = "../platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", features = ["zeroize"] }
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["serde"] }
+zeroize = "1"
+# Without the default features: no old zstd formats, no dictionary builder.
+zstd = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+nanosb-ext4 = { path = "../ext4" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -72,3 +72,5 @@ desktop/src-tauri/src/sessions_tests.rs	none	-	a measurement (writes 250 MB), no
 desktop/src-tauri/src/pty_bridge.rs	none	-	a benchmark (desktop/bench/pty.md), not a test
 runtime/crates/runtime/src/image.rs	none	-	manual timing: needs NANOSB_TIMING_CACHE and the network
 crates/platform/src/process.rs	none	-	manual check on Windows: needs NANOSB_STAMP_PID
+crates/volume/src/golden.rs	none	-	no live test: `write_golden_files` makes the files of a new format version
+crates/volume/tests/checkpoint.rs	none	-	no VM: needs a small file system (NANOSB_SMALL_DIR)
