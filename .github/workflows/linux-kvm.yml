@@ -906,6 +906,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: "winlog-early", path: 'C:\nsblog', retention-days: 7 }
       - name: Pull the Docker test image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: '& "$env:NANOSB_DEPS_DIR\nanosb.exe" pull $env:NANOSB_TEST_DOCKER_IMAGE'
       - name: "runtime · crates/client/tests/kill_durability_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/kill_durability_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/kill_durability_live.rs')) }}
