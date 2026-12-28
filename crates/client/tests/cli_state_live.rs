@@ -525,3 +525,37 @@ fn a_pull_goes_on_without_dockers_credential_helper() {
     assert!(said.contains("docker-credential-nsb-silent"), "{said}");
     assert!(start.elapsed() < Duration::from_secs(300));
 }
+
+/// The one pull that needs Docker Hub itself, whatever the other tests use: a name
+/// without a registry is Docker Hub's. In a home of its own, so no copy in a cache
+/// answers. Docker Hub's refusal of too many pulls says as much as an image: it is the
+/// answer of Docker Hub, for this very image.
+#[test]
+#[ignore = "asks Docker Hub"]
+fn a_short_name_is_docker_hubs() {
+    let _turn = turn();
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        nanosb(args)
+            .env("NANOSB_HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    let pull = run(&["pull", "alpine"]);
+    let said = text(&pull);
+    if !pull.status.success() {
+        for part in [
+            "docker.io/library/alpine:latest",
+            "https://index.docker.io/v2/library/alpine/manifests/latest",
+            "You have reached your unauthenticated pull rate limit",
+        ] {
+            assert!(said.contains(part), "no {part:?} in: {said}");
+        }
+        return;
+    }
+    let images = run(&["--format", "json", "images"]);
+    let images: serde_json::Value = serde_json::from_slice(&images.stdout).unwrap();
+    let reference = &images[0]["reference"];
+    assert_eq!(reference["registry"], "docker.io", "{images}");
+    assert_eq!(reference["repository"], "library/alpine", "{images}");
+}

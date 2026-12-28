@@ -105,7 +105,7 @@ use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
 use vm_common::{
-    create, create_shell, file_url, for_git, helper, listed, recreate, run_and_expect,
+    create, create_shell, file_url, for_git, helper, hub, listed, recreate, run_and_expect,
     shell_command, type_and_expect, wait_for, KillOnDrop,
 };
 
@@ -131,7 +131,7 @@ fn desktop_vm_end_to_end() {
         !nanosb_desktop::commands::images::list(&client, &caps)
             .expect("images")
             .iter()
-            .any(|i| i.name == "alpine" && i.tag == "latest")
+            .any(|i| i.reference.ends_with("/library/alpine:latest"))
     };
     let state = tempfile::tempdir().unwrap();
     let ws = Workspace::default();
@@ -418,7 +418,7 @@ fn a_pane_runs_as_the_workload_user_and_starts_bring_the_agent() {
     // An agent's mounts (its `state/` folders) on a small image.
     let req = NewAgentReq {
         agent: "opencode".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(1),
         memory_mb: Some(512),
         timeout_secs: Some(900),
@@ -960,7 +960,7 @@ fn the_meters_say_what_a_sandbox_uses() {
     let state = tempfile::tempdir().unwrap();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(2),
         memory_mb: Some(1024),
         timeout_secs: Some(600),
@@ -1361,7 +1361,7 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
     let mut req = NewAgentReq {
         agent: "opencode".into(),
         project: Some(src.clone()),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         cpus: Some(1),
         memory_mb: Some(512),
         timeout_secs: Some(900),
@@ -1745,7 +1745,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some(image.into()),
+            image: Some(hub(image)),
             cpus: Some(1),
             memory_mb: Some(512),
             timeout_secs: Some(900),
@@ -1929,7 +1929,7 @@ fn two_repositories_each_push_their_own_branch() {
     let ws = Workspace::default();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         project: Some(shop.clone()),
         cpus: Some(1),
         memory_mb: Some(512),
@@ -2024,7 +2024,7 @@ fn folders_with_and_without_git() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some("alpine:latest".into()),
+            image: Some(hub("alpine:latest")),
             project: Some(folder.clone()),
             project_mode: ProjectMode::Folder,
             cpus: Some(1),
@@ -2126,7 +2126,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
     let ws = Workspace::default();
     let req = NewAgentReq {
         agent: "shell".into(),
-        image: Some("alpine:latest".into()),
+        image: Some(hub("alpine:latest")),
         project: Some(folder.clone()),
         project_mode: ProjectMode::Folder,
         cpus: Some(1),
@@ -2192,7 +2192,7 @@ fn an_edit_the_agent_raced_is_not_lost() {
         let ws = Workspace::default();
         let req = NewAgentReq {
             agent: "shell".into(),
-            image: Some(image.into()),
+            image: Some(hub(image)),
             cpus: Some(1),
             memory_mb: Some(512),
             timeout_secs: Some(900),

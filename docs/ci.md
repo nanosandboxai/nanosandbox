@@ -162,6 +162,20 @@ python3 scripts/ci/check-live-suites.py
 "Tests are written in the language of the code they test"), and add its row in the same change, in the group of the
 part it tests, with every platform it supports.
 
+**Images.** Docker Hub refuses an address after 100 pulls in 6 hours, and the test
+machines share theirs. So the tests take no image from it when these are set:
+
+```bash
+export NANOSB_TEST_HUB=mirror.gcr.io     # a copy of Docker Hub; read by live_common/hub.rs
+export NANOSB_TEST_IMAGE=mirror.gcr.io/library/alpine:latest
+export NANOSB_GIT_TEST_IMAGE=mirror.gcr.io/alpine/git:latest
+```
+
+A test that names an image of Docker Hub does so through `hub("node:22-alpine")`, also
+for a `docker pull` in a guest. Only `cli_state_live`'s `a_short_name_is_docker_hubs`
+asks Docker Hub itself, once in a run, and takes its refusal for an answer. The mirror
+has what is used often; for another image look first that it is there.
+
 ### The SDKs' live tests
 
 Seven SDKs (Python, TypeScript, Go, Ruby, Java, Kotlin, .NET) have three live
