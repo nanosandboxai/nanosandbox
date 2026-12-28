@@ -75,7 +75,7 @@ it brings that size back.
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one
   volume with an old and a new runtime at the same time.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.
-- Snapshots of a sandbox do not include its shared volumes; a fork names the same ones.
+- Snapshots of a sandbox do not include its shared volumes. A fork names the same ones, but its home is a copy of the source's home as it is at the fork: only one of the two could run otherwise.
 - Only sandboxes with a disk root can have one. A folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) is refused until nanosandboxai/cloud#273.
 - Every SDK has them on its client, and the CLI as `nanosb volume` and `nanosb run --volume`.
 - Not here yet: agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.

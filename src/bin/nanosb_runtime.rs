@@ -1087,6 +1087,7 @@ fn snapshot_materialize(
     if let Err(why) = nanosb_host::deploy::refuse_removal(&new_dir) {
         return send(writer, &Response::Error(ProtocolError::invalid_state(why)));
     }
+    let is_new = !new_dir.exists();
     match store.materialize(&spec.snapshot, &spec.name, &new_dir) {
         Ok(info) => {
             rebind_restored(
@@ -1095,6 +1096,18 @@ fn snapshot_materialize(
                 &info.sandbox,
                 &spec.name,
             );
+            if info.sandbox != spec.name {
+                let volumes = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
+                let flush =
+                    |disk: &Path| nanosb_cli::host_volumes::flush_users(&sandboxes_dir(), disk);
+                if let Err(e) = nanosb_host::home_volume::fork(&new_dir, &volumes, &flush) {
+                    if is_new {
+                        let _ = std::fs::remove_dir_all(&new_dir);
+                    }
+                    let why = format!("the fork gets no copy of the home volume: {e}");
+                    return send(writer, &Response::Error(ProtocolError::io(why)));
+                }
+            }
             send(
                 writer,
                 &Response::Ok {
