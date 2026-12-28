@@ -340,6 +340,12 @@ pub async fn sandbox_action(
     .await
 }
 
+/// The refusal of a restart before anything is stopped, as the app shows it.
+fn can_restart(sandbox_dir: &std::path::Path) -> Result<(), ApiError> {
+    nanosb_host::agent::check_restart(sandbox_dir)
+        .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))
+}
+
 /// One lifecycle action on `name` (blocking); also used by the Workspace's
 /// `/stop`, `/restart`, `/pause`, `/resume`.
 pub(crate) fn run_action(
@@ -390,8 +396,7 @@ pub(crate) fn run_action(
             // Refused up front when the project clone (or another mounted
             // path) is gone, or its supervisor can't start it again.
             let dir = nanosb_host::supervisor::sandbox_dir(name);
-            nanosb_host::agent::check_restart(&dir)
-                .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
+            can_restart(&dir)?;
             // The panes show Restarting (the session's end is not an
             // error), then reattach once it runs again (crate::restart). The
             // reply comes after the reboot and the guest wait: a longer
@@ -1049,6 +1054,29 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// A fork that v0.3.0 has running is not stopped, and the user reads what to do.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_that_an_older_run_can_not_do_is_refused_with_the_way_out() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("fork");
+        std::fs::create_dir_all(&dir).unwrap();
+        let channel = root.path().join("source/exec.sock");
+        let config = serde_json::json!({ "name": "source", "vsock_socket": channel });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        let state = serde_json::json!({
+            "sandbox_name": "fork", "state": "running", "pid": null, "exit_code": null,
+            "started_at": "2026-01-01T00:00:00Z", "config_hash": "h",
+            "supervisor_pid": std::process::id(),
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let refused = can_restart(&dir).unwrap_err();
+        assert_eq!(refused.code, ApiErrorCode::Conflict);
+        for part in ["Nothing was stopped", "`nanosb stop fork`"] {
+            assert!(refused.message.contains(part), "{}", refused.message);
+        }
+    }
 
     /// The drawer's details come from `config.json`: limits, workdir and
     /// ports, never the environment; no file → nothing but `home`.
