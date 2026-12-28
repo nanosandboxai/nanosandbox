@@ -47,8 +47,9 @@ fn describe(p: &Patch) -> String {
     match p {
         Patch::Mkdir { path, .. } => format!("mkdir {path}"),
         Patch::Text { path, .. } => format!("write {path}"),
-        Patch::CopyFile { from, to, .. } => format!("copy {from} -> {to}"),
-        Patch::CopyDir { from, to } => format!("copy dir {from} -> {to}"),
+        // (`from` is the host's copy of it here, which tells the user nothing.)
+        Patch::CopyFile { to, .. } => format!("copy a file to {to}"),
+        Patch::CopyDir { to, .. } => format!("copy a folder to {to}"),
         Patch::Remove { path, .. } => format!("remove {path}"),
     }
 }

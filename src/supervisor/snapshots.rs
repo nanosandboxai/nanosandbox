@@ -249,6 +249,11 @@ impl SnapshotStore {
         let src = self.get(id)?;
         let src_state = self.root.join(&src.id).join("state");
         let _ = new_sandbox; // name rewrite handled by the caller's deploy path
+        if src_state.join(DISK).exists() {
+            // What is noted there is of the disk that this one replaces, and a snapshot of
+            // an earlier version brings no note of its own.
+            OwnDisk::forget(new_sandbox_dir).map_err(SnapshotError::Io)?;
+        }
         copy_tree(&src_state, new_sandbox_dir, &|| Ok(()))?;
         Ok(src)
     }
@@ -286,6 +291,7 @@ const PARTIAL_FILE: &str = ".partial";
 
 use nanosb_host::supervisor::disk_swap::is_aside;
 use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
+use runtime::config::own_disk::{OwnDisk, DISK};
 
 /// The file in a sandbox's folder that is locked while a snapshot of it is
 /// taken. The lock ends with its holder, however that ends.
@@ -723,6 +729,30 @@ mod tests {
             "payload-123"
         );
         assert!(restore_dir.join("config.json").is_file());
+    }
+
+    /// The note of the disk's size goes with the disk: that of the one there before says
+    /// nothing about the restored one, whose file may be shorter than the disk is.
+    #[test]
+    fn a_restored_disk_has_no_note_of_another_one() {
+        let (_t, sb) = sandbox_with_marker();
+        std::fs::write(sb.join(DISK), "disk").unwrap();
+        let (_s, store) = store();
+        let own = |bytes| OwnDisk {
+            bytes,
+            fresh: false,
+        };
+        let there = tempfile::tempdir().unwrap();
+        let there = there.path();
+        for noted in [None, Some(own(5))] {
+            if let Some(noted) = noted {
+                noted.write(&sb).unwrap();
+            }
+            let info = store.create(&sb, "box", None, None).unwrap();
+            own(9).write(there).unwrap();
+            store.materialize(&info.id, "box", there).unwrap();
+            assert_eq!(OwnDisk::read(there), noted);
+        }
     }
 
     #[test]
