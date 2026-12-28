@@ -204,7 +204,8 @@ device nodes skipped). Extraction streams each layer straight from its blob,
 decompressing on a read-ahead thread; it no longer writes decompressed
 `<layer>.tar` files (ones left by older versions are still used, and
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
-`nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
+`nanosb cache prune --all` removes the cache entry (not the disk that a sandbox has as
+its root, from its start until it is over). See `crates/runtime/src/image.rs` (`create_rootfs`).
 
 ## Build Instructions
 
