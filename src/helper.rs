@@ -24,33 +24,20 @@ pub fn persist_mount(sandbox_dir: &std::path::Path, mount: &Mount) -> anyhow::Re
     Ok(())
 }
 
-/// Enforce `SandboxSpec.pull_policy` against the local image cache before the
-/// supervisor pulls.
-///
-/// The supervisor always pulls, but `ImageManager::pull` is layer-cache-aware:
-/// a fully cached image is not re-downloaded. So `Always` and `Missing` need no
-/// gate here (a cached image under `Missing` is effectively a no-op pull), and
-/// `Never` errors when the image is absent from the cache.
+/// A `pull_policy` of `never` whose image is not whole here is refused before anything
+/// is made. (Every start asks again: [`runtime::ImageManager::pull_for_start`].)
 fn ensure_image_policy(spec: &SandboxSpec) -> anyhow::Result<()> {
     let mgr = runtime::ImageManager::with_default_cache()?;
     ensure_image_policy_with(spec, &mgr)
 }
 
 fn ensure_image_policy_with(spec: &SandboxSpec, mgr: &runtime::ImageManager) -> anyhow::Result<()> {
-    use nanosb_protocol::PullPolicy;
-    match spec.pull_policy {
-        PullPolicy::Always | PullPolicy::Missing => Ok(()),
-        PullPolicy::Never => {
-            let image = sandbox::normalize_image(&spec.image);
-            let rt = tokio::runtime::Runtime::new()?;
-            let cached = rt.block_on(mgr.exists(&image))?;
-            if cached {
-                Ok(())
-            } else {
-                anyhow::bail!("image '{image}' is not cached and pull_policy is 'never'")
-            }
-        }
+    use nanosb_protocol::{PullPolicy, RootfsKind};
+    let of_an_image = |r: &nanosb_protocol::RootfsSpec| r.kind == RootfsKind::Oci;
+    if spec.pull_policy == PullPolicy::Never && spec.rootfs.as_ref().is_none_or(of_an_image) {
+        mgr.only_here(&sandbox::normalize_image(&spec.image))?;
     }
+    Ok(())
 }
 
 /// Create, boot, and wait for a sandbox to reach the running state. Nothing is
@@ -128,38 +115,57 @@ mod tests {
         (dir, mgr)
     }
 
-    fn mark_cached(mgr: &runtime::ImageManager, image: &str) {
-        let image = sandbox::normalize_image(image);
-        let (name, tag) = image.split_once(':').unwrap_or((image.as_str(), "latest"));
-        let (registry, repo) = match name.split_once('/') {
-            Some((r, rest)) => (r, rest),
-            None => ("docker.io", name),
-        };
-        let path = mgr
-            .cache_dir()
-            .join("manifests")
-            .join(registry.replace('/', "_"))
-            .join(repo.replace('/', "_"))
-            .join(tag);
+    /// The record of an image with one layer and a config, and those of its blobs that
+    /// are `here`.
+    fn mark_cached(mgr: &runtime::ImageManager, image: &str, here: &[&str]) {
+        let image = runtime::ImageRef::parse(&sandbox::normalize_image(image)).unwrap();
+        let info = serde_json::json!({
+            "reference": image, "layers": ["sha256:aa"], "size": 1,
+            "pulled_at": "2026-12-28T00:00:00Z",
+            "config_digest": "sha256:m", "image_config_digest": "sha256:cc",
+        });
+        let dir = mgr.cache_dir().join("manifests").join(&image.registry);
+        let path = dir
+            .join(image.repository.replace('/', "_"))
+            .join(&image.tag);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{}").unwrap();
+        std::fs::write(&path, info.to_string()).unwrap();
+        for blob in here {
+            std::fs::write(mgr.blobs_dir().join(blob), "{}").unwrap();
+        }
     }
 
     #[test]
-    fn pull_policy_never_errors_when_image_absent() {
-        let (_dir, mgr) = temp_cache();
+    fn pull_policy_never_takes_only_a_whole_image() {
         let mut spec = SandboxSpec::new("alpine");
         spec.pull_policy = PullPolicy::Never;
-        let err = ensure_image_policy_with(&spec, &mgr).unwrap_err();
-        assert!(err.to_string().contains("pull_policy is 'never'"), "{err}");
-    }
+        let (_dir, mgr) = temp_cache();
+        let refused = |spec: &SandboxSpec| {
+            let err = ensure_image_policy_with(spec, &mgr)
+                .unwrap_err()
+                .to_string();
+            for part in ["'never'", "nanosb pull docker.io/library/alpine:latest"] {
+                assert!(err.contains(part), "{err}");
+            }
+        };
+        refused(&spec);
+        mark_cached(&mgr, "alpine", &[]);
+        refused(&spec);
+        mark_cached(&mgr, "alpine", &["aa"]);
+        refused(&spec);
+        mark_cached(&mgr, "alpine", &["aa", "cc"]);
+        ensure_image_policy_with(&spec, &mgr).unwrap();
 
-    #[test]
-    fn pull_policy_never_ok_when_image_cached() {
-        let (_dir, mgr) = temp_cache();
-        mark_cached(&mgr, "alpine");
-        let mut spec = SandboxSpec::new("alpine");
+        // A root of the user's needs no image.
+        let mut spec = SandboxSpec::new("no/such");
         spec.pull_policy = PullPolicy::Never;
+        spec.rootfs = Some(nanosb_protocol::RootfsSpec {
+            kind: nanosb_protocol::RootfsKind::LocalDir,
+            path: Some("/r".into()),
+            fstype: None,
+            format: None,
+            read_only: false,
+        });
         ensure_image_policy_with(&spec, &mgr).unwrap();
     }
 

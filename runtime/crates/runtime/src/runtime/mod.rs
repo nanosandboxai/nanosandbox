@@ -20,6 +20,7 @@ pub(crate) mod net_dir;
 mod outbound;
 #[cfg(any(windows, test))]
 mod own_folders;
+mod root_mark;
 pub mod sandbox;
 pub mod validation;
 

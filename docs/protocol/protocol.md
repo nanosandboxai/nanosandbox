@@ -575,7 +575,8 @@ depend on the runtime crate.
   enforced ([network scope](../network-scope.md)); for `policy` this is the
   Epic 1 **config surface**, and enforcement is Epic 3.
 - **`Rlimit`** — `{ resource, soft?, hard? }`.
-- **`PullPolicy`** — `always` | `missing` | `never`.
+- **`PullPolicy`** — `always` (default) | `missing` | `never`: when a start asks the
+  registry; see [`sandbox-spec.md`](sandbox-spec.md).
 - **`VolumeSpec`** — `{ name, dir?, disk_image?, fstype?, quota_bytes? }`.
 - **`VolumeInfo`** — `{ name, dir?, disk_image?, fstype?, used_bytes }`.
 - **`SecretEntry`** — `{ key, value? }`. Values are never returned in responses

@@ -763,7 +763,12 @@ fn plan_apply_in(
         .flatten();
     // (A folder that is not known counts as this one.)
     let only_folder = only_folder && base.is_some() && !force;
-    let notice: Vec<_> = [notice, elsewhere, of_old_run]
+    // By what is done in the end. Its files stay, and the disk its size.
+    let too_large = (action != ApplyAction::Unchanged)
+        .then(|| crate::supervisor::disk_swap::larger_than(sandbox_dir, rc.disk_quota_mb))
+        .flatten()
+        .map(|(has, given)| crate::supervisor::disk_swap::keeps_its_size(sandbox_dir, has, given));
+    let notice: Vec<_> = [notice, elsewhere, of_old_run, too_large]
         .into_iter()
         .flatten()
         .collect();

@@ -527,7 +527,7 @@ config and recreates it once.
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
 | `NANOSB_OUTBOUND_DENY` | macOS and Linux: more destinations that no sandbox may reach, in every `network.scope`: CIDR prefixes separated by commas (`203.0.113.0/24,192.0.2.7/32`). A wrong value fails the start, and so does a gvproxy without outbound limits |
 | `NANOSB_LOG` | Log level for the file log |
-| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks |
+| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks. For a sandbox whose spec has `pull_policy` `missing` or `never` it has no effect |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | URL of the built-in public skills catalog list (default: `https://openskills.space/api/skills`; empty: none) |
@@ -540,7 +540,7 @@ config and recreates it once.
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |
 | `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
-| `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
+| `NANOSB_SANDBOX_DISK_MB` | Default disk cap (MiB) of a new sandbox without `disk`. One that is there keeps the size it was made with, whoever starts it |
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
 | `NANOSB_HELPER_LOG` | File the `nanosb-runtime` helper appends its log to (made for your user alone; it grows without a limit, so set it to look for a fault, not for good; default: its standard error, which most SDKs discard) |
 | `NANOSB_GUEST_WAIT_SECS` | How long a start waits for the guest agent to answer before it fails (seconds; default: 90) |
@@ -568,10 +568,14 @@ overridable via the `NANOSB_*` environment variables above.
   over it (overlayfs in the guest). The writable disk's size is the `disk`
   quota (16 GiB when unset), so a write past it fails in the guest with
   `No space left on device`. The disk is sparse (it uses host space only for
-  what was written), lives in the sandbox dir (stop/start keeps it,
-  `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
-  `disk` quota recreates its writable disk (refused, like `fresh_rootfs`, for one
-  that works on its own disk: `workspace.mode: isolated` on Windows). It has an ext4 journal (up to
+  what was written), lives in the sandbox dir (stop/start keeps it)
+  and is what snapshots copy. No start makes it anew for another size: with a larger
+  `disk` it grows at the next start, with its files; it never gets smaller, and a start with a
+  smaller `disk` says so (`nanosb restart --new-disk <sandbox>` then gives it a new one, and
+  the old one stays as `rw-other-size.ext4`). Nothing that the guest writes raises that size: a
+  disk that says it is larger than it was made is refused, and `--new-disk` keeps that one too. With `fresh_rootfs: true` each start has a new
+  disk; one from before that was set stays, once, as `rw-before-fresh.ext4` (on Windows
+  it is refused for a sandbox that works on its own disk: `workspace.mode: isolated`). It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing, as after a power cut. A VM never
@@ -584,9 +588,11 @@ overridable via the `NANOSB_*` environment variables above.
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)
-  and its project stay. Only a damaged disk is ever replaced, and it is kept
+  and its project stay. Otherwise it replaces only a disk over a `disk_image` root that is another
+  image now, or one that is larger than its `disk`. The old one is kept
   as `rw-damaged.ext4` in the sandbox's folder until the sandbox runs on the
-  new one; if it does not start, the old one is put back. If that is cut short
+  new one; if it does not start, the old one is put back. One that is sound, and only
+  over another image, stays there for good, as `rw-other-image.ext4`. If that is cut short
   the same command goes on with the kept disk. A snapshot or fork of a running sandbox clones
   the disk in one step on APFS; elsewhere its VM is suspended while the disk
   is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,

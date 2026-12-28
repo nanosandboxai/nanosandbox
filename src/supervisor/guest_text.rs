@@ -14,6 +14,24 @@ pub const MAX_BYTES: usize = 64 * 1024;
 /// [`MAX_CHARS`] characters. The joiners U+200C and U+200D stay: Persian, Indic
 /// scripts and combined emoji need them.
 pub fn clean(text: &str) -> String {
+    clean_to(text, MAX_CHARS)
+}
+
+/// [`clean`] for a line whose end says the most, as the cause of an error does: a long
+/// one loses its middle.
+pub fn clean_middle(text: &str) -> String {
+    let line = clean_to(text, usize::MAX);
+    let long = line.chars().count();
+    if long <= MAX_CHARS {
+        return line;
+    }
+    let end = MAX_CHARS / 2;
+    let start: String = line.chars().take(MAX_CHARS - end).collect();
+    let rest: String = line.chars().skip(long - end).collect();
+    format!("{}…{rest}", start.trim_end())
+}
+
+fn clean_to(text: &str, most: usize) -> String {
     let mut out = String::new();
     let mut kept = 0;
     for c in text.chars() {
@@ -21,7 +39,7 @@ pub fn clean(text: &str) -> String {
         if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
         }
-        if kept == MAX_CHARS {
+        if kept == most {
             out.push('…');
             break;
         }
@@ -83,6 +101,11 @@ mod tests {
 
     #[test]
     fn length_and_number_are_bounded() {
+        let cause = format!("copy to /{}: Is a\x1b directory", "é".repeat(5000));
+        let cut = clean_middle(&cause);
+        assert_eq!(cut.chars().count(), MAX_CHARS + 1);
+        assert!(cut.starts_with("copy to /é") && cut.ends_with("é: Is a directory"));
+        assert_eq!(clean_middle("a\nb "), "a b");
         let long = clean(&"x".repeat(5000));
         assert_eq!(long.chars().count(), MAX_CHARS + 1);
         let many: Vec<String> = (0..100).map(|i| format!("n{i}\x1b[1m")).collect();

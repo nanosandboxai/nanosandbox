@@ -363,8 +363,7 @@ In detail:
   asks (*Recreate anyway*), and `/restart` in the TUI needs `--discard-unsaved`; both
   want the sandbox stopped first and keep the agent's conversations and sign-ins. `nanosb
   restart --new-disk` and an `apply` with another project refuse too,
-  and so does every start that would make the disk anew (another `disk:` size,
-  `fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
+  and so does every start that would make the disk anew (`fresh_rootfs: true`), a `nanosb run` or an SDK's create under its name, and a
   snapshot restored over it. Nothing is stopped before such a refusal, and `nanosb
   apply --dry-run` says "refused".
   Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the

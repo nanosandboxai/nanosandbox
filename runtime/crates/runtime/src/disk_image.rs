@@ -17,9 +17,10 @@
 //!   moment (Kill, a crash) with the guest's writes half way out, and only a
 //!   journal makes the next mount see all or nothing of each change.
 //!
-//! The host writes these images and never reads one a guest has written: its
-//! content is the guest's to choose. A damaged disk is the guest kernel's to
-//! find; it fails the start.
+//! The host writes these images. Of one a guest has written it reads only fixed
+//! fields of the superblock, the size (`OwnDisk::size`, up to a limit) and the
+//! UUID: the content is the guest's to choose. A damaged disk is the guest
+//! kernel's to find; it fails the start.
 //!
 //! Images are built with `nanosb-ext4`, in user space on every host OS.
 
@@ -79,8 +80,8 @@ pub fn writable_disk_bytes(quota_mb: u64) -> u64 {
 }
 
 pub use build::{
-    build_base_image, create_boot_disk, create_writable_disk, make_spare_writable_disk,
-    take_spare_writable_disk,
+    build_base_image, create_boot_disk, create_marked_disk, create_writable_disk,
+    make_spare_writable_disk, take_spare_writable_disk,
 };
 
 /// The spare empty writable disk of `bytes` kept in `dir`. Every empty
@@ -93,6 +94,9 @@ pub fn spare_writable_disk_path(dir: &Path, bytes: u64) -> PathBuf {
 
 /// Copy a sandbox disk, keeping it sparse (snapshots, WIN-31).
 pub use nanosb_ext4::copy_sparse as copy_disk;
+
+/// The UUID of the disk's file system ([`create_marked_disk`]).
+pub use nanosb_ext4::uuid as disk_uuid;
 
 /// The allocated ranges of a sandbox disk (snapshot hashing, WIN-31).
 pub use nanosb_ext4::data_ranges as disk_data_ranges;
@@ -193,9 +197,19 @@ mod build {
 
     /// An empty ext4 file system of `bytes` (sparse, with a journal) at `path`.
     pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
+        create_disk(path, writable_options(bytes))
+    }
+
+    /// [`create_writable_disk`] with the UUID `uuid`.
+    pub fn create_marked_disk(path: &Path, bytes: u64, uuid: [u8; 16]) -> Result<()> {
+        let mut opts = writable_options(bytes);
+        opts.uuid = uuid;
+        create_disk(path, opts)
+    }
+
+    fn create_disk(path: &Path, opts: ImageOptions) -> Result<()> {
         let tmp = path.with_extension("tmp");
-        let b = ImageBuilder::create(&tmp, writable_options(bytes))
-            .map_err(|e| ext4_err("create disk", e))?;
+        let b = ImageBuilder::create(&tmp, opts).map_err(|e| ext4_err("create disk", e))?;
         b.finish().map_err(|e| ext4_err("create disk", e))?;
         std::fs::rename(&tmp, path).map_err(|e| {
             Error::SandboxCreationFailed(format!(
