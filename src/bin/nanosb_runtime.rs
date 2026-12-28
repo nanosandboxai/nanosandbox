@@ -84,6 +84,10 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    if args.get(1).map(String::as_str) == Some(nanosb_volume_sync::client::ARGUMENT) {
+        return nanosb_cli::cloud_cli::sync_process();
+    }
+
     if args.get(1).map(String::as_str) == Some("--version") {
         // Read by the desktop app to pick the newer of its bundled and an
         // installed helper (0.3.0 helpers exit 2 here: "unknown command").
@@ -255,6 +259,7 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
     };
     eprintln!("nanosb-runtime: listening on {}", socket.display());
     nanosb_host::forks::settle(&sandboxes_dir());
+    std::thread::spawn(nanosb_cli::cloud_cli::go_on);
     runtime::image::warm_registry_roots();
     for conn in listener.incoming() {
         match conn {

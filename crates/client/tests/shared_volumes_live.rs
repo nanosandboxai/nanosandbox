@@ -293,6 +293,47 @@ fn a_home_volume_goes_from_sandbox_to_sandbox() {
     c.volume_remove("copy").unwrap();
 }
 
+/// A volume that is linked to the cloud (`docs/decisions/volume-sharing.md`), on a device
+/// that does not share: nothing is sent, but nothing is forgotten either.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_linked_volume_waits_at_a_stop_and_is_refused_when_it_is_in_the_cloud() {
+    let d = Daemon::start("l");
+    if !clones(&d) {
+        eprintln!("not run: this file system does not clone");
+        return;
+    }
+    let c = &d.client;
+    c.volume_create(VolumeBuilder::shared("home", 128 * MIB).build())
+        .unwrap();
+    let file = d.dir.join("volumes/home/link.json");
+    let link = |writes: bool| {
+        let id = "8c0f6a52-0000-4000-8000-000000000001";
+        let text = format!(
+            r#"{{"volume":"{id}","device":"{id}","writes":{writes},"base":null,"changes":1,"saved":1,"saved_at_ms":null,"waiting":null,"sending":null,"problem":null,"notice":null,"ended":false}}"#
+        );
+        std::fs::write(&file, text).unwrap();
+    };
+    let home = [MountSpec::volume("home", HOME, false)];
+    link(true);
+    let one = d.sandbox("one", &home).expect("create");
+    sh(&one, "echo x > ~/a");
+    end(&one);
+    let version = c.volume_checkpoints("home").unwrap()[0].id.clone();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains(&format!("\"version\": \"{version}\"")),
+        "{text}"
+    );
+    let left = ["sync.sock", "cloud/sync.log"].map(|f| d.dir.join(f).exists());
+    assert_eq!(left, [false, false], "a process that syncs was started");
+    assert!(c.volume_remove("home").is_err(), "removed while linked");
+
+    link(false);
+    let why = refused(d.sandbox("one", &home));
+    assert!(why.contains("nanosb volume pull 'home'"), "{why}");
+}
+
 #[test]
 #[ignore = "boots microVMs"]
 fn a_volume_that_cannot_be_used_stops_the_start() {

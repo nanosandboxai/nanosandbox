@@ -510,6 +510,12 @@ mod cli {
             action: VolumeAction,
         },
 
+        /// Share volumes with Nanosandbox Cloud. Off until you turn it on
+        Cloud {
+            #[command(subcommand)]
+            action: CloudAction,
+        },
+
         /// List registered projects
         Projects,
 
@@ -563,6 +569,52 @@ mod cli {
         Copy { name: String, new_name: String },
         /// Remove a volume with its saved versions
         Rm { name: String },
+        /// Link a volume to the cloud: it is saved there now and at each stop
+        Link {
+            name: String,
+            /// Its name in the cloud, when it should have another one
+            #[arg(long = "as", value_name = "NAME")]
+            cloud_name: Option<String>,
+            /// Without the question
+            #[arg(short, long)]
+            yes: bool,
+        },
+        /// End the link. The volume stays on this device and in the cloud.
+        Unlink { name: String },
+        /// Save a linked volume to the cloud now
+        Push {
+            name: String,
+            /// Then let the cloud or another device continue. The volume cannot be
+            /// used here until it is pulled.
+            #[arg(long)]
+            hand_over: bool,
+        },
+        /// Continue a volume of the cloud on this device
+        Pull {
+            /// Its name on this device, or its id in the cloud when it is not here yet
+            volume: String,
+            /// Its name on this device, when it is not here yet
+            #[arg(long = "as", value_name = "NAME")]
+            new_name: Option<String>,
+            /// Take it from another device that cannot be reached. What that device
+            /// has not saved stays there, as a volume of its own.
+            #[arg(long)]
+            take_over: bool,
+        },
+    }
+
+    #[derive(Subcommand)]
+    pub enum CloudAction {
+        /// Show whether this device shares, and the volumes that are linked
+        Status,
+        /// Turn sharing on or off for this device. Off stops it at once.
+        Sharing { switch: Switch },
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+    pub enum Switch {
+        On,
+        Off,
     }
 
     #[derive(Tabled)]
@@ -573,6 +625,8 @@ mod cli {
         kind: &'static str,
         #[tabled(rename = "SIZE")]
         size: String,
+        #[tabled(rename = "CLOUD")]
+        cloud: String,
     }
 
     #[derive(Tabled)]
@@ -1070,6 +1124,7 @@ mod cli {
                 CacheAction::Prune { all } => cmd_cache_prune(all, cli.format).await,
             },
             Some(Commands::Volume { action }) => cmd_volume(action, cli.format),
+            Some(Commands::Cloud { action }) => cmd_cloud(action, cli.format),
             Some(Commands::Projects) => cmd_projects(cli.format).await,
             Some(Commands::ProjectsForget { path }) => cmd_projects_forget(&path, cli.format).await,
             Some(Commands::HostSupervise {
@@ -1232,7 +1287,7 @@ mod cli {
 
     /// List cached images
     fn cmd_volume(action: VolumeAction, format: OutputFormat) -> anyhow::Result<()> {
-        use nanosb_cli::volume_cli as volumes;
+        use nanosb_cli::{cloud_cli as cloud, volume_cli as volumes};
         let json = matches!(format, OutputFormat::Json);
         let show = |value: serde_json::Value, text: String| -> anyhow::Result<()> {
             match json {
@@ -1241,6 +1296,7 @@ mod cli {
             }
             Ok(())
         };
+        let told = |text: String| show(serde_json::json!({ "message": text }), text.clone());
         match action {
             VolumeAction::Create { name, size } => {
                 let made = volumes::create(&name, size)?;
@@ -1251,16 +1307,22 @@ mod cli {
             }
             VolumeAction::Ls => {
                 let all = volumes::list()?;
-                let rows = all.iter().map(|v| VolumeRow {
+                let states = nanosb_cli::cloud_cli::states(&all)?;
+                let rows = all.iter().zip(&states).map(|(v, cloud)| VolumeRow {
                     name: v.name.clone(),
                     kind: volumes::kind(v),
                     size: volumes::usage(v),
+                    cloud: cloud.state.clone(),
                 });
                 let text = match all.is_empty() {
                     true => "No volumes. Make one with: nanosb volume create <name>".to_string(),
                     false => Table::new(rows).to_string(),
                 };
-                show(serde_json::to_value(&all)?, text)
+                let mut value = serde_json::to_value(&all)?;
+                for (v, state) in value.as_array_mut().into_iter().flatten().zip(states) {
+                    v["cloud"] = state.state.into();
+                }
+                show(value, text)
             }
             VolumeAction::Save { name } => {
                 let saved = volumes::save(&name)?;
@@ -1306,7 +1368,66 @@ mod cli {
                     format!("Volume '{name}' removed"),
                 )
             }
+            VolumeAction::Link {
+                name,
+                cloud_name,
+                yes,
+            } => {
+                let question = cloud::link_question(&name)?;
+                let agreed = yes
+                    || match answer_to(&question)? {
+                        Some(answer) => answer,
+                        None => anyhow::bail!("{question} Nobody could be asked: agree with --yes"),
+                    };
+                if !agreed {
+                    anyhow::bail!("volume '{name}' was not linked");
+                }
+                told(cloud::link(&name, cloud_name.as_deref())?)
+            }
+            VolumeAction::Unlink { name } => told(cloud::unlink(&name)?),
+            VolumeAction::Push { name, hand_over } => {
+                let bar = transfer_bar();
+                let done = cloud::push(&name, hand_over, &mut |bytes| bar.set_position(bytes));
+                bar.finish_and_clear();
+                told(done?)
+            }
+            VolumeAction::Pull {
+                volume,
+                new_name,
+                take_over,
+            } => {
+                let bar = transfer_bar();
+                let done = cloud::pull(&volume, new_name.as_deref(), take_over, &mut |bytes| {
+                    bar.set_position(bytes)
+                });
+                bar.finish_and_clear();
+                told(done?)
+            }
         }
+    }
+
+    /// How much was sent or fetched. Shown only on a terminal.
+    fn transfer_bar() -> ProgressBar {
+        let bar = ProgressBar::new_spinner();
+        bar.set_style(
+            ProgressStyle::with_template("{spinner} {bytes}")
+                .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+        );
+        bar
+    }
+
+    fn cmd_cloud(action: CloudAction, format: OutputFormat) -> anyhow::Result<()> {
+        use nanosb_cli::cloud_cli as cloud;
+        if let CloudAction::Sharing { switch } = action {
+            cloud::set_sharing(switch == Switch::On)?;
+        }
+        cloud::go_on();
+        let status = cloud::status()?;
+        match format {
+            OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&status)?),
+            _ => println!("{}", status.text()),
+        }
+        Ok(())
     }
 
     async fn cmd_images(format: OutputFormat) -> anyhow::Result<()> {
@@ -3986,6 +4107,10 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     if runtime::runtime::is_boot_vm_subprocess() {
         runtime::runtime::handle_boot_vm_subprocess();
+    }
+
+    if std::env::args().nth(1).as_deref() == Some(nanosb_volume_sync::client::ARGUMENT) {
+        return nanosb_cli::cloud_cli::sync_process();
     }
 
     if std::env::args().nth(1).as_deref() == Some("__supervise") {

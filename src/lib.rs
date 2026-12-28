@@ -1,4 +1,5 @@
 pub mod agent_env;
+pub mod cloud_cli;
 pub mod deploy;
 pub mod doctor;
 pub mod gitcmd;

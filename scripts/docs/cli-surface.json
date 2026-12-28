@@ -153,6 +153,10 @@
           {
             "long": "sandbox",
             "short": null
+          },
+          {
+            "long": "yes",
+            "short": null
           }
         ],
         "hidden": false,
@@ -163,11 +167,31 @@
         "aliases": [],
         "flags": [
           {
+            "long": "env",
+            "short": "e"
+          },
+          {
+            "long": "env-file",
+            "short": null
+          },
+          {
             "long": "allow-no-env",
             "short": null
           },
           {
             "long": "new-disk",
+            "short": null
+          },
+          {
+            "long": "discard-unsaved",
+            "short": null
+          },
+          {
+            "long": "from",
+            "short": null
+          },
+          {
+            "long": "yes",
             "short": null
           }
         ],
@@ -306,7 +330,12 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "yes",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "stop",
         "subcommands": []
@@ -471,6 +500,79 @@
             "flags": [],
             "hidden": false,
             "name": "rm",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "as",
+                "short": null
+              },
+              {
+                "long": "yes",
+                "short": "y"
+              }
+            ],
+            "hidden": false,
+            "name": "link",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "unlink",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "hand-over",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "push",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "as",
+                "short": null
+              },
+              {
+                "long": "take-over",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "pull",
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "aliases": [],
+        "flags": [],
+        "hidden": false,
+        "name": "cloud",
+        "subcommands": [
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "status",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "sharing",
             "subcommands": []
           }
         ]

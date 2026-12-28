@@ -285,6 +285,18 @@ fn deadline_for(timeout_secs: u64) -> Option<Instant> {
     }
 }
 
+/// Note that the sandbox may change the shared volumes it writes to. Refused for one that
+/// is written in the cloud.
+fn begin_writing(config: &SandboxConfig) -> Result<(), String> {
+    let registry = volumes::VolumeRegistry::new();
+    for mount in config.mounts.iter().filter(|m| !m.readonly) {
+        let Some(name) = &mount.volume else { continue };
+        let volume = registry.shared(name).map_err(|e| e.to_string())?;
+        volume.begin_writing().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn run_supervisor(args: SuperviseArgs) -> ! {
     {
         use tracing_subscriber::layer::SubscriberExt;
@@ -541,15 +553,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let agent = RuntimeAgent::load();
     // Boot phases go to state.json while `Starting` (see `nanosb_host::supervisor::boot`).
     let recorder = boot_recorder(&sandbox_dir, &state);
-    let booted = match first_boot(
-        &rt,
-        &sandbox,
-        &sandbox_dir,
-        &agent,
-        config.clone(),
-        extra_mounts.clone(),
-        boot_progress_fn(&recorder),
-    ) {
+    let volumes_are_ours = begin_writing(&config);
+    let booted = match volumes_are_ours.and_then(|()| {
+        first_boot(
+            &rt,
+            &sandbox,
+            &sandbox_dir,
+            &agent,
+            config.clone(),
+            extra_mounts.clone(),
+            boot_progress_fn(&recorder),
+        )
+    }) {
         Ok(booted) => booted,
         Err(e) => {
             error!("Failed to start sandbox (next mode): {}", e);
@@ -1207,14 +1222,25 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // The VM is gone, and its disks take no more writes.
     if !restart_failed {
+        let home = sys::nanosb_home();
+        let registry = volumes::VolumeRegistry::new();
         for mount in config.mounts.iter().filter(|m| !m.readonly) {
             let Some(name) = &mount.volume else { continue };
-            let saved =
-                nanosb_host::shared_volumes::SharedVolume::open(&volumes::volumes_root(), name)
-                    .and_then(|v| v.checkpoint(nanosb_protocol::CheckpointReason::Stop, &|| None));
-            if let Err(e) = saved {
-                warn!("no version of the volume '{name}' was saved: {e}");
-                notices.push(format!("no version of the volume '{name}' was saved: {e}"));
+            let saved = registry
+                .shared(name)
+                .and_then(|v| v.end_writing(&home, &registry));
+            match saved {
+                Ok(told) => notices.extend(told),
+                Err(e) => {
+                    warn!("no version of the volume '{name}' was saved: {e}");
+                    notices.push(format!("no version of the volume '{name}' was saved: {e}"));
+                }
+            }
+        }
+        // Only a device that shares has such a process. The stop does not wait for it.
+        if config.mounts.iter().any(|m| m.volume.is_some()) {
+            if let Err(e) = nanosb_volume_sync::client::wake(&home) {
+                warn!("the saved volumes are not sent to the cloud yet: {e}");
             }
         }
     }
