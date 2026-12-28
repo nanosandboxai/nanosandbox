@@ -7606,6 +7606,12 @@ fn detect_agent_session_id_from_state(
     Ok(None)
 }
 
+/// Whether the sandbox at `dir` has the conversations of its agent in its home volume.
+fn in_home(agent_name: &str, dir: &std::path::Path) -> bool {
+    let agent = normalize_agent_name(agent_name).parse();
+    agent.is_ok_and(|agent| nanosb_host::conversations::in_home(dir, agent))
+}
+
 /// Note which conversation each panel had, where only its running sandbox can tell: in the
 /// home volume. For the saved session, so before the sandboxes stop. What the user should
 /// know of those that could not say.
@@ -7616,7 +7622,7 @@ fn note_home_conversations(app: &mut super::app::App) -> Vec<String> {
             continue;
         };
         let dir = supervisor_sandbox_dir(name);
-        if panel.selected_agent_session_id.is_some() || !nanosb_host::conversations::in_home(&dir) {
+        if panel.selected_agent_session_id.is_some() || !in_home(&panel.agent_name, &dir) {
             continue;
         }
         let guest = nanosb_host::conversations::Running::in_dir(&dir);
@@ -7652,7 +7658,7 @@ fn conversation_in_state(
     agent_name: &str,
     name: &str,
 ) -> std::result::Result<Option<String>, String> {
-    if nanosb_host::conversations::in_home(&supervisor_sandbox_dir(name)) {
+    if in_home(agent_name, &supervisor_sandbox_dir(name)) {
         return Ok(None);
     }
     let state_root = sandbox_state_dir(name);

@@ -438,7 +438,7 @@ fn to_ask(panes: Vec<crate::store::Pane>) -> Vec<(u32, String, PathBuf)> {
         .filter(|p| p.mode == crate::store::PaneMode::Interactive)
         .filter(|p| p.status == crate::store::PaneStatus::Connected)
         .filter_map(|p| Some((p.id, p.agent?, nanosb_client::sandbox_dir(&p.sandbox))))
-        .filter(|(_, _, dir)| nanosb_host::conversations::in_home(dir))
+        .filter(|(_, agent, dir)| crate::home_talks::in_home_of(agent, dir))
         .collect()
 }
 

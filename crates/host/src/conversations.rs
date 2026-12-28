@@ -170,10 +170,13 @@ pub fn workdir(sandbox_dir: &Path) -> String {
         .unwrap_or_else(|| GUEST_HOME.to_string())
 }
 
-/// Whether the sandbox in `sandbox_dir` has the conversations of its agent in its home
-/// volume, and not in its `state/`.
-pub fn in_home(sandbox_dir: &Path) -> bool {
-    crate::home_volume::recorded(sandbox_dir).is_some_and(|home| !home.on_top.is_empty())
+/// Whether the sandbox in `sandbox_dir` has the conversations of `agent`, its own, in its
+/// home volume, and not in its `state/`.
+pub fn in_home(sandbox_dir: &Path, agent: AgentType) -> bool {
+    let folders = sandbox::deploy::home_conversations(agent);
+    let there =
+        |home: runtime_config::Mount| folders.iter().any(|f| home.on_top.iter().any(|t| t == f));
+    crate::home_volume::recorded(sandbox_dir).is_some_and(there)
 }
 
 /// Claude Code's project key for `cwd`: every non-alphanumeric character

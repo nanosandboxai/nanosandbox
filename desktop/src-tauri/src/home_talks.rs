@@ -65,7 +65,7 @@ impl Copies {
         extent: Extent,
         read: impl FnOnce(&mut Place<'_>) -> T,
     ) -> Result<T, String> {
-        let agent = agent.parse().ok().filter(|_| in_home(sandbox_dir));
+        let agent = agent.parse().ok().filter(|a| in_home(sandbox_dir, *a));
         let Some(agent) = agent else {
             return Ok(read(&mut Place::own(sandbox_dir)));
         };
@@ -103,6 +103,12 @@ impl Copies {
     pub fn retain(&self, keep: impl Fn(&Path) -> bool) {
         self.all().retain(|dir, _| keep(dir));
     }
+}
+
+/// Whether the sandbox at `dir` has the conversations of `agent`, by its `/add` name, in
+/// its home volume ([`in_home`]).
+pub fn in_home_of(agent: &str, dir: &Path) -> bool {
+    agent.parse().is_ok_and(|a| in_home(dir, a))
 }
 
 /// How often a running sandbox is asked whether its conversations changed: nothing tells

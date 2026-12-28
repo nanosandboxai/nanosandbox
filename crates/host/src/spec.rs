@@ -171,6 +171,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
         let mount = mount_spec_to_mount(m)?;
         config.mounts.push(mount);
     }
+    crate::home_volume::part_homes(&mut config);
 
     config.network = NetworkConfig {
         enabled: spec.network.enabled,
