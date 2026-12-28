@@ -339,6 +339,45 @@ fn legacy_hash_of_running_sandbox_plans_unchanged() {
     );
 }
 
+/// v0.3.0 goes on saying that a sandbox runs whose VM could not start: an apply of the
+/// same file makes it run.
+#[cfg(unix)]
+#[test]
+fn a_running_sandbox_without_its_vm_is_made_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let c = config("web");
+    let hash = config_hash(&plan_apply(&c, &dir, false).unwrap().config_json);
+    let _sock = crate::test_endpoint::serve(&dir_of_state(&dir, &hash).join("control.sock"));
+    let action = |pid: u32, created: Option<u64>| {
+        let file = dir.join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["pid"] = pid.into();
+        state["supervisor_created"] = created.into();
+        std::fs::write(&file, state.to_string()).unwrap();
+        plan_apply(&c, &dir, false).unwrap().action
+    };
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    assert_eq!(action(std::process::id(), None), ApplyAction::Unchanged);
+    assert_eq!(action(ended.id(), None), ApplyAction::Recreated);
+    // A later version says itself what became of its VM.
+    assert_eq!(action(ended.id(), Some(1)), ApplyAction::Unchanged);
+    // The process of the VM stays when one of its devices could not be started.
+    let log = "[vm-1] thread 'fc_vcpu 0' (1) panicked at src/devices/src/virtio/mmio.rs:320:14:\n[vm-1] Failed to activate device: BadActivate\n";
+    std::fs::create_dir_all(dir.join("logs")).unwrap();
+    std::fs::write(dir.join("logs/supervisor.log"), log).unwrap();
+    assert_eq!(action(std::process::id(), None), ApplyAction::Recreated);
+    assert_eq!(action(std::process::id(), Some(1)), ApplyAction::Unchanged);
+}
+
+#[cfg(unix)]
+fn dir_of_state<'a>(dir: &'a Path, hash: &str) -> &'a Path {
+    write_state(dir, hash, SandboxState::Running);
+    dir
+}
+
 /// Records the backend calls.
 #[derive(Default)]
 struct Fake {
