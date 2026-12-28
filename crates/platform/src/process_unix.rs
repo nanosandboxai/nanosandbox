@@ -343,6 +343,15 @@ pub fn detach_current_process() {
     }
 }
 
+/// Let other programs go first: for work that nobody waits for.
+pub fn lower_priority() {
+    // SAFETY: plain syscall about this process. (The type of the first argument
+    // differs between systems.)
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+    }
+}
+
 /// No-op on Unix (the child calls [`detach_current_process`]). On Windows
 /// this also suppresses the child's console window.
 pub fn configure_detached(_cmd: &mut std::process::Command) {}

@@ -32,7 +32,12 @@ fn create_owned_image(path: &Path, size: u64, fstype: Option<&str>) -> Result<()
 /// Root directory for volumes: `$NANOSB_HOME/volumes` (default
 /// `<user home>/.nanosandbox/volumes`; see [`nanosb_platform::sys::nanosb_home`]).
 pub fn volumes_root() -> PathBuf {
-    nanosb_platform::sys::nanosb_home().join(nanosb_platform::sys::home_dirs::VOLUMES)
+    volumes_in(&nanosb_platform::sys::nanosb_home())
+}
+
+/// The volumes of the `$NANOSB_HOME` that is `home`.
+pub fn volumes_in(home: &Path) -> PathBuf {
+    home.join(nanosb_platform::sys::home_dirs::VOLUMES)
 }
 
 /// Typed volume error, mapped to a protocol `ErrorCode` at the verb boundary.
@@ -103,7 +108,9 @@ pub fn shared_error(e: &shared_volumes::Error) -> ProtocolError {
     match e {
         E::NotFound(_) | E::NoCheckpoint { .. } => ProtocolError::not_found(text),
         E::NotShared(_) | E::Size(_) => ProtocolError::bad_request(text),
-        E::InUse(_) | E::StopFirst(_) | E::NoVersion(_) => ProtocolError::invalid_state(text),
+        E::InUse(_) | E::StopFirst(_) | E::NoVersion(_) | E::InCloud { .. } | E::Linked(_) => {
+            ProtocolError::invalid_state(text)
+        }
         E::Io(..) => ProtocolError::io(text),
     }
 }
@@ -300,6 +307,52 @@ impl VolumeRegistry {
             give_up(&marker);
         }
         made
+    }
+
+    /// [`VolumeRegistry::copy`] of a volume that nobody uses, as `new_name`, or with a
+    /// number behind it when that is taken.
+    pub fn copy_with_free_name(
+        &self,
+        name: &str,
+        new_name: &str,
+    ) -> Result<VolumeInfo, VolumeError> {
+        let mut n = 1;
+        loop {
+            let try_name = match n {
+                1 => new_name.to_string(),
+                n => format!("{new_name} {n}"),
+            };
+            match self.copy(name, &try_name, &|| None) {
+                Err(VolumeError::AlreadyExists(_) | VolumeError::Incomplete(_)) => n += 1,
+                made => return made,
+            }
+        }
+    }
+
+    /// Make the shared volume `name` from the file `disk`, on the same file system,
+    /// which becomes its disk. `made` runs before anybody else can use it.
+    pub fn adopt(
+        &self,
+        name: &str,
+        disk: &Path,
+        made: impl FnOnce(&SharedVolume) -> shared_volumes::Result<()>,
+    ) -> Result<VolumeInfo, VolumeError> {
+        let name = validate_name(name)?;
+        let bytes = std::fs::metadata(disk).map_err(VolumeError::Io)?.len();
+        shared_volumes::check_size(bytes)?;
+        let marker = self.claim(&name)?;
+        let own = marker.join(shared_volumes::DISK_FILE);
+        let adopted = std::fs::rename(disk, &own)
+            .map_err(VolumeError::Io)
+            .and_then(|()| self.register_shared(&name, &own, bytes, None))
+            .and_then(|info| {
+                made(&self.shared(&name)?)?;
+                Ok(info)
+            });
+        if adopted.is_err() {
+            give_up(&marker);
+        }
+        adopted
     }
 
     /// Make the shared volume `name` of `bytes` as the home of the project folder

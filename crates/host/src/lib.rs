@@ -22,6 +22,7 @@ pub mod left_gvproxy;
 pub mod lock;
 pub mod mounts;
 pub mod shared_volumes;
+pub mod sharing;
 pub mod spec;
 pub mod starting;
 pub mod supervisor;

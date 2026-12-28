@@ -11,15 +11,15 @@ use std::path::PathBuf;
 pub use crate::process_unix::{
     boot_time_ms, command_no_window, configure_detached, contract_exit_code,
     detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
-    no_inherited_fds, own_child, resume, suspend, suspended_among, terminate, OwnedChildGuard,
-    ProcessHandle,
+    lower_priority, no_inherited_fds, own_child, resume, suspend, suspended_among, terminate,
+    OwnedChildGuard, ProcessHandle,
 };
 #[cfg(windows)]
 pub use crate::process_windows::{
     boot_time_ms, command_no_window, configure_detached, contract_exit_code,
     detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
-    no_inherited_fds, own_child, resume, suspend, suspended_among, terminate, OwnedChildGuard,
-    ProcessHandle,
+    lower_priority, no_inherited_fds, own_child, resume, suspend, suspended_among, terminate,
+    OwnedChildGuard, ProcessHandle,
 };
 
 // `ProcessHandle` (both OSes): one process, held so that acting on it never

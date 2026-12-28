@@ -63,6 +63,13 @@ pub enum Error {
         id: String,
     },
     Size(u64),
+    /// The cloud, or another device, writes to it: the disk here is a cache.
+    InCloud {
+        volume: String,
+        notice: Option<String>,
+    },
+    /// It is linked to the cloud ([`crate::sharing`]).
+    Linked(String),
     Io(PathBuf, io::Error),
 }
 
@@ -91,6 +98,21 @@ impl std::fmt::Display for Error {
             Error::Size(bytes) => write!(
                 f,
                 "the size of a shared volume must be whole MiB from 64 MiB to 1 TiB, not {bytes} bytes"
+            ),
+            Error::InCloud { volume, notice } => {
+                write!(
+                    f,
+                    "volume '{volume}' is in the cloud, and only one place can write to it. \
+                     Continue on this device with: nanosb volume pull '{volume}'"
+                )?;
+                match notice {
+                    Some(notice) => write!(f, ". {notice}"),
+                    None => Ok(()),
+                }
+            }
+            Error::Linked(v) => write!(
+                f,
+                "volume '{v}' is linked to the cloud: unlink it first (nanosb volume unlink '{v}')"
             ),
             Error::Io(path, e) => write!(f, "{}: {e}", path.display()),
         }
@@ -170,6 +192,11 @@ impl SharedVolume {
         &self.name
     }
 
+    /// Its folder.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn disk(&self) -> PathBuf {
         self.dir.join(DISK_FILE)
     }
@@ -191,8 +218,9 @@ impl SharedVolume {
     /// Fail when another sandbox writes to the volume. The VM that starts
     /// takes the lock itself; this only says so early and clearly. A save that
     /// is going on is waited for: after a stop it can take long where a version
-    /// is a whole copy.
+    /// is a whole copy. One that is written in the cloud is refused too.
     pub fn check_free(&self) -> Result<()> {
+        self.check_writes_here()?;
         let _change = self.change()?;
         self.take(WAIT).map(|_| ())
     }
@@ -208,8 +236,12 @@ impl SharedVolume {
             .ok_or_else(|| Error::InUse(self.name.clone()))
     }
 
-    /// Delete the volume with its versions. Nobody may use it.
+    /// Delete the volume with its versions. Nobody may use it, and it must not be
+    /// linked: the cloud would wait for this device for ever.
     pub fn remove(self) -> Result<()> {
+        if self.link()?.is_some() {
+            return Err(Error::Linked(self.name));
+        }
         let change = self.change()?;
         let writer = self.take(WAIT)?;
         // Without these two nothing can start with it any more, so the locks
@@ -249,6 +281,11 @@ impl SharedVolume {
         }
         copy(&disk, dst)?;
         Ok((cloned, notice))
+    }
+
+    /// The disk of the version `id`, which may be gone.
+    pub fn version_disk(&self, id: &str) -> PathBuf {
+        self.checkpoint_file(id, "raw")
     }
 
     fn checkpoint_file(&self, id: &str, extension: &str) -> PathBuf {
@@ -366,6 +403,7 @@ impl SharedVolume {
     /// Make the version `id` the content of the volume, which nobody may use.
     /// What it holds now is saved first.
     pub fn restore(&self, id: &str) -> Result<()> {
+        self.check_writes_here()?;
         let _change = self.change()?;
         let known = self.checkpoints()?.iter().any(|c| c.id == id);
         if !known {
@@ -381,13 +419,51 @@ impl SharedVolume {
         let _writer = self.take(Duration::ZERO)?;
         let new = self.dir.join("disk.new");
         copy(&self.checkpoint_file(id, "raw"), &new)?;
+        self.begin_writing()?;
+        self.put_disk(&new)
+    }
+
+    /// Make the file `new` the disk. The caller holds the locks.
+    fn put_disk(&self, new: &Path) -> Result<()> {
         File::options()
             .write(true)
-            .open(&new)
+            .open(new)
             .and_then(|f| f.sync_all())
-            .map_err(at(&new))?;
+            .map_err(at(new))?;
         let disk = self.disk();
-        nanosb_platform::fs::replace_file(&new, &disk).map_err(at(&disk))
+        nanosb_platform::fs::replace_file(new, &disk).map_err(at(&disk))
+    }
+
+    /// Make the file `new`, on the same file system, the content of the volume, which
+    /// nobody may use. `placed` runs before anybody else can use it.
+    pub fn replace_disk(&self, new: &Path, placed: impl FnOnce() -> Result<()>) -> Result<()> {
+        let bytes = fs::metadata(new).map_err(at(new))?.len();
+        check_size(bytes)?;
+        let _change = self.change()?;
+        let _writer = self.take(WAIT)?;
+        self.put_disk(new)?;
+        self.record_size(bytes)?;
+        placed()
+    }
+
+    /// Say in `volume.json` how large the disk is, when that changed.
+    fn record_size(&self, bytes: u64) -> Result<()> {
+        let path = self.dir.join("volume.json");
+        let text = fs::read(&path).map_err(at(&path))?;
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&text).map_err(|e| Error::Io(path.clone(), e.into()))?;
+        if meta["quota_bytes"].as_u64() == Some(bytes) {
+            return Ok(());
+        }
+        meta["quota_bytes"] = bytes.into();
+        let tmp = path.with_extension("tmp");
+        File::create(&tmp)
+            .and_then(|mut f| {
+                f.write_all(meta.to_string().as_bytes())
+                    .and_then(|()| f.sync_all())
+            })
+            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &path))
+            .map_err(at(&path))
     }
 
     /// Copy the present content to the new file `dst`: the disk of a new
@@ -489,6 +565,34 @@ mod tests {
         assert_eq!(read(&v.checkpoint_file(&versions[0].id, "raw")), "later");
         assert!(matches!(v.restore("x"), Err(Error::NoCheckpoint { .. })));
         assert!(matches!(v.restore("../a"), Err(Error::NoCheckpoint { .. })));
+    }
+
+    #[test]
+    fn a_disk_from_elsewhere_takes_the_place_of_a_free_one() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        let new = root.path().join("new.raw");
+        fs::write(&new, "small").unwrap();
+        assert!(matches!(
+            v.replace_disk(&new, || Ok(())),
+            Err(Error::Size(5))
+        ));
+        File::options()
+            .write(true)
+            .open(&new)
+            .and_then(|f| f.set_len(SIZE + MIB))
+            .unwrap();
+        let vm = use_it(&v);
+        assert!(matches!(
+            v.replace_disk(&new, || panic!("placed")),
+            Err(Error::InUse(_))
+        ));
+        assert!(new.exists());
+        drop(vm);
+        v.replace_disk(&new, || Ok(())).unwrap();
+        assert_eq!(read(&v.disk()), "small");
+        let meta = fs::read_to_string(v.dir.join("volume.json")).unwrap();
+        assert!(meta.contains(&(SIZE + MIB).to_string()) && meta.contains("managed"));
     }
 
     #[test]

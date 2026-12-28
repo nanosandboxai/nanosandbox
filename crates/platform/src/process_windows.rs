@@ -659,6 +659,17 @@ pub fn install_stop_handler(flag: &'static AtomicBool) {
 /// (see [`configure_detached`]).
 pub fn detach_current_process() {}
 
+/// Let other programs go first: for work that nobody waits for.
+pub fn lower_priority() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+    };
+    // SAFETY: about this process only.
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
 /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, plus
 /// `CREATE_BREAKAWAY_FROM_JOB` unless the caller sits in a Job Object that
 /// forbids breakaway: there that flag makes `CreateProcess` fail with
