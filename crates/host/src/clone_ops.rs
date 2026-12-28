@@ -10,6 +10,8 @@
 use nanosb_platform::limited::{self, Limits};
 use std::path::{Path, PathBuf};
 
+use sandbox::clone_git::Vm;
+use sandbox::guest_end;
 use sandbox::{CloneTarget, ProjectMount};
 
 use crate::gitcmd::{At, CloneGit, UserRepo};
@@ -1207,6 +1209,7 @@ fn discard_in(
             "Discard refused: '{own}' {why}. Nothing was changed. Undo there what you don't want, or stop the sandbox and /discard again: that resets the clone."
         )))
     });
+    let works_there = elsewhere.is_some();
     let guest = match elsewhere {
         Some((true, why)) => {
             // (One that only starts has not all of its records yet.)
@@ -1240,6 +1243,15 @@ fn discard_in(
     }
     (asker.host_begins)();
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    let own = sandbox.filter(|_| !works_there);
+    let ends = [
+        own.and_then(|own| guest_end::end_of(&nanosb_protocol::dir_of(root, own))),
+        guest_end::last_end(root, clone),
+    ];
+    let vm = Vm::Down(ends.into_iter().flatten().max());
+    // Before any file is changed: it would end halfway.
+    git.is_free(vm)
+        .map_err(|e| format!("Discard refused: {e}. Nothing was changed."))?;
     git.unsettle()
         .map_err(|e| format!("Discard refused: {e}."))?;
     let out = At::Clone(&git)
@@ -1254,7 +1266,7 @@ fn discard_in(
         ));
     }
     git.fit_work_tree()
-        .and_then(|()| git.write_back(true))
+        .and_then(|()| git.write_back(vm))
         .map_err(|e| format!("Discard failed: {e}"))?;
     Ok(format!(
         "Discarded agent changes; clone reset to {}.",
@@ -2303,7 +2315,19 @@ mod tests {
             assert!(done.unwrap().contains("clone reset to"));
         });
         assert!(begun.get() && !clone.join("agent.txt").exists());
-        assert!(!clone.join(".git/index.lock").exists());
+        let lock = clone.join(".git/index.lock");
+        assert!(!lock.exists());
+
+        // The user commits there now, with an editor: nothing is reset under that.
+        commit(&clone, "more.txt");
+        std::fs::write(&lock, "").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(1);
+        let file = std::fs::File::options().write(true).open(&lock).unwrap();
+        file.set_modified(later).unwrap();
+        let why = discard_in(&root, &clone, &base, own, &STAYS, || Guest::NotAsked).unwrap_err();
+        assert!(why.contains("index.lock is there"), "{why}");
+        assert!(why.contains("Nothing was changed"), "{why}");
+        assert!(lock.exists() && clone.join("more.txt").exists());
     }
 
     /// Nobody's files are reset under them: who runs or starts there is asked first, a

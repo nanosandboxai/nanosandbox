@@ -580,7 +580,7 @@ fn commits_as_git(settings: &[(&str, &str)]) {
 
     // And the clone, when it lives on, has the commit.
     let before = git(&c.clone, &["rev-parse", "HEAD"]);
-    mine.write_back(true).unwrap();
+    mine.write_back(now_down()).unwrap();
     assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), id.to_string());
     assert_eq!(git(&c.clone, &["rev-parse", "HEAD~"]), before);
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "");
@@ -591,7 +591,7 @@ fn commits_as_git(settings: &[(&str, &str)]) {
     old.commit_all("late", "t", "t@t").unwrap().unwrap();
     git(&c.clone, &["add", "-A"]);
     git(&c.clone, &["commit", "-qm", "agent's"]);
-    assert!(old.write_back(false).is_err());
+    assert!(old.write_back(Vm::Runs).is_err());
     assert_eq!(git(&c.clone, &["log", "-1", "--format=%s"]), "agent's");
     assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
 }
@@ -1506,7 +1506,7 @@ fn the_index_of_the_agents_git_is_its_own() {
             git(&c.clone, &["add", "staged"]);
         }
         let before = std::fs::read(c.dot("index")).unwrap();
-        assert!(mine.write_back(false).is_err());
+        assert!(mine.write_back(Vm::Runs).is_err());
         assert_eq!(std::fs::read(c.dot("index")).unwrap(), before);
         assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
         assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
@@ -1515,44 +1515,51 @@ fn the_index_of_the_agents_git_is_its_own() {
     }
 }
 
-/// Once the sandbox is down, the lock its git left goes; that of the user's own git, which
-/// is at work in the clone just then, does not.
-#[test]
-fn only_a_lock_that_nobody_writes_to_is_stale() {
-    use std::time::Duration;
-    let c = Case::new();
-    let own = c.own();
-    let lock = c.dot("index.lock");
-    std::fs::write(&lock, "of a guest").unwrap();
-    let past = std::time::SystemTime::now() - Duration::from_secs(60);
-    let file = std::fs::File::options().write(true).open(&lock).unwrap();
-    file.set_modified(past).unwrap();
-    drop(file);
-    let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
-    mine.commit_all("m", "t", "t@t").unwrap().unwrap();
-    let since = std::time::Instant::now();
-    mine.write_back(true).unwrap();
-    assert!(since.elapsed() < Duration::from_secs(3) && !lock.exists());
+/// A VM that is down as of now.
+fn now_down() -> Vm {
+    Vm::Down(Some(std::time::SystemTime::now()))
+}
 
-    // The user's: it is written to, and gone after a while.
-    std::fs::write(c.clone.join("more"), "m").unwrap();
-    let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
-    mine.commit_all("m", "t", "t@t").unwrap().unwrap();
-    std::fs::write(&lock, "").unwrap();
-    std::thread::scope(|s| {
-        let user = s.spawn(|| {
-            for n in 0..20 {
-                std::thread::sleep(Duration::from_millis(200));
-                let held = std::fs::read(&lock).expect("the user's lock was taken away");
-                assert_eq!(held.len(), n);
-                std::fs::write(&lock, "x".repeat(n + 1)).unwrap();
-            }
-            std::fs::remove_file(&lock).unwrap();
-        });
-        mine.write_back(true).unwrap();
-        user.join().unwrap();
-    });
-    assert!(!lock.exists());
+/// Once the sandbox is down, the locks its git left go. A lock that is newer than its end
+/// is the user's own git's: it stays, however old it is, and so does the clone as it is.
+#[test]
+fn only_a_lock_from_before_the_end_of_the_vm_goes() {
+    use std::time::{Duration, SystemTime};
+    let ago = |secs| SystemTime::now() - Duration::from_secs(secs);
+    let branch = "refs/heads/nanosb/safe0001.lock";
+    for (name, detached) in [("index.lock", false), (branch, false), ("HEAD.lock", true)] {
+        let c = Case::new();
+        if detached {
+            git(&c.clone, &["checkout", "-q", "--detach"]);
+        }
+        let own = c.own();
+        let lock = c.dot(name);
+        let made = |secs| {
+            std::fs::write(&lock, "").unwrap();
+            let file = std::fs::File::options().write(true).open(&lock).unwrap();
+            file.set_modified(ago(secs)).unwrap();
+        };
+        let head = git(&c.clone, &["rev-parse", "HEAD"]);
+        // An editor is open for a commit, for ten minutes; and nobody knows the end.
+        for end in [Some(ago(3600)), None] {
+            made(600);
+            let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+            mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+            let why = mine.write_back(Vm::Down(end)).unwrap_err();
+            assert!(why.contains("git is at work there"), "{why}");
+            assert!(why.contains(&lock.display().to_string()), "{why}");
+            assert_eq!(mine.is_free(Vm::Down(end)), Err(why));
+            assert!(lock.exists(), "{name}");
+            assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+        }
+        // The guest's.
+        made(7200);
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+        mine.write_back(Vm::Down(Some(ago(3600)))).unwrap();
+        assert!(!lock.exists(), "{name}");
+        assert_ne!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+    }
 }
 
 /// Git on Windows can't see the links a guest makes: here it is told as little.
@@ -1600,7 +1607,7 @@ fn links_that_git_cannot_see_are_saved_as_links() {
         mine.commit_only(&[b"new".to_vec()], "m", "t", "t@t")
             .unwrap()
             .unwrap();
-        mine.write_back(false).unwrap();
+        mine.write_back(Vm::Runs).unwrap();
     }
     assert_eq!(
         git(&c.clone, &["status", "--porcelain"]),
@@ -1789,7 +1796,7 @@ fn what_the_host_resets_is_a_link_again() {
     BLIND.set(false);
     let to = std::fs::read_link(c.clone.join("link")).unwrap();
     assert_eq!(to, Path::new("file"));
-    host.write_back(true).unwrap();
+    host.write_back(now_down()).unwrap();
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "?? work");
 }
 
@@ -2057,7 +2064,7 @@ fn commit_only_over_a_head_that_moved_changes_nothing() {
     mine.commit_only(&[b"file".to_vec()], "m", "t", "t@t")
         .unwrap()
         .expect("a commit in its own git directory");
-    assert!(mine.write_back_with(false, Some(&store)).is_err());
+    assert!(mine.write_back_with(Vm::Runs, Some(&store)).is_err());
     assert_eq!(bytes("refs/heads/nanosb/safe0001"), r);
     assert_eq!(bytes("index"), i);
     assert_eq!(bytes("HEAD"), h);

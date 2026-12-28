@@ -36,6 +36,7 @@ pub mod deploy;
 mod embedded;
 pub mod error;
 pub mod folder_repo;
+pub mod guest_end;
 mod lfs;
 pub mod looks;
 pub mod project;

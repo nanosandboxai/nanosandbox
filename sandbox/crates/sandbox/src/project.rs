@@ -17,7 +17,7 @@ use std::process::Command;
 use tracing::warn;
 
 use crate::bring::{bring, bring_but, complete, Written};
-use crate::clone_git::{self, CloneGit};
+use crate::clone_git::{self, CloneGit, Vm};
 use crate::clone_worker::{self, Answer, Job, Problem};
 use crate::folder_repo::Agreed;
 use crate::lfs::{self, Store};
@@ -1644,7 +1644,7 @@ pub(crate) fn commit_and_sync(
         save_base(&source, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
-        if let Err(e) = git.write_back_with(true, Some(&Store::of(&source))) {
+        if let Err(e) = git.write_back_with(Vm::down(clone_path), Some(&Store::of(&source))) {
             warn!("auto_commit_and_sync: {}: {e}", clone_path.display());
         }
         Ok(())
@@ -3021,7 +3021,7 @@ pub(crate) fn commit_here(
     };
     let store = Store::of(&source.open()?);
     give_committed_lfs(&git, &store)?;
-    git.write_back_with(false, Some(&store))
+    git.write_back_with(Vm::Runs, Some(&store))
         .map_err(|e| format!("the clone could not take the commit: {e}"))?;
     Ok(Some(id.to_string()))
 }
@@ -3111,7 +3111,7 @@ pub(crate) fn publish_here(
     // The agent goes on from that commit. If it changed the branch meanwhile
     // its own stands: what is pushed is in the project's repository.
     if committed {
-        if let Err(e) = git.write_back_with(false, Some(&Store::of(&source))) {
+        if let Err(e) = git.write_back_with(Vm::Runs, Some(&Store::of(&source))) {
             warn!("the clone was not told of the commit: {e}");
         }
     }
@@ -3478,7 +3478,7 @@ pub(crate) fn save_clone(
         // again, and work that is done in it until then, build on it.
         if !problems.is_empty() {
             let store = Store::of(&source_repo);
-            if let Err(e) = git.write_back_with(true, Some(&store)) {
+            if let Err(e) = git.write_back_with(Vm::down(clone), Some(&store)) {
                 warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
