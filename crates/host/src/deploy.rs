@@ -1298,27 +1298,10 @@ fn work_on_disk(sandbox_dir: &Path, windows: bool) -> Option<String> {
     })
 }
 
-/// Whether a boot with `config` makes the sandbox's writable disk anew: the disk
-/// can't change its size, and `fresh_rootfs` wants a new one each time (the
-/// runtime's `prepare_writable_disk`).
+/// Whether a boot with `config` makes the sandbox's writable disk anew: `fresh_rootfs` wants a
+/// new one each time (the runtime's `prepare_writable_disk`). Another size never does.
 fn replaces_disk(sandbox_dir: &Path, config: &runtime_config::SandboxConfig) -> bool {
-    let Ok(disk) = std::fs::metadata(sandbox_dir.join("rw.ext4")) else {
-        return false;
-    };
-    config.fresh_rootfs || disk.len() != disk_bytes(config.disk_quota_mb)
-}
-
-/// The size of the writable disk of a sandbox with the `disk` limit `quota_mb`,
-/// as the supervisor and the runtime's `writable_disk_bytes` make it.
-pub fn disk_bytes(quota_mb: u64) -> u64 {
-    let mb = match quota_mb {
-        0 => crate::capacity::sandbox_disk_quota_mb().unwrap_or(0),
-        mb => mb,
-    };
-    match mb {
-        0 => (16 * 1024) << 20,
-        mb => mb.max(64) << 20,
-    }
+    config.fresh_rootfs && sandbox_dir.join("rw.ext4").exists()
 }
 
 /// Refuse a start of the sandbox in `sandbox_dir` as `config` that would delete
@@ -1343,8 +1326,7 @@ pub(crate) fn refuse_disk_loss_on(
     let name = sandbox_dir.file_name().unwrap_or_default();
     let name = name.to_string_lossy();
     let what = match replaces_disk(sandbox_dir, config) {
-        true if config.fresh_rootfs => "`fresh_rootfs` would delete its disk",
-        true => "another `disk` size would delete its disk",
+        true => "`fresh_rootfs` would start it on another disk",
         false => "it would no longer work on what its disk has",
     };
     let how = save_by_cli_on(sandbox_dir, &name, windows);
@@ -2286,8 +2268,7 @@ pub(crate) mod tests {
     }
 
     /// No start deletes or hides what a sandbox's disk has of its project
-    /// (Windows): not with another disk size, nor `fresh_rootfs`, nor as another
-    /// sandbox of that name.
+    /// (Windows): not with `fresh_rootfs`, nor as another sandbox of that name.
     #[test]
     fn a_start_never_takes_a_disk_with_work_on_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2327,8 +2308,12 @@ pub(crate) mod tests {
             assert!(why.contains("nanosb rm --discard-unsaved sb"), "{why}");
             assert_eq!(super::refuse_disk_loss_on(&dir, &c, false), Ok(()));
         };
-        refused(&|c| c.disk_quota_mb = 200, "another `disk` size");
-        refused(&|c| c.disk_quota_mb = 0, "another `disk` size");
+        // Another size leaves the disk as it is.
+        for mb in [0, 64, 200] {
+            let mut c = same.clone();
+            c.disk_quota_mb = mb;
+            assert_eq!(start(&c), Ok(()), "{mb}");
+        }
         refused(&|c| c.fresh_rootfs = true, "`fresh_rootfs`");
         refused(&|c| c.project = None, "no longer work on");
         // The first start, and one after the disk is gone, take nothing.
@@ -2697,12 +2682,12 @@ pub(crate) mod tests {
         super::refuse_removal_on(dir, true).unwrap_err();
         let shared = runtime_config::SandboxConfig {
             workspace_mode: runtime_config::WorkspaceMode::Shared,
-            disk_quota_mb: 64,
+            fresh_rootfs: true,
             ..Default::default()
         };
         super::refuse_disk_loss_on(dir, &shared, true).unwrap();
         // The word counts in the process it was given to: another one asks, where it
-        // would delete the disk.
+        // would get another disk.
         let file = dir.join("given-up.json");
         let mine = std::fs::read_to_string(&file).unwrap();
         let mut theirs: serde_json::Value = serde_json::from_str(&mine).unwrap();
@@ -2710,7 +2695,7 @@ pub(crate) mod tests {
         theirs["by"] = serde_json::json!([1, 2]);
         std::fs::write(&file, theirs.to_string()).unwrap();
         let why = super::refuse_disk_loss_on(dir, &shared, true).unwrap_err();
-        assert!(why.contains("would delete its disk"), "{why}");
+        assert!(why.contains("would start it on another disk"), "{why}");
         assert!(
             why.contains("rm --discard-unsaved") && !why.contains("saves it"),
             "{why}"
