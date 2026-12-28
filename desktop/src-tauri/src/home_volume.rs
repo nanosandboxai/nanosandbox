@@ -6,7 +6,7 @@ use std::path::Path;
 
 use nanosb_client::SandboxClient;
 use nanosb_host::agent::{CreateAgent, CreatedAgent};
-use nanosb_host::home_volume::{plan, recorded, Claim, InUse};
+use nanosb_host::home_volume::{plan, record, recorded, Claim, InUse};
 use nanosb_host::volumes::{VolumeError, VolumeRegistry};
 use sandbox::HomeVolume;
 use serde::{Deserialize, Serialize};
@@ -177,27 +177,6 @@ fn again(
         }
     }
     Ok(None)
-}
-
-/// Write into the record of the sandbox in `dir` that it has `other` instead of the home
-/// volume `had`, or none: it is made again from that record, a Retry too.
-fn record(dir: &Path, had: &str, other: Option<(&str, &Path)>) -> anyhow::Result<()> {
-    let file = dir.join("config.json");
-    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
-    let is_home = |m: &serde_json::Value| m["volume"].as_str() == Some(had);
-    if let Some(mounts) = config["mounts"].as_array_mut() {
-        match other {
-            None => mounts.retain(|m| !is_home(m)),
-            Some((volume, disk)) => {
-                for mount in mounts.iter_mut().filter(|m| is_home(m)) {
-                    mount["volume"] = volume.into();
-                    mount["host_path"] = serde_json::to_value(disk)?;
-                }
-            }
-        }
-    }
-    crate::sandbox_skills::write_atomic(&file, &serde_json::to_vec_pretty(&config)?)?;
-    Ok(())
 }
 
 /// Have the sandboxes that write to `disk` write everything to it before it is copied.
