@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use hyper_util::client::proxy::matcher::Matcher;
 use oci_client::client::{BlobResponse, ClientConfig, SizedStream};
 use oci_client::errors::{DigestError, OciDistributionError, OciErrorCode};
 use oci_client::manifest::{OciDescriptor, OciImageManifest};
@@ -107,44 +108,84 @@ enum Limit {
     Pulls,
 }
 
-/// Whether `e` is that. (`oci-client` keeps no header of an answer, so what the registry
+/// The server's own words in `e`, in small letters.
+fn words(e: &OciDistributionError) -> String {
+    let words = match e {
+        OciDistributionError::ServerError { message, .. } => message.clone(),
+        OciDistributionError::RegistryError { envelope, .. } => envelope.to_string(),
+        OciDistributionError::AuthenticationFailure(text) => text.clone(),
+        _ => String::new(),
+    };
+    words.to_lowercase()
+}
+
+fn says(e: &OciDistributionError, any: &[&str]) -> bool {
+    let words = words(e);
+    any.iter().any(|w| words.contains(w))
+}
+
+/// Whether `e` says 429. (`oci-client` keeps no header of an answer, so what the registry
 /// says in `Retry-After` is not known here, and no status of a token server's.)
-fn limit(e: &OciDistributionError) -> Option<Limit> {
-    let text = e.to_string().to_lowercase();
-    let says = |any: &[&str]| any.iter().any(|w| text.contains(w));
-    let too_many = match e {
+fn too_many(e: &OciDistributionError) -> bool {
+    match e {
         OciDistributionError::ServerError { code, .. } => *code == 429,
         OciDistributionError::RegistryError { envelope, .. } => {
             let mut errors = envelope.errors.iter();
             errors.any(|e| e.code == OciErrorCode::Toomanyrequests)
         }
-        OciDistributionError::AuthenticationFailure(_) => {
-            says(&["toomanyrequests", "too many requests", "rate exceeded"])
-        }
-        _ => false,
-    };
-    let pulls = says(&["pull rate limit", "pull limit", "download rate limit"]);
-    match (too_many, pulls) {
+        _ => says(
+            e,
+            &["toomanyrequests", "too many requests", "rate exceeded"],
+        ),
+    }
+}
+
+/// Whether `e` turns the sign-in away, as Docker Hub does with 429 after many wrong ones.
+fn sign_in_refused(e: &OciDistributionError) -> bool {
+    too_many(e) && says(e, &["login", "attempt"])
+}
+
+fn limit(e: &OciDistributionError) -> Option<Limit> {
+    let pulls = says(e, &["pull rate limit", "pull limit", "download rate limit"]);
+    match (too_many(e), pulls) {
         (false, _) => None,
         (true, true) => Some(Limit::Pulls),
+        (true, false) if sign_in_refused(e) => None,
         (true, false) => Some(Limit::Soon),
+    }
+}
+
+/// What helps against `e`.
+fn hint(e: &OciDistributionError) -> &'static str {
+    match limit(e) {
+        Some(Limit::Pulls) => {
+            ". The registry allows only so many pulls for each address in a certain time. Try \
+             again later, or sign in with `docker login`: an account has a limit of its own"
+        }
+        Some(Limit::Soon) => {
+            ". The registry has too many requests at the moment: try again in a minute"
+        }
+        None if sign_in_refused(e) => {
+            ". The registry refuses the sign-in for now: wait before you try again, and check it \
+             with `docker login`"
+        }
+        None => "",
     }
 }
 
 /// What the user reads of `e`.
 fn said(e: &OciDistributionError) -> String {
-    if timed_out(e) {
-        return "it went silent".to_string();
+    match timed_out(e) {
+        true => "it went silent".to_string(),
+        false => format!("{e}{}", hint(e)),
     }
-    match limit(e) {
-        Some(Limit::Pulls) => format!(
-            "{e}. The registry allows only so many pulls for each address in a certain time. \
-             Try again later, or sign in with `docker login`: an account has a limit of its own"
-        ),
-        Some(Limit::Soon) => {
-            format!("{e}. The registry has too many requests at the moment: try again in a minute")
-        }
-        None => e.to_string(),
+}
+
+/// [`said`], with no more of the server's words than one line has.
+fn said_short(e: &OciDistributionError) -> String {
+    match timed_out(e) {
+        true => said(e),
+        false => format!("{}{}", short(&e.to_string()), hint(e)),
     }
 }
 
@@ -235,19 +276,33 @@ fn nobody(e: &OciDistributionError) -> bool {
     false
 }
 
+/// Where the registry of `image` is.
+fn address(image: &Reference, http: bool) -> String {
+    let host = image.resolve_registry();
+    let port = host.rsplit_once(':').map(|(_, port)| port.parse::<u16>());
+    match port {
+        Some(Ok(_)) => host.to_string(),
+        _ => format!("{host}:{}", if http { 80 } else { 443 }),
+    }
+}
+
+/// Whether `reqwest` asks the registry of `image` through a proxy.
+fn proxied(matcher: &Matcher, image: &Reference, http: bool) -> bool {
+    let scheme = if http { "http" } else { "https" };
+    let url = format!("{scheme}://{}/", address(image, http)).parse();
+    url.is_ok_and(|url| matcher.intercept(&url).is_some())
+}
+
 /// Whether anything takes a connection at the registry of `image` within `limit`. The
 /// question itself can't tell when its time is up: Windows says only after about two
 /// seconds that a connection is refused, a name's addresses are tried one after the
-/// other, and a name server may be silent.
+/// other, and a name server may be silent. Behind a proxy nobody knows: it may be there.
 pub(crate) async fn reachable(image: &Reference, http: bool, limit: Duration) -> bool {
-    let host = image.resolve_registry();
-    let port = host
-        .rsplit_once(':')
-        .and_then(|(_, p)| p.parse::<u16>().ok());
-    let at = match port {
-        Some(_) => host.to_string(),
-        None => format!("{host}:{}", if http { 80 } else { 443 }),
-    };
+    // (The same settings that `reqwest` reads.)
+    if proxied(&Matcher::from_system(), image, http) {
+        return true;
+    }
+    let at = address(image, http);
     let connect = async {
         let all = tokio::net::lookup_host(at).await.ok()?;
         let all = all.map(|a| Box::pin(tokio::net::TcpStream::connect(a)));
@@ -291,15 +346,15 @@ pub(crate) async fn manifest(
         let mut no_token = refused.clone();
         if refused.is_none() {
             if let Err(e) = client.auth(image, auth, RegistryOperation::Pull).await {
-                let why = format!("No token: {}", short(&said(&e)));
-                // (One that was turned away unread is no wrong one.)
-                let busy = limit(&e) == Some(Limit::Soon) && tries < most;
-                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) && !busy {
-                    // Never the same password again: a few wrong ones can lock an
-                    // account. The image may be a public one.
+                let why = format!("No token: {}", said_short(&e));
+                if matches!(auth, RegistryAuth::Basic(..)) && answered(&e) {
+                    // Never the same password again, whatever the answer means: a few
+                    // wrong ones can lock an account. The image may be a public one.
                     warn!("{image}: the sign-in is not taken; going on without it. {why}");
                     (*client, auth) = (stranger()?, &RegistryAuth::Anonymous);
                     refused = Some(why.clone());
+                } else if limit(&e) == Some(Limit::Pulls) {
+                    return Err(why.into());
                 } else if tries < most {
                     warn!("{image}: {why}; trying again");
                     tokio::time::sleep(pause(&e, PAUSE / 2) * tries).await;
