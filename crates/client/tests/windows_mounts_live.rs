@@ -17,6 +17,8 @@
 #![cfg(windows)]
 #[path = "live_common/hub.rs"]
 mod hub;
+#[path = "live_common/images.rs"]
+mod images;
 use hub::hub;
 
 use std::path::{Path, PathBuf};
@@ -75,7 +77,11 @@ fn start_daemon(tag: &str) -> Daemon {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    Daemon { child, socket, dir }
+    let d = Daemon { child, socket, dir };
+    images::pull_once(&image(), |i| {
+        SandboxClient::connect(&d.socket)?.image_pull(i, |_| ())
+    });
+    d
 }
 
 fn image() -> String {

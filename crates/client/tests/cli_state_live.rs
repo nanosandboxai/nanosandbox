@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod live_common;
-use live_common::{read_state, runtime_bin, sh_ok, start_daemon};
+use live_common::{images, read_state, runtime_bin, sh_ok, start_daemon};
 
 /// Only one test has sandboxes at a time.
 fn turn() -> MutexGuard<'static, ()> {
@@ -59,7 +59,13 @@ fn fails(cmd: &mut Command) -> String {
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    let image =
+        std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| {
+        let out = nanosb(&["pull", i]).output().unwrap();
+        out.status.success().then_some(()).ok_or(text(&out))
+    });
+    image
 }
 
 /// The name of a sandbox that is removed on drop.

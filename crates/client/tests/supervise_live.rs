@@ -445,6 +445,10 @@ impl Run {
         let name = format!("sup-{tag}-{}", std::process::id());
         let image =
             std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+        live_common::images::pull_once(&image, |i| {
+            let out = Command::new(nanosb()).args(["pull", i]).output().unwrap();
+            out.status.success().then_some(()).ok_or(said(&out))
+        });
         let said = tempfile::NamedTempFile::new().unwrap();
         let to = said.reopen().unwrap();
         let child = Command::new(nanosb())

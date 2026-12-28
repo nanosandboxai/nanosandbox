@@ -2,6 +2,9 @@
 //! nanosandbox home, command runners and small assertions.
 #![allow(dead_code)]
 
+#[path = "../live_common/images.rs"]
+mod images;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -315,7 +318,12 @@ pub fn capture(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<String>> {
 
 /// The image the suites boot (small; has busybox).
 pub fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "alpine:3.19".into())
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "alpine:3.19".into());
+    images::pull_once(&image, |i| {
+        let r = nanosb(&["pull", i]);
+        (r.code == 0).then_some(()).ok_or(r.out + &r.err)
+    });
+    image
 }
 
 /// Write a file, creating its parent directory.

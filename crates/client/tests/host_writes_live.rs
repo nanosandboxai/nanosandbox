@@ -11,6 +11,8 @@
 #![cfg(unix)]
 #[path = "live_common/hub.rs"]
 mod hub;
+#[path = "live_common/images.rs"]
+mod images;
 use hub::hub;
 
 use std::path::{Path, PathBuf};
@@ -73,8 +75,9 @@ fn start_with(tag: &str, image: &str, cpus: u32) -> (Daemon, Sandbox, PathBuf) {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    let sb = SandboxClient::connect(&socket)
-        .unwrap()
+    let client = SandboxClient::connect(&socket).unwrap();
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
+    let sb = client
         .create_with(
             SandboxBuilder::new(image)
                 .memory_mb(512)

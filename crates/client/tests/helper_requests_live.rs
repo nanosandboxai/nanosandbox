@@ -8,7 +8,7 @@ mod live_common;
 
 use std::time::Duration;
 
-use live_common::{start_daemon, Daemon, SandboxGuard};
+use live_common::{images, start_daemon, Daemon, SandboxGuard};
 use nanosb_client::connection::Connection;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 use nanosb_platform::local::LocalStream;
@@ -19,6 +19,7 @@ use nanosb_protocol::{
 fn sandbox(d: &Daemon, name: &str) -> SandboxGuard {
     let client = SandboxClient::connect(&d.socket).unwrap();
     let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let name = format!("{name}{}", std::process::id());
     let spec = SandboxBuilder::new(image).name(&name).memory_mb(512);
     client.create_with(spec).expect("create");

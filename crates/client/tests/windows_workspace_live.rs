@@ -17,6 +17,8 @@
 #![cfg(windows)]
 #[path = "live_common/hub.rs"]
 mod hub;
+#[path = "live_common/images.rs"]
+mod images;
 use hub::hub;
 
 use std::path::{Path, PathBuf};
@@ -42,7 +44,13 @@ fn nanosb_bin() -> PathBuf {
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_GIT_TEST_IMAGE").unwrap_or_else(|_| hub("docker.io/alpine/git:latest"))
+    let image = std::env::var("NANOSB_GIT_TEST_IMAGE")
+        .unwrap_or_else(|_| hub("docker.io/alpine/git:latest"));
+    images::pull_once(&image, |i| {
+        let (code, out, err) = nanosb(&["pull", i]);
+        (code == 0).then_some(()).ok_or(out + &err)
+    });
+    image
 }
 
 fn nanosb(args: &[&str]) -> (i32, String, String) {
