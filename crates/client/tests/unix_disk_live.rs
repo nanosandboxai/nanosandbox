@@ -23,10 +23,13 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use hub::hub;
 use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
 mod disk_formats;
+#[path = "live_common/hub.rs"]
+mod hub;
 mod root_image;
 
 struct Daemon {
@@ -82,7 +85,7 @@ fn start_daemon(tag: &str) -> Daemon {
 }
 
 fn image() -> String {
-    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| hub("library/alpine:latest"))
 }
 
 fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {
