@@ -176,7 +176,8 @@ session and file request from then on (a command of the host's own names `word` 
 SIGKILL until none is left. Before that it takes the terminals from their sessions: the
 kernel would send SIGHUP to the programs in a terminal when its first program or its
 holder (tmux) ends, also while they save their work. They can go on reading and writing
-there, but `/dev/tty` is gone. (Where the agent may not do that, a program in a terminal
+there while the terminal's holder runs; once that has ended too, they get I/O errors.
+`/dev/tty` is gone for them at once. (Where the agent may not do that, a program in a terminal
 can still be ended by such a SIGHUP.) An interactive shell ignores SIGTERM: it gets
 SIGHUP, as when its terminal closes, once nothing but such shells runs in its session, as it
 passes it on to its jobs. It spares itself and what it was started
