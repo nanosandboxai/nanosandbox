@@ -1,7 +1,7 @@
 # Moving `nanosanbox-win` into `nanosandbox`, then removing it
 
 Status: rewritten 2026-12-28 for the current `main` of both repositories. The
-import itself has not started. Implementation plan:
+import is on the PR's branch; the plan has the state of each task. Implementation plan:
 [2026-12-24-windows-repo-migration.md](../superpowers/plans/2026-12-24-windows-repo-migration.md).
 
 ## 1. Goal

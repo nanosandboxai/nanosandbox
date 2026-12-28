@@ -39,14 +39,14 @@
 
 | Task | What | State |
 |---|---|---|
-| 1 | Rust 1.101.0 | on the branch; one lint and CI open |
+| 1 | Rust 1.101.0 | done; CI open |
 | — | libkrun update | done, on `main` without this PR |
-| 2 | Only `v*` tags are product releases | open |
-| 3 | Import, workspace | open |
-| 4 | Workflows | open |
-| 5 | Windows release from one checkout | open |
-| 6 | VM scripts, skills, agent rules, docs | open |
-| 7 | One copy of scripts and docs; the old repository's history | open |
+| 2 | Only `v*` tags are product releases | done; the Pester test runs in CI |
+| 3 | Import (`19b76a4`), workspace | done |
+| 4 | Workflows | done; CI open |
+| 5 | Windows release from one checkout | done; CI open |
+| 6 | VM scripts, skills, agent rules, docs | done |
+| 7 | One copy of scripts and docs; the old repository's history | done; `libkrunfw.dll` hash to compare in CI |
 | 8 | Deps release `windows-deps-v1` | open |
 | 9 | Verify and merge | open; after the `v0.4.0` tag |
 | 10 | Archive, then delete | open |
@@ -215,6 +215,7 @@ git ls-files 'windows/deps/*.patch' | git check-attr --stdin text | grep -v 'tex
 **Files:** Modify `windows/deps/package-deps.ps1` and `windows/deps/README.md` (workflow name), `.github/workflows/release-windows.yml`, `.github/workflows/release.yml`, `docs/windows.md`
 
 - [ ] **Step 1:** Replace `release-deps.yml` with `windows-deps.yml` in the release note and README; commit; push; `windows-deps.yml` green.
+  Know before asking: `uninstall.sh` of versions up to 0.4.0 without Task 2 takes the newest release of any kind. While `windows-deps-v1` is the newest, it warns and leaves `libkrunfw` and `gvproxy` in place; the next product release ends that. Best: `windows-deps-v1` first, 0.4.0 after it, or Task 2 in 0.4.0.
 - [ ] **Step 2 (ask):** `git tag windows-deps-v1 HEAD && git push origin windows-deps-v1`.
 - [ ] **Step 3:** The release is a prerelease; `gh api repos/nanosandboxai/nanosandbox/releases/latest --jq .tag_name` still prints a `v*` tag; the zip matches its `.sha256`; the kernel source is attached (GPL).
 - [ ] **Step 4:** `WIN_DEPS_REPO: nanosandboxai/nanosandbox`, `WIN_DEPS_RELEASE: windows-deps-v1`, the new `WIN_DEPS_SHA256`. Remove `WIN_DEPS_RUN_ID`, the artifact download step and the `actions: read` permission in both workflows. Update "Release pins".
