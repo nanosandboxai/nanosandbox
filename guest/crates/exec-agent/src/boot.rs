@@ -261,6 +261,7 @@ mod linux {
             Ok(file) => crate::flush::keep_disk(file.into()),
             Err(e) => diag(&format!("exec-agent: open {RW}: {e}")),
         }
+        crate::grow::own_disk(rw, RW);
         for d in ["upper", "work"] {
             step(&format!("mkdir {RW}/{d}"), mkdir_p(&format!("{RW}/{d}")))?;
         }

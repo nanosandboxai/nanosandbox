@@ -274,7 +274,10 @@ mod cli {
             allow_no_env: bool,
 
             /// Give a sandbox whose own disk is damaged a new one. Packages and
-            /// other files on the disk are lost; its state is kept
+            /// other files on the disk are lost; its state is kept. Also one whose
+            /// disk was made over another disk image than its root is now, or is
+            /// larger than its `disk` says now: that disk stays in the sandbox's
+            /// folder
             #[arg(long)]
             new_disk: bool,
 
@@ -1676,7 +1679,7 @@ mod cli {
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
                 )
             };
-            if !nanosb_host::supervisor::disk_damaged(&dir) {
+            if !nanosb_host::supervisor::disk_swap::replaceable(&dir) {
                 return Err(sound());
             }
             // Held until it runs on the new disk, or has its old one back. That
@@ -1684,18 +1687,25 @@ mod cli {
             let claim = nanosb_host::starting::claim(&dir)?;
             if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
                 anyhow::bail!(
-                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
+                    "the disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
                     nanosb_platform::shell::word_or(&sandbox_id.to_string(), "name")
                 );
             }
             nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
-            let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
+            let swap =
+                nanosb_host::supervisor::disk_swap::set_aside_asked(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
+                // (That a sound one stays is said once the sandbox runs.)
                 Some(kept) => println!(
-                    "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
-                    kept.display()
+                    "Starting {sandbox_id} on a new disk. The old one is kept at {}{}.",
+                    kept.display(),
+                    if swap.is_damaged() {
+                        " until it runs"
+                    } else {
+                        ""
+                    }
                 ),
-                None => println!("Starting {sandbox_id} on a new disk. The damaged one was gone."),
+                None => println!("Starting {sandbox_id} on a new disk. The old one was gone."),
             }
             // Not through the helper: the claim is this process's.
             let started = nanosb_cli::deploy::restart_claimed(
@@ -1707,12 +1717,19 @@ mod cli {
             .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
                 Ok(()) => {
-                    swap.done();
+                    let why = swap.why();
+                    let kept = swap.done();
                     println!(
                         "{} Restarted {} on a new disk",
                         "✓".green(),
                         sandbox_id.bold()
                     );
+                    if let Some(kept) = kept {
+                        println!(
+                            "Its old disk is sound, but {why}. It stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
+                            kept.display()
+                        );
+                    }
                     print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
                         sandbox_id,
                     ));
@@ -1720,7 +1737,7 @@ mod cli {
                 }
                 Err(e) if swap.kept_at().is_none() => Err(e),
                 Err(e) => match swap.undo() {
-                    Ok(()) => Err(e.context("it did not start, so its damaged disk was put back")),
+                    Ok(()) => Err(e.context("it did not start, so its old disk was put back")),
                     Err(kept) => Err(e.context(kept)),
                 },
             };

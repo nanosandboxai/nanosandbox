@@ -2632,12 +2632,19 @@ impl LibkrunRuntime {
                 // (Not in a folder of the user's.)
                 let base_dir = d.base.parent().filter(|_| !d.users_image);
                 let spare_dir = base_dir.map(Path::to_path_buf);
+                let mark = d
+                    .users_image
+                    .then(|| super::root_mark::mark_of(&d.base, &d.base_format))
+                    .transpose()
+                    .map_err(|e| format!("the disk image {}: {e}", d.base.display()))?;
+                let over = mark.map(|mark| (d.base.as_path(), mark));
                 let (rw, rw_bytes) = super::disk_boot::prepare_writable_disk(
                     sandbox_id,
                     &d.disk_dir,
                     d.quota_mb,
                     d.fresh,
                     spare_dir.as_deref(),
+                    over,
                 )
                 .map_err(|e| format!("writable disk: {e}"))?;
                 spare = spare_dir.map(|dir| (dir, rw_bytes));

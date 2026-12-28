@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub mod firmware;
+pub mod own_disk;
 pub use firmware::{
     firmware_dir, firmware_dir_for, firmware_dir_in, install_root, runtime_dir, runtime_dir_from,
     LIBKRUNFW, RUNTIME_DIR_ENV,
@@ -100,6 +101,15 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// Where the host puts the sources of patches in the boot root of a disk root, for
 /// `exec-agent boot`, which reads them once the new root is up.
 pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
+
+/// What the error of a start says when the disk image that the user gave as the root is not
+/// the one that the sandbox's own disk was made over. Only a new disk helps, or the old image.
+pub const ROOT_IMAGE_CHANGED: &str =
+    "the disk image of the root is another one than the sandbox's disk was made over";
+
+/// Beginning of the names of such disks once the sandbox has a new one: they are kept in its
+/// folder, `rw-other-image.ext4`, `rw-other-image-2.ext4`, …
+pub const OTHER_IMAGE_DISK: &str = "rw-other-image";
 
 /// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
 /// on Windows, which has no such root).
