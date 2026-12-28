@@ -410,6 +410,19 @@ impl Reason {
         }
     }
 
+    /// The same, of a sandbox whose own disk is `disk`. Of one whose file system is
+    /// destroyed the kernel says nothing that gets here: it finds none there at all.
+    pub fn of_disk(self, disk: &std::path::Path) -> Self {
+        let destroyed = || matches!(runtime::disk_image::disk_uuid(disk), Ok(None));
+        match self.disk_damaged || !destroyed() {
+            true => self,
+            false => Self {
+                text: format!("{DISK_DAMAGED} ({})", self.text),
+                disk_damaged: true,
+            },
+        }
+    }
+
     /// The failure to record, in the boot phase `phase`.
     pub fn failure(self, phase: &str) -> StartFailure {
         StartFailure {
@@ -642,6 +655,31 @@ mod tests {
             assert!(reason.text.starts_with(DISK_DAMAGED), "{reason:?}");
             assert!(reason.text.contains("nanosb-boot-") && reason.disk_damaged);
         }
+    }
+
+    /// The guest finds no file system on a disk whose superblock is gone, and nothing of
+    /// that is in its lines.
+    #[test]
+    fn a_destroyed_disk_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("rw.ext4");
+        let of = |bytes: &[u8]| {
+            std::fs::write(&disk, bytes).unwrap();
+            exit_reason(&["a line".into()], Some(125), None).of_disk(&disk)
+        };
+        for gone in [0, 0xff] {
+            let reason = of(&[gone; 8192]);
+            assert!(reason.disk_damaged, "{reason:?}");
+            assert!(reason.text.starts_with(DISK_DAMAGED) && reason.text.contains("a line"));
+        }
+        let mut sound = [0; 8192];
+        sound[1080..1082].copy_from_slice(&0xef53u16.to_le_bytes());
+        assert!(!of(&sound).disk_damaged);
+        // There is none, or it can't be read: nobody knows.
+        assert!(!of(b"").disk_damaged);
+        std::fs::remove_file(&disk).unwrap();
+        let reason = exit_reason(&NONE.map(String::from), None, None).of_disk(&disk);
+        assert!(!reason.disk_damaged);
     }
 
     /// Whatever became of the note in the file: it was never written, is empty,

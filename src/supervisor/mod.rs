@@ -2033,6 +2033,11 @@ fn never_ran(
         Some(_) => vm_log::exit_reason(&lines(), exit_code, command),
         None => vm_log::no_run_reason(&lines(), exit_code, command),
     };
+    let disk = config.disk_dir.as_ref().filter(|_| disk_root);
+    let reason = match disk.map(|dir| dir.join("rw.ext4")) {
+        Some(disk) => reason.of_disk(&disk),
+        None => reason,
+    };
     // A VM that ended with 0 without its workload is no success.
     Some((reason, exit_code.filter(|c| *c != 0)))
 }
