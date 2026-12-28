@@ -252,6 +252,34 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     win_acl::set_user_only_dacl(path, is_dir)
 }
 
+/// Create the folder `dir` for the current user alone, with those above it that are
+/// missing. It is never open to others, not even for a moment. One that is there is
+/// restricted. An error when others can still enter it.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Err(e) if !(e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir()) => return Err(e),
+        _ => restrict_to_user(dir, true)?,
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)?.permissions().mode() & 0o777;
+        if mode != 0o700 {
+            return Err(io::Error::other(format!(
+                "{} has mode {mode:o} after chmod 0700",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Restrict the log that was opened at `path`: one that was there may be open to
 /// others. Only a regular file: `path` may be, or lead to, a device that belongs
 /// to everyone, as `/dev/null`.
@@ -925,6 +953,29 @@ pub(crate) mod tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&f), 0o600);
         assert_eq!(mode(dir.path()), 0o700);
+    }
+
+    #[test]
+    fn a_private_dir_is_made_or_restricted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/web");
+        create_private_dir(&dir).unwrap();
+        std::fs::write(dir.join("a"), "kept").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o700);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            create_private_dir(&dir).unwrap();
+            assert_eq!(mode(), 0o700);
+        }
+        create_private_dir(&dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"kept");
+        // What is no folder is an error, and stays.
+        let e = create_private_dir(&dir.join("a")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(create_private_dir(&dir.join("a/b")).is_err());
     }
 
     #[cfg(unix)]

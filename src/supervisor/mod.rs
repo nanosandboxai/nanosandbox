@@ -316,15 +316,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     let sandbox_dir = nanosb_host::supervisor::sandbox_dir(&args.sandbox_name);
 
-    // Create sandbox directory structure
+    // Create sandbox directory structure, for this user alone: `exec.sock` is
+    // made in it with the umask's mode.
     let logs_dir = sandbox_dir.join("logs");
-    std::fs::create_dir_all(&logs_dir).unwrap_or_else(|e| {
-        eprintln!("Failed to create sandbox dirs: {}", e);
-        std::process::exit(1);
-    });
-
-    // Set 0700 on sandbox dir
-    let _ = sys::restrict_to_user(&sandbox_dir, true);
+    sys::create_private_dir(&sandbox_dir)
+        .and_then(|()| std::fs::create_dir_all(&logs_dir))
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to create sandbox dirs: {}", e);
+            std::process::exit(1);
+        });
 
     // Parse config
     let config: SandboxConfig = match serde_json::from_str(&args.config_json) {
@@ -1469,6 +1469,8 @@ enum GuestWait {
     VmExited,
     /// A stop was asked for (control socket or signal) while it waited.
     Stopped,
+    /// `exec.sock` could not be restricted to this user: the start failed.
+    Unrestricted(std::io::ErrorKind),
 }
 
 /// Whether `sandbox_dir` still belongs to this supervisor: its `state.json`
@@ -2006,7 +2008,8 @@ fn console_stderr(
     }
 }
 
-/// Why a start failed whose VM ended before its agent answered (with the last
+/// Why a start failed whose `exec.sock` could not be restricted, or whose VM ended
+/// before its agent answered (with the last
 /// `lines` of that boot), and the VM's exit code; `None` when the workload ran
 /// and is simply over, or the VM still runs. The agent answers only once the workload's program was executed, so
 /// [`GuestWait::Ready`] needs no second look.
@@ -2016,6 +2019,9 @@ fn never_ran(
     config: &runtime::config::SandboxConfig,
     lines: &dyn Fn() -> Vec<String>,
 ) -> Option<(vm_log::Reason, Option<i32>)> {
+    if let GuestWait::Unrestricted(why) = guest {
+        return Some((vm_log::unrestricted_reason(why), None));
+    }
     if guest != GuestWait::VmExited {
         return None;
     }
@@ -2062,7 +2068,7 @@ fn guest_agent_answers(exec_sock: &Path) -> bool {
 /// ([`guest_agent_answers`]), up to `cap`, checking `vm_exited` and
 /// `stopped` on every poll so a VM that dies during boot, or a stop, ends
 /// the wait at once. The socket is locked down to 0600 as soon as it
-/// appears; polls back off from 10 ms to 500 ms (`retry_backoff`).
+/// appears, or the wait ends too; polls back off from 10 ms to 500 ms (`retry_backoff`).
 fn wait_for_guest_exec(
     config: &runtime::config::SandboxConfig,
     sandbox_dir: &Path,
@@ -2082,7 +2088,12 @@ fn wait_for_guest_exec(
         if !secured && exec_sock.exists() {
             match runtime::exec::secure_exec_socket(&exec_sock) {
                 Ok(()) => secured = true,
-                Err(e) => warn!("could not restrict {}: {}", exec_sock.display(), e),
+                // It went with its VM.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    error!("could not restrict {}: {}", exec_sock.display(), e);
+                    return GuestWait::Unrestricted(e.kind());
+                }
             }
         }
         if guest_agent_answers(&exec_sock) {
@@ -4310,6 +4321,32 @@ exit 0
         );
         assert_eq!(r, GuestWait::VmExited);
         assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exec_socket_that_stays_open_to_others_fails_the_start() {
+        // SAFETY: a plain call. (Root may change the mode of any file.)
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("SKIPPED: runs as root");
+            return;
+        }
+        let dir = guest_dir("unrestricted");
+        // A file whose mode only root can change.
+        std::os::unix::fs::symlink("/dev/null", dir.join("exec.sock")).unwrap();
+        let guest = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| false, &|| false);
+        assert_eq!(
+            guest,
+            GuestWait::Unrestricted(std::io::ErrorKind::PermissionDenied)
+        );
+        let (reason, code) = never_ran(guest, &Arc::default(), &guest_config(), &Vec::new)
+            .expect("the start failed");
+        assert_eq!(code, None);
+        assert_eq!(
+            reason.text,
+            "the sandbox's exec.sock could not be restricted to its owner: permission denied"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

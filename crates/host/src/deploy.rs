@@ -1795,7 +1795,7 @@ pub fn create_docker_data_image(
     let Some(size) = docker_data_size(config)? else {
         return Ok(());
     };
-    std::fs::create_dir_all(sandbox_dir)?;
+    nanosb_platform::sys::create_private_dir(sandbox_dir)?;
     let image = sandbox_dir.join("docker-data.img");
     warn_if_low_free_space(sandbox_dir, size);
     if !image.exists() {

@@ -141,7 +141,7 @@ pub fn ensure_env_salt(sandbox_dir: &Path) -> std::io::Result<()> {
     }
     let mut salt = [0u8; 32];
     getrandom::fill(&mut salt).map_err(|e| std::io::Error::other(e.to_string()))?;
-    std::fs::create_dir_all(sandbox_dir)?;
+    nanosb_platform::sys::create_private_dir(sandbox_dir)?;
     let tmp = sandbox_dir.join(format!("{ENV_SALT_FILE}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp); // left by a crashed earlier attempt
     let mut opts = std::fs::OpenOptions::new();

@@ -17,7 +17,7 @@ sandbox's terminal, exec and control surfaces. Epic #288, TTY-9 #297.
 | Socket / listener | Who can connect | What it grants | Controls |
 |---|---|---|---|
 | `<sandbox_dir>/control.sock` (supervisor, NDJSON) | host processes that can open the path | full sandbox control: exec, attach, stop, restart, secrets, fs | mode `0600`; **peer uid check on every platform** (`SO_PEERCRED` on Linux, `getpeereid` on macOS; previously Linux only); request lines capped at 1 MiB (`read_line_bounded`), so a client cannot grow supervisor memory without bound |
-| `<sandbox_dir>/exec.sock` (libkrun vsock bridge) | host processes that can open the path | run any command in the guest as the exec agent's user; guest fs | **chmod `0600` by the supervisor** as soon as the socket appears (`secure_exec_socket`, verified after the chmod); frames capped at 64 MiB (v1) / 4 MiB data, 64 KiB control (v2), checked from the header before any allocation, on both sides |
+| `<sandbox_dir>/exec.sock` (libkrun vsock bridge) | host processes that can open the path | run any command in the guest as the exec agent's user; guest fs | the sandbox directory is `0700` before anything is in it (`create_private_dir`), and libkrun makes the socket there; **chmod `0600` by the supervisor** as soon as the socket appears (`secure_exec_socket`, verified after the chmod). The start fails when either mode cannot be set. No peer uid check: libkrun accepts the connections itself; frames capped at 64 MiB (v1) / 4 MiB data, 64 KiB control (v2), checked from the header before any allocation, on both sides |
 | guest vsock port 1024 (exec agent) | the host bridge **and**, because the pinned libkrunfw enables `CONFIG_VSOCKETS_LOOPBACK`, any process inside the guest via CID 1 | same as above, from inside the guest | **peer CID check**: only CID 2 (host) is served (`peer::is_host_peer`); other peers are closed and logged |
 | gvproxy SSH forward (host `127.0.0.1:<port>` → guest `:22`) | any local process | an SSH login if the guest runs sshd | **disabled** (`-ssh-port -1`); nothing used it, since terminals run over the exec channel |
 | gvproxy control socket (`-listen unix://…`) | host processes that can open the path | port-forward management | lives in the owner-only sandbox directory |
@@ -32,7 +32,8 @@ sandbox's terminal, exec and control surfaces. Epic #288, TTY-9 #297.
    `(1, 1024)` from inside the guest gets the connection closed.
 2. **Another host user drives a sandbox.** The control socket was protected by
    mode bits only on macOS. Now a uid check also runs on macOS. `exec.sock` is
-   tightened to `0600` explicitly instead of depending on the umask.
+   made in a directory that only the owner can enter, and is tightened to `0600`
+   explicitly instead of depending on the umask.
 3. **Memory exhaustion via oversized frames or lines.** Every length is checked
    against a cap before allocating, on the host (`exec_frame.rs`, v2
    `Decoder`) and in the guest (`wire::read_v1`, `wire::read_v2`). Control
