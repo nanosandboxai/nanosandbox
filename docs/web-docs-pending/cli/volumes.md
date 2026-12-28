@@ -47,6 +47,23 @@ sandboxes:
 
 A sandbox that you made with an earlier version keeps the home it has.
 
+### Conversations and sign-ins
+
+The conversations of your agents are in the home of the project. The next sandbox of the project can go on with them, for example with `claude --resume` or `codex resume`. They stay when you remove a sandbox.
+
+| Agent | Conversations in the home of the project |
+|---|---|
+| Claude Code, Oh My Claude, Codex, Oh My Codex, Gemini CLI, Goose, Cursor, Oh My OpenAgent | Yes |
+| OpenCode | No. They are in one file with its sign-ins, so they stay with the sandbox |
+| Crush | No. They are in the sandbox's copy of your project |
+| Aider | It keeps no conversations |
+
+Your sign-ins are never in the home of the project. Each sandbox keeps them in its own folder on your device. If you start another agent by hand inside a sandbox, sign in there only if you accept that its sign-in is in the home; `nanosb volume secrets` shows it.
+
+Codex cannot archive a conversation in such a home. It says so, and the conversation stays.
+
+A sandbox that you made with an earlier version keeps its conversations where they are.
+
 ## Make a volume larger
 
 `nanosb volume grow home 32g` gives the volume more space. Stop the sandbox that uses it first. A volume never gets smaller.

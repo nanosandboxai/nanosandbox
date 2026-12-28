@@ -768,8 +768,8 @@ version made with its project at the home itself keeps it there; write
 `mount_point: /home/developer` to have it so in a new one.
 
 The home itself is the project's **home volume**: the next sandbox of the project
-has the files, tools and settings of the last one
-([decision](docs/decisions/shared-volumes.md#home-volumes)). Only one sandbox can
+has the files, tools, settings and agent conversations of the last one, never its
+sign-ins ([decision](docs/decisions/shared-volumes.md#home-volumes)). Only one sandbox can
 write to it; `home_volume: copy` starts another one with a copy.
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or

@@ -28,6 +28,10 @@ A user's own machine is called a **device**.
 
 C1 and C2 do not need C3: until then conversations stay as they are today.
 
+**C3 as built:** the conversation folders are mounted from the volume over the agent's own folder
+([decision](../../decisions/shared-volumes.md#conversations-in-sign-ins-out)). OpenCode, Crush and Aider keep theirs outside. Tested with real
+VMs and made-up files for every agent. A real sign-in and its renewal are not tested yet.
+
 ## Rules
 
 - **The user's own folder is never moved.** The project's folder stays a mount of the user's folder or of its clone. Only the

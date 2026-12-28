@@ -339,7 +339,7 @@ When you pick a project, the Skills, MCP servers and Secrets & variables
 groups start ticked as the last sandbox of that project had them (the line
 under Project says so); this setup is kept after you kill or remove a sandbox.
 
-A new sandbox starts with the home of the project: the files and tools that the last sandbox left there. Only one sandbox can use
+A new sandbox starts with the home of the project: the files, tools and conversations that the last sandbox left there. Only one sandbox can use
 the home at a time. If another one uses it, the sheet says which, and asks whether to **Start with a copy** or **Start with an
 empty home**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
 
@@ -495,7 +495,10 @@ Codex and Oh My Claude. Aider always starts a new one, and Crush starts a
 new one after a Recreate (it keeps its conversations in the project's
 clone) and always in a pane that works in your folder (Folder mode). If the
 agent can't open its last conversation, the pane starts a new one and
-tells you. Removing a sandbox deletes its conversations. To start a new
+tells you. A new sandbox starts a new conversation; the earlier ones of the project
+are in its *Conversations*. Removing a sandbox keeps the conversations in the home
+of the project; only OpenCode's and Crush's, and those of a sandbox without such a
+home, go with it. To start a new
 conversation instead, choose *New conversation* in the pane's menu, or
 open the menu beside *Start* on a stopped pane and choose *New
 conversation*; the next start continues again.
@@ -510,7 +513,8 @@ saved nothing yet). *Resume* restarts the agent in the
 pane on that conversation (on a stopped pane, it starts the sandbox on
 it); *New conversation* at the top starts a fresh one. Your current
 conversation stays saved. Conversations you never typed into are not
-listed. If the chosen conversation can't be opened (it was deleted, or the
+listed. When the conversations are in the home of the project, start the
+sandbox to see them. If the chosen conversation can't be opened (it was deleted, or the
 agent exits while opening it), the pane tells you and does not start a new
 one by itself. Aider keeps no conversations, so it has no list. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
 below it. If start-up fails, the failing step is marked in red, the reason
