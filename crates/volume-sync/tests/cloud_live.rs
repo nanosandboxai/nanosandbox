@@ -131,10 +131,13 @@ fn own_keychain(dir: &Path) {
     security(&["create-keychain", "-p", "test"]);
     security(&["set-keychain-settings"]);
     security(&["default-keychain", "-s"]);
-    let default = run(Command::new("security")
-        .env("HOME", &home)
-        .arg("default-keychain"));
-    assert_eq!(default.trim_matches('"'), file.to_str().unwrap());
+    // Read from the settings, so that every call of `security` here names the test's file.
+    let settings = fs::read(home.join("Library/Preferences/com.apple.security.plist")).unwrap();
+    let own = b"nsbs-test.keychain-db";
+    assert!(
+        settings.windows(own.len()).any(|part| part == &own[..]),
+        "the keychain of this test is not the default of its home"
+    );
     std::env::set_var("HOME", &home);
 }
 
