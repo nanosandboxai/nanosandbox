@@ -8,11 +8,14 @@ path names a named pipe (docs/protocol/protocol.md section 2.1), dialled by
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
+import errno
 import json
 import os
 import socket
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional
@@ -118,6 +121,14 @@ class _Conn:
         if not line:
             raise NanosbError("transport", "connection closed")
         return json.loads(line.decode("utf-8"))
+
+    def recv_within(self, seconds: float) -> Dict[str, Any]:
+        """``recv()`` of a connection that is given up when nothing comes in time."""
+        self._sock.settimeout(seconds)
+        try:
+            return self.recv()
+        finally:
+            self._sock.settimeout(None)
 
     def call(self, message: Dict[str, Any]) -> Dict[str, Any]:
         self.send(message)
@@ -747,6 +758,10 @@ class Sandbox:
 # refuses a frame that is too long.
 _INPUT_CHUNK = 16 * 1024
 
+# How long what the helper said before it hung up is waited for: it is there
+# already, or never comes.
+_HANG_UP_WAIT = 1.0
+
 
 class AttachSession:
     """A live attach session: drive console input/resize and read guest events
@@ -808,26 +823,35 @@ class AttachSession:
                 request = self._sent
             try:
                 self._conn.send(message)
-            except BaseException:
+            except BaseException as err:
                 with self._changed:
+                    if isinstance(err, ConnectionError) or getattr(err, "errno", None) == errno.ENOTCONN:
+                        # The helper hung up. It may have said why: that is read
+                        # first, by whoever reads.
+                        with contextlib.suppress(OSError, NanosbError, ValueError):
+                            self._await(lambda: False, _HANG_UP_WAIT)
                     self._sent -= 1
                     if self._failure is not None and self._answers_request:
-                        # The helper said why while the request went out.
                         self._raise_failure()
                 raise
             return request
 
-    def _await(self, done: Callable[[], bool]) -> None:
+    def _await(self, done: Callable[[], bool], limit: Optional[float] = None) -> None:
         """Wait until ``done`` or the end of the stream, reading the connection
-        while nobody else does. Called with ``_changed`` held."""
+        while nobody else does; ``limit`` seconds at most (``OSError``). Called with
+        ``_changed`` held."""
+        until = None if limit is None else time.monotonic() + limit
         while not done() and not self._ended:
+            left = None if until is None else until - time.monotonic()
+            if left is not None and left <= 0:
+                raise socket.timeout("timed out")
             if self._reading:
-                self._changed.wait()
+                self._changed.wait(left)
                 continue
             self._reading = True
             self._changed.release()
             try:
-                frame = self._conn.recv()
+                frame = self._conn.recv() if left is None else self._conn.recv_within(left)
             finally:
                 self._changed.acquire()
                 self._reading = False

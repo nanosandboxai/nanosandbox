@@ -56,7 +56,9 @@ pub struct BootVmRequest {
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
     /// virtiofs shares as `(tag, host_path, read_only)` (the guest mount point travels in
-    /// `NANOSB_MOUNTS`).
+    /// `NANOSB_MOUNTS`). A supervisor of v0.3.0 that restarts its sandbox after an
+    /// update starts this program with `(tag, host_path)`.
+    #[serde(deserialize_with = "shares")]
     pub mounts: Vec<(String, String, bool)>,
     /// DNS servers
     pub dns: Vec<String>,
@@ -198,6 +200,9 @@ fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
 const DISK_ENV_FILE: &str = "/.nanosb/env";
+/// Where staged patch sources sit in the boot dir (read by `exec-agent boot`
+/// before it switches root).
+const DISK_STAGE_DIR: &str = "/.nanosb/stage";
 /// Directories of the boot root: the init's mount points and the agent's
 /// overlay mount points.
 const BOOT_DIRS: &[&str] = &[
@@ -764,6 +769,25 @@ fn bind_to_owner() -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// [`BootVmRequest::mounts`]. (v0.3.0 made a share read-only in the guest alone.)
+fn shares<'de, D>(from: D) -> std::result::Result<Vec<(String, String, bool)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Share {
+        Now(String, String, bool),
+        V030(String, String),
+    }
+    let shares = <Vec<Share> as serde::Deserialize>::deserialize(from)?;
+    let share = |share| match share {
+        Share::Now(tag, path, read_only) => (tag, path, read_only),
+        Share::V030(tag, path) => (tag, path, false),
+    };
+    Ok(shares.into_iter().map(share).collect())
+}
+
 /// Entry point for the `internal-boot-vm` subprocess.
 ///
 /// Called by the nanosb binary when invoked with the hidden `internal-boot-vm`
@@ -941,10 +965,18 @@ pub fn handle_boot_vm_subprocess() -> ! {
     );
     if let Some(d) = &config.disk_boot {
         // `exec-agent boot` applies these in the guest (see `disk_boot`).
-        env.extend(super::disk_boot::patches_env(
-            &config.patches,
-            &config.scripts,
-        ));
+        if !config.patches.is_empty() {
+            env.insert(
+                "NANOSB_PATCHES".to_string(),
+                serde_json::to_string(&config.patches).unwrap_or_default(),
+            );
+        }
+        if !config.scripts.is_empty() {
+            env.insert(
+                "NANOSB_SCRIPTS".to_string(),
+                serde_json::to_string(&config.scripts).unwrap_or_default(),
+            );
+        }
         if d.pids_max > 0 {
             env.insert("NANOSB_PIDS_MAX".to_string(), d.pids_max.to_string());
         }
@@ -2631,8 +2663,8 @@ impl LibkrunRuntime {
                 };
                 let staged = runtime_config::patch::stage(
                     &boot.patches,
-                    &boot_dir.join(crate::config::PATCH_STAGE_DIR.trim_start_matches('/')),
-                    crate::config::PATCH_STAGE_DIR,
+                    &boot_dir.join(DISK_STAGE_DIR.trim_start_matches('/')),
+                    DISK_STAGE_DIR,
                 )?;
                 (
                     Some(DiskBootRequest {
@@ -3276,7 +3308,7 @@ impl LibkrunRuntime {
             }
             _ => return Ok(()),
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + super::PUBLISH_WITHIN;
         for (host, guest, proto) in ports {
             loop {
                 let done = match self.lock_sandboxes().get(id).map(|s| &s.gvproxy) {
@@ -3290,7 +3322,10 @@ impl LibkrunRuntime {
                             "port {host} ({proto}) can't be published on 127.0.0.1: {e}"
                         )));
                     }
-                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+                    Err(e) => {
+                        info!("port {host} is taken, trying again: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
                 }
             }
         }
@@ -3612,6 +3647,29 @@ mod tests {
     const PASSWD: &str =
         "root:x:0:0:root:/root:/bin/sh\ndeveloper:x:1000:1000:Dev:/home/developer:/bin/bash\n";
     const GROUP: &str = "root:x:0:\ndeveloper:x:1000:\nwheel:x:10:\n";
+
+    /// What a supervisor of v0.3.0, which runs on after an update, gives the program
+    /// of this version when it restarts its sandbox.
+    #[test]
+    fn the_boot_request_of_v0_3_0_is_read() {
+        let request = |mounts: &str| {
+            format!(
+                r#"{{"sandbox_id":"i","rootfs_path":"/r","cpus":1,"memory_mb":512,"command":"sh",
+                "command_args":[],"network_scope":"any","port_mappings":[],"mounts":{mounts},
+                "dns":[],"gvproxy_socket":null,"runtime_mode":"next",
+                "console":{{"stdin_fd":3,"stdout_fd":4,"stderr_fd":5,"tty":false}},
+                "extra_mounts":[{{"tag":"agent","host_path":"/a","target":"/agent","readonly":false}}]}}"#
+            )
+        };
+        let read = |mounts: &str| serde_json::from_str::<BootVmRequest>(&request(mounts));
+        let old = read(r#"[["mount0","/data"]]"#).unwrap();
+        assert_eq!(old.mounts, [("mount0".into(), "/data".into(), false)]);
+        let now = read(r#"[["mount0","/data",true]]"#).unwrap();
+        assert_eq!(now.mounts, [("mount0".into(), "/data".into(), true)]);
+        let written = serde_json::to_string(&now).unwrap();
+        assert!(written.contains(r#"["mount0","/data",true]"#), "{written}");
+        assert!(read(r#"[["mount0"]]"#).is_err());
+    }
 
     #[test]
     fn resolve_by_name() {

@@ -789,7 +789,7 @@ pub struct SandboxSpec {
     /// Per-sandbox registry configuration (insecure / skip-TLS / credentials).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registry: Vec<RegistrySpec>,
-    /// Stat virtualization mode. Accepted, and has no effect on any system yet.
+    /// Stat virtualization mode; `None` uses the engine default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_virtualization: Option<StatVirtualization>,
     /// Guest security profile.

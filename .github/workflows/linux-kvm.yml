@@ -276,7 +276,9 @@ jobs:
     timeout-minutes: 300
     env:
       RUST_BACKTRACE: 1
-      NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_HUB: mirror.gcr.io  # Docker Hub's images: it limits pulls per address
+      NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
+      NANOSB_GIT_TEST_IMAGE: mirror.gcr.io/alpine/git:latest
       NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
       NANOSB_BOOT_FILES: "20000"
     steps:
@@ -520,7 +522,9 @@ jobs:
     timeout-minutes: 300
     env:
       RUST_BACKTRACE: 1
-      NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_HUB: mirror.gcr.io  # Docker Hub's images: it limits pulls per address
+      NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
+      NANOSB_GIT_TEST_IMAGE: mirror.gcr.io/alpine/git:latest
       NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
       NANOSB_BOOT_FILES: "20000"
     steps:
@@ -757,7 +761,9 @@ jobs:
     env:
       RUST_BACKTRACE: 1
       RUSTUP_TOOLCHAIN: "1.100.1"
-      NANOSB_TEST_IMAGE: library/alpine:latest
+      NANOSB_TEST_HUB: mirror.gcr.io  # Docker Hub's images: it limits pulls per address
+      NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
+      NANOSB_GIT_TEST_IMAGE: mirror.gcr.io/alpine/git:latest
       NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:0.4.0-rc5
       # The WHP support files come from the latest published runtime; the
       # helper and CLI are built from this commit and put beside them.
@@ -845,17 +851,18 @@ jobs:
           @("NANOSB_RUNTIME_BIN=$env:NANOSB_DEPS_DIR\nanosb-runtime.exe", "NANOSB_BIN=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_BINARY_PATH=$env:NANOSB_DEPS_DIR\nanosb.exe", "NANOSB_CLI=$env:NANOSB_DEPS_DIR\nanosb.exe",
             "NANOSB_AGENT_TEST_BIN=$env:RUNNER_TEMP\guest-tests\exec-agent-lib-tests") | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      # From Amazon's registry: its certificate is one that a fresh machine lacks.
       - name: "Proof: the first pull on a fresh machine"
         run: |
           New-Item -ItemType Directory -Force C:\nsblog | Out-Null
           "roots before: $(@(Get-ChildItem Cert:\CurrentUser\Root).Count), Starfield G2: $(@(Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -match 'Starfield Services Root Certificate Authority - G2').Count)" | Tee-Object C:\nsblog\first_pull.txt
-          & "$env:NANOSB_DEPS_DIR\nanosb.exe" pull library/alpine:latest 2>&1 | Tee-Object -Append C:\nsblog\first_pull.txt
+          & "$env:NANOSB_DEPS_DIR\nanosb.exe" pull public.ecr.aws/docker/library/alpine:latest 2>&1 | Tee-Object -Append C:\nsblog\first_pull.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: "Diagnose: /proc/meminfo in the guest"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           $ErrorActionPreference = 'Continue'
-          & "$env:NANOSB_DEPS_DIR\nanosb.exe" run -f --name meminfo --memory 1536 library/alpine:latest sh -c "uname -r; grep -n Total /proc/meminfo; ls -l /proc/meminfo; mount | grep -i meminfo" 2>&1 | Tee-Object C:\nsblog\meminfo.txt
+          & "$env:NANOSB_DEPS_DIR\nanosb.exe" run -f --name meminfo --memory 1536 $env:NANOSB_TEST_IMAGE sh -c "uname -r; grep -n Total /proc/meminfo; ls -l /proc/meminfo; mount | grep -i meminfo" 2>&1 | Tee-Object C:\nsblog\meminfo.txt
           exit 0
       - name: "Save logs early"
         if: ${{ !cancelled() }}

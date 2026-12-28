@@ -592,7 +592,9 @@ while True:
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !(socket.exists() && pidfile.exists()) && Instant::now() < deadline {
+    // (The socket is there before it is served.)
+    let served = || std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    while !(pidfile.exists() && served()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     let sup: i32 = std::fs::read_to_string(&pidfile)

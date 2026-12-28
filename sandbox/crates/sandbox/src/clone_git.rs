@@ -301,6 +301,38 @@ pub(crate) fn slashes(p: &Path) -> String {
     }
 }
 
+/// For how long nobody wrote to a lock that nobody holds any more.
+const STALE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Remove the lock file `name` that a sandbox which is down left. The user's own git in
+/// the clone may hold one now, too: one that is new, or that changes, is given time, and
+/// stays if it goes on changing. (Git writes no owner into it: a lock that is held for
+/// longer without a write is not told apart.)
+fn remove_stale(dir: &Dir, name: &str) {
+    let began = std::time::Instant::now();
+    let mut seen = None;
+    while began.elapsed() < 3 * STALE {
+        let now = match dir.file(name).and_then(|f| f.metadata()) {
+            Ok(m) => (m.len(), m.modified().ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            // (A link, or a folder: no git made it.)
+            Err(_) => {
+                let _ = dir.remove(name);
+                return;
+            }
+        };
+        let old = now.1.and_then(|t| t.elapsed().ok());
+        let same = seen.filter(|(was, _)| *was == now);
+        let (_, since) = same.unwrap_or((now, std::time::Instant::now()));
+        if old.is_some_and(|age| age >= STALE) || since.elapsed() >= STALE {
+            let _ = dir.remove(name);
+            return;
+        }
+        seen = Some((now, since));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 impl CloneGit {
     /// The clone at `clone`, to look at it: its objects are read where they
     /// are, so this may show the user what a running agent swaps in, and
@@ -1430,7 +1462,7 @@ impl CloneGit {
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
     /// was read, so nothing the agent did since is lost. `down`: its VM is
-    /// gone, so a lock file that is there is stale.
+    /// gone, so a lock file that nobody writes to is stale ([`remove_stale`]).
     /// `lfs`: the project's store, which has the contents of new files in Git LFS.
     pub(crate) fn write_back_with(&self, down: bool, lfs: Option<&Store>) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
@@ -1470,7 +1502,7 @@ impl CloneGit {
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
         const LOCK: &str = "index.lock";
         if down {
-            let _ = own.remove(LOCK);
+            remove_stale(own, LOCK);
         }
         own.create(LOCK, &index).map_err(|err| {
             if err.kind() == std::io::ErrorKind::AlreadyExists {

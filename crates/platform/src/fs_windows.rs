@@ -14,10 +14,12 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileAttributeTagInfo, FileIdInfo, GetFileAttributesW, GetFileInformationByHandleEx,
-    MoveFileExW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FileAttributeTagInfo, FileIdInfo, FileRenameInfo, GetFileAttributesW,
+    GetFileInformationByHandleEx, MoveFileExW, SetFileInformationByHandle, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    FILE_ID_INFO, FILE_RENAME_INFO, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH,
 };
 
 /// `IO_REPARSE_TAG_MOUNT_POINT` (junctions, volume mount points) and
@@ -25,7 +27,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// not pull in the whole `Win32_System_SystemServices` feature.
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
-const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
 /// The name-surrogate bit (`IsReparseTagNameSurrogate`): the reparse point
 /// stands for another named entity, i.e. it is a link of some kind.
 const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
@@ -66,17 +67,6 @@ fn reparse_tag(f: &File) -> io::Result<Option<u32>> {
         return Err(io::Error::last_os_error());
     }
     Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.ReparseTag))
-}
-
-/// Whether the opened entry itself (`FILE_FLAG_OPEN_REPARSE_POINT`) is a link
-/// ([`is_link_tag`]).
-pub(crate) fn is_link(f: &File) -> io::Result<bool> {
-    Ok(reparse_tag(f)?.is_some_and(is_link_tag))
-}
-
-/// Whether the opened entry itself is a socket file, which nothing can be read from.
-pub(crate) fn is_socket(f: &File) -> io::Result<bool> {
-    Ok(reparse_tag(f)? == Some(IO_REPARSE_TAG_AF_UNIX))
 }
 
 /// (64-bit volume serial, 128-bit file id) from `FileIdInfo`: what
@@ -443,6 +433,40 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+pub fn take_file(from: &Path, to: &Path) -> io::Result<()> {
+    // Shared with nobody: fails while another one has it open to move it, and
+    // nobody else can open it until it is moved.
+    let file = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(from)?;
+    rename_open(&file, to)
+}
+
+/// Rename the file open in `file` (with `DELETE` access) to `to`, where there is
+/// none.
+fn rename_open(file: &File, to: &Path) -> io::Result<()> {
+    let to = verbatim(to)?;
+    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + to.len() * 2;
+    // All zero: nothing is replaced, and the name is a whole path. (u64: aligned.)
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `buf` is aligned for the struct and has room for it with the name and
+    // its NUL; the handle is valid.
+    let ok = unsafe {
+        (&raw mut (*info).FileNameLength).write(((to.len() - 1) * 2) as u32);
+        (&raw mut (*info).FileName)
+            .cast::<u16>()
+            .copy_from_nonoverlapping(to.as_ptr(), to.len());
+        SetFileInformationByHandle(raw(file), FileRenameInfo, info.cast(), size as u32)
+    };
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 /// Why `dst` (a NUL-terminated wide path) can never be replaced by
 /// retrying: it is read-only or a directory. `None` if neither (or its
 /// attributes cannot be read), so the caller keeps retrying.
@@ -528,6 +552,44 @@ fn normalise_verbatim(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Why there is a [`take_file`]: of two renames that have both opened the file
+    /// the second takes it from where the first one put it.
+    #[test]
+    fn a_file_that_another_one_is_moving_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let [spare, first, second] = ["spare", "first", "second"].map(|n| dir.path().join(n));
+        // A rename (`MoveFileExW`) in the middle: it has opened the file.
+        let moving = |path: &Path| {
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(7)
+                .open(path)
+                .unwrap()
+        };
+        std::fs::write(&spare, "x").unwrap();
+        let other = moving(&spare);
+        std::fs::rename(&spare, &first).unwrap();
+        assert!(first.exists());
+        rename_open(&other, &second).unwrap();
+        drop(other);
+        assert!(!first.exists() && second.exists(), "the premise is wrong");
+
+        std::fs::rename(&second, &spare).unwrap();
+        let other = moving(&spare);
+        let refused = take_file(&spare, &first).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+        rename_open(&other, &second).unwrap();
+        drop(other);
+        assert!(!first.exists() && second.exists());
+
+        take_file(&second, &first).unwrap();
+        assert!(first.exists() && !second.exists());
+        // Nothing is replaced.
+        std::fs::write(&spare, "y").unwrap();
+        take_file(&spare, &first).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "x");
+    }
 
     #[test]
     fn verbatim_paths_are_normalised_too() {
@@ -704,12 +766,6 @@ mod tests {
         assert!(msg.contains(&f.display().to_string()), "{msg}");
         assert!(msg.contains("reparse point"), "{msg}");
         assert!(msg.contains("0x00007e57"), "{msg}");
-        // Nor does a walk beneath a folder take it for a link.
-        let beneath = crate::beneath::Dir::open(dir.path()).unwrap();
-        let kind = beneath.kind("tagged.bin").unwrap();
-        assert_eq!(kind, crate::beneath::Kind::File { exec: false });
-        let said = beneath.file("tagged.bin").unwrap_err().to_string();
-        assert!(said.contains("0x00007e57"), "{said}");
     }
 
     #[test]

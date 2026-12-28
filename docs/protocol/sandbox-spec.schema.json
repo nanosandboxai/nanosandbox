@@ -40,7 +40,7 @@
         "rootfs": { "$ref": "#/$defs/RootfsSpec" },
         "patches": { "type": "array", "items": { "$ref": "#/$defs/RootfsPatch" } },
         "registry": { "type": "array", "items": { "$ref": "#/$defs/RegistrySpec" } },
-        "stat_virtualization": { "description": "Accepted, and has no effect on any system yet.", "enum": ["strict", "relaxed", "off"] },
+        "stat_virtualization": { "enum": ["strict", "relaxed", "off"] },
         "security_profile": { "enum": ["default", "restricted"] },
         "security": { "$ref": "#/$defs/SecurityContext" },
         "docker": { "$ref": "#/$defs/DockerConfig" },

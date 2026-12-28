@@ -3,7 +3,10 @@
 // pipe plus its endpoint file (mirrors sdk/python/tests/test_client.py).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { Duplex } from "node:stream";
+import { Worker } from "node:worker_threads";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,8 +24,9 @@ import {
   PROTOCOL_MIN,
   PROTOCOL_MAX,
 } from "../nanosandbox/index.mjs";
-import { makeLineReader } from "../nanosandbox/conn.mjs";
-import { listenEndpoint } from "./endpoint.mjs";
+import { makeLineReader, readBeforeFailing } from "../nanosandbox/conn.mjs";
+import { windowsPipeName } from "../nanosandbox/winpipe.mjs";
+import { IS_WINDOWS, listenEndpoint } from "./endpoint.mjs";
 
 /** A scripted NDJSON helper on a temp endpoint (Unix socket / named pipe). */
 class FakeHelper {
@@ -494,6 +498,105 @@ test("attach ends with an error met while reading", { timeout: 5000 }, async () 
     assert.equal(await session.readEvents(), null);
     assert.equal(await session.readEvents(), null);
   });
+});
+
+/** A helper on a thread of its own, which goes on while this one is busy. After the
+ * attach it does as `then` says: "hang up" with a reason 50 ms later, or "stay".
+ * `heard` resolves with what it was sent until the connection ended. */
+async function threadHelper(then) {
+  const dir = mkdtempSync(join(tmpdir(), "nanosb-ts-"));
+  _tmpDirs.push(dir);
+  const path = join(dir, "helper.sock");
+  const worker = new Worker(
+    `const { workerData: { listen, then }, parentPort } = require("node:worker_threads");
+    const say = (c, o) => c.write(JSON.stringify(o) + "\\n");
+    require("node:net").createServer((c) => {
+      let text = "", attached = false, seen = 0;
+      c.on("error", () => {});
+      c.on("close", () => attached && parentPort.postMessage(text));
+      c.on("data", (d) => {
+        text += d;
+        for (const line of text.slice(seen).split("\\n").slice(0, -1)) {
+          seen += line.length + 1;
+          const { type } = JSON.parse(line);
+          if (type === "hello") say(c, { type: "hello_ok", protocol: "1.1.0", capabilities: ["exec"] });
+          else say(c, { type: "ok", version: "1" });
+          if (type !== "attach") continue;
+          attached = true;
+          if (then === "hang up") setTimeout(() => {
+            say(c, { type: "error", code: "io", message: "gone" });
+            c.destroySoon();
+          }, 50);
+        }
+      });
+    }).listen(listen, () => parentPort.postMessage("up"));`,
+    { eval: true, workerData: { then, listen: IS_WINDOWS ? windowsPipeName(path) : path } },
+  );
+  const message = () => new Promise((resolve) => worker.once("message", resolve));
+  await message();
+  if (IS_WINDOWS) writeFileSync(path, "");
+  const heard = message();
+  const session = await (await SandboxClient.connect(path)).sandbox("a").attachSession();
+  return { session, heard, stop: () => worker.terminate() };
+}
+
+test("why the helper hung up is told, also when it did while we were busy", { timeout: 20000 }, async () => {
+  for (let i = 0; i < 5; i++) {
+    const { session, stop } = await threadHelper("hang up");
+    const until = Date.now() + 200;
+    while (Date.now() < until); // nothing is read meanwhile
+    await assert.rejects(session.sendInput(Buffer.from("x")), { code: "io" });
+    assert.equal(await session.readEvents(), null);
+    session.close();
+    await stop();
+  }
+});
+
+test("an input followed by a close at once arrives", { timeout: 20000 }, async () => {
+  const { session, heard, stop } = await threadHelper("stay");
+  const sent = session.sendInput(Buffer.from("last words")).catch((err) => err.code);
+  session.close();
+  assert.match(await heard, /last words/);
+  assert.ok([undefined, "transport"].includes(await sent), "it ends, acked or not");
+  await stop();
+});
+
+test("a write's error waits for the reading side, but not for ever", { timeout: 20000 }, async () => {
+  const failing = (code) => {
+    const sock = new Duplex({
+      read() {},
+      write: (_chunk, _encoding, done) => done(Object.assign(new Error(code), { code })),
+    });
+    readBeforeFailing(sock, 100);
+    const readLine = makeLineReader(sock);
+    sock.write("x");
+    return { sock, readLine, began: Date.now() };
+  };
+  const { sock, readLine } = failing("EPIPE");
+  sock.push("why\n");
+  sock.push(null);
+  assert.equal(await readLine(), "why");
+  const silent = failing("EPIPE");
+  await assert.rejects(async () => {
+    if ((await silent.readLine()) === null) throw new Error("ended");
+  });
+  assert.ok(Date.now() - silent.began < 5000);
+  assert.ok(silent.sock.destroyed);
+  // Any other error says nothing of the helper: at once.
+  const other = failing("ENOSPC");
+  await new Promise((resolve) => other.sock.once("close", resolve));
+  assert.ok(Date.now() - other.began < 90);
+});
+
+/** The helper says why it hangs up; the send that fails then is no reason to
+ * forget it. */
+test("what came before a connection error is still read", async () => {
+  const sock = new EventEmitter();
+  const readLine = makeLineReader(sock);
+  sock.emit("data", Buffer.from('{"type":"error","code":"io"}\n'));
+  sock.emit("error", new Error("write EPIPE"));
+  assert.equal(await readLine(), '{"type":"error","code":"io"}');
+  await assert.rejects(readLine(), /EPIPE/);
 });
 
 test("attach input while a read waits: both get their own frames, in order", async () => {

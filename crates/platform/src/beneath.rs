@@ -662,6 +662,10 @@ mod imp {
         _above: Option<Arc<Held>>,
     }
 
+    fn is_link(m: &std::fs::Metadata) -> bool {
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
     /// How many names the open file has.
     pub fn names_of(file: &File) -> io::Result<u64> {
         use std::os::windows::io::AsRawHandle;
@@ -684,10 +688,11 @@ mod imp {
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(&path)?;
-            if fs_windows::is_link(&handle)? {
+            let m = handle.metadata()?;
+            if is_link(&m) {
                 return Err(refused("a link"));
             }
-            if !handle.metadata()?.is_dir() {
+            if !m.is_dir() {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
             Ok(Dir {
@@ -715,7 +720,14 @@ mod imp {
         }
 
         pub fn file(&self, name: &OsStr) -> io::Result<File> {
-            fs_windows::open_nofollow(&self.path.join(name))
+            let f = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            if is_link(&f.metadata()?) {
+                return Err(refused("a link"));
+            }
+            Ok(f)
         }
 
         /// Set the attributes of the file `name` (its read-only mark): through
@@ -738,22 +750,10 @@ mod imp {
         }
 
         pub fn kind(&self, name: &OsStr) -> io::Result<Kind> {
-            let path = self.path.join(name);
-            let m = std::fs::symlink_metadata(&path)?;
-            // Not each is a link: one of OneDrive, or a deduplicated one, is a file.
-            if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                let itself = OpenOptions::new()
-                    .access_mode(FILE_READ_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(&path)?;
-                if fs_windows::is_link(&itself)? {
-                    return Ok(Kind::Link);
-                }
-                if fs_windows::is_socket(&itself)? {
-                    return Ok(Kind::Other);
-                }
-            }
-            Ok(if m.is_dir() {
+            let m = std::fs::symlink_metadata(self.path.join(name))?;
+            Ok(if is_link(&m) {
+                Kind::Link
+            } else if m.is_dir() {
                 Kind::Dir
             } else if m.is_file() {
                 Kind::File { exec: false }
@@ -792,7 +792,8 @@ mod imp {
                 .access_mode(FILE_READ_ATTRIBUTES | access)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(self.path.join(name))?;
-            match fs_windows::is_link(&f)? || !f.metadata()?.is_file() {
+            let m = f.metadata()?;
+            match is_link(&m) || !m.is_file() {
                 true => Err(refused("what is not a regular file")),
                 false => Ok(f),
             }

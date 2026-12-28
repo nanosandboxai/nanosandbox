@@ -244,7 +244,7 @@ impl SandboxBuilder {
         self
     }
 
-    /// Set the stat virtualization mode. It has no effect on any system yet.
+    /// Set the stat virtualization mode.
     pub fn stat_virtualization(mut self, mode: StatVirtualization) -> Self {
         self.spec.stat_virtualization = Some(mode);
         self
