@@ -16,7 +16,7 @@ epic #413):
 
 | Layer | Runs on | When | Status |
 |---|---|---|---|
-| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners | every commit of every pull request, every push to `main`, by hand | in place |
+| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners | every commit of a pull request that is ready for review (never a draft), every push to `main`, by hand | in place |
 | **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; it will be the workflow "End-to-end tests (Linux, macOS, Windows)", and `e2e.yml` and `linux-kvm.yml` remain until then |
 
 The repository is public, so no self-hosted runner ever runs a pull request's
@@ -45,6 +45,17 @@ own.
 - If the runtime group fails, TUI, desktop and SDK are skipped and **All
   checks** fails. A skipped check is never a pass. If branch protection is
   added, require **All checks** only.
+- **A draft pull request runs no checks**, in `ci.yml`, `e2e.yml` and
+  `release-windows.yml`. Open unfinished work as a draft
+  (`gh pr create --draft`). "Ready for review" (`gh pr ready <number>`) starts
+  them all, and so does every commit after that. "Convert to draft"
+  (`gh pr ready --undo <number>`) cancels what still runs. To see the checks of
+  a draft, start them by hand: `gh workflow run ci.yml --ref <branch>`.
+- A new workflow with a `pull_request` trigger follows the same rule: the same
+  `types`, and `if: ${{ !github.event.pull_request.draft }}` on every job that
+  needs no other.
+- On a draft, GitHub shows the jobs as skipped. That is not a pass: GitHub does
+  not merge a draft, and marking it ready runs them.
 - A new commit cancels its pull request's older run. A push to `main` or a
   manual run never cancels another run.
 - The Rust tests that could touch `~/.nanosandbox` run with `HOME` set to a
