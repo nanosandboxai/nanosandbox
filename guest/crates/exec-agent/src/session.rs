@@ -86,24 +86,27 @@ impl SessionRegistry {
     }
 
     /// Attach `writer` to session `id`: sends `SESSION_INFO` (via `info`),
-    /// then the replay after `since`, then streams live output.
+    /// then the replay after `since`, then streams live output. From then on
+    /// only the attachment whose number it returns drives the session.
     pub fn attach(
         &self,
         id: &str,
         since: u64,
         writer: Writer,
         info: impl FnOnce(&SessionInfo) -> Result<(), String>,
-    ) -> Result<Arc<Proc>, String> {
+    ) -> Result<(Arc<Proc>, u64), String> {
         let proc = self
             .lock()
             .get(id)
             .map(|e| e.proc.clone())
             .ok_or_else(|| format!("no such session: {id}"))?;
         let mut sink = proc.sink.lock().unwrap_or_else(|p| p.into_inner());
-        info(&info_of(id, &proc, &sink))?;
-        sink.attach(writer, since)?;
+        let attachment = proc.hand_over(|| {
+            info(&info_of(id, &proc, &sink))?;
+            sink.attach(writer, since)
+        })?;
         drop(sink);
-        Ok(proc)
+        Ok((proc, attachment))
     }
 
     /// Detach `writer` from session `id` (the process keeps running).

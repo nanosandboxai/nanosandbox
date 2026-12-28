@@ -25,6 +25,9 @@ const READ_CHUNK: usize = 64 * 1024;
 /// After the child exits, how long to wait for its output to drain before
 /// reporting `exit` (background children can keep the pipes open forever).
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
+/// How long a session's input waits before it is offered again to a program
+/// that did not take it.
+const INPUT_RETRY: Duration = Duration::from_millis(10);
 
 /// Byte ring holding the most recent output.
 pub struct Ring {
@@ -180,8 +183,15 @@ pub struct Proc {
     stdin: Mutex<Option<std::process::ChildStdin>>,
     pty_master: Option<OwnedFd>,
     pub sink: Arc<Mutex<Sink>>,
+    /// The attachment of a session that may drive it: [`FIRST_ATTACHMENT`],
+    /// and one more with each client that attaches. Held only for what never
+    /// waits, and locked after `sink`, never before it.
+    attachment: Mutex<u64>,
     done: Arc<AtomicBool>,
 }
+
+/// The attachment of the client that opened a session.
+pub const FIRST_ATTACHMENT: u64 = 0;
 
 impl Proc {
     /// Spawn `req`. `announce` runs right before the child is spawned (the
@@ -194,6 +204,11 @@ impl Proc {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
+        // Input of a session is written without waiting, see `write_attached`.
+        let session = {
+            let sink = sink.lock().unwrap_or_else(|p| p.into_inner());
+            sink.ring.is_some()
+        };
         // Until it has started.
         let _may = crate::quiet::may(&req.quiet_word)?;
         let (program, args) = if req.shell {
@@ -228,6 +243,9 @@ impl Proc {
         let mut pty: Option<(OwnedFd, OwnedFd)> = None;
         if req.tty {
             let (master, slave) = openpty(req.cols.max(1), req.rows.max(1))?;
+            if session {
+                set_nonblocking(master.as_raw_fd())?;
+            }
             let dup = |fd: &OwnedFd| -> Result<Stdio, String> {
                 fd.try_clone()
                     .map(Stdio::from)
@@ -289,6 +307,9 @@ impl Proc {
             pty_master = Some(master);
         } else {
             stdin = child.stdin.take();
+            if let Some(s) = stdin.as_ref().filter(|_| session) {
+                set_nonblocking(s.as_raw_fd())?;
+            }
             if let Some(s) = child.stdout.take() {
                 spawn_reader(s, OutStream::Stdout, &sink, &readers);
             }
@@ -338,8 +359,68 @@ impl Proc {
             stdin: Mutex::new(stdin),
             pty_master,
             sink,
+            attachment: Mutex::new(FIRST_ATTACHMENT),
             done,
         }))
+    }
+
+    /// Give the session to another client with `attach`, and return the number of
+    /// its attachment. The older client's input ends before `attach`, so before the
+    /// new one knows that it is attached, and goes on if that fails. The caller has
+    /// `sink` locked all the while: one client attaches after the other.
+    pub fn hand_over(&self, attach: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {
+        let current = || self.attachment.lock().unwrap_or_else(|p| p.into_inner());
+        let mine = {
+            let mut current = current();
+            *current += 1;
+            *current
+        };
+        attach().inspect_err(|_| *current() = mine - 1)?;
+        Ok(mine)
+    }
+
+    /// Run `act` if `attachment` is the session's current one. No other client
+    /// attaches meanwhile, so `act` must not wait for anything.
+    pub fn if_attached<T>(&self, attachment: u64, act: impl FnOnce() -> T) -> Option<T> {
+        let current = self.attachment.lock().unwrap_or_else(|p| p.into_inner());
+        (*current == attachment).then(act)
+    }
+
+    /// Write input to a session as its `attachment`. Once another client has
+    /// attached, what is left of `bytes` is dropped.
+    pub fn write_attached(&self, attachment: u64, mut bytes: &[u8]) -> Result<(), String> {
+        // As in `write_stdin`; the host knows them by these words.
+        let what = match self.pty_master {
+            Some(_) => "pty write",
+            None => "stdin write",
+        };
+        while !bytes.is_empty() {
+            match self.if_attached(attachment, || self.write_now(bytes)) {
+                None => return Ok(()),
+                Some(Ok(0)) => return Err(format!("{what}: nothing was taken")),
+                Some(Ok(n)) => bytes = &bytes[n..],
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // The program does not read now.
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(INPUT_RETRY)
+                }
+                Some(Err(e)) => return Err(format!("{what}: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Write as much of `bytes` as a session's program takes without waiting.
+    /// Closed input takes everything, as in [`Self::write_stdin`].
+    fn write_now(&self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(m) = self.pty_master.as_ref() {
+            write_fd(m.as_raw_fd(), bytes)
+        } else {
+            match &mut *self.stdin.lock().unwrap_or_else(|p| p.into_inner()) {
+                Some(si) => si.write(bytes),
+                None => Ok(bytes.len()),
+            }
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -418,7 +499,7 @@ fn kill_tree(pid: u32, tty: bool, sig: i32) {
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(
+fn spawn_reader<R: Read + AsRawFd + Send + 'static>(
     mut src: R,
     stream: OutStream,
     sink: &Arc<Mutex<Sink>>,
@@ -437,6 +518,10 @@ fn spawn_reader<R: Read + Send + 'static>(
                     .unwrap_or_else(|p| p.into_inner())
                     .emit(stream, &buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // The PTY of a session shares its flags with the input's side.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_readable(src.as_raw_fd())
+                }
                 // EIO on a PTY master once the slave side is gone.
                 Err(_) => break,
             }
@@ -448,26 +533,45 @@ fn spawn_reader<R: Read + Send + 'static>(
 fn write_all_fd(fd: RawFd, bytes: &[u8]) -> std::io::Result<()> {
     let mut off = 0;
     while off < bytes.len() {
-        let n = unsafe {
-            libc::write(
-                fd,
-                bytes[off..].as_ptr() as *const libc::c_void,
-                bytes.len() - off,
-            )
-        };
-        if n < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(e);
+        match write_fd(fd, &bytes[off..]) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
-        if n == 0 {
-            return Err(std::io::ErrorKind::WriteZero.into());
-        }
-        off += n as usize;
     }
     Ok(())
+}
+
+fn write_fd(fd: RawFd, bytes: &[u8]) -> std::io::Result<usize> {
+    let n = unsafe { libc::write(fd, bytes.as_ptr() as *const libc::c_void, bytes.len()) };
+    usize::try_from(n).map_err(|_| std::io::Error::last_os_error())
+}
+
+fn set_nonblocking(fd: RawFd) -> Result<(), String> {
+    let set = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(format!(
+            "session input: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
+/// Wait until `fd` has something to read or has ended. An error shows in the
+/// read that follows.
+fn wait_readable(fd: RawFd) {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut poll, 1, -1) };
 }
 
 /// Allocate a pseudo-terminal pair sized `cols` x `rows`.
