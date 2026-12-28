@@ -39,7 +39,7 @@ import {
   exitCode,
   isStopped,
   runningCount,
-  type SandboxFilter, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
+  type SandboxFilter, endsWith, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
 import {
   ACTION_DOING,
   ACTION_ICON,
@@ -752,6 +752,7 @@ export class NsbSandboxes extends LitElement {
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
       body: `The sandbox is stopped immediately without a graceful shutdown.${snapshotLost(row)}`,
+      ends: endsWith(row),
       label: ACTION_LABEL[action],
       run: () => {
         this.focusAfterConfirm(name, drawer);
@@ -780,7 +781,7 @@ export class NsbSandboxes extends LitElement {
     ]);
     const files = lost.find((u) => u.sandbox === name) ?? null;
     if (files && !files.unknown) {
-      this.confirm = this.saveAndRemove(name, drawer, running, files);
+      this.confirm = { ...this.saveAndRemove(name, drawer, running, files), ends: endsWith(row) };
       return;
     }
     this.confirm = {
@@ -792,6 +793,7 @@ export class NsbSandboxes extends LitElement {
         "This cannot be undone.",
         ...(files?.unknown ? [LOST_WITH_IT] : [])
       ].join(" "),
+      ends: endsWith(row),
       label: running ? "Stop and remove" : "Remove",
       stay: true,
       run: async (progress) => {
@@ -953,6 +955,7 @@ export class NsbSandboxes extends LitElement {
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
       body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.${loses}`,
+      ends: endsWith(...rows),
       label: running.length > 0 ? "Stop and delete" : "Delete",
       // Busy with its progress until every row was tried.
       stay: true,

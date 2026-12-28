@@ -231,6 +231,18 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A command that waits for a yes ([`App::offered_end`]).
+pub struct OfferedEnd {
+    /// The panel it is about; none for `/quit` and `/destroy`. (Its number is another
+    /// panel's once one closes.)
+    pub panel_id: Option<u64>,
+    pub command: super::commands::Command,
+    /// The sandboxes whose run it ends.
+    pub sandboxes: Vec<String>,
+    /// As it is shown in the system popup.
+    pub question: String,
+}
+
 /// A panel to remove once its sandbox is down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
@@ -349,6 +361,10 @@ pub struct AgentPanel {
     pub lacks: Option<Lacks>,
     /// The saved panel this is, if it was not resumed: it is saved again as it was.
     pub not_resumed: Option<Box<sandbox::session::SessionPanel>>,
+    /// Its sandbox has the work of the resumed session on its own disk
+    /// ([`nanosb_host::deploy::project_on_its_disk`]): it is started as it is, until
+    /// that work is given up (`/restart --discard-unsaved`).
+    pub own_disk: bool,
     /// `/stop` was asked for, and no start since.
     pub stop_asked: bool,
     /// The last start of its sandbox failed.
@@ -460,6 +476,7 @@ impl AgentPanel {
             env_from: HashMap::new(),
             lacks: None,
             not_resumed: None,
+            own_disk: false,
             stop_asked: false,
             start_failed: false,
             env_changed: false,
@@ -668,6 +685,8 @@ pub struct App {
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// The rules of Windows are in force for where a sandbox works (a test sets it).
+    pub windows: bool,
     /// The panel whose sandbox is being killed.
     pub killing: Option<Kill>,
     /// See [`Saving`].
@@ -756,6 +775,9 @@ pub struct App {
     pub offered_restart: Option<(u64, String)>,
     /// The same for a `/kill` that deletes what is saved nowhere.
     pub offered_kill: Option<(u64, String)>,
+    /// A command that ends the run of a sandbox which v0.3.0 started, with files of it:
+    /// 'y' carries it out, for the sandboxes that were asked about.
+    pub offered_end: Option<OfferedEnd>,
     /// Startup runtime env pool (`.env`, `--env-file`, `--env`).
     /// This is in-memory only for the current process.
     pub runtime_env_pool: HashMap<String, String>,
@@ -853,6 +875,7 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            windows: cfg!(windows),
             killing: None,
             saving: HashMap::new(),
             backups: HashMap::new(),
@@ -896,6 +919,7 @@ impl App {
             command_history: CommandHistory::new(),
             offered_restart: None,
             offered_kill: None,
+            offered_end: None,
             runtime_env_pool: HashMap::new(),
             metrics_poll_in_flight: false,
             host_capacity: None,
