@@ -395,7 +395,7 @@ pub fn preview(
                 ) {
                     Ok(p) => {
                         entry.action = Some(p.action.into());
-                        entry.notice = p.notice;
+                        entry.notice = p.said();
                         entry.existing = match p.action {
                             ApplyAction::Created => None,
                             _ if p.running => Some(ExistingState::Running),

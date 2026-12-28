@@ -567,6 +567,11 @@ row opens the drawer beside the table. Its header holds every action:
   Linux and Windows it stands still while its disk is copied: its pane then
   says so and takes no typing. A Stop, Kill or Restart goes ahead and the
   snapshot is discarded.
+- A sandbox that nanosb v0.3.0 started, and that still runs after the update,
+  has its disk only as long as it runs. Before you stop, restart, recreate, kill
+  or remove it the app says so: installed packages and `/root` go with the run,
+  *Copy command* copies the command that saves them (run it in a terminal while
+  the sandbox runs). From its next start on it has a disk that stays.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
   Copy name, Reveal folder (with a project) and Remove. Remove asks first;
   a running sandbox is stopped first and its project work is saved to its

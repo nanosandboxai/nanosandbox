@@ -390,17 +390,6 @@ pub fn running_user_within(
     within: std::time::Duration,
     stopped: &dyn Fn() -> bool,
 ) -> Option<String> {
-    user_within(sandboxes_root, clone, None, within, stopped)
-}
-
-/// [`running_user_within`], another one than `me`.
-fn user_within(
-    sandboxes_root: &Path,
-    clone: &Path,
-    me: Option<&str>,
-    within: std::time::Duration,
-    stopped: &dyn Fn() -> bool,
-) -> Option<String> {
     let sought = Sought::of(clone);
     let until = std::time::Instant::now() + within;
     let may = |dir: &Path| loop {
@@ -419,7 +408,7 @@ fn user_within(
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
-        .filter(|e| me.is_none_or(|me| e.file_name() != me) && e.path().is_dir())
+        .filter(|e| e.path().is_dir())
         .find(|e| may(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
@@ -648,7 +637,11 @@ fn works_in(dir: &Path, sought: &Sought) -> WorksIn {
 
 /// Every clone of every project, in both clones roots.
 fn all_clones() -> Vec<PathBuf> {
-    sandbox::project::clones_roots()
+    clones_under(&sandbox::project::clones_roots())
+}
+
+fn clones_under(roots: &[PathBuf]) -> Vec<PathBuf> {
+    roots
         .iter()
         .filter_map(|root| std::fs::read_dir(root).ok())
         .flat_map(|projects| projects.flatten())
@@ -657,9 +650,112 @@ fn all_clones() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Why nothing can be copied out of `clone` of another home now: a sandbox of this
+/// home or of that one may be writing to it.
+pub fn written_to(clone: &Path) -> Option<String> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    let homes = [
+        Some(nanosb_platform::sys::nanosb_home()),
+        sandbox::project::other_home(),
+    ];
+    homes.into_iter().flatten().find_map(|home| {
+        let sandboxes = home.join("sandboxes");
+        let mut user = running_user_of(&sandboxes, clone)?;
+        // One that was stopped a moment ago is not told to be stopped.
+        let client = SupervisorClient::at(nanosb_protocol::dir_of(&sandboxes, &user));
+        if client.life() != Life::Up && client.wait_down(std::time::Duration::from_secs(10)) {
+            user = running_user_of(&sandboxes, clone)?;
+        }
+        Some(format!(
+            "the sandbox '{user}' of {} runs in its clone {}. Stop it first",
+            home.display(),
+            clone.display()
+        ))
+    })
+}
+
+/// The project clones that v0.3.0 left in the home that is only read
+/// ([`sandbox::project::other_home`]), of `project` or of all, and how they are
+/// handled there: lines for the user, `None` when there are none.
+pub fn clones_elsewhere(project: Option<&Path>) -> Option<String> {
+    let home = sandbox::project::other_home()?;
+    let clones = match project {
+        Some(project) => sandbox::project::clones_dirs(project)
+            .split_off(1)
+            .iter()
+            .filter_map(|dir| sandbox::project::clones_in(dir).ok())
+            .flatten()
+            .collect(),
+        None => clones_under(&[home.join("clones")]),
+    };
+    let how = match project {
+        Some(_) => "cleanup",
+        None => "gc",
+    };
+    let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
+    let mut lines = Vec::new();
+    let mut rest = 0;
+    for clone in &clones {
+        let user = other_user_of(&sandboxes, clone, None).ok().flatten();
+        let before = user.map(|user| {
+            format!(
+                " Not before the sandbox '{}' of this NANOSB_HOME is removed: it works in it.",
+                user.sandbox
+            )
+        });
+        // No gc or cleanup there takes one that a session goes on in.
+        let sessions = sandbox::session::NamedIn::elsewhere(clone);
+        let how = match sessions.iter().find(|session| session.resumes(clone)) {
+            Some(session) => {
+                let (command, folder) = session.resume_command();
+                format!("a saved session names it: `env -u NANOSB_HOME {command}`, run in {folder}, and /destroy there save its work and remove both.")
+            }
+            None if before.is_some() => format!(
+                "`{}` saves its work and removes it.",
+                cleanup_command(&clone.to_string_lossy())
+            ),
+            None => {
+                rest += 1;
+                continue;
+            }
+        };
+        let before = before.unwrap_or_default();
+        lines.push(format!("  {}: {how}{before}", clone.display()));
+    }
+    if rest > 0 {
+        lines.push(format!(
+            "  {rest} that no session names: `env -u NANOSB_HOME nanosb {how}` saves their work and removes them."
+        ));
+    }
+    (!clones.is_empty()).then(|| {
+        format!(
+            "Left {} project clone(s) in {}, which this NANOSB_HOME only reads:\n{}",
+            clones.len(),
+            home.display(),
+            lines.join("\n")
+        )
+    })
+}
+
+/// Why `clone`, of this home, stays: a session goes on in it, or one is being copied
+/// here and may be about to name it. Asked right before a clone is saved and removed:
+/// whoever looked for the sessions may have done so before this one was saved. `named`:
+/// the user named the clone, so a session that no resume takes does not count.
+pub fn still_wanted(clone: &Path, named: bool) -> Option<String> {
+    // In this order: what was being copied by the first look is saved by the second.
+    let importing = sandbox::project::being_imported(clone);
+    let by_session = || {
+        let sessions = sandbox::session::NamedIn::all(clone);
+        let wanted = |s: &&sandbox::session::NamedIn| !named || s.resumes(clone);
+        let session = sessions.iter().find(wanted)?;
+        Some(session.how_to_resume())
+    };
+    importing.or_else(by_session)
+}
+
 /// The clones the user chose to keep ([`sandbox::project::keep_clone`]).
 pub fn kept_clones() -> Vec<PathBuf> {
-    let mut all = all_clones();
+    let mut all = clones_under(&[sandbox::project::clones_root()]);
     all.retain(|c| sandbox::project::is_kept_clone(c));
     all
 }
@@ -807,6 +903,9 @@ pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
         sandbox::project::restore_clone(path)?;
     }
     let given = real(path).ok_or_else(|| format!("{} does not exist", path.display()))?;
+    if let Some(why) = sandbox::project::in_other_home(&given) {
+        return Err(why);
+    }
     all_clones()
         .into_iter()
         .find(|c| real(c).as_ref() == Some(&given))
@@ -997,57 +1096,30 @@ pub fn discarded_in_guest(base: &str) -> String {
     )
 }
 
-/// `/discard`: reset the clone of `sandbox` to `base`. In the guest when `guest_reset`
-/// says that it did it there (`false`: it can't), as host git never touches
-/// agent-writable state then; else by the host, and only while `sandbox` is down (one that
-/// is paused, or being started, is not): its agent could change a folder of the clone into
-/// a link while the host writes there.
-///
-/// Refused in both ways while another sandbox (a fork) runs or starts in the clone, whose
-/// work would be lost too. A start that begins later waits for the end
-/// ([`sandbox::project::Resetting`]). Once `stopped`, nothing is begun any more; what was
-/// begun is brought to its end.
-pub fn discard(
-    clone: &Path,
-    base: &str,
-    sandbox: Option<&str>,
-    stopped: &dyn Fn() -> bool,
-    guest_reset: impl FnOnce() -> bool,
-) -> Result<String, String> {
-    let root = crate::supervisor::sandboxes_root();
-    discard_in(&root, clone, base, sandbox, stopped, guest_reset)
+/// `/discard` without the guest: `git reset --hard <base>` by the host, only
+/// while `sandbox`, and any whose config names the clone (a fork), is down (one that is
+/// paused, or being started, is not). Its agent could change a folder of the clone into
+/// a link while the host writes there. A start that begins later waits for the end
+/// ([`sandbox::project::Resetting`]).
+pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
+    discard_host_in(&crate::supervisor::sandboxes_root(), clone, base, sandbox)
 }
 
-fn discard_in(
+fn discard_host_in(
     root: &Path,
     clone: &Path,
     base: &str,
     sandbox: Option<&str>,
-    stopped: &dyn Fn() -> bool,
-    guest_reset: impl FnOnce() -> bool,
 ) -> Result<String, String> {
-    let given_up = || "Discard was given up: nothing was changed.".to_string();
     // Before the question: a start that it does not find looks at this later.
-    let _reset = sandbox::project::Resetting::unless(clone, stopped)
-        .map_err(|e| format!("Discard refused: {e}."))?
-        .ok_or_else(given_up)?;
-    let other = user_within(root, clone, sandbox, RECORDS_WAIT, stopped);
-    if stopped() {
-        return Err(given_up());
-    }
-    if let Some(other) = other {
-        return Err(match crate::starting::under_way(&nanosb_protocol::dir_of(root, &other)) {
-            true => not_reset(root, &other),
-            false => format!(
-                "'{other}' runs in the same clone, and its work would be lost too. Stop it, and try again."
-            ),
-        });
-    }
-    if guest_reset() {
-        return Ok(discarded_in_guest(base));
-    }
-    if let Some(own) = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name))) {
-        return Err(not_reset(root, own));
+    let _reset =
+        sandbox::project::Resetting::of(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    let own = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name)));
+    let user = own
+        .map(str::to_string)
+        .or_else(|| running_user_of(root, clone));
+    if let Some(name) = user {
+        return Err(not_reset(root, &name));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     git.unsettle()
@@ -1934,7 +2006,7 @@ mod tests {
         let (_tmp, _pm, clone) = repo_with_clone();
         let base = git(&clone, &["rev-parse", "HEAD"]);
         commit(&clone, "agent.txt");
-        let msg = discard(&clone, &base, Some("no-such-sandbox"), &|| false, || false).unwrap();
+        let msg = discard_host(&clone, &base, Some("no-such-sandbox")).unwrap();
         assert_eq!(
             msg,
             format!(
@@ -1949,7 +2021,7 @@ mod tests {
         let fake = tempfile::tempdir().unwrap();
         std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
         assert_eq!(
-            discard(fake.path(), &base, None, &|| false, || false).unwrap_err(),
+            discard_host(fake.path(), &base, None).unwrap_err(),
             "Discard refused: .git is not a real directory, so git was not run on it."
         );
     }
@@ -1966,12 +2038,7 @@ mod tests {
         for (own, other) in [("web", "web"), ("web", "fork")] {
             let claim = crate::starting::claim(&root.join(other)).unwrap();
             claim.works_in(&clone);
-            // (The guest of one that only starts can't do it yet.)
-            let guest = || {
-                assert_eq!(other, own, "the fork is asked about first");
-                false
-            };
-            let why = discard_in(&root, &clone, &base, Some(own), &|| false, guest).unwrap_err();
+            let why = discard_host_in(&root, &clone, &base, Some(own)).unwrap_err();
             assert!(
                 why.contains(&format!("'{other}' is being started")),
                 "{why}"
@@ -1984,7 +2051,7 @@ mod tests {
         let claim = crate::starting::claim(&web).unwrap();
         assert!(!reset_under_way(&clone));
         std::thread::scope(|s| {
-            let discard = s.spawn(|| discard_in(&root, &clone, &base, None, &|| false, || false));
+            let discard = s.spawn(|| discard_host_in(&root, &clone, &base, None));
             let until = std::time::Instant::now() + RECORDS_WAIT;
             while !reset_under_way(&clone) {
                 assert!(std::time::Instant::now() < until && !discard.is_finished());
@@ -1994,40 +2061,6 @@ mod tests {
             discard.join().unwrap().unwrap();
         });
         assert!(!clone.join("agent.txt").exists() && !reset_under_way(&clone));
-        drop(claim);
-
-        // The guest could do it, but a fork runs there: nobody's work is lost. Without
-        // the fork the guest does it, with the clone held.
-        let fork = root.join("fork");
-        std::fs::create_dir_all(&fork).unwrap();
-        let named = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
-        for file in ["config.json", "deploy.json"] {
-            std::fs::write(fork.join(file), &named).unwrap();
-        }
-        let state = |state: &str, pid: Option<u32>| {
-            let state = serde_json::json!({
-                "sandbox_name": "fork", "state": state, "pid": null, "exit_code": null,
-                "started_at": "t", "config_hash": "h", "supervisor_pid": pid,
-            });
-            std::fs::write(fork.join("state.json"), state.to_string()).unwrap();
-        };
-        state("running", Some(std::process::id()));
-        let asked = std::cell::Cell::new(0);
-        let guest = || {
-            assert!(reset_under_way(&clone));
-            asked.set(asked.get() + 1);
-            true
-        };
-        let why = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap_err();
-        assert!(why.contains("'fork' runs in the same clone"), "{why}");
-        assert_eq!(asked.get(), 0);
-        state("stopped", None);
-        // Who is stopped before begins nothing.
-        let why = discard_in(&root, &clone, &base, Some("web"), &|| true, guest).unwrap_err();
-        assert!(why.contains("given up"), "{why}");
-        assert_eq!(asked.get(), 0);
-        let said = discard_in(&root, &clone, &base, Some("web"), &|| false, guest).unwrap();
-        assert_eq!((said, asked.get()), (discarded_in_guest(&base), 1));
     }
 
     #[test]

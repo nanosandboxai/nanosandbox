@@ -2,6 +2,11 @@
 //! env values (boot env) and front-end labels are not part of the hash, so a
 //! running sandbox with the same config is `unchanged`, not recreated.
 
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "../crates/client/tests/upgrade/pty.rs"]
+mod pty;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -522,4 +527,68 @@ fn a_wrong_folder_for_the_relative_paths_is_noticed_and_corrected() {
     let saved = std::fs::read_to_string(dir.join("config.json")).unwrap();
     let hash = nanosb_host::apply::config_hash;
     assert_eq!(hash(&saved), hash(&config));
+}
+
+/// An apply that recreates a sandbox which v0.3.0 has running deletes its root with it:
+/// the dry run says so, while the files can still be copied, and in a terminal the apply
+/// asks first.
+#[cfg(unix)]
+#[test]
+fn an_apply_asks_before_a_recreate_deletes_a_root() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let dir = web(home.path());
+    write_state(&dir, "another");
+    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    serve(&dir.join("control.sock"));
+    let env = [
+        ("HOME", home.path().to_path_buf()),
+        ("NANOSB_HOME", home.path().join(".nanosandbox")),
+        ("NANOSB_REGISTRY_PATH", home.path().join("no-registry")),
+    ];
+    let dry_run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(["apply", "--dry-run", "-f"])
+            .arg(&file)
+            .envs(env.clone())
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        assert!(text(&out.stdout).contains("recreated"), "{out:?}");
+        text(&out.stderr)
+    };
+    let ends = "(/root, installed packages) end with that run";
+    let said = dry_run();
+    assert!(said.contains(ends), "{said}");
+
+    let its_state = || std::fs::read(dir.join("state.json")).unwrap();
+    let before = its_state();
+    let env = env.each_ref().map(|(name, path)| (*name, path.as_os_str()));
+    let args = ["apply", "-f", file.to_str().unwrap()];
+    let nanosb = Path::new(env!("CARGO_BIN_EXE_nanosb"));
+    let tty = pty::Pty::spawn(nanosb, &args, home.path(), &env, 200, 40);
+    let line = || {
+        tty.screen()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let wait = |done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(std::time::Instant::now() < until, "{}", tty.screen());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait(&|| line().contains("Make it again now? [y/N]"));
+    assert!(line().contains(ends), "{}", line());
+    tty.type_line("n");
+    wait(&|| tty.exit_code().is_some() && line().contains("kept web"));
+    assert_eq!(tty.exit_code(), Some(0));
+    assert_eq!(its_state(), before);
+
+    std::fs::write(dir.join("rw.ext4"), "").unwrap();
+    let said = dry_run();
+    assert!(!said.contains(ends), "{said}");
 }

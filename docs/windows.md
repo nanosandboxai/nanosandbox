@@ -238,7 +238,8 @@ until you remove them, and say so when they start:
 - One that runs keeps running. Stop it: its work goes to your repository's
   `refs/nanosb/<id>`, and the app names the ref.
 - A stopped one starts also when the app's own clone of it is gone. If its work
-  was not saved, start it and stop it again.
+  was not saved, start it and stop it again. `nanosb -r` starts a session's sandbox
+  that way too: it goes on with what is on its disk.
 - A Kill refuses while its work is not all in the project, and keeps its clone;
   its disk stays in any case. Remove and Recreate ask, with what was saved and what
   is only on its disk (see *What a save does not bring* below).
@@ -290,7 +291,7 @@ In detail:
   Merge the work, or give it a branch, before you run `git lfs prune`: that keeps the
   contents of branches and tags only, and a later save does not notice what it removed).
   That is done twice: first while programs still run, as it takes the longest, then
-  they are ended (SIGTERM, 5 s, SIGKILL; an open shell also SIGHUP, once it is alone in its terminal; a kill gives them 1 s, and nothing new
+  they are ended (SIGTERM and SIGHUP, 5 s, SIGKILL; a kill gives them 1 s, and nothing new
   starts), and what they wrote meanwhile is saved the same way. Only that second
   part makes the save complete: nothing is written after it. A sandbox whose guest
   agent can't do that is of an earlier version, and gets a new one at its next

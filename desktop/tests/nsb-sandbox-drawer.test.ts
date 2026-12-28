@@ -187,7 +187,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     agent: "claude",
     model: "opus-4",
     state: "running",
-    overdue: false, saving_bytes: null,
+    overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
     project: null,
@@ -897,7 +897,12 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses };
       await pick(el, "recreate");
       await vi.waitFor(() => expect(asked).toHaveLength(2));
-      expect(asked[1]).toMatchObject({ label: "Recreate anyway", body: expect.stringContaining(loses) });
+      expect(asked[1]).toMatchObject({ label: "Recreate anyway", body: expect.stringContaining(loses), ends: [] });
+      // A sandbox of v0.3.0 has its disk only while it runs (sketch 2c⁗⁗).
+      el.row = { ...el.row!, ends_with_run: "its files end with its run" };
+      await pick(el, "recreate");
+      await vi.waitFor(() => expect(asked).toHaveLength(3));
+      expect(asked[2].ends).toEqual(["its files end with its run"]);
       SANDBOX_ENV.recreate_keeps = { work: "Clone", disk: "Kept", headless: false, loses: null };
       await asked[1].run();
       expect(ipc.calls).toContainEqual(["sandboxRecreate", "claude-a", loses]);
