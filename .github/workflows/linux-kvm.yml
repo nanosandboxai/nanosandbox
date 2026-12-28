@@ -926,6 +926,16 @@ jobs:
       - name: Pull the Docker test image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: '& "$env:NANOSB_DEPS_DIR\nanosb.exe" pull $env:NANOSB_TEST_DOCKER_IMAGE'
+      - name: "volumes on NTFS · shared_volumes_live.rs"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(inputs.only, 'shared_volumes') }}
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force C:\nsblog | Out-Null
+          cargo test --release -p nanosb-client --test shared_volumes_live -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -Append C:\nsblog\shared_volumes_live.txt
+      - name: "Save logs shared_volumes_live"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(inputs.only, 'shared_volumes') }}
+        uses: actions/upload-artifact@v4
+        with: { name: "winlog-shared_volumes_live", path: 'C:\nsblog', retention-days: 7 }
       - name: "runtime · crates/client/tests/kill_durability_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/kill_durability_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/kill_durability_live.rs')) }}
         timeout-minutes: 45
