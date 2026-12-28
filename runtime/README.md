@@ -26,6 +26,13 @@ in-repo [Sandbox SDK](../sandbox).
 - **TSI Networking** — Transparent Socket Impersonation for seamless network access
 - **Next-Mode Console Boot** — console I/O fds, extra virtiofs mounts, and microVM-layer network bring-up for vanilla images
 - **Cross-Platform** — macOS Apple Silicon (stable), Linux x86_64 KVM (live-verified)
+- **Guest kernel hardening** — every boot sets `kernel.unprivileged_bpf_disabled=1`,
+  `kernel.perf_event_paranoid=3`, `vm.unprivileged_userfaultfd=0`,
+  `kernel.dmesg_restrict=1`, `kernel.kptr_restrict=2` and
+  `kernel.io_uring_disabled=2` as `sysctl.*` kernel parameters
+  (`GUEST_SYSCTLS` in `src/runtime/libkrun.rs`), so workloads cannot use
+  unprivileged BPF, io_uring or userfaultfd, or read kernel pointers and the
+  kernel log. Applies to every front door (local CLI, node agent, shim).
 
 ## Architecture
 
@@ -182,8 +189,8 @@ uid, as libkrun's server decides it. For such a user:
   owner is root's in the guest. The runtime records the owner of what it makes:
   the workload's home, the folders for mounts and what patches add in it are the
   workload's; the rest, `/.nanosb_user.json` and the `agent` share are root's
-  (the share 0755, since a sandbox with a `user` runs the agent from it; its env
-  file is 0600). A patch's `mode` goes into the record.
+  (the share 0700, its env file 0600; the agent program is in the read-only share
+  `/.nanosb-bin`). A patch's `mode` goes into the record.
 - A directory root kept from an older version has no records, so its files are
   root's in the guest until the sandbox gets a new root (stop and start, or
   recreate it). The image cache is rebuilt once; its stamp also names where the
@@ -206,6 +213,40 @@ decompressing on a read-ahead thread; it no longer writes decompressed
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
 `nanosb cache prune --all` removes the cache entry (not the disk that a sandbox has as
 its root, from its start until it is over). See `crates/runtime/src/image.rs` (`create_rootfs`).
+
+### Directory mode (`NANOSB_OCI_ROOTFS=dir`)
+
+The root is the extracted image directory, shared over virtiofs. Guest
+ownership and modes live in the `user.containers.override_stat` xattr
+(`uid:gid:mode`) wherever the host user cannot chown: always on macOS, and on
+Linux when the runtime runs as an unprivileged user (the libkrun fork's Linux
+server, branch `feat/linux-virtiofs-override-stat`, see
+`runtime/scripts/patches/README.md`). On such a Linux host:
+
+- The root share is root's where no owner is kept: an entry without an
+  override shows `0:0`, so a workload running with the host user's uid
+  cannot write what the host user owns. Host modes there are the server's
+  own access only (0600 / 0700); the guest's mode is in the override.
+  Image files get the same when extracted.
+- A host file system without `user.*` xattrs (tmpfs before Linux 6.6, many
+  NFS mounts) is refused as a writable root (a read-only root is served).
+- What the runtime makes for the workload carries its owner: the home and
+  working folders it creates (`uid:gid:755`), `/.nanosb_user.json`
+  (`0:0:444`), and the root folder itself when the image names no owner
+  for it (`0:0:755`; without it the macOS server shows the host user's uid,
+  which a runtime-created workload user has). Its own `agent` share is
+  `0:0:700` (the boot env file `0:0:600`); the exec agent's share
+  `/.nanosb-bin` is read-only.
+- Project and agent-state mounts keep the host user's owner where none is
+  kept (the workload must write them) and the guest's rwx bits plus owner
+  access on the host; guest chown there is kept in the override.
+- `trusted.*` attributes (overlayfs in the guest, e.g. dockerd) are kept as
+  `user.virtiofs.trusted.*`; symlink, fifo and socket owners are kept for
+  one VM run (after a restart they show as root's on the root share).
+- Cost: each lookup or getattr of a regular file or folder costs about
+  1.1 µs more (an open, `fgetxattr` and close on the host); on a project
+  mount each stat therefore opens and closes the file on the host, so host
+  file watchers see one event per stat.
 
 ## Build Instructions
 

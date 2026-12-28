@@ -1657,6 +1657,15 @@ async fn handle_event_inner(
         AppEvent::CommitSyncResult(result) => {
             app.apply_commit_sync(result);
         }
+        AppEvent::FindingsUpdated(badges) => {
+            for (name, badge) in badges {
+                for p in app.panels.iter_mut() {
+                    if p.supervisor_name() == Some(name.as_str()) {
+                        p.findings = badge.clone();
+                    }
+                }
+            }
+        }
         AppEvent::Tick => {
             // Increment loading animation counter and tick down panel notifications.
             for panel in app.panels.iter_mut() {
@@ -1721,6 +1730,9 @@ async fn handle_event_inner(
             let every_2s = app.sidebar_tick_counter.is_multiple_of(8);
             if app.show_sandbox_sidebar && (every_2s || app.sidebar_files_due) {
                 look_at_files_now(app, tx);
+            }
+            if app.show_sandbox_sidebar && every_2s {
+                look_at_findings_now(app, tx);
             }
             if every_2s {
                 // Update the dedicated metrics poller's target list. The
@@ -4755,6 +4767,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
         Command::Logs { count } => {
             handle_logs(app, count);
         }
+        Command::Activity { count } => {
+            handle_activity(app, count);
+        }
         Command::Stop { target } => {
             let idx = match app.resolve_panel_target(target.as_deref()) {
                 Some(i) => i,
@@ -5029,6 +5044,31 @@ fn look_at_files_now(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     });
 }
 
+/// Read the detector's findings of every supervised panel for the sidebar's
+/// badges, in the background.
+fn look_at_findings_now(app: &App, tx: &mpsc::UnboundedSender<AppEvent>) {
+    let names: Vec<String> = app
+        .panels
+        .iter()
+        .filter_map(|p| p.supervisor_name().map(str::to_string))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let badges = names
+            .into_iter()
+            .map(|n| {
+                let dir = nanosb_host::supervisor::sandbox_dir(&n);
+                let badge = super::app::read_findings_badge(&dir);
+                (n, badge)
+            })
+            .collect();
+        let _ = tx.send(AppEvent::FindingsUpdated(badges));
+    });
+}
+
 /// `/diff [--stat]` — show agent changes in the focused clone vs its base commit.
 fn handle_diff(app: &mut App, stat: bool, tx: &mpsc::UnboundedSender<AppEvent>) {
     let Some((wt, base)) = focused_clone_and_base(app) else {
@@ -5282,6 +5322,26 @@ fn handle_logs(app: &mut App, count: Option<usize>) {
         }
         Err(e) => app.set_status_message(format!("Failed to read logs: {}", e)),
     }
+}
+
+/// Show the focused sandbox's recorded activity and findings (read from the
+/// sandbox directory, so a stopped sandbox works too).
+fn handle_activity(app: &mut App, count: Option<usize>) {
+    let Some(name) = app
+        .panels
+        .get(app.focused_panel)
+        .and_then(|p| p.supervisor_name())
+        .map(str::to_string)
+    else {
+        app.set_status_message("No supervised sandbox for this panel.");
+        return;
+    };
+    let text = crate::supervisor::activity::activity_summary(
+        &nanosb_host::supervisor::sandbox_dir(&name),
+        &nanosb_host::supervisor::nanosb_home().join("monitor"),
+        count.unwrap_or(20),
+    );
+    push_panel_message(app, text);
 }
 
 /// Copy focused panel content to the system clipboard.

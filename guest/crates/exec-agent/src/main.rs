@@ -25,6 +25,8 @@ mod grow;
 #[cfg(target_os = "linux")]
 mod home;
 mod identity;
+#[cfg(target_os = "linux")]
+mod monitor;
 mod peer;
 mod process;
 mod proto;
@@ -49,6 +51,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.get(1).map(String::as_str) == Some("boot") {
         boot::main(&args[2..]);
+    }
+    // `exec-agent monitor ...`: the kernel-sensor relay (monitor.rs).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("monitor") {
+        monitor::main(&args[2..]);
     }
     // `exec-agent relay LISTEN TARGET`: guest-side TCP relay (relay.rs).
     #[cfg(target_os = "linux")]
@@ -654,6 +661,8 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
+    // Before the workload exists.
+    identity::remember();
     // A directory root: the host prepared it, and nothing is moved in it.
     let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;

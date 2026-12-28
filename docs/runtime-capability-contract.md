@@ -46,6 +46,8 @@ must check that a capability is present before calling the verbs it gates
 | `exec_pty` | `exec_stream` with a PTY + live stdin/resize frames |
 | `images` | `image_list` / `image_pull` (streamed, cancellable) / `image_remove` / `image_prune` over the helper's OCI image cache — **helper only** |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
+| `activity_host` | helper advertises host-side activity monitoring and the `activity` / `activity_stream` verbs: it honours the sandbox `monitor` block: each layer in `monitor.layers` that is on must be able to run, otherwise the start is refused naming the layer (`monitor.require` is deprecated and ignored); a host policy only sets defaults. Consumers must check for the capability; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
+| `kernel_sensor` | the installed guest firmware carries the eBPF kernel-sensor overlay (`libkrunfw.activity-ebpf`: BPF LSM, BTF) at the overlay revision this runtime needs (the marker's `overlay-revision=` line; a firmware from an earlier overlay does not count), so the `proc` monitoring layer can run (process activity, `proc.*` and `fs.local.*`, from the in-guest eBPF sensor). Without it, a sandbox with the `proc` layer on is refused (turn it off with `monitor.layers.proc: false`). With it, the layer fails closed while the sandbox runs: if the guest sensor does not start within 30 s, reports an error, stops sending heartbeats for 6 s, its stream ends or another process dials its port, `nanosb supervise` stops the sandbox (state `error`, exit code 1, the cause in the activity log and `supervisor.log`; see [`protocol/activity-relay.md`](protocol/activity-relay.md) "Host behaviour"). Replaces `activity_audit` (the audit overlay and its `libkrunfw.activity-audit` marker are gone; a client that still knows `activity_audit` never sees it again). Advertised only on a `1.1.0` hello. |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host` (`none` is rejected). Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker (the Docker netfilter kernel overlay); `docker` is advertised regardless of the firmware. Both are advertised only on a `1.1.0` hello (see below). |
 
 Clients MUST tolerate capability strings they do not know (a newer helper) and
@@ -53,7 +55,7 @@ treat them as unsupported; the Rust client drops them from the `hello_ok`
 list (a lone unknown string parses as `Capability::Unknown`, which is never
 advertised and never satisfies `supports`). Rust clients built
 against `nanosb-protocol` 1.0.0 (an older shim or node agent) parse
-capabilities strictly, so a helper advertises `docker`/`docker_bridge` only when
+capabilities strictly, so a helper advertises `docker`/`docker_bridge`/`activity_host`/`kernel_sensor` only when
 the hello negotiates `1.1.0` (`protocol_max` >= `1.1.0`, as
 `HelloRequest::current` sends). A 1.0.0-only peer gets protocol `1.0.0` without
 them; clients and helpers can be upgraded in any order.
@@ -114,7 +116,8 @@ a sandbox to be created or run. See §3 for how the verbs behave then.
   `$NANOSB_HOME/desktop/helper.spawn.lock`).
 - **`NANOSB_RUNTIME_DIR`** (optional, additive): a folder holding a complete
   runtime (`bin/gvproxy`, `libs/libkrunfw*` and the
-  `libkrunfw.docker-netfilter` marker, `guest-bin/exec-agent`). When it names
+  `libkrunfw.docker-netfilter` and `libkrunfw.activity-ebpf` markers,
+  `guest-bin/exec-agent`). When it names
   an existing absolute folder, the helper and every supervisor use only those
   files: gvproxy is not looked up on `PATH`, the firmware folder (also the
   macOS Seatbelt allow-list and the Linux `LD_LIBRARY_PATH`) is `<dir>/libs`,
@@ -136,14 +139,16 @@ a sandbox to be created or run. See §3 for how the verbs behave then.
 stable way for a host-side consumer (the shim) to spawn a supervisor. It performs
 the same pre-spawn wiring as the helper:
 
-- stages the guest `exec-agent` into `<sandbox_dir>/agent` (virtiofs read-write at
-  `/agent`),
+- stages the guest `exec-agent` into `<sandbox_dir>/agent-bin`, a share of its
+  own that is read-only in the guest, at `/.nanosb-bin`; the share
+  `<sandbox_dir>/agent` at `/agent` (read-write, root's and private) only
+  carries the boot env file,
 - sets `vsock_socket = <sandbox_dir>/exec.sock` and `vsock_port = 1024`
   (`EXEC_VSOCK_PORT`),
 - runs the guest `exec-agent` **resident alongside the workload** (Epic 178):
   when the spec has no `command` the agent itself is PID 1; when it has a
   workload command the workload stays PID 1 and the runtime exports
-  `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` so the guest init backgrounds the
+  `KRUN_EXEC_AGENT=/.nanosb-bin/exec-agent:<port>` so the guest init backgrounds the
   agent. Either way `exec` / `exec_pty` work. See §3.3.
 
 **`--foreground`** spawns the supervisor as a **live child of the caller** (no
@@ -437,7 +442,7 @@ The exec channel is served by the guest `exec-agent` (a vsock server on port
 PID-1 workload**, so exec works for a normal container that supplies a command
 (`/bin/echo`, `/bin/sleep`, …), not only for the no-command case:
 
-- The runtime exports `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` in the next-mode
+- The runtime exports `KRUN_EXEC_AGENT=/.nanosb-bin/exec-agent:<port>` in the next-mode
   env; the libkrun fork's init backgrounds the agent (it detaches from PID 1's
   session and silences its stdio) and PID 1 reaps it if it dies.
 - The `hello` of the sandbox's supervisor advertises `exec` / `exec_pty` **only
@@ -463,9 +468,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
 - **The guest agent is the runtime's.** Right before every boot (first start,
   in-place restart, a start after an update, a restored or forked sandbox) the
   supervisor puts the agent of the runtime it belongs to into
-  `<sandbox_dir>/agent/exec-agent`: an identical copy is left alone, another
+  `<sandbox_dir>/agent-bin/exec-agent`: an identical copy is left alone, another
   one is replaced by rename, and never while the sandbox's VM runs. A sandbox
-  made by an earlier version therefore starts after an update. A supervisor
+  made by an earlier version therefore starts after an update; one whose records
+  still name `/agent/exec-agent` is run with the agent in its own share, and
+  `nanosb apply` takes both paths for the same configuration. A supervisor
   reads the agent once, when it starts: a restart in place keeps that one, also
   when an update has replaced the installed file. When the runtime's agent is
   missing or unreadable, the sandbox keeps its copy and the supervisor logs a

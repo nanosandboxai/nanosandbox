@@ -529,7 +529,7 @@ pub fn remove_leftover(
     }
     if dir.exists() {
         nanosb_host::starting::hold(&dir, nanosb_host::starting::REMOVE_WAIT)
-            .and_then(|held| held.remove(sandboxes_root))
+            .and_then(|held| held.remove(sandboxes_root).map(|_kept_log| ()))
             .map_err(|e| ApiError::internal(format!("cannot remove {}: {e}", dir.display())))?;
     }
     Ok(())

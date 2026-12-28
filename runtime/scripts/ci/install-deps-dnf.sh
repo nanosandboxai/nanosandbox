@@ -14,6 +14,7 @@ dnf install -y \
     python3-pyelftools \
     bc \
     flex \
+    dwarves \
     bison \
     elfutils-libelf-devel \
     pkg-config \

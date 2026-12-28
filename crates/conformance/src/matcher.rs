@@ -41,6 +41,7 @@ pub fn required_capability(ty: &str) -> Option<Capability> {
         | "fs_copy" | "fs_rename" | "fs_copy_from_host" | "fs_copy_to_host" => Capability::Fs,
         "logs" => Capability::Logs,
         "metrics" | "metrics_stream" => Capability::Metrics,
+        "activity" | "activity_stream" => Capability::ActivityHost,
         "volume_create" | "volume_list" | "volume_get" | "volume_remove" | "mount_add" => {
             Capability::Volumes
         }
@@ -90,6 +91,7 @@ pub fn names_no_sandbox(req: &Request) -> bool {
         Request::FsCopy(r) | Request::FsRename(r) => r.name.is_none(),
         Request::FsCopyFromHost(r) | Request::FsCopyToHost(r) => r.name.is_none(),
         Request::Logs(r) => r.name.is_none(),
+        Request::Activity(r) | Request::ActivityStream(r) => r.name.is_none(),
         Request::MountAdd(r) => r.name.is_none(),
         Request::SecretSet(r) => r.name.is_none(),
         Request::SecretRemove(r) => r.name.is_none(),

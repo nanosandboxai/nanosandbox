@@ -9,6 +9,7 @@
 #   bin/gvproxy            -> desktop/src-tauri/binaries/gvproxy-<triple>         (Tauri externalBin)
 #   libs/libkrunfw.<N>.*   -> desktop/src-tauri/runtime/libs/                     (resource)
 #   libs/libkrunfw.docker-netfilter -> desktop/src-tauri/runtime/libs/            (resource, when present)
+#   libs/libkrunfw.activity-ebpf    -> desktop/src-tauri/runtime/libs/            (resource, when present)
 #   guest-bin/exec-agent   -> desktop/src-tauri/runtime/guest-bin/exec-agent      (resource)
 #   entitlements.plist     -> desktop/src-tauri/runtime/entitlements.plist        (resource)
 #
@@ -22,8 +23,10 @@
 # Only the versioned firmware (libkrunfw.5.dylib / libkrunfw.so.5) is copied,
 # never an unversioned alias, so the installer does not carry it twice, plus
 # the libkrunfw.docker-netfilter marker when the source has it (the runtime
-# offers Docker bridge networking only with it next to the firmware). The
-# source is only read, never modified.
+# offers Docker bridge networking only with it next to the firmware) and the
+# libkrunfw.activity-ebpf marker (without it no sandbox starts with the `proc`
+# monitoring layer, which is on by default). The source is only read, never
+# modified.
 #
 # macOS signing (the copies, never the source), with the app's entitlements
 # (desktop/src-tauri/entitlements.plist: hypervisor + disable-library-validation):
@@ -159,9 +162,11 @@ for f in "$root"/libs/libkrunfw.[0-9]*.dylib "$root"/libs/libkrunfw.so.[0-9]*; d
   libs+=("$f")
 done
 
-# The Docker netfilter marker (runtime::firmware NETFILTER_MARKER), if any.
-marker="$root/libs/libkrunfw.docker-netfilter"
-[ -f "$marker" ] || marker=""
+# The firmware's markers (runtime::firmware NETFILTER_MARKER, EBPF_MARKER), if any.
+markers=()
+for f in "$root/libs/libkrunfw.docker-netfilter" "$root/libs/libkrunfw.activity-ebpf"; do
+  if [ -f "$f" ]; then markers+=("$f"); fi
+done
 
 missing=0
 for f in "$helper" "$gvproxy" "$exec_agent"; do
@@ -177,7 +182,7 @@ mkdir -p "$bin_out" "$res_out/libs" "$res_out/guest-bin"
 cp "$helper" "$bin_out/nanosb-runtime-$target"
 cp "$gvproxy" "$bin_out/gvproxy-$target"
 cp "${libs[@]}" "$res_out/libs/"
-[ -z "$marker" ] || cp "$marker" "$res_out/libs/"
+[ "${#markers[@]}" -eq 0 ] || cp "${markers[@]}" "$res_out/libs/"
 cp "$exec_agent" "$res_out/guest-bin/exec-agent"
 cp "$entitlements" "$res_out/entitlements.plist"
 chmod +x "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target" "$res_out/guest-bin/exec-agent"

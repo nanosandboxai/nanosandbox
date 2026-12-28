@@ -320,15 +320,18 @@ public final class ManagedRuntime implements AutoCloseable {
       [ -x "$bin" ] && exit 0
       
       mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
-      # A stale Docker-netfilter marker would keep bridge networking advertised for
-      # firmware without the overlay; the bundle carries one when it applies.
-      stale="$home/libs/libkrunfw.docker-netfilter"
-      [ -f "$stage/libs/libkrunfw.docker-netfilter" ] && stale=""
+      # A stale firmware marker (Docker netfilter, eBPF sensor) would keep a capability
+      # advertised for firmware without the overlay; the bundle carries the ones that
+      # apply. The replaced audit overlay's marker enables nothing: removed too.
+      stale=""
+      for marker in docker-netfilter activity-ebpf activity-audit; do
+        [ -f "$stage/libs/libkrunfw.$marker" ] || stale="$stale $marker"
+      done
       (cd "$stage" && find . ! -type d ! -path ./bin/nanosb-runtime) | while IFS= read -r file; do
         mkdir -p "$home/$(dirname "$file")"
         mv -f "$stage/$file" "$home/$file"
       done
-      [ -z "$stale" ] || rm -f "$stale"
+      for marker in $stale; do rm -f "$home/libs/libkrunfw.$marker"; done
       mv -f "$stage/bin/nanosb-runtime" "$bin"
       
       [ -x "$bin" ] || { echo "ensure-runtime: install failed ($bin not executable)" >&2; exit 1; }

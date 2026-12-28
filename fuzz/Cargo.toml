@@ -1,0 +1,73 @@
+# Fuzz targets for the parsers that read guest-controlled bytes in the
+# supervisor (design §11 "Parsers handle hostile input"). Run with cargo-fuzz
+# on nightly: `cargo +nightly fuzz run <target>`. CI: .github/workflows/monitor-fuzz.yml.
+[package]
+name = "nanosb-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: kept out of the root one (nightly-only, libFuzzer).
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+libc = "0.2"
+nanosb-monitor = { path = "../crates/monitor" }
+nanosb-protocol = { path = "../crates/protocol" }
+ksensor-common = { path = "../guest/crates/ksensor-common" }
+serde_json = "1"
+tempfile = "3"
+
+[[bin]]
+name = "net_datagram"
+path = "fuzz_targets/net_datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_v2_decoder"
+path = "fuzz_targets/exec_v2_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_tap"
+path = "fuzz_targets/exec_tap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redact_stream"
+path = "fuzz_targets/redact_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ksensor_records"
+path = "fuzz_targets/ksensor_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_frames"
+path = "fuzz_targets/relay_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fs_records"
+path = "fuzz_targets/fs_records.rs"
+test = false
+doc = false
+bench = false

@@ -290,15 +290,17 @@ fi
 begin "ensure-runtime.sh: bundle without marker removes a stale marker"
 R2="$SANDBOX/rt2"
 mkdir -p "$R2/libs"
-printf 'stale-marker\n' > "$R2/libs/libkrunfw.docker-netfilter"
+for marker in docker-netfilter activity-ebpf activity-audit; do
+  printf 'stale-marker\n' > "$R2/libs/libkrunfw.$marker"
+done
 make_runtime_tarball "$SANDBOX/rt2.tar.gz" nomarker two
 if ! run_ensure "$R2" "$SANDBOX/rt2.tar.gz"; then
   fail "provisioning failed: $(tail -5 "$SANDBOX/rt-out")"
 elif [ ! -x "$R2/bin/nanosb-runtime" ] \
   || [ "$(cat "$R2/libs/libkrunfw.5.dylib")" != "rt-dylib-two" ]; then
   fail "runtime was not installed"
-elif [ -e "$R2/libs/libkrunfw.docker-netfilter" ]; then
-  fail "stale netfilter marker survived a bundle without one"
+elif ls "$R2"/libs/libkrunfw.*-* >/dev/null 2>&1; then
+  fail "a stale firmware marker survived a bundle without one"
 else
   ok
 fi
@@ -408,7 +410,9 @@ fi
 begin "install.sh: reinstall with a bundle without marker removes a stale marker (install-deps failed)"
 C2="$I/nsb2"
 mkdir -p "$C2/libs"
-printf 'stale-marker\n' > "$C2/libs/libkrunfw.docker-netfilter"
+for marker in docker-netfilter activity-ebpf activity-audit; do
+  printf 'stale-marker\n' > "$C2/libs/libkrunfw.$marker"
+done
 make_runtime_tarball "$SANDBOX/cli2.tar.gz" nomarker cli-two
 if ! run_cli_install "$C2" "$SANDBOX/cli2.tar.gz"; then
   fail "install failed: $(tail -5 "$I/out")"
@@ -416,8 +420,8 @@ elif ! grep -q 'dependency installer exited with an error' "$I/out"; then
   fail "install-deps step did not fail soft as this case needs: $(tail -5 "$I/out")"
 elif [ "$(cat "$C2/libs/libkrunfw.5.dylib")" != "rt-dylib-cli-two" ]; then
   fail "runtime bundle was not installed"
-elif [ -e "$C2/libs/libkrunfw.docker-netfilter" ]; then
-  fail "stale netfilter marker survived a bundle without one"
+elif ls "$C2"/libs/libkrunfw.*-* >/dev/null 2>&1; then
+  fail "a stale firmware marker survived a bundle without one"
 else
   ok
 fi

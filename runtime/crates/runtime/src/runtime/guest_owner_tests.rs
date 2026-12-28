@@ -61,8 +61,17 @@ fn an_owner_is_never_given_through_a_link() {
 
 /// The workload runs `/agent/exec-agent` as itself; 0700 ended it with 126.
 #[test]
-fn others_may_enter_the_agent_share_but_not_write_it() {
-    assert_eq!(AGENT_SHARE_MODE & 0o007, 0o005);
+fn others_may_enter_the_agent_share_only_for_the_program_in_it() {
+    let mount = |tag: &str| runtime_config::ExtraMount {
+        tag: tag.into(),
+        host_path: "/s".into(),
+        target: "/t".into(),
+        readonly: false,
+        give: false,
+    };
+    assert_eq!(agent_share_mode(&[mount("agent")]) & 0o007, 0o005);
+    let own_share = [mount("agent"), mount(runtime_config::AGENT_BIN_MOUNT_TAG)];
+    assert_eq!(agent_share_mode(&own_share), 0o700);
 }
 
 #[test]

@@ -47,8 +47,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.5.
-LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4"
+# Both can be overridden to build a fork feature branch for verification (CI
+# does this for branches not yet merged to `nanosandbox`); release builds use
+# the defaults here.
+LIBKRUN_TAG="${LIBKRUN_TAG:-nanosandbox}"
+LIBKRUN_SHA="${LIBKRUN_SHA:-fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4}"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"

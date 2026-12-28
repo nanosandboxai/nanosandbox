@@ -181,8 +181,8 @@ pub fn derived_pane_command(sandbox_dir: &Path, agent: Option<&str>) -> Option<P
     let config = std::fs::read_to_string(sandbox_dir.join("config.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
-    let interactive = config.get("command").and_then(|c| c.as_str())
-        == Some(nanosb_host::deploy::EXEC_AGENT_GUEST_PATH);
+    let command = config.get("command").and_then(|c| c.as_str());
+    let interactive = command.is_some_and(nanosb_host::deploy::is_exec_agent);
     if !interactive {
         return None;
     }
@@ -2444,7 +2444,7 @@ mod tests {
 
     /// `config.json` of an interactive sandbox (its command is the exec
     /// agent), with no agent label.
-    const INTERACTIVE_CONFIG: &str = r#"{"command":"/agent/exec-agent","labels":{}}"#;
+    const INTERACTIVE_CONFIG: &str = r#"{"command":"/.nanosb-bin/exec-agent","labels":{}}"#;
 
     #[test]
     fn no_agent_known_falls_back_to_the_shell() {
@@ -2464,7 +2464,8 @@ mod tests {
     }
 
     /// A sandbox whose create was cut off before it wrote its pane command
-    /// (the app restarted while the VM booted) runs its agent, not a shell,
+    /// (the app restarted while the VM booted; here made by an earlier version,
+    /// with the agent in the `agent` share) runs its agent, not a shell,
     /// and the command is written back for the next open and Reconnect.
     #[test]
     fn missing_pane_file_uses_the_agent_label_and_writes_it() {

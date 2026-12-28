@@ -1558,6 +1558,8 @@ pub enum Plan {
     },
     Mounts,
     Logs(Option<usize>),
+    /// `/activity [n]`: the last recorded activity events and the findings.
+    Activity(Option<usize>),
     Disk,
     /// `/gc [--dry-run]`: only stopped sandboxes the desktop created
     /// ([`super::gc`]).
@@ -1614,6 +1616,7 @@ pub fn plan(cmd: Command) -> Plan {
             unsupported("type the command in the pane's terminal instead")
         }
         Command::Logs { count } => Plan::Logs(count),
+        Command::Activity { count } => Plan::Activity(count),
         Command::Stop { target } => Plan::Lifecycle(SandboxAction::Stop, target),
         Command::Restart {
             discard_unsaved: true,
@@ -2490,6 +2493,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         }
         Plan::Gc { dry_run } => super::gc::run(app, dry_run)?,
         p @ (Plan::Logs(_)
+        | Plan::Activity(_)
         | Plan::Disk
         | Plan::SkillsShow(_)
         | Plan::AgentList
@@ -2852,6 +2856,7 @@ mod tests {
         ("/mounts", "/mounts"),
         ("/exec", "/exec ls -la"),
         ("/logs", "/logs 20"),
+        ("/activity", "/activity 5"),
         ("/stop", "/stop"),
         ("/restart", "/restart"),
         ("/pause", "/pause"),
@@ -2965,6 +2970,7 @@ mod tests {
         assert_eq!(p("/apply --force"), Plan::Apply { force: true });
         assert_eq!(p("/mounts"), Plan::Mounts);
         assert_eq!(p("/logs 20"), Plan::Logs(Some(20)));
+        assert_eq!(p("/activity 5"), Plan::Activity(Some(5)));
         assert_eq!(p("/disk"), Plan::Disk);
         assert_eq!(p("/gc --dry-run"), Plan::Gc { dry_run: true });
         assert_eq!(p("/gc"), Plan::Gc { dry_run: false });

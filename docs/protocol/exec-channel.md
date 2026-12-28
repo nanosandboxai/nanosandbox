@@ -9,6 +9,13 @@ directly.
 - **Transport.** The agent listens on vsock port 1024 inside the guest. libkrun
   bridges it to the host unix socket `<sandbox_dir>/exec.sock`. The supervisor
   chmods that socket to `0600` as soon as it appears.
+- **Recording proxy.** When activity monitoring is on (the default), libkrun
+  listens on a private `<sandbox_dir>/exec-raw.sock` instead, and the supervisor
+  owns `exec.sock`: it forwards every connection byte for byte to
+  `exec-raw.sock` and records the channel off the hot path (`exec.*` events,
+  redacted PTY output; see `src/supervisor/exec_proxy.rs` and `exec_tap.rs`).
+  Clients see the same path and wire protocol. Both sockets are `0600`. With
+  monitoring off, libkrun listens on `exec.sock` directly, as before.
 - **Admission.** The agent serves only connections whose vsock peer is the host
   (CID 2). Connections from inside the guest (loopback CID 1) are closed. See
   [`../architecture/terminal-transport-security.md`](../architecture/terminal-transport-security.md).

@@ -320,7 +320,7 @@ every platform (`desktop/src-tauri/binaries/`, `desktop/src-tauri/runtime/`).
 | `bin/nanosb-runtime` | next to the app executable (`Contents/MacOS/` on macOS) | `externalBin` |
 | `bin/gvproxy` | next to the app executable | `externalBin` |
 | `libs/libkrunfw.<N>.*` | `<resources>/runtime/libs/` | `resources` |
-| `libs/libkrunfw.docker-netfilter` (when the bundle has it) | `<resources>/runtime/libs/` | `resources` |
+| `libs/libkrunfw.docker-netfilter`, `libs/libkrunfw.activity-ebpf` (when the bundle has them) | `<resources>/runtime/libs/` | `resources` |
 | `guest-bin/exec-agent` | `<resources>/runtime/guest-bin/exec-agent` | `resources` |
 | `entitlements.plist` | `<resources>/runtime/entitlements.plist` | `resources` |
 
@@ -4868,6 +4868,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while the sandbox is stopped. Both are refused while a fork runs or starts in the clone, and a start that begins meanwhile waits for the end |
 | `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
+| `/activity [n]` | The last *n* recorded activity events of the focused pane's sandbox (default 20) and the detector's findings, as text |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
 | `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
 | `/gc --dry-run` | The stopped sandboxes **the app created** (New sandbox, `/add`, an import that created or recreated it — including ones whose panes were since killed, closed or hidden, and only while the sandbox dir is still the one the app created: same inode, birth time and `state.json` `started_at` as when it was created) whose state directory `/gc` would remove: sandbox, directory, size. Same scan as the TUI's `/gc` and `nanosb gc` under `$NANOSB_HOME/sandboxes` with its fail-safe liveness (only dirs proven dead: stopped, crashed or never started), filtered to the app's created set. A line says how many other stopped sandboxes, not created by the app, are left alone (`nanosb gc` is the host-wide cleanup). Nothing is removed |

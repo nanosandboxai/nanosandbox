@@ -42,6 +42,9 @@ and "known limitation" never count as done.
 | `crates/protocol` | Versioned NDJSON protocol types (source of truth for the wire) |
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
+| `crates/monitor` | Activity monitoring core: event schema, secret redaction, tamper-evident log (`nanosb-monitor`; no TUI, no FFI) |
+| `crates/monitor-export` | Export of the activity log: OCSF mapping, archive to S3 / Google Cloud Storage / Azure Blob (`nanosb-monitor-export`; feature `monitor-export` of the CLI, not in the slim helper) |
+| `fuzz` | cargo-fuzz targets for the parsers of guest-controlled bytes (own workspace, nightly) |
 | `crates/commands` | Shared slash-command parser, `HELP_ENTRIES`, completion (no TUI, no FFI; used by the TUI and the desktop palette) |
 | `crates/host` | Thin host layer: supervisor client + state, host prerequisite checks shared by `nanosb doctor` and the desktop's startup screen (`doctor`), shared agent create path, `nanosb apply` orchestration (`apply`, also the desktop's Import sandbox.yml), clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
 | `crates/mcp-broker` | Host-side OAuth sign-in and the MCP proxy for the desktop (no TUI, no FFI, no Tauri) |
@@ -52,6 +55,8 @@ and "known limitation" never count as done.
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
+| `guest/crates/ksensor-common` | Kernel-sensor binary record ABI (`#![no_std]`, no deps; shared by the eBPF programs, the relay and `crates/monitor`; own workspace, test from its directory), plus the sensor's pure decisions (tamper rules, argv packing), syscall tables, program/attach list and the BTF relocation resolver |
+| `guest/crates/ksensor-ebpf` | eBPF kernel-sensor programs (`aya-ebpf`, target `bpfel-unknown-none`, nightly; own workspace). Built and embedded by `guest/crates/exec-agent/build.rs` |
 | `desktop/` | Nanosandbox Desktop (Tauri 2 + Lit + Vite): `desktop/src` UI, `desktop/src-tauri` Rust core (`nanosb-desktop` workspace member; protocol client only, no FFI), `desktop/design/sketches` visual design |
 | `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens + `nsb-*` Lit components, Lit as the only, peer, dependency), its gallery (`ui/gallery.html`) and size gate; consumed as TypeScript sources by `desktop/` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
@@ -73,11 +78,11 @@ cargo build --release -p nanosb-cli
 # TUI + CLI tests (no TTY, no VM) — runs in CI
 #   nanosb-cli includes the headless TUI suite (src/tui/tests.rs, ratatui TestBackend)
 cargo test -p nanosb-cli
-cargo test -p sandbox -p gateway
+cargo test -p sandbox -p gateway -p nanosb-monitor -p nanosb-monitor-export
 cargo test -p runtime --lib
 
 # Workspace checks (what CI runs)
-cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
+cargo check -p nanosb-cli -p sandbox -p gateway -p runtime -p nanosb-monitor -p nanosb-monitor-export
 
 # Assert crates stay libkrun-free with --no-default-features (CI runs this)
 scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
@@ -128,19 +133,71 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
   guest/crates/exec-agent/src/workload_user.rs \
   runtime/crates/runtime/src/firmware.rs
 
+# Kernel-sensor record ABI (own workspace, no_std)
+(cd guest/crates/ksensor-common && cargo test)
+
+# eBPF kernel sensor (guest/crates/ksensor-ebpf, own workspace): needs the
+# nightly pinned in its rust-toolchain.toml with rust-src, and bpf-linker
+# (same LLVM major as that nightly). Install both with:
+scripts/ci/install-ksensor-ebpf-toolchain.sh
+# exec-agent's build.rs builds it for every Linux target (the macOS host gets
+# an empty object); KSENSOR_EBPF_TOOLCHAIN=<name> picks another toolchain,
+# KSENSOR_EBPF_OBJECT=<file> uses a prebuilt object. By hand
+# (bpf_target_arch = the guest arch):
+(cd guest/crates/ksensor-ebpf && \
+  RUSTFLAGS='--cfg bpf_target_arch="aarch64" -C debuginfo=2 -C link-arg=--btf' \
+  cargo +nightly-2026-12-21 build --release --target bpfel-unknown-none -Z build-std=core)
+# Where the sensor's overhead goes, in one proc-off guest (informational;
+# writes ksensor-profile.md): the overhead workloads with nothing loaded, in
+# the init's cgroup set-up, with every program attached, and per-program
+# run counts and times. KSENSOR_PROFILE_VARIANTS="name=prog1,prog2" adds a
+# variant without those programs. Same needs as ksensor-runcount.sh.
+#   runtime/scripts/ci/monitoring/ksensor-profile.sh target/debug/nanosb [runs]
+# Where the exec throughput gate's time goes in the guest (informational;
+# writes exec-throughput-perf.md): `perf record -a` (cpu-clock) inside a
+# proc-off and a proc-on sandbox while the gate's stream runs; needs the
+# network for `apk add perf`. The Linux/KVM workflow's workflow_dispatch
+# input `only` ("profile perf supperf overhead throughput") runs just those steps.
+#   runtime/scripts/ci/monitoring/exec-throughput-perf.sh target/release/nanosb [MiB] [runs]
+# Where the host supervisor's time goes (informational; Linux, needs perf;
+# writes supervisor-perf.md): perf on a proc-on sandbox's supervisor during
+# the overhead gate's `real` workload and the throughput gate's stream.
+#   runtime/scripts/ci/monitoring/supervisor-perf.sh target/release/nanosb [runs]
+# Resolve the sensor's relocation table against a real kernel's BTF (a copy
+# of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
+(cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)
+# Run the relay in a guest without a running sensor (proc layer off), frames
+# to a file (hello v2 first) instead of the host; 3>file receives the ready byte:
+#   exec-agent monitor --to-file /agent/frames.bin 3 3>/tmp/ready
+# Build-time only: NANOSB_RELAY_TEST=error|exit|vanish|freeze|nodrain|hang|noheartbeat|nohello|early|nofifo|nocpu makes
+# the relay fail on cue (runtime/scripts/ci/monitoring/relay-failure-e2e.sh).
+# Such a build prints "relay test hook"; release.yml, release-windows.yml and
+# scripts/sdk/build-runtime-bundle.sh refuse it. Never export it for a release.
+
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
-# so run from its own directory). Needs both musl targets via rustup.
+# so run from its own directory). Needs both musl targets via rustup, and the
+# eBPF toolchain above (build.rs builds the sensor for Linux targets).
 (cd guest/crates/exec-agent && cargo test)   # lib, bin and doc tests; tests that need root say SKIPPED
 # (run by scripts/guest-test.sh, by CI's root step and by unix_disk_live)
 (cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
   cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
+
+# Cloud archive against a real or emulated bucket (credentials from the environment)
+NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
+  cargo test -p nanosb-monitor-export --test live -- --ignored
+
+# Fuzz the supervisor's guest-input parsers (nightly + cargo-fuzz; CI runs
+# each for 60 s in .github/workflows/monitor-fuzz.yml). Targets: net_datagram,
+# exec_v2_decoder, exec_tap, redact_stream, ksensor_records, relay_frames,
+# fs_records. cargo-fuzz runs the `cargo` on PATH: put the
+# nightly toolchain's first if `cargo` is not rustup's proxy.
+(cd fuzz && cargo +nightly fuzz run exec_tap -- -max_total_time=60)
 
 # Every live (#[ignore]) suite is listed with its group (CI runs this; docs/ci.md)
 python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 python3 scripts/ci/check-live-suites.py
 # Every job on the Mac mini cleans it before and after (CI runs this; docs/ci.md)
 python3 scripts/ci/check-clean-runner.py
-
 # Protocol conformance harness
 cargo build -p nanosb-conformance
 
@@ -179,7 +236,8 @@ APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
 pwsh -NoProfile -Command "Invoke-Pester -Path test/desktop-installer.Tests.ps1 -Output Detailed"
 pwsh -NoProfile -File test/test_desktop_installer.ps1 -Setup <built -setup.exe>
 # In-guest exec-agent tests (aarch64 musl build; runs in an alpine container on
-# macOS). Needs: rustup target add aarch64-unknown-linux-musl
+# macOS). Needs: rustup target add aarch64-unknown-linux-musl; installs the
+# eBPF toolchain unless KSENSOR_EBPF_TOOLCHAIN / KSENSOR_EBPF_OBJECT is set
 scripts/guest-test.sh
 
 # Terminal latency / throughput harness (VM-free; numbers go to docs/reports/)
@@ -450,7 +508,9 @@ The runtime boots via a **fork** of libkrun — `nanosandboxai/libkrun`, branch
 into `libkrun.a` (linked by `runtime/crates/libkrun-sys`). The fork carries
 nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 (`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
-`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`) and
+`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`, `KRUN_MONITOR`, `KRUN_MONITOR_CGROUPS`: the
+cgroup controllers init enables for a monitored workload next to `cpu`,
+`cpuset,pids` without Docker, unset (all) with it) and
 macOS virtiofs hardening. The macOS/Linux build stays on the fork's
 `nanosandbox` branch (v1.19.5); never move it to the fork's `main`
 (libkrun 2.0, which no build uses), and never put `nanosandbox` commits there.
@@ -460,6 +520,17 @@ Windows does not use the fork. `krun.dll` is built in `nanosanbox-win`
 commit plus the patch files in `deps/libkrun-patches/`; this repository
 pins `nanosanbox-win` by `rev` (`runtime/crates/runtime/Cargo.toml`,
 `desktop/src-tauri/Cargo.toml`, the same commit in both).
+
+**Every change to libkrun MUST live in the fork (`nanosandboxai/libkrun`), never
+as a build-time patch of a vendored checkout and never only on a local machine.**
+We own the fork, so a libkrun change is a commit on it: develop on a fork feature
+branch off `nanosandbox`, push it, and (once verified on Linux/KVM and reviewed)
+merge to `nanosandbox` and bump `LIBKRUN_SHA` here. Record the branch/commit in
+[`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md). Do not
+add `.patch` files under `runtime/scripts/patches/` that re-implement a fork
+change, and do not edit `runtime/deps/**`. The only build-time edits allowed are
+the idempotent, regenerable overlays already documented (musl statx, libkrunfw
+netfilter) — new behavior goes in the fork.
 
 Before you touch the VM boot path, the guest init, vsock/console/networking FFI,
 or any pinned-libkrun feature, you MUST:
@@ -487,7 +558,7 @@ or any pinned-libkrun feature, you MUST:
    `nanosanbox-win` `rev` on that repository's `main`. A pin that exists only
    on someone's machine, or only on a side branch, blocks the PR. Check both:
    ```bash
-   sha=$(sed -n 's/^LIBKRUN_SHA="\(.*\)"/\1/p' runtime/scripts/build-libkrun.sh)
+   sha=$(sed -n 's/^LIBKRUN_SHA=.*:-\([0-9a-f]*\)}"/\1/p' runtime/scripts/build-libkrun.sh)
    gh api "repos/nanosandboxai/libkrun/compare/nanosandbox...$sha" --jq .status
    rev=$(sed -n 's/.*nanosanbox-win", rev = "\([0-9a-f]*\)".*/\1/p' desktop/src-tauri/Cargo.toml)
    gh api "repos/nanosandboxai/nanosanbox-win/compare/main...$rev" --jq .status
@@ -524,6 +595,34 @@ config overlay instead of a fork:
   `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
   bridge create-time check, and the guest pre-check on it. Keep the marker name
   in sync across the script, workflows, installer and `firmware.rs`.
+- The activity-monitoring (eBPF kernel sensor) overlay works the same way:
+  `runtime/scripts/ci/enable-activity-ebpf.py` (on: `SECURITY`, `BPF_LSM` with
+  `bpf` appended to `CONFIG_LSM`, `BPF_JIT` + `BPF_JIT_ALWAYS_ON`, uprobe/BPF
+  events, tracepoints, ftrace with direct calls (arm64 via call ops), DWARF
+  `DEBUG_INFO` + `DEBUG_INFO_BTF`; off: `AUDIT`, `AUDITSYSCALL`; kept off:
+  `MODULES`, `KEXEC` + `KEXEC_FILE`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
+  `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`, and `RT_GROUP_SCHED`, on in x86_64
+  upstream, which sets the relay's realtime tick thread against the cgroup v2
+  `cpu` controller), `check-activity-ebpf-config.py`
+  (`--configs` / `--built`; `--built` catches an option `olddefconfig` dropped
+  for a missing dependency), its tests `test_activity_ebpf.py`
+  (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`;
+  run by the `rust` job of `checks-runtime.yml`; they fail without the libkrunfw submodule
+  unless `NANOSB_ALLOW_NO_SUBMODULE=1`),
+  and the `libkrunfw.activity-ebpf` marker (written by `write-netfilter-marker.sh`
+  after `--built` passes: the kernel version, then `overlay-revision=<N>`, from
+  `OVERLAY_REVISION` in `enable-activity-ebpf.py`; raise it together with
+  `runtime::firmware::EBPF_OVERLAY_REVISION` when the runtime starts to depend
+  on an overlay change, so that a firmware from an earlier overlay refuses the
+  `proc` layer at create). BTF needs `pahole` (the `dwarves` package) in every
+  kernel build: the `install-deps-*.sh` scripts, both workflows and the macOS
+  builder install it. It runs next to the netfilter overlay in `build-all.sh`
+  and the kernel-bundle steps of both workflows. The installers and the runtime
+  bundle ship the marker, and `runtime::firmware::kernel_sensor_supported()`
+  gates the `kernel_sensor` capability and the `proc` layer on it and on its
+  overlay revision. It replaced
+  the audit overlay; the old `libkrunfw.activity-audit` marker enables nothing
+  and the installers remove it.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
   script change invalidates cached kernels.
 - Windows: `libkrunfw.dll` is built in `nanosanbox-win` (`deps/libkrunfw/build-dll.sh`)
@@ -573,12 +672,16 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Concern | Source of truth |
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
+| Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
+| Activity detection rules (signature, consistency, sequence) and baselines | `crates/monitor/src/{detect,profile}.rs` + design §9; CLI `nanosb activity status/detect/learn` (`src/activity_cmd.rs`) |
+| Activity export (`export.yml`, OCSF mapping, archive layout) | `crates/monitor-export/src/{config,ocsf,segment}.rs` + design §10A |
+| Activity export sinks (Prometheus, OCSF file, OTLP) | `crates/monitor-export/src/sinks.rs` + design §10A.4–6 |
 | TUI slash-commands | `crates/commands/src/lib.rs` (`HELP_ENTRIES`, parser; re-exported by `src/tui/commands.rs`) |
 | Desktop IPC contract (DTOs → TS types) | `desktop/src-tauri/src/{repos,review,folder_first,pushed,file_view,edit_file,commit,save_out,dto,error,runtime_mgr,runtime_sup,preflight,launch,updater,store,agents,new_agent,recent,startup,env_vars,entry_store,skill_store,sandbox_skills,mcp_store,mcp_catalog,mcp_broker,sandbox_mcp,settings_store,sessions,project_setup,branch_changes,pull_request}.rs` + `commands/{pty,workspace,agents,palette,env,skills,mcp,mcp_auth,branch,logs,update}.rs` (ts-rs; generated `desktop/src/ipc/bindings/*.ts`, regenerated by `cargo test -p nanosb-desktop`) |
 | Desktop runtime discovery and lifecycle (own socket `$NANOSB_HOME/desktop/helper.sock` (a named pipe on Windows) + `desktop/helper.spawn.lock`, `NANOSB_RUNTIME_DIR` set at launch to the app's version folder, helper reuse/spawn with a 20 s wait, pre-flight checks incl. Linux `/dev/kvm` and the Windows machine checks, runtime files check `runtime_files` (banner, New sandbox waits; Windows: the WHP support files beside the helper), older-helper replacement at launch even with sandboxes running (D3), later only while no sandbox runs (R2), never by `--self-check` (`with_replace_running(false)`), health check + restart with backoff, `RuntimeState` `app://runtime-state`, `runtime_restart` / `runtime_repair` / `runtime_info` / `runtime_log_open`, quit policy R1: stop only the app's own idle helper with no other client; never stops a helper to free files; status chip + Settings controls) | `desktop/src-tauri/src/{runtime_mgr,runtime_sup,preflight,helper_stop}.rs`, `desktop/src-tauri/src/commands/runtime.rs`, `desktop/src/runtime-actions.ts`, `docs/desktop.md` (Runtime) |
 | Desktop startup screen (the launch steps in the open: Check this computer · Install the runtime (byte progress from `bundled::install`) · Check runtime files · Start the runtime · Check your data; run on the runtime supervisor thread by `RuntimeMonitor::check` until they pass, `LaunchChecks` `app://startup`, `startup_get` / `startup_retry`; shown at once for a first launch / update / failure, else when not ready 1 s after launch; Ready then fade; failed step → later steps "Waiting for the step above", fix + command with Copy, Check again / Repair / Quit, Show details log; quiet background re-runs send only a changed outcome) | `desktop/src-tauri/src/launch.rs`, `desktop/src-tauri/src/runtime_sup.rs` (`launch_steps`, `LaunchRun`, `retry_startup`), `desktop/src-tauri/src/runtime_mgr.rs` (`real_host_checks` (+ `preflight::machine_checks` on Windows), `real_file_checks`), `desktop/src-tauri/src/commands/runtime.rs`, `desktop/src/components/nsb-startup.ts`, `desktop/src/startup-screen.ts`, `desktop/src/components/nsb-shell.ts` (`applyStartup`), kit `ui/src/step.ts` (`nsb-step`), sketch `desktop/design/sketches/index.html` 6b–6d, Playwright `desktop/e2e/startup.spec.ts`, `docs/desktop.md` (Runtime → Startup screen) |
 | Host prerequisite checks shared by `nanosb doctor`, the TUI's pre-launch check and the desktop (platform/arch, Hypervisor.framework `kern.hv_support`, `/dev/kvm` present + read/write with the `usermod` command, `libkrunfw`, `gvproxy`, guest exec agent, hypervisor entitlement; `Check {id, name, status ok/warn/fail, message, fix, command}`, `Probe` seam, `Search` honouring `NANOSB_RUNTIME_DIR` (Windows: `NANOSB_DEPS_DIR`, the helper's folder); no FFI. Windows: the runtime's checks (`nanosb-win-setup` machine checks, WHP support files, guest init, disk) mapped to the same `Check`s) | `crates/host/src/doctor.rs` (tests `doctor_tests.rs`), `cli_checks` = the `nanosb` command's set (exec agent and entitlement as warnings, `CLI_INSTALL_COMMAND` on a failed check without a fix), `src/doctor.rs` (`cli_checks` per OS, `checks_from_validation` for Windows), used by `src/main.rs` (`cmd_doctor`, `doctor_results_to_json`: `--format json` adds `checks`) and the TUI's pre-launch check (`src/tui/run.rs` `prelaunch_report`, tests `src/tui/tests.rs` `prelaunch`) and `desktop/src-tauri/src/preflight.rs` (re-exports `Search`, `Kvm`, the firmware-folder rules; `windows_file_checks`, `machine_checks`) |
-| Desktop bundled runtime (sidecars `nanosb-runtime`/`gvproxy`, resources `runtime/{libs,guest-bin,entitlements.plist}` incl. `libs/libkrunfw.docker-netfilter` when present (Windows: `nanosb-runtime.exe`/`gvproxy.exe` sidecars and `runtime/bin/{krun.dll,libkrunfw.dll,krun-init,exec-agent}` + the marker, allow-list `WINDOWS_REQUIRED` / `WINDOWS_OPTIONAL`, all into the version folder's `bin\`, the helper run from there; NSIS per-user installer, unsigned, `bundle.windows`, into `%LOCALAPPDATA%\Nanosandbox` with its HKCU uninstall entry, the one `install-desktop.ps1` / `uninstall-desktop.ps1` read), installed into the app's own `$NANOSB_HOME/desktop/runtime/<version>/` — staging folder (copies made owner-writable, quarantine cleared, synced), `installed.json` completion record with each file's size and sha256 (the set stamp: `bundled::set_problem` reports a mixed set), rename; a complete folder is left alone; one install at a time `desktop/runtime-install.lock`; Windows refills an existing folder file by file under `desktop/helper.spawn.lock` and the runtime swap lock `<version>\bin\runtime.swap.lock` (`nanosb_protocol::RUNTIME_SWAP_LOCK_FILE`, held shared by every supervisor from its start, `hold_support_files` in `runtime/crates/runtime/src/runtime/whp.rs`), a file in use renamed aside and removed later; other versions removed once a helper the app started after the install answers with the app's version, except the folders running sandboxes' supervisors run from (`runtime_mgr::versions_in_use`, their program path); never writes the CLI's `$NANOSB_HOME/{bin,libs,guest-bin}`; never stops a helper to free files; `nanosb-desktop --self-check [<report file>]` runs the launch's runtime steps without a window, exit 0/1/2/3/4; macOS: `nanosb-runtime internal-check-firmware` = can the helper, as signed, load `libkrunfw` (startup step 3, self-check, `install-desktop.sh` before the swap, release job)) | `scripts/desktop/bundle-sidecars.sh`, `desktop/src-tauri/tauri.bundle.conf.json`, `desktop/src-tauri/entitlements.plist`, `desktop/src-tauri/src/{bundled,self_check}.rs`, `desktop/src-tauri/src/runtime_sup.rs` |
+| Desktop bundled runtime (sidecars `nanosb-runtime`/`gvproxy`, resources `runtime/{libs,guest-bin,entitlements.plist}` incl. `libs/libkrunfw.docker-netfilter` and `libs/libkrunfw.activity-ebpf` when present (Windows: `nanosb-runtime.exe`/`gvproxy.exe` sidecars and `runtime/bin/{krun.dll,libkrunfw.dll,krun-init,exec-agent}` + the marker, allow-list `WINDOWS_REQUIRED` / `WINDOWS_OPTIONAL`, all into the version folder's `bin\`, the helper run from there; NSIS per-user installer, unsigned, `bundle.windows`, into `%LOCALAPPDATA%\Nanosandbox` with its HKCU uninstall entry, the one `install-desktop.ps1` / `uninstall-desktop.ps1` read), installed into the app's own `$NANOSB_HOME/desktop/runtime/<version>/` — staging folder (copies made owner-writable, quarantine cleared, synced), `installed.json` completion record with each file's size and sha256 (the set stamp: `bundled::set_problem` reports a mixed set), rename; a complete folder is left alone; one install at a time `desktop/runtime-install.lock`; Windows refills an existing folder file by file under `desktop/helper.spawn.lock` and the runtime swap lock `<version>\bin\runtime.swap.lock` (`nanosb_protocol::RUNTIME_SWAP_LOCK_FILE`, held shared by every supervisor from its start, `hold_support_files` in `runtime/crates/runtime/src/runtime/whp.rs`), a file in use renamed aside and removed later; other versions removed once a helper the app started after the install answers with the app's version, except the folders running sandboxes' supervisors run from (`runtime_mgr::versions_in_use`, their program path); never writes the CLI's `$NANOSB_HOME/{bin,libs,guest-bin}`; never stops a helper to free files; `nanosb-desktop --self-check [<report file>]` runs the launch's runtime steps without a window, exit 0/1/2/3/4; macOS: `nanosb-runtime internal-check-firmware` = can the helper, as signed, load `libkrunfw` (startup step 3, self-check, `install-desktop.sh` before the swap, release job)) | `scripts/desktop/bundle-sidecars.sh`, `desktop/src-tauri/tauri.bundle.conf.json`, `desktop/src-tauri/entitlements.plist`, `desktop/src-tauri/src/{bundled,self_check}.rs`, `desktop/src-tauri/src/runtime_sup.rs` |
 | Desktop release (installers, signing/notarization secrets, size gates (`desktop-release` profile; app binary ≤ 25 MB macOS/Linux, ≤ 22 MB Windows; installers 40 MB warning); the `curl \| bash` desktop installer `install-desktop.sh` / `uninstall-desktop.sh` and its Windows counterpart `install-desktop.ps1` / `uninstall-desktop.ps1` (`irm \| iex`: verified setup.exe run silently with `/S`, per user, app found through `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nanosandbox`, no Mark-of-the-Web so no SmartScreen prompt; uninstall in place `/S _?=<dir>`) + `nanosandbox-desktop-icon.png`, all in `checksums-desktop.sha256` with the Windows `-setup.exe`; macOS signed with `APPLE_CERTIFICATE` (Developer ID, or the project's self-signed certificate); `workflow_dispatch` `dry_run` = every build job, no publish) | `.github/workflows/release.yml` (`build-desktop-macos`, `build-desktop-linux`, `build-desktop-windows`, `publish-desktop`, input `dry_run`), `scripts/desktop/{install,uninstall}-desktop.{sh,ps1}`, `test/test_desktop_installer.sh`, `test/{desktop-installer.Tests.ps1,test_desktop_installer.ps1}` (Pester + a real install/uninstall of the built setup.exe in `desktop-windows` and `build-desktop-windows`), `.github/workflows/checks-desktop.yml` (`desktop-frontend`, `desktop-windows`, `desktop-installer`, called by `ci.yml`), `docs/desktop.md` (Install, Packaging), `docs/release-verification.md` §7–8 |
 | Desktop in-app updates (`updater.rs` state machine over a `Source` seam: `InstallKind` in_app/notice/unsupported (Windows: unsupported for now, no update bundle), `UpdatePhase`, `UpdateInfo` `app://update`; checks after the startup screen and every 12 h with `settings.json` `updates.auto_check` (default on), download + signature check against `updater::PUBKEY` (from `desktop/src-tauri/updater.pub` via `build.rs`; none = updates off), Restart to update `update_restart` (install, runtime quit policy, restart), `updates.install_on_quit` (default off); manifest URL override `NANOSB_UPDATE_URL`) | `desktop/src-tauri/src/{updater,updater_tests}.rs`, `desktop/src-tauri/src/commands/update.rs`, `desktop/src-tauri/build.rs`, `desktop/src-tauri/src/settings_store.rs` (`UpdateSettings`); WebView `desktop/src/updates.ts` (state, once-per-version notification, Check now, Restart to update), `desktop/src/components/nsb-settings-about.ts` (Updates card), `desktop/src/settings-search.ts`, sketch `desktop/design/sketches/index.html` 7d / 7e, Vitest `desktop/tests/updates.test.ts`, Playwright `desktop/e2e/updates.spec.ts` + `e2e/support/stub-updates.ts`, `docs/desktop.md` (Runtime → Updates) |
 | Desktop update bundles + manifest (secret `TAURI_SIGNING_PRIVATE_KEY` [+ `_PASSWORD`] → `.app.tar.gz` / `.AppImage` `.sig`; none for the Windows installer yet; `latest.json` on the fixed `desktop-stable` release, signatures verified against the committed public key, stable and higher versions only; SDK releases `--latest=false`) | `.github/workflows/release.yml` (`publish-update-manifest`), `desktop/src-tauri/tauri.updater.conf.json`, `desktop/src-tauri/updater.pub`, `scripts/desktop/update-manifest.py` (+ `test_update_manifest.py`), `.github/workflows/sdk-release.yml`, `docs/desktop.md` (Release), `docs/plans/2026-12-16-desktop-and-runtime-updates.md` |
@@ -614,12 +717,14 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
+| Guest sensor relay channel (vsock 1025, hello v1/v2, kernel-sensor records) | `docs/protocol/activity-relay.md` + `crates/protocol/src/activity_relay.rs` + `guest/crates/ksensor-common` + host parser `crates/monitor/src/ksensor.rs` |
+| Guest sensor relay (loads/attaches the eBPF sensor, watched dirs, start-up tags, disk-mode root handoff) | `guest/crates/exec-agent/src/monitor.rs` (`exec-agent monitor`; aya 0.14) + design §4.1–4.4 |
 | Names in a command that a message gives the user to copy (`nanosb_platform::shell`: `word_or` quotes a path, a sandbox's name, an id or a variable's name as one word for the system's shell, else `<what>`; a git ref goes in only if `is_plain`, else it is shown `cleaned` without a command; nothing else quotes; the desktop UI has the same `shellWordOr`, with shared cases) | `crates/platform/src/shell.rs`, `desktop/src/shell.ts`, `desktop/tests/shell-word-cases.json` |
 | What may name a sandbox, snapshot or volume (one normal path component; `is_plain_name`, `check_sandbox_name` = `bad_request`), and the only way from a name to its folder (`dir_of`, `supervisor::sandbox_dir`; never `sandboxes_root().join(name)`: text that is no name gives a path no file system can hold; `folder_named` finds an older sandbox whose name is refused now, for `ps`, the helper's `list`, `nanosb stop` and `rm`); `Held::remove` deletes only a direct child of the sandboxes folder | `crates/protocol/src/name.rs`, `crates/host/src/{supervisor/mod.rs,starting.rs}`, `src/main.rs` (`cli::SandboxName`), `src/bin/nanosb_runtime.rs` (`require_name`), `tests/names_cli.rs` |
-| Host ↔ guest exec channel (v1/v2 framing, sessions; the guest's clock: `src/supervisor/clock.rs`, `guest/crates/exec-agent/src/clock.rs`) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
+| Host ↔ guest exec channel (v1/v2 framing, sessions; the guest's clock: `src/supervisor/clock.rs`, `guest/crates/exec-agent/src/clock.rs`) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` + recording proxy `src/supervisor/{exec_proxy,exec_tap}.rs` |
 | Who runs in the guest, and what its boot may touch (never a share's files; `state.json` `notices`, `workload_ended`) (exec, terminals and file verbs per sandbox; the wire `ExecRequest.workload_user`; owners of mount directories in the home) and the guest agent each boot gets | `guest/crates/exec-agent/src/{identity,fs_ids,workload_user,home,tree,patches,boot}.rs`, `src/supervisor/proto.rs` (`exec_identity`), `crates/host/src/deploy.rs` (`refresh_exec_agent`, `mark_state_shares`, called by `src/supervisor/mod.rs` `boot_existing`), live `crates/client/tests/unix_disk_live.rs`, `docs/runtime-capability-contract.md` §3.3 |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
-| Environment variables | `src/deploy.rs`, `crates/host/src/agent/spawn.rs` (`NANOSB_BINARY_PATH`), `runtime/crates/runtime-config/src/firmware.rs` (`NANOSB_HOME` → the `libkrunfw` folder; `NANOSB_RUNTIME_DIR` → one installation's own `bin/gvproxy`, `libs/`, `guest-bin/`, also read by `runtime/crates/runtime/src/{firmware.rs,runtime/gvproxy.rs,runtime/libkrun.rs}` and `crates/host/src/deploy.rs`; resolved for the checks by `crates/host/src/doctor.rs` (`Search::from_env`), which `desktop/src-tauri/src/preflight.rs` and `nanosb doctor` share), `crates/host/src/installations.rs` (CLI + desktop installations sharing `$NANOSB_HOME`, `SHARED_DATA_MIN_VERSION`, reported by `nanosb doctor`), `src/supervisor/mod.rs` (`NANOSB_GUEST_WAIT_SECS`), `src/bin/nanosb_runtime.rs` (`NANOSB_HELPER_LOG`), `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `desktop/src-tauri/src/updater.rs` (`NANOSB_UPDATE_URL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
+| Environment variables | `src/deploy.rs`, `crates/host/src/agent/spawn.rs` (`NANOSB_BINARY_PATH`), `runtime/crates/runtime-config/src/firmware.rs` (`NANOSB_HOME` → the `libkrunfw` folder; `NANOSB_RUNTIME_DIR` → one installation's own `bin/gvproxy`, `libs/`, `guest-bin/`, also read by `runtime/crates/runtime/src/{firmware.rs,runtime/gvproxy.rs,runtime/libkrun.rs}` and `crates/host/src/deploy.rs`; resolved for the checks by `crates/host/src/doctor.rs` (`Search::from_env`), which `desktop/src-tauri/src/preflight.rs` and `nanosb doctor` share), `crates/host/src/installations.rs` (CLI + desktop installations sharing `$NANOSB_HOME`, `SHARED_DATA_MIN_VERSION`, reported by `nanosb doctor`), `src/supervisor/mod.rs` (`NANOSB_GUEST_WAIT_SECS`), `src/bin/nanosb_runtime.rs` (`NANOSB_HELPER_LOG`), `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `desktop/src-tauri/src/updater.rs` (`NANOSB_UPDATE_URL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh`, `crates/monitor/src/policy.rs` (`NANOSB_MONITOR_POLICY`), `crates/monitor-export/src/config.rs` (`NANOSB_MONITOR_EXPORT`) |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | A gvproxy whose supervisor died (macOS and Linux: ended by a helper process that waits for that; `nanosb gc` ends a left one it can prove is a sandbox's), and a bundle folder nobody uses (`in-use.lock`, held by the sandbox's process; `nanosb cache prune`) | `crates/platform/src/limited.rs` (`Heir`), `runtime/crates/runtime/src/runtime/gvproxy.rs`, `crates/host/src/left_gvproxy.rs`, `runtime/crates/runtime/src/{oci,image}.rs` (`IN_USE_FILE`, `orphaned_bundles`), live `crates/client/tests/cli_state_live.rs` |
@@ -663,7 +768,9 @@ provisioner to download, verify, and install it. Rules:
    each with its `.sha256` beside it.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
    `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
-   netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.
+   netfilter overlay), `libs/libkrunfw.activity-ebpf` (when it carries the
+   eBPF kernel-sensor overlay), `guest-bin/exec-agent`, and
+   `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the
    `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so

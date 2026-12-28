@@ -71,3 +71,5 @@ desktop/src-tauri/src/sessions_tests.rs	none	-	a measurement (writes 250 MB), no
 desktop/src-tauri/src/pty_bridge.rs	none	-	a benchmark (desktop/bench/pty.md), not a test
 runtime/crates/runtime/src/image.rs	none	-	manual timing: needs NANOSB_TIMING_CACHE and the network
 crates/platform/src/process.rs	none	-	manual check on Windows: needs NANOSB_STAMP_PID
+crates/monitor-export/tests/live.rs	none	-	needs a bucket and its credentials (NANOSB_TEST_EXPORT_CONFIG), no VM
+src/supervisor/exec_proxy.rs	none	-	two measurements (throughput and latency of the exec proxy), not tests

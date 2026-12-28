@@ -155,8 +155,67 @@ pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
     Ok(EXEC_AGENT_GUEST_PATH.to_string())
 }
 
-/// Guest-visible path of the staged exec agent (the `agent` share at `/agent`).
-pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
+/// Guest-visible path of the staged exec agent: its own read-only share, so
+/// the workload cannot replace the binary init later runs as root (the exec
+/// agent and the kernel-sensor relay; activity-monitoring design §6.6 item 2). The
+/// writable `agent` share at `/agent` only carries the boot env file.
+pub const EXEC_AGENT_GUEST_PATH: &str = "/.nanosb-bin/exec-agent";
+/// Host directory (under the sandbox directory) and guest target of that share.
+pub const AGENT_BIN_DIR: &str = "agent-bin";
+pub const AGENT_BIN_TARGET: &str = "/.nanosb-bin";
+
+/// Where to stage the exec agent for `sandbox_dir`.
+pub fn agent_bin_dir(sandbox_dir: &Path) -> std::path::PathBuf {
+    sandbox_dir.join(AGENT_BIN_DIR)
+}
+
+/// The read-only share holding the exec agent.
+pub fn agent_bin_mount(sandbox_dir: &Path) -> runtime_config::ExtraMount {
+    runtime_config::ExtraMount {
+        tag: runtime_config::AGENT_BIN_MOUNT_TAG.to_string(),
+        host_path: agent_bin_dir(sandbox_dir).to_string_lossy().to_string(),
+        target: AGENT_BIN_TARGET.to_string(),
+        readonly: true,
+        give: false,
+    }
+}
+
+/// Where a sandbox of an earlier version has the exec agent: in the writable
+/// `agent` share.
+pub const EARLIER_EXEC_AGENT_PATH: &str = "/agent/exec-agent";
+
+/// Whether `command` runs the staged exec agent, of this version or an earlier
+/// one.
+pub fn is_exec_agent(command: &str) -> bool {
+    command == EXEC_AGENT_GUEST_PATH || command == EARLIER_EXEC_AGENT_PATH
+}
+
+/// Give a sandbox that an earlier version recorded the exec agent's own
+/// read-only share: its config and mounts are changed as they are run, the
+/// records stay. [`refresh_exec_agent`] puts the program there.
+pub fn use_agent_share(
+    config: &mut runtime_config::SandboxConfig,
+    extra_mounts: &mut Vec<runtime_config::ExtraMount>,
+    sandbox_dir: &Path,
+) {
+    let earlier = |p: &Option<String>| p.as_deref() == Some(EARLIER_EXEC_AGENT_PATH);
+    if !earlier(&config.command) && !earlier(&config.exec_agent) {
+        return;
+    }
+    let own = runtime_config::AGENT_BIN_MOUNT_TAG;
+    // (A client's own command of that name, without the share, stays.)
+    let Some(at) = extra_mounts.iter().position(|m| m.tag == "agent") else {
+        return;
+    };
+    for path in [&mut config.command, &mut config.exec_agent] {
+        if earlier(path) {
+            *path = Some(EXEC_AGENT_GUEST_PATH.to_string());
+        }
+    }
+    if !extra_mounts.iter().any(|m| m.tag == own) {
+        extra_mounts.insert(at + 1, agent_bin_mount(sandbox_dir));
+    }
+}
 
 /// Argument that turns the exec agent into an idle placeholder workload.
 pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
@@ -552,7 +611,10 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
-    let mut extra_mounts = vec![wire_exec_agent(&mut config, starting)?];
+    let mut extra_mounts = vec![
+        wire_exec_agent(&mut config, starting)?,
+        agent_bin_mount(&sandbox_dir),
+    ];
     // The exec channel is already wired above, so this only adds the data disk;
     // it is the same call the local front doors (`apply`, the TUI) make.
     extra_mounts.extend(wire_docker(&mut config, starting)?);
@@ -623,7 +685,8 @@ pub fn plan_exec_agent(
 /// itself also unlinks the path right before binding at boot).
 pub fn materialize_exec_agent(starting: &StartClaim) -> anyhow::Result<()> {
     let sandbox_dir = starting.dir();
-    stage_exec_agent(&sandbox_dir.join("agent"))?;
+    std::fs::create_dir_all(sandbox_dir.join("agent"))?;
+    stage_exec_agent(&agent_bin_dir(sandbox_dir))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
 }
@@ -648,35 +711,51 @@ impl RuntimeAgent {
 /// in-place restart), so a sandbox made by an earlier version never boots
 /// with that version's agent, which may not know how this runtime boots it.
 ///
-/// The `agent` share always ends up at `<sandbox_dir>/agent`: a restored or
-/// forked sandbox never shares another sandbox's copy. A no-op without that
-/// share. When this runtime's agent is missing or cannot be read, the
-/// sandbox's own copy is kept ([`AgentRefresh::Kept`]).
+/// The program goes to its own share ([`agent_bin_mount`]), or to the `agent`
+/// share of a sandbox that has only that. Both shares always end up in
+/// `sandbox_dir`: a restored or forked sandbox never shares another sandbox's
+/// copy. A no-op without them. When this runtime's agent is missing or cannot
+/// be read, the sandbox's own copy is kept ([`AgentRefresh::Kept`]).
 pub fn refresh_exec_agent(
     sandbox_dir: &Path,
     extra_mounts: &mut [runtime_config::ExtraMount],
     vm_running: bool,
     agent: &RuntimeAgent,
 ) -> anyhow::Result<AgentRefresh> {
-    let Some(mount) = extra_mounts.iter_mut().find(|m| m.tag == "agent") else {
+    let (own, env) = (runtime_config::AGENT_BIN_MOUNT_TAG, "agent");
+    if !extra_mounts.iter().any(|m| m.tag == own || m.tag == env) {
         return Ok(AgentRefresh::NotUsed);
-    };
+    }
     if vm_running {
         anyhow::bail!("the sandbox's VM is still running; its guest agent was not replaced");
     }
-    let dir = sandbox_dir.join("agent");
+    let env_dir = sandbox_dir.join("agent");
+    let mut dir = env_dir.clone();
+    for mount in extra_mounts.iter_mut() {
+        if mount.tag == own {
+            dir = agent_bin_dir(sandbox_dir);
+            mount.host_path = dir.to_string_lossy().to_string();
+        } else if mount.tag == env {
+            std::fs::create_dir_all(&env_dir)?;
+            mount.host_path = env_dir.to_string_lossy().to_string();
+        }
+    }
     let target = dir.join("exec-agent");
-    mount.host_path = dir.to_string_lossy().to_string();
+    // A link is not a copy: it could name any file of the host.
+    let is_copy = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let earlier = env_dir.join("exec-agent");
+    if agent.0.is_err() && !is_copy(&target) && is_copy(&earlier) {
+        // Of the version that made the sandbox.
+        std::fs::create_dir_all(&dir)?;
+        install_file_atomically(&earlier, &target)?;
+    }
     match &agent.0 {
         Ok(body) => {
             std::fs::create_dir_all(&dir)?;
             install_bytes(body, &target)?;
             Ok(AgentRefresh::Current)
         }
-        // A link is not a copy: it could name any file of the host.
-        Err(why) if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) => {
-            Ok(AgentRefresh::Kept(why.clone()))
-        }
+        Err(why) if is_copy(&target) => Ok(AgentRefresh::Kept(why.clone())),
         Err(why) => anyhow::bail!("this runtime's guest agent cannot be used: {why}"),
     }
 }
@@ -684,7 +763,7 @@ pub fn refresh_exec_agent(
 /// What [`refresh_exec_agent`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentRefresh {
-    /// The sandbox does not use the exec agent share.
+    /// The sandbox has no share for the exec agent.
     NotUsed,
     /// The copy is this runtime's agent.
     Current,
@@ -1655,6 +1734,42 @@ pub fn wire_exec_agent(
 ) -> anyhow::Result<runtime_config::ExtraMount> {
     materialize_exec_agent(starting)?;
     Ok(plan_exec_agent(config, starting.dir()))
+}
+
+/// Config -> wire `monitor` block (inverse of the mapping in
+/// [`crate::spec::spec_to_config`]). Helper for builders that turn a
+/// `SandboxConfig` into a `SandboxSpec`, so the block reaches `nanosb
+/// supervise` intact. No production builder exists in this repo today (the
+/// cloud node agent and shim build specs in their own repositories).
+pub fn monitor_spec_from_config(
+    c: &runtime_config::SandboxConfig,
+) -> Option<nanosb_protocol::MonitorConfig> {
+    c.monitor.as_ref().map(|m| nanosb_protocol::MonitorConfig {
+        enabled: m.enabled,
+        layers: nanosb_protocol::MonitorLayers {
+            net: m.layers.net,
+            fs: m.layers.fs,
+            proc: m.layers.proc,
+            exec: m.layers.exec,
+            pty: m.layers.pty,
+            console: m.layers.console,
+        },
+        require: m
+            .require
+            .iter()
+            .map(|s| match s {
+                runtime_config::MonitorSource::Net => nanosb_protocol::MonitorSource::Net,
+                runtime_config::MonitorSource::Fs => nanosb_protocol::MonitorSource::Fs,
+                runtime_config::MonitorSource::Proc => nanosb_protocol::MonitorSource::Proc,
+                runtime_config::MonitorSource::Exec => nanosb_protocol::MonitorSource::Exec,
+                runtime_config::MonitorSource::Pty => nanosb_protocol::MonitorSource::Pty,
+                runtime_config::MonitorSource::Console => nanosb_protocol::MonitorSource::Console,
+            })
+            .collect(),
+        keep: m.keep,
+        max_size_bytes: m.max_size_bytes,
+        redact_extra_patterns: m.redact_extra_patterns.clone(),
+    })
 }
 
 /// What [`plan_docker`] decided; feed it to [`materialize_docker`].
@@ -3224,14 +3339,19 @@ pub(crate) mod tests {
             .vsock_socket
             .as_deref()
             .is_some_and(|s| s.ends_with("exec.sock")));
-        assert_eq!(cfg.command.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.command.as_deref(), Some("/.nanosb-bin/exec-agent"));
 
         let mounts: Vec<runtime_config::ExtraMount> =
             serde_json::from_str(&sp.extra_mounts_json).unwrap();
-        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts.len(), 2);
         assert_eq!(mounts[0].tag, "agent");
         assert_eq!(mounts[0].target, "/agent");
-        assert!(sp.sandbox_dir.join("agent/exec-agent").exists());
+        // The binary init runs as root is on its own read-only share.
+        assert_eq!(mounts[1].tag, "agent-bin");
+        assert_eq!(mounts[1].target, "/.nanosb-bin");
+        assert!(mounts[1].readonly);
+        assert!(sp.sandbox_dir.join("agent-bin/exec-agent").exists());
+        assert!(!sp.sandbox_dir.join("agent/exec-agent").exists());
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -3262,7 +3382,7 @@ pub(crate) mod tests {
         let cfg: runtime_config::SandboxConfig = serde_json::from_str(&sp.config_json).unwrap();
         assert_eq!(cfg.command.as_deref(), Some("/bin/sleep"));
         assert_eq!(cfg.command_args, vec!["60".to_string()]);
-        assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.exec_agent.as_deref(), Some("/.nanosb-bin/exec-agent"));
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -3403,6 +3523,66 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// A sandbox recorded by an earlier version, whose agent is in the writable
+    /// `agent` share, gets the share of its own when it is started.
+    #[test]
+    fn a_sandbox_of_an_earlier_version_gets_the_agents_own_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("box");
+        let share = runtime_config::ExtraMount {
+            tag: "agent".into(),
+            host_path: dir.join("agent").to_string_lossy().into_owned(),
+            target: "/agent".into(),
+            readonly: false,
+            give: false,
+        };
+        let recorded = |command: &str, exec_agent: Option<&str>| runtime_config::SandboxConfig {
+            command: Some(command.into()),
+            exec_agent: exec_agent.map(str::to_string),
+            ..Default::default()
+        };
+        let mut mounts = vec![share.clone()];
+        let mut config = recorded(EARLIER_EXEC_AGENT_PATH, None);
+        for _ in 0..2 {
+            use_agent_share(&mut config, &mut mounts, &dir);
+            assert_eq!(config.command.as_deref(), Some(EXEC_AGENT_GUEST_PATH));
+            let tags: Vec<&str> = mounts.iter().map(|m| m.tag.as_str()).collect();
+            assert_eq!(tags, ["agent", "agent-bin"]);
+        }
+        let mut mounts = vec![share.clone()];
+        let mut config = recorded("claude", Some(EARLIER_EXEC_AGENT_PATH));
+        use_agent_share(&mut config, &mut mounts, &dir);
+        assert_eq!(config.command.as_deref(), Some("claude"));
+        assert_eq!(config.exec_agent.as_deref(), Some(EXEC_AGENT_GUEST_PATH));
+
+        // The program goes there; without one in this runtime, the earlier copy.
+        std::fs::create_dir_all(dir.join("agent")).unwrap();
+        std::fs::write(dir.join("agent/exec-agent"), b"earlier").unwrap();
+        let staged = dir.join("agent-bin/exec-agent");
+        let none = RuntimeAgent(Err("none".into()));
+        let kept = refresh_exec_agent(&dir, &mut mounts, false, &none).unwrap();
+        assert_eq!(kept, AgentRefresh::Kept("none".into()));
+        assert_eq!(std::fs::read(&staged).unwrap(), b"earlier");
+        let new = RuntimeAgent(Ok(b"new".to_vec()));
+        refresh_exec_agent(&dir, &mut mounts, false, &new).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(dir.join("agent/exec-agent")).unwrap(),
+            b"earlier"
+        );
+
+        // Nothing to do for another command, or without the share.
+        let mut config = recorded("sh", None);
+        let mut mounts = vec![share];
+        use_agent_share(&mut config, &mut mounts, &dir);
+        assert_eq!(mounts.len(), 1);
+        let mut config = recorded(EARLIER_EXEC_AGENT_PATH, None);
+        use_agent_share(&mut config, &mut Vec::new(), &dir);
+        assert_eq!(config.command.as_deref(), Some(EARLIER_EXEC_AGENT_PATH));
+        assert!(is_exec_agent(EARLIER_EXEC_AGENT_PATH) && is_exec_agent(EXEC_AGENT_GUEST_PATH));
+        assert!(!is_exec_agent("/bin/exec-agent"));
+    }
+
     /// Restaging never truncates the file a running guest executes: new
     /// content is renamed over it (new inode), identical content is skipped
     /// (same inode).
@@ -3522,9 +3702,9 @@ pub(crate) mod tests {
         assert_eq!(mount.tag, "agent");
         assert_eq!(mount.target, "/agent");
         assert_eq!(cfg.command.as_deref(), Some("claude"));
-        assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.exec_agent.as_deref(), Some("/.nanosb-bin/exec-agent"));
         assert_eq!(cfg.vsock_port, Some(EXEC_VSOCK_PORT));
-        assert!(sandbox_dir.join("agent/exec-agent").exists());
+        assert!(sandbox_dir.join("agent-bin/exec-agent").exists());
         let image = sandbox_dir.join("docker-data.img");
         let meta = std::fs::metadata(&image).unwrap();
         assert_eq!(meta.len(), runtime_config::DOCKER_MIN_DATA_SIZE_BYTES);
@@ -3562,6 +3742,40 @@ pub(crate) mod tests {
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn monitor_spec_from_config_round_trips_through_spec_to_config() {
+        assert_eq!(
+            monitor_spec_from_config(&runtime_config::SandboxConfig::default()),
+            None
+        );
+        let cfg = runtime_config::SandboxConfig {
+            monitor: Some(runtime_config::MonitorConfig {
+                enabled: false,
+                layers: runtime_config::MonitorLayers {
+                    pty: Some(false),
+                    exec: Some(false),
+                    ..Default::default()
+                },
+                require: vec![runtime_config::MonitorSource::Fs],
+                keep: true,
+                max_size_bytes: Some(33_554_432),
+                redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            }),
+            ..Default::default()
+        };
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.monitor = monitor_spec_from_config(&cfg);
+        let m = spec.monitor.clone().unwrap();
+        assert_eq!(m.layers.pty, Some(false));
+        assert_eq!(m.layers.exec, Some(false));
+        assert!(!m.enabled && m.keep);
+        let back = crate::spec::spec_to_config(&spec).unwrap();
+        assert_eq!(back.monitor, cfg.monitor);
+        // The helper's output is what prepare_supervisor_spawn forwards.
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains("\"monitor\""));
     }
 
     #[test]

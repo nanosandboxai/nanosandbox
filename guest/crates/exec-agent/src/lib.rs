@@ -5,6 +5,7 @@ pub mod docker_plan;
 #[cfg(target_os = "linux")]
 pub mod fs_ids;
 pub mod guest_user;
+pub mod ksensor_object;
 #[cfg(target_os = "linux")]
 pub mod patches;
 #[cfg(target_os = "linux")]

@@ -231,6 +231,7 @@ fn is_streaming(req: &Request) -> bool {
         Request::ExecStream(_)
         | Request::Attach { .. }
         | Request::MetricsStream { .. }
+        | Request::ActivityStream(_)
         | Request::ImagePull(_) => true,
         Request::Logs(spec) => spec.follow,
         _ => false,

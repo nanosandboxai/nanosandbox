@@ -21,6 +21,10 @@ runtime-config = { path = "../../../runtime/crates/runtime-config" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# Userspace loader of the eBPF kernel sensor. 0.14 is the newest aya whose
+# MSRV (1.87) the repo toolchain (1.94) meets; it has `override_global`.
+aya = { version = "=0.14.0", default-features = false }
+ksensor-common = { path = "../ksensor-common" }
 
 [profile.release]
 opt-level = "z"

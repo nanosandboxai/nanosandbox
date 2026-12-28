@@ -4,7 +4,8 @@
 //! `scripts/desktop/bundle-sidecars.sh` packs the runtime bundle layout into
 //! the app: `nanosb-runtime` and `gvproxy` as Tauri `externalBin` sidecars
 //! (next to the app executable), and `libs/libkrunfw*` (with the
-//! `libkrunfw.docker-netfilter` marker when the firmware carries it),
+//! `libkrunfw.docker-netfilter` and `libkrunfw.activity-ebpf` markers when the
+//! firmware carries them),
 //! `guest-bin/exec-agent` and `entitlements.plist` as resources under
 //! `<resource dir>/runtime/`.
 //!
@@ -185,7 +186,7 @@ impl Bundle {
             ),
         ];
         // `libkrunfw.5.dylib` / `libkrunfw.so.5` and the
-        // `libkrunfw.docker-netfilter` marker.
+        // `libkrunfw.docker-netfilter` / `libkrunfw.activity-ebpf` markers.
         if let Ok(entries) = std::fs::read_dir(self.resources.join("libs")) {
             let mut libs: Vec<_> = entries
                 .flatten()

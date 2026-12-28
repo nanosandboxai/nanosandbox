@@ -43,6 +43,8 @@ pub struct ExecRequest {
     pub rows: u16,
     /// Run as the sandbox's workload user (`/.nanosb_user.json`) instead of
     /// the agent's own identity. Only a root agent can drop; otherwise no-op.
+    /// Omitted: the sandbox decides (`workload_user::serves_as_workload`), never
+    /// the client.
     #[serde(default)]
     pub workload_user: bool,
     /// Run with the agent's own identity (root on a disk root), where the

@@ -1,0 +1,7 @@
+# The eBPF object needs nightly (`-Z build-std=core` for bpfel-unknown-none)
+# and a bpf-linker built on the same LLVM major (bpf-linker 0.13.0: LLVM 23).
+# exec-agent's build.rs and CI install and use exactly this toolchain.
+[toolchain]
+channel = "nightly-2026-12-21"
+components = ["rust-src"]
+profile = "minimal"

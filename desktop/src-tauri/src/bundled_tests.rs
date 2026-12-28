@@ -230,12 +230,17 @@ fn a_new_version_never_touches_a_running_versions_files() {
 }
 
 #[test]
-fn the_netfilter_marker_is_copied_when_the_bundle_has_it() {
+fn the_firmware_markers_are_copied_when_the_bundle_has_them() {
     let tmp = tempfile::tempdir().unwrap();
     let b = bundle(tmp.path(), "new");
     write(
         &b.resources.join("libs/libkrunfw.docker-netfilter"),
         "6.12.76\n",
+        0o644,
+    );
+    write(
+        &b.resources.join("libs/libkrunfw.activity-ebpf"),
+        "6.12.76\noverlay-revision=2\n",
         0o644,
     );
     let dir = version_dir(&tmp.path().join("home"), "0.4.0");
@@ -244,7 +249,11 @@ fn the_netfilter_marker_is_copied_when_the_bundle_has_it() {
         read(&dir.join("libs/libkrunfw.docker-netfilter")),
         "6.12.76\n"
     );
-    // Without it, nothing stands in for it.
+    assert_eq!(
+        read(&dir.join("libs/libkrunfw.activity-ebpf")),
+        "6.12.76\noverlay-revision=2\n"
+    );
+    // Without them, nothing stands in for them.
     let tmp2 = tempfile::tempdir().unwrap();
     let dir2 = version_dir(&tmp2.path().join("home"), "0.4.0");
     install(
@@ -257,6 +266,7 @@ fn the_netfilter_marker_is_copied_when_the_bundle_has_it() {
     )
     .unwrap();
     assert!(!dir2.join("libs/libkrunfw.docker-netfilter").exists());
+    assert!(!dir2.join("libs/libkrunfw.activity-ebpf").exists());
 }
 
 #[test]

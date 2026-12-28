@@ -34,7 +34,7 @@ fn home(state: &str) -> Home {
         "origin.json",
         "logs/supervisor.log",
         "agent-config/a.json",
-        "agent/exec-agent",
+        "agent-bin/exec-agent",
     ] {
         let path = dir.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

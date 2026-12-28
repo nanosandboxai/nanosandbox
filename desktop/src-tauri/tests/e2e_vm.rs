@@ -462,7 +462,7 @@ fn a_pane_runs_as_the_workload_user_and_starts_bring_the_agent() {
 
     let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
     let sandbox = client.sandbox(name.clone());
-    let agent = dir.join("agent").join("exec-agent");
+    let agent = dir.join("agent-bin").join("exec-agent");
     let current = std::fs::read(&agent).expect("the staged guest agent");
     let old = match std::env::var_os("NANOSB_OLD_AGENT") {
         Some(p) => std::fs::read(p).expect("NANOSB_OLD_AGENT"),

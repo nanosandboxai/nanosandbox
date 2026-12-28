@@ -460,7 +460,8 @@ pub fn gc_remove(root: &Path, dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result
 }
 
 fn gc_remove_one(sandboxes: &Path, dir: &Path) -> std::io::Result<()> {
-    crate::starting::hold(dir, Duration::from_millis(200))?.remove(sandboxes)
+    let held = crate::starting::hold(dir, Duration::from_millis(200))?;
+    held.remove(sandboxes).map(|_kept_log| ())
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`

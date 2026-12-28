@@ -12,6 +12,7 @@ apk add --no-cache \
     py3-elftools \
     bc \
     flex \
+    pahole \
     bison \
     elfutils-dev \
     pkgconf \

@@ -30,16 +30,27 @@ build_libkrunfw() {
     # took effect (Epic 8 T2 reproducibility check).
     python3 "$ROOT_DIR/scripts/ci/enable-docker-netfilter.py" --all
     python3 "$ROOT_DIR/scripts/ci/check-docker-netfilter-config.py" --configs "$PWD"
+    # Activity monitoring: eBPF kernel sensor on (BPF LSM, BTF), audit and
+    # attack surface off (eBPF sensor design §4.5). BTF needs pahole (dwarves).
+    # (macOS builds the kernel inside a VM: there the builder installs it.)
+    if [ "$(uname -s)" = "Linux" ] && ! command -v pahole >/dev/null 2>&1; then
+        echo "ERROR: pahole not found (install dwarves): the eBPF overlay needs BTF"
+        exit 1
+    fi
+    python3 "$ROOT_DIR/scripts/ci/enable-activity-ebpf.py" --all
+    python3 "$ROOT_DIR/scripts/ci/check-activity-ebpf-config.py" --configs config-libkrunfw_*
     bash "$ROOT_DIR/scripts/ci/fetch-kernel-tarball.sh" "$PWD"
     # A marker from an earlier build must not vouch for this one: it is
     # rewritten below only when this build's kernel config passes the check.
-    rm -f "$BUILD_DIR/lib/libkrunfw.docker-netfilter"
+    rm -f "$BUILD_DIR/lib/libkrunfw.docker-netfilter" "$BUILD_DIR/lib/libkrunfw.activity-ebpf" "$BUILD_DIR/lib/libkrunfw.activity-audit"
     make
     if [ -f "linux-6.12.76/.config" ]; then
         python3 "$ROOT_DIR/scripts/ci/check-docker-netfilter-config.py" --built "linux-6.12.76/.config"
         # Only after the check passed: tell the runtime this firmware supports
         # Docker bridge networking (marker ships next to libkrunfw).
         bash "$ROOT_DIR/scripts/ci/write-netfilter-marker.sh" "linux-6.12.76/.config" "$BUILD_DIR/lib/libkrunfw.docker-netfilter"
+        python3 "$ROOT_DIR/scripts/ci/check-activity-ebpf-config.py" --built "linux-6.12.76/.config"
+        bash "$ROOT_DIR/scripts/ci/write-netfilter-marker.sh" "linux-6.12.76/.config" "$BUILD_DIR/lib/libkrunfw.activity-ebpf"
     fi
     # Copy built library to build/lib/
     find . -name 'libkrunfw*.so*' -o -name 'libkrunfw*.dylib' | head -5 | while read -r f; do

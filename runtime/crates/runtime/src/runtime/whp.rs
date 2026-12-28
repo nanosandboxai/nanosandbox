@@ -491,7 +491,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             l.shares.push(share(tag, host, m.readonly));
         }
     }
-    for em in extra.iter().filter(|e| e.tag != "agent") {
+    for em in extra.iter().filter(|e| !is_agent_share(e)) {
         if l.shares.iter().any(|s| s.tag == em.tag) {
             return Err(Error::InvalidConfig(format!(
                 "duplicate share tag '{}'",
@@ -515,6 +515,12 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
     Ok(l)
 }
 
+/// The shares of the guest agent's program and its boot env file: not shared
+/// into the guest here, as both are on the boot disk.
+fn is_agent_share(m: &ExtraMount) -> bool {
+    m.tag == "agent" || m.tag == crate::config::AGENT_BIN_MOUNT_TAG
+}
+
 /// The project's mounts: an isolated workspace replaces any share at the
 /// mount point (the host layer plans the project dir there) with the
 /// bundle exchange share; a shared one shares the project dir at the mount
@@ -531,7 +537,7 @@ fn workspace_mounts(
     let mp = norm(&p.mount_point);
     match ws {
         Some(ws) => {
-            extra.retain(|m| m.tag == "agent" || norm(&m.target) != mp);
+            extra.retain(|m| is_agent_share(m) || norm(&m.target) != mp);
             extra.push(ExtraMount {
                 tag: WS_TAG.into(),
                 host_path: ws.dir.to_string_lossy().into_owned(),
@@ -690,7 +696,7 @@ impl WhpRuntime {
     }
 
     /// The host path of the exec agent to put on the boot disk: the agent
-    /// the host layer staged for this sandbox (the `agent` extra mount), else
+    /// the host layer staged for this sandbox (`disk_boot::agent_share`), else
     /// `NANOSB_GUEST_BIN_DIR`, else `<home>\guest-bin`, else the support
     /// files dir and the directory of this executable (the release zip ships
     /// the agent as `bin\exec-agent`; see `deploy::exec_agent_candidates`).
@@ -700,7 +706,7 @@ impl WhpRuntime {
         guest_bin_env: Option<PathBuf>,
         install_dirs: &[&Path],
     ) -> PathBuf {
-        if let Some(m) = extra_mounts.iter().find(|m| m.tag == "agent") {
+        if let Some(m) = super::disk_boot::agent_share(extra_mounts) {
             return Path::new(&m.host_path).join(AGENT_FILE);
         }
         if let Some(d) = guest_bin_env {
@@ -868,7 +874,7 @@ impl WhpRuntime {
         let config = sb.config.clone();
         // Until the boot process is ready and gvproxy runs (end of scope).
         let _support_files = support_files_guard(&self.deps_dir);
-        let agent_mount = extra_mounts.iter().find(|m| m.tag == "agent");
+        let agent_mount = super::disk_boot::agent_share(&extra_mounts);
         let agent_guest = agent_mount.map(|m| format!("{}/{AGENT_FILE}", m.target));
 
         // Disks.

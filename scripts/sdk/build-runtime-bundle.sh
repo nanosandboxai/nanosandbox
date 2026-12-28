@@ -12,7 +12,9 @@
 #   libs/libkrunfw*.dylib  kernel firmware (macOS) / libkrunfw*.so* (Linux)
 #   libs/libkrunfw.docker-netfilter
 #                          marker: firmware has Docker bridge netfilter
-#                          (optional; copied when present next to libkrunfw)
+#   libs/libkrunfw.activity-ebpf
+#                          marker: firmware has the eBPF kernel sensor
+#                          (both optional; copied when present next to libkrunfw)
 #   guest-bin/exec-agent   in-guest exec agent
 #   entitlements.plist     macOS hypervisor entitlement (bundled on all platforms)
 #
@@ -91,6 +93,10 @@ done
 [ -x "$gvproxy" ] || { echo "build-runtime-bundle: missing gvproxy $gvproxy" >&2; exit 1; }
 [ "${#libkrunfw[@]}" -gt 0 ] || { echo "build-runtime-bundle: no libkrunfw under $src_home/libs/" >&2; exit 1; }
 [ -x "$exec_agent" ] || { echo "build-runtime-bundle: missing exec-agent $exec_agent" >&2; exit 1; }
+# A test build of the relay (NANOSB_RELAY_TEST, relay-failure-e2e.sh) must never ship.
+if grep -aq 'relay test hook' "$exec_agent"; then
+  echo "build-runtime-bundle: $exec_agent was built with NANOSB_RELAY_TEST" >&2; exit 1
+fi
 [ -f "$entitlements" ] || { echo "build-runtime-bundle: missing $entitlements" >&2; exit 1; }
 
 echo "==> building nanosandbox-runtime-$os-$arch (v${version}) from:"
@@ -121,6 +127,9 @@ cp "${libkrunfw[@]}" "$staging/libs/"
 # with the firmware it describes.
 netfilter_marker="$src_home/libs/libkrunfw.docker-netfilter"
 [ -f "$netfilter_marker" ] && cp "$netfilter_marker" "$staging/libs/"
+# Likewise the eBPF sensor marker (gates the kernel_sensor capability).
+ebpf_marker="$src_home/libs/libkrunfw.activity-ebpf"
+[ -f "$ebpf_marker" ] && cp "$ebpf_marker" "$staging/libs/"
 cp "$exec_agent" "$staging/guest-bin/exec-agent"
 cp "$entitlements" "$staging/entitlements.plist"
 chmod +x "$staging/bin/nanosb-runtime" "$staging/bin/gvproxy" "$staging/guest-bin/exec-agent"

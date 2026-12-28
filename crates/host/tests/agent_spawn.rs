@@ -274,11 +274,13 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
     // Interactive: the exec agent is PID 1 and its mount comes first.
     let cfg: runtime_config::SandboxConfig = serde_json::from_str(argv[2]).unwrap();
     assert_eq!(cfg.name, "create-agent-test");
-    assert_eq!(cfg.command.as_deref(), Some("/agent/exec-agent"));
+    assert_eq!(cfg.command.as_deref(), Some("/.nanosb-bin/exec-agent"));
     assert!(cfg.env.is_empty(), "env must travel via NANOSB_BOOT_ENV");
     let mounts: Vec<runtime_config::ExtraMount> = serde_json::from_str(argv[4]).unwrap();
     assert_eq!(mounts[0].tag, "agent");
-    assert!(sandbox_dir.join("agent/exec-agent").exists());
+    assert_eq!(mounts[1].tag, "agent-bin");
+    assert!(mounts[1].readonly);
+    assert!(sandbox_dir.join("agent-bin/exec-agent").exists());
 
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");

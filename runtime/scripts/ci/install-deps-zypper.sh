@@ -19,6 +19,7 @@ zypper --non-interactive install --no-recommends \
     python3 \
     bc \
     flex \
+    dwarves \
     bison \
     libelf-devel \
     pkg-config \

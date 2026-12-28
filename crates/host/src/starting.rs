@@ -328,18 +328,20 @@ impl Held {
     /// lacks ([`crate::deploy::refuse_removal`]): nobody deletes that without
     /// asking. One that is gone already (an ephemeral sandbox removes its own)
     /// counts as deleted.
-    pub fn remove(self, sandboxes: &Path) -> std::io::Result<()> {
+    pub fn remove(self, sandboxes: &Path) -> std::io::Result<Option<PathBuf>> {
         self.remove_on(sandboxes, cfg!(windows))
     }
 
-    fn remove_on(self, sandboxes: &Path, windows: bool) -> std::io::Result<()> {
+    fn remove_on(self, sandboxes: &Path, windows: bool) -> std::io::Result<Option<PathBuf>> {
         crate::deploy::refuse_removal_on(&self.dir, windows).map_err(std::io::Error::other)?;
         self.remove_anyway(sandboxes)
     }
 
     /// Delete the folder whatever is on its disk: the user said so. Refused for
-    /// anything but a folder directly in `sandboxes`, whatever led here.
-    pub fn remove_anyway(mut self, sandboxes: &Path) -> std::io::Result<()> {
+    /// anything but a folder directly in `sandboxes`, whatever led here. Answers
+    /// where the sandbox's activity log was kept, if its `monitor.keep` asked for
+    /// that ([`crate::supervisor::keep_activity`]).
+    pub fn remove_anyway(mut self, sandboxes: &Path) -> std::io::Result<Option<PathBuf>> {
         if self.dir.file_name().is_none() || self.dir.parent() != Some(sandboxes) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -350,6 +352,8 @@ impl Held {
                 ),
             ));
         }
+        let kept_logs = crate::supervisor::kept_activity_root(sandboxes);
+        let kept = crate::supervisor::keep_activity(&self.dir, &kept_logs)?;
         let gone = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound if !self.dir.exists() => Ok(()),
             _ => Err(e),
@@ -361,6 +365,7 @@ impl Held {
                 self.lock.take().ok_or(e)?;
                 std::fs::remove_dir_all(&self.dir).or_else(gone)
             })
+            .map(|()| kept)
     }
 }
 
@@ -757,6 +762,29 @@ pub(crate) mod tests {
         assert!(dir.join("rw.ext4").exists());
         let why = removed.unwrap_err().to_string();
         assert!(why.contains("already running"), "{why}");
+    }
+
+    /// A sandbox whose `monitor.keep` is on leaves its activity log behind,
+    /// whoever removes it.
+    #[test]
+    fn a_removal_keeps_the_activity_log_that_is_to_be_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let sandboxes = home.path().join("sandboxes");
+        for keep in [true, false] {
+            let dir = sandboxes.join("sb");
+            std::fs::create_dir_all(dir.join("activity")).unwrap();
+            std::fs::write(dir.join("activity/activity.jsonl"), "{}").unwrap();
+            let config = serde_json::json!({ "monitor": { "keep": keep } });
+            std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+            let held = hold(&dir, Duration::ZERO).unwrap();
+            let kept = held.remove(&sandboxes).unwrap();
+            assert!(!dir.exists());
+            assert_eq!(kept.is_some(), keep);
+            if let Some(kept) = kept {
+                assert!(kept.starts_with(home.path().join("monitor/kept")));
+                assert!(kept.join("activity.jsonl").is_file());
+            }
+        }
     }
 
     /// An ephemeral sandbox removes its folder itself.

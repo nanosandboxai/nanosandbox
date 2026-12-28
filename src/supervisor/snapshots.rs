@@ -487,10 +487,11 @@ fn copy_file(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
 }
 
 /// Local IPC endpoints a sandbox dir may hold; never part of a snapshot.
-const ENDPOINT_FILES: [&str; 2] = ["control.sock", "exec.sock"];
+const ENDPOINT_FILES: [&str; 3] = ["control.sock", "exec.sock", "exec-raw.sock"];
 
 /// Recursively copy `src` into `dst`, skipping IPC endpoints (`control.sock`,
-/// `exec.sock`), symlinks and the per-boot staged `agent/` mount. Only regular
+/// `exec.sock`, `exec-raw.sock`), symlinks and the per-boot staged `agent/` and
+/// `agent-bin/` mounts. Only regular
 /// files and directories are copied, so any other special file is skipped too.
 /// `check` runs before and after each disk ([`is_disk`]), and ends the copy.
 fn copy_tree(
@@ -509,6 +510,7 @@ fn copy_tree(
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name == "agent"
+            || name == nanosb_host::deploy::AGENT_BIN_DIR
             || name == HOLD_FILE
             || name == nanosb_host::starting::LOCK_FILE
             || name == nanosb_host::starting::CLONE_FILE

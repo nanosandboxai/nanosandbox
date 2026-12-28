@@ -149,6 +149,10 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
     ));
+    all.push(Capability::ActivityHost);
+    if runtime::firmware::kernel_sensor_supported() {
+        all.push(Capability::KernelSensor);
+    }
     // Without a VM driver (a Windows host without WHP support files) no
     // sandbox can be created or run, so only capabilities whose verbs the
     // helper serves locally are advertised: lifecycle (list/get/ping;
@@ -688,6 +692,18 @@ fn dispatch(writer: &mut LocalStream, input: Input, req: Request) -> anyhow::Res
             let n = require_sandbox(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::Logs(s))
+        }
+        // Read from disk: works for a stopped sandbox too.
+        Request::Activity(s) => {
+            let n = require_sandbox(s.name.clone())?;
+            let dir = nanosb_host::supervisor::sandbox_dir(&n);
+            let page = nanosb_cli::supervisor::proto::activity_page(&dir, &s);
+            send(writer, &page)
+        }
+        Request::ActivityStream(mut s) => {
+            let n = require_sandbox(s.name.clone())?;
+            s.name = None;
+            proxy(writer, n, Request::ActivityStream(s))
         }
         Request::Metrics { name } => proxy(
             writer,
@@ -1231,8 +1247,10 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
     // Snapshots leave out the per-boot staged agent; stage it again when the
     // spec boots through it.
     let spec = std::fs::read_to_string(new_dir.join("deploy.json")).unwrap_or_default();
-    if spec.contains("exec-agent") && !new_dir.join("agent").exists() {
-        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&new_dir.join("agent")) {
+    let bin = nanosb_host::deploy::agent_bin_dir(new_dir);
+    if spec.contains("exec-agent") && !bin.exists() {
+        let _ = std::fs::create_dir_all(new_dir.join("agent"));
+        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&bin) {
             eprintln!("nanosb-runtime: restore: stage exec agent: {e}");
         }
     }
@@ -1397,7 +1415,9 @@ fn proxy_with(
             }
             Some(Response::Event(StreamEvent::Done))
         }
-        Request::MetricsStream { .. } if begun => Some(Response::Event(StreamEvent::Done)),
+        Request::MetricsStream { .. } | Request::ActivityStream(_) if begun => {
+            Some(Response::Event(StreamEvent::Done))
+        }
         Request::Attach { .. } | Request::AttachDefault { .. } if begun => {
             how_it_ended(&client, asked.as_ref(), since, within)
                 .map(|(code, ..)| Response::Guest(nanosb_protocol::GuestEvent::Exit { code }))
@@ -1630,6 +1650,7 @@ fn request_streams(req: &Request) -> bool {
             | Request::MetricsStream { .. }
             | Request::FsWriteStream(_)
             | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
+            | Request::ActivityStream(_)
     )
 }
 
@@ -1871,6 +1892,7 @@ fn remove_folder(dir: &Path, discard_unsaved: bool) -> Result<(), ProtocolError>
     }
     keep_end(dir);
     held.remove_anyway(&sandboxes_dir())
+        .map(|_kept_log| ())
         .map_err(|e| ProtocolError::io(format!("cannot remove {}: {e}", dir.display())))
 }
 
@@ -1907,6 +1929,17 @@ mod tests {
         bind_unless_served, capabilities, driver_unavailable, hello_response, rebind_restored,
         relay_fs_write, security_rejection,
     };
+
+    /// The activity log is read from the disk by the helper itself: a name that
+    /// is no sandbox's never leads out of the folder of the sandboxes.
+    #[test]
+    fn activity_names_cannot_leave_the_sandboxes_dir() {
+        for bad in ["", ".", "..", "../etc", "a/b", "a\\b"] {
+            let e = super::require_sandbox(Some(bad.into())).unwrap_err();
+            let refused = e.downcast_ref::<super::Refused>().unwrap();
+            assert_eq!(refused.0.code, ErrorCode::BadRequest, "{bad}");
+        }
+    }
 
     /// Only a sandbox that was started again is marked so; old clients read the
     /// same `invalid_state`.

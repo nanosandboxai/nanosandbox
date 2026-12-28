@@ -6,6 +6,7 @@
 //! shared by the CLI and the desktop app ([`apply`]), with **no TUI dependencies and no VM
 //! engine (libkrun FFI)**. See `docs/runtime-capability-contract.md`.
 
+pub mod activity;
 pub mod agent;
 pub mod apply;
 pub mod boot_env;

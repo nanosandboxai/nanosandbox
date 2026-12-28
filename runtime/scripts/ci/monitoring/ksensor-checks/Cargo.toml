@@ -1,0 +1,19 @@
+# In-guest drivers for the eBPF kernel sensor's live checks
+# (../parity-e2e.sh, ../ksensor-tamper-e2e.sh). Its own workspace; static
+# musl build, copied into a guest. Raw syscalls only, so every call the
+# checks count is exactly one syscall.
+[package]
+name = "ksensor-checks"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+libc = "0.2"
+ksensor-common = { path = "../../../../../guest/crates/ksensor-common" }
+
+[profile.release]
+opt-level = 1
+
+[workspace]

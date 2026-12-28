@@ -18,9 +18,18 @@ use std::path::{Component, Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
-/// The `agent` share's mode in the guest. Others may enter it: a sandbox with
-/// a `user` runs `/agent/exec-agent` as that user. Its boot env file is 0600.
-pub(super) const AGENT_SHARE_MODE: u32 = 0o755;
+/// The `agent` share's mode in the guest. Private: only the boot env file (0600)
+/// is in it, for init. In a sandbox of an earlier version the agent program is
+/// in it too, and one with a `user` runs `/agent/exec-agent` as that user, so
+/// others may enter it there; since then the program has a read-only share of its
+/// own ([`runtime_config::AGENT_BIN_MOUNT_TAG`]).
+pub(super) fn agent_share_mode(extra_mounts: &[runtime_config::ExtraMount]) -> u32 {
+    let own_share = runtime_config::AGENT_BIN_MOUNT_TAG;
+    match extra_mounts.iter().any(|m| m.tag == own_share) {
+        true => 0o700,
+        false => 0o755,
+    }
+}
 
 /// A guest `uid` and `gid` (`None`: not known, the host's is shown).
 pub(super) type Owner = (String, Option<String>);

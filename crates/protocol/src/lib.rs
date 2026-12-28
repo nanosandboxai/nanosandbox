@@ -16,6 +16,7 @@
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 
+pub mod activity_relay;
 pub mod base64;
 pub mod error;
 pub mod exec_v2;

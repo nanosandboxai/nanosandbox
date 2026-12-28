@@ -73,6 +73,14 @@ pub struct LocalStream {
     server: bool,
 }
 
+/// A connection this process made or was given: not known as a server's.
+impl From<UnixStream> for LocalStream {
+    fn from(inner: UnixStream) -> Self {
+        let server = false;
+        Self { inner, server }
+    }
+}
+
 impl LocalStream {
     pub fn connect(path: &Path) -> io::Result<Self> {
         UnixStream::connect(path).map(|inner| Self {

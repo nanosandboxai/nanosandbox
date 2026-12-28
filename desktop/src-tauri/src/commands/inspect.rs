@@ -1,5 +1,5 @@
 //! Read-only slash commands: `/logs [n]` (opens the Sandboxes drawer's Logs
-//! tab), `/disk`, `/skills show <name>`, `/agent list` and
+//! tab), `/activity [n]`, `/disk`, `/skills show <name>`, `/agent list` and
 //! `/agent show <name>`. The data comes from the code the TUI uses
 //! ([`nanosb_host::disk`], [`sandbox::AgentsRegistryClient::load_default`]);
 //! results render as tables and key/value details.
@@ -18,6 +18,9 @@ pub const DEFAULT_LOG_TAIL: usize = 50;
 /// The most lines `/logs n` asks for (the Logs tab keeps 2000).
 pub const MAX_LOG_TAIL: usize = 2000;
 
+/// `/activity` without a count shows this many events (the TUI's default).
+pub const DEFAULT_ACTIVITY_EVENTS: usize = 20;
+
 /// How much of an agent's prompt `/agent show` prints (like the TUI).
 const PROMPT_PREVIEW: usize = 300;
 
@@ -28,6 +31,11 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             let ws = app.state::<Workspace>();
             let sandbox = ws.sandbox_of(target(&ws, None)?)?;
             Ok(open_logs(sandbox, count))
+        }
+        Plan::Activity(count) => {
+            let ws = app.state::<Workspace>();
+            let sandbox = ws.sandbox_of(target(&ws, None)?)?;
+            Ok(activity(&sandbox, count))
         }
         Plan::Disk => Ok(disk_table(&nanosb_host::supervisor::nanosb_home())),
         Plan::SkillsShow(name) => skill_details(&AgentsRegistryClient::load_default(), &name),
@@ -46,6 +54,20 @@ pub fn open_logs(sandbox: String, count: Option<usize>) -> CommandOutcome {
     CommandOutcome::OpenLogs {
         sandbox,
         tail: tail as u32,
+    }
+}
+
+/// `/activity [n]`: the last `n` recorded events (default
+/// [`DEFAULT_ACTIVITY_EVENTS`]) and the detector's findings, as in the TUI.
+pub fn activity(sandbox: &str, count: Option<usize>) -> CommandOutcome {
+    CommandOutcome::Details {
+        title: format!("Activity: {sandbox}"),
+        fields: Vec::new(),
+        body: Some(nanosb_host::activity::activity_summary(
+            &nanosb_host::supervisor::sandbox_dir(sandbox),
+            &nanosb_host::supervisor::nanosb_home().join("monitor"),
+            count.unwrap_or(DEFAULT_ACTIVITY_EVENTS),
+        )),
     }
 }
 

@@ -69,9 +69,16 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
+          # The release kernel's overlays: without the eBPF one no sandbox
+          # starts with the `proc` monitoring layer, which is on by default.
+          python3 runtime/scripts/ci/enable-docker-netfilter.py --all
+          python3 runtime/scripts/ci/enable-activity-ebpf.py --all
           ( cd runtime/deps/libkrunfw && make )
-          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
-            cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
+          config=runtime/deps/libkrunfw/linux-6.12.76/.config
+          python3 runtime/scripts/ci/check-activity-ebpf-config.py --built "$config"
+          bash runtime/scripts/ci/write-netfilter-marker.sh "$config" libkrunfw.activity-ebpf
+          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* libkrunfw.activity-ebpf /usr/local/lib/ 2>/dev/null || \
+            cp runtime/deps/libkrunfw/libkrunfw.so.5.* libkrunfw.activity-ebpf "$HOME/.nanosandbox/libs/" 2>/dev/null || true
           sudo ldconfig 2>/dev/null || true
           ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
 
@@ -87,6 +94,8 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           target="$(uname -m)-unknown-linux-musl"
           rustup target add "$target"
+          # The agent embeds the eBPF kernel sensor (built by its build.rs).
+          bash scripts/ci/install-ksensor-ebpf-toolchain.sh
           ( cd guest/crates/exec-agent && RUSTFLAGS="-C linker=rust-lld" cargo build --release --target "$target" )
           mkdir -p "$HOME/.nanosandbox/guest-bin"
           install -m 755 "guest/crates/exec-agent/target/$target/release/exec-agent" "$HOME/.nanosandbox/guest-bin/exec-agent"

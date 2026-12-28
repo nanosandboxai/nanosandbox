@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::deploy::{
-    extract_boot_env, stage_exec_agent, wire_docker, Origin, RelativePaths, Spawned,
-    SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
+    agent_bin_dir, agent_bin_mount, extract_boot_env, stage_exec_agent, wire_docker, Origin,
+    RelativePaths, Spawned, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
 };
 use crate::starting::StartClaim;
 
@@ -872,7 +872,7 @@ fn missing_mounts_but(
             // (Each start puts its guest agent there, [`crate::deploy::refresh_exec_agent`]:
             // a fork and a restored sandbox have none before their first.)
             mounts
-                .filter(|m| m["tag"] != "agent")
+                .filter(|m| m["tag"] != "agent" && m["tag"] != runtime_config::AGENT_BIN_MOUNT_TAG)
                 .filter_map(|m| Some((text(m, "host_path")?, text(m, target)?, all)))
                 .collect()
         };
@@ -980,7 +980,8 @@ pub fn prepare_agent_spawn(
     if config.interactive {
         let (program, args) = in_terminal(config, plan);
         let agent_dir = sandbox_dir.join("agent");
-        let guest_path = stage_exec_agent(&agent_dir)
+        std::fs::create_dir_all(&agent_dir)?;
+        let guest_path = stage_exec_agent(&agent_bin_dir(sandbox_dir))
             .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
         let exec_sock = sandbox_dir.join("exec.sock");
         let _ = std::fs::remove_file(&exec_sock);
@@ -1034,6 +1035,7 @@ pub fn prepare_agent_spawn(
         // /home/developer/.claude) fail on images that lack that home dir. The
         // agent mount target (/agent) always resolves, so it must not be skipped.
         extra_mounts.insert(0, mount);
+        extra_mounts.insert(1, agent_bin_mount(sandbox_dir));
     }
     let extra_mounts_json = serde_json::to_string(&extra_mounts)
         .map_err(|e| anyhow::anyhow!("Failed to serialize mounts: {}", e))?;
@@ -1320,6 +1322,7 @@ mod admission_tests {
             check_restart_mounts(tmp.path())
         };
         assert_eq!(share("agent"), Ok(()));
+        assert_eq!(share("agent-bin"), Ok(()));
         assert!(share("nanosb-0").unwrap_err().contains("no longer exists"));
     }
 

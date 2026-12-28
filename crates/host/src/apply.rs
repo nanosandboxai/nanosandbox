@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::deploy::{
-    extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
+    agent_bin_mount, extract_boot_env, Origin, Spawned, SupervisorSpawn, EARLIER_EXEC_AGENT_PATH,
+    EXEC_AGENT_GUEST_PATH, SUPERVISOR_START_TIMEOUT_SECS,
 };
 use crate::starting::StartClaim;
 use crate::supervisor::client::{Life, SupervisorClient};
@@ -47,7 +48,9 @@ pub const FRONT_END_LABEL_PREFIX: &str = "nanosb.";
 ///
 /// The ONE implementation: the supervisor records it in `state.json` and
 /// [`plan_apply`] compares against it, so the two cannot drift. A config
-/// that is not a JSON object hashes as-is.
+/// that is not a JSON object hashes as-is. The exec agent's path hashes as
+/// that of earlier versions ([`EARLIER_EXEC_AGENT_PATH`]), so that the move to a
+/// share of its own recreates no sandbox.
 pub fn config_hash(config_json: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(config_json) else {
         return sha256_hex(config_json);
@@ -56,6 +59,11 @@ pub fn config_hash(config_json: &str) -> String {
         return sha256_hex(config_json);
     };
     obj.remove("env");
+    for key in ["command", "exec_agent"] {
+        if obj.get(key).and_then(|v| v.as_str()) == Some(EXEC_AGENT_GUEST_PATH) {
+            obj.insert(key.into(), EARLIER_EXEC_AGENT_PATH.into());
+        }
+    }
     let labels_empty = match obj.get_mut("labels").and_then(|l| l.as_object_mut()) {
         Some(labels) => {
             labels.retain(|k, _| !k.starts_with(FRONT_END_LABEL_PREFIX));
@@ -77,7 +85,7 @@ pub fn config_hash(config_json: &str) -> String {
 /// running sandboxes. Supervisors started by this version record
 /// [`config_hash`] on every state write, so the fallback fades out.
 pub fn legacy_config_hash(config_json: &str) -> String {
-    sha256_hex(config_json)
+    sha256_hex(&config_json.replace(EXEC_AGENT_GUEST_PATH, EARLIER_EXEC_AGENT_PATH))
 }
 
 /// Per-sandbox random key for the env digest (`<sandbox_dir>/env.salt`,
@@ -659,6 +667,7 @@ fn plan_apply_in(
         // The guest init aborts the extra-mount loop on the first failure;
         // `/agent` always resolves, so mount it first.
         extra_mounts.insert(0, agent_mount);
+        extra_mounts.insert(1, agent_bin_mount(sandbox_dir));
     }
     let own_env = crate::boot_env::own_env(config, &rc.env);
     let config_json_full = serde_json::to_string(&rc)?;

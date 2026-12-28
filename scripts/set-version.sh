@@ -12,6 +12,7 @@
 #   - sdk/typescript/package.json
 #   - sdk/java/pom.xml
 #   - guest/crates/exec-agent/Cargo.toml, and its own Cargo.lock
+#   - fuzz/Cargo.lock
 #   - desktop/package.json, desktop/package-lock.json (root package entries)
 #   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries),
 #     and the linked `../ui` entry in desktop/package-lock.json
@@ -81,7 +82,7 @@ rewrite "$REPO_ROOT/Cargo.toml" '[workspace.package]' '
 # --- 3. Cargo.lock workspace-member entries ---------------------------------
 # Every workspace member that carries the workspace version must move together,
 # otherwise the lockfile is stale (the exact bug this tooling fixes).
-export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker nanosb-ext4 sandbox gateway runtime runtime-config libkrun-sys'
+export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker nanosb-ext4 nanosb-monitor nanosb-monitor-export sandbox gateway runtime runtime-config libkrun-sys'
 rewrite "$REPO_ROOT/Cargo.lock" 'name = "nanosb-cli"' '
   BEGIN { n=split(ENVIRON["LOCK_MEMBERS"], a, " "); for (i=1;i<=n;i++) members[a[i]]=1 }
   /^name = "/ {
@@ -146,10 +147,13 @@ rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" '[package]' '
   END { exit (bad || !found) }
 '
 
-# Its own lock file has the three of these crates that it is built from. A build
-# would write the new version there, and every checkout would be changed by it.
-for name in exec-agent nanosb-protocol runtime-config; do
-  rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.lock" "name = \"$name\"" "
+# Its own lock file has the three of these crates that it is built from, and that of
+# the fuzz targets three more. A build would write the new version there, and every
+# checkout would be changed by it.
+for entry in guest/crates/exec-agent:{exec-agent,nanosb-protocol,runtime-config} \
+  fuzz:{nanosb-monitor,nanosb-protocol,runtime-config}; do
+  name="${entry#*:}"
+  rewrite "$REPO_ROOT/${entry%%:*}/Cargo.lock" "name = \"$name\"" "
     /^name = \"/ { want = (\$0 == \"name = \\\"$name\\\"\") }
     want && /^version = / { sub(/^version = \".*\"/, \"version = \\\"\" new \"\\\"\"); want=0 }
     { print }

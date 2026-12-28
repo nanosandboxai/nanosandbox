@@ -153,6 +153,9 @@ pub enum AppEvent {
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),
+    /// Live detection findings re-read for each supervised panel, by
+    /// supervisor name.
+    FindingsUpdated(Vec<(String, Option<super::app::FindingsBadge>)>),
     /// Something the user should know of a panel that is gone.
     Notice(String),
 }

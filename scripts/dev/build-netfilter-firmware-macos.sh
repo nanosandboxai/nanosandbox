@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Build the Docker-netfilter guest firmware (libkrunfw.5.dylib) on macOS and
-# install it, with its `libkrunfw.docker-netfilter` marker, into
-# $NANOSB_HOME/libs.
+# Build the Docker-netfilter guest firmware (libkrunfw.5.dylib) on macOS, with
+# the eBPF kernel-sensor overlay, and install it, with its
+# `libkrunfw.docker-netfilter` and `libkrunfw.activity-ebpf` markers, into
+# $NANOSB_HOME/libs. An old `libkrunfw.activity-audit` marker there is
+# removed: it no longer enables anything.
 #
 # The upstream macOS path (build_on_krunvm.sh) needs krunvm and a
 # case-sensitive filesystem; this script uses nanosb itself instead:
-#   1. Host: apply the Docker netfilter overlay to the runtime/deps/libkrunfw
-#      configs, check them (--configs), fetch + verify the pinned kernel tarball.
+#   1. Host: apply the Docker netfilter and eBPF sensor overlays to the
+#      runtime/deps/libkrunfw configs, check them (--configs), fetch + verify
+#      the pinned kernel tarball.
 #   2. Boot a Docker-enabled `docker:dind` builder sandbox whose data disk is
 #      pre-formatted ext4 on the host (`mke2fs -t ext4`), and build `kernel.c`
 #      in a `debian:bookworm-slim` container there (the container filesystem
 #      lives on that case-sensitive ext4 disk; `--network host`, Tier 1).
-#   3. Host: check the built kernel .config (--built), write the marker
+#   3. Host: check the built kernel .config (--built), write the markers
 #      (write-netfilter-marker.sh), `make` -> libkrunfw.5.dylib.
 #   4. Install both into $NANOSB_HOME/libs with `rm` then `cp` (never
 #      overwrite a signed dylib in place).
@@ -28,7 +31,9 @@ Usage: scripts/dev/build-netfilter-firmware-macos.sh [options]
 
 Build libkrunfw.5.dylib with the Docker netfilter overlay inside a nanosb
 builder microVM and install it, plus libkrunfw.docker-netfilter, into
-$NANOSB_HOME/libs (default: $HOME/.nanosandbox/libs).
+$NANOSB_HOME/libs (default: $HOME/.nanosandbox/libs). The kernel carries the
+eBPF sensor overlay too (marker libkrunfw.activity-ebpf); it is built with
+BTF, so the builder installs pahole (dwarves).
 
 Options:
   -h, --help        Show this help.
@@ -77,6 +82,9 @@ NANOSB_HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 INSTALL_DIR="${INSTALL_DIR:-$NANOSB_HOME_DIR/libs}"
 FIRMWARE="libkrunfw.5.dylib"
 MARKER="libkrunfw.docker-netfilter"
+EBPF_MARKER="libkrunfw.activity-ebpf"
+# Marker of the replaced audit overlay: removed on install, never written.
+OLD_AUDIT_MARKER="libkrunfw.activity-audit"
 CONTAINER="nanosb-fw-build"
 
 log() { echo "==> $*" >&2; }
@@ -148,6 +156,9 @@ trap 'exit 130' INT TERM
 log "applying the Docker netfilter overlay to the libkrunfw configs"
 python3 "$CI_DIR/enable-docker-netfilter.py" --all >&2
 python3 "$CI_DIR/check-docker-netfilter-config.py" --configs "$LIBKRUNFW_DIR" >&2
+# The eBPF kernel-sensor overlay, as in the release kernel.
+python3 "$CI_DIR/enable-activity-ebpf.py" --all >&2
+python3 "$CI_DIR/check-activity-ebpf-config.py" --configs "$LIBKRUNFW_DIR" >&2
 bash "$CI_DIR/fetch-kernel-tarball.sh" "$LIBKRUNFW_DIR" >&2
 
 # Outputs of an earlier build must not survive a failed one.
@@ -165,6 +176,7 @@ mkdir -p "$WORK_DIR/out"
 cat >"$WORK_DIR/build-kernel.sh" <<EOF
 #!/bin/bash
 # Runs in debian:bookworm-slim inside the builder; /src is libkrunfw (ro).
+# dwarves = pahole: DEBUG_INFO_BTF is dropped by olddefconfig without it.
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -175,6 +187,7 @@ mkdir -p /build
 tar -C /src --exclude='./${KERNEL_VERSION}' --exclude=./kernel.c \\
     --exclude=./built.config --exclude='./libkrunfw*' -cf - . | tar -C /build -xf -
 cd /build
+pahole --version
 make -j"\$(nproc)" kernel.c
 cp kernel.c /work/out/kernel.c
 cp '${KERNEL_VERSION}/.config' /work/out/built.config
@@ -196,6 +209,12 @@ sandboxes:
     docker:
       enabled: true
       data_size_bytes: ${DATA_SIZE_BYTES}
+    # The firmware being replaced may lack the eBPF sensor (no
+    # libkrunfw.activity-ebpf): with the kernel layer on, the builder would
+    # refuse to start. The other layers still record the build.
+    monitor:
+      layers:
+        proc: false
 EOF
 
 log "pre-formatting the builder data disk ($DATA_SIZE_BYTES bytes, sparse)"
@@ -290,17 +309,21 @@ cp "$WORK_DIR/out/built.config" "$LIBKRUNFW_DIR/built.config"
 # --- 3. host: built-config check, marker, dylib -----------------------------
 python3 "$CI_DIR/check-docker-netfilter-config.py" --built "$LIBKRUNFW_DIR/built.config" >&2
 bash "$CI_DIR/write-netfilter-marker.sh" "$LIBKRUNFW_DIR/built.config" "$WORK_DIR/$MARKER" >&2
+python3 "$CI_DIR/check-activity-ebpf-config.py" --built "$LIBKRUNFW_DIR/built.config" >&2
+bash "$CI_DIR/write-netfilter-marker.sh" "$LIBKRUNFW_DIR/built.config" "$WORK_DIR/$EBPF_MARKER" >&2
 log "linking $FIRMWARE"
 make -C "$LIBKRUNFW_DIR" >&2
 [ -s "$LIBKRUNFW_DIR/$FIRMWARE" ] || die "make produced no $FIRMWARE"
 
 # --- 4. install: rm then cp (never overwrite a signed dylib in place) -------
 mkdir -p "$INSTALL_DIR"
-rm -f "$INSTALL_DIR/$MARKER"
+rm -f "$INSTALL_DIR/$MARKER" "$INSTALL_DIR/$EBPF_MARKER" "$INSTALL_DIR/$OLD_AUDIT_MARKER"
 rm -f "$INSTALL_DIR/$FIRMWARE"
 cp "$LIBKRUNFW_DIR/$FIRMWARE" "$INSTALL_DIR/$FIRMWARE"
 cp "$WORK_DIR/$MARKER" "$INSTALL_DIR/$MARKER"
+cp "$WORK_DIR/$EBPF_MARKER" "$INSTALL_DIR/$EBPF_MARKER"
 
 log "installed $INSTALL_DIR/$FIRMWARE ($(shasum -a 256 "$INSTALL_DIR/$FIRMWARE" | cut -d' ' -f1))"
 log "installed $INSTALL_DIR/$MARKER (kernel $(cat "$INSTALL_DIR/$MARKER"))"
+log "installed $INSTALL_DIR/$EBPF_MARKER (kernel $(head -n1 "$INSTALL_DIR/$EBPF_MARKER"), $(sed -n 2p "$INSTALL_DIR/$EBPF_MARKER"))"
 echo "$INSTALL_DIR/$FIRMWARE"

@@ -16,6 +16,7 @@
 use crate::disk_image;
 use crate::error::{Error, Result};
 use runtime_config::own_disk::OwnDisk;
+use runtime_config::ExtraMount;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
@@ -65,9 +66,17 @@ pub struct BootPlan {
     pub home: Option<String>,
 }
 
+/// The share the host layer put the guest agent's program in: its own
+/// ([`runtime_config::AGENT_BIN_MOUNT_TAG`]), else, for a sandbox of an earlier
+/// version, the `agent` share.
+pub fn agent_share(extra_mounts: &[ExtraMount]) -> Option<&ExtraMount> {
+    let tagged = |tag: &str| extra_mounts.iter().find(|m| m.tag == tag);
+    tagged(runtime_config::AGENT_BIN_MOUNT_TAG).or_else(|| tagged("agent"))
+}
+
 /// Map the PID-1 command to a boot plan. With the exec channel on and no
 /// user command, the host layer sets the command to the agent itself
-/// (`<agent mount>/exec-agent <port>`): then the guest only serves.
+/// (`<`[`agent_share`]`>/exec-agent <port>`): then the guest only serves.
 pub fn boot_plan(
     command: Option<&str>,
     args: &[String],
@@ -327,6 +336,30 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn the_agents_own_share_makes_the_guest_only_serve() {
+        let mount = |tag: &str, target: &str| ExtraMount {
+            tag: tag.into(),
+            host_path: format!("/sb/{tag}"),
+            target: target.into(),
+            readonly: true,
+            give: false,
+        };
+        let serves = |mounts: &[ExtraMount], command: &str| {
+            let agent = agent_share(mounts).map(|m| format!("{}/exec-agent", m.target));
+            let args = s(&["1024"]);
+            let agent = agent.as_deref();
+            let plan = boot_plan(Some(command), &args, agent, Some(1024), None, None);
+            plan.workload.is_empty()
+        };
+        let own = [mount("agent", "/agent"), mount("agent-bin", "/.nanosb-bin")];
+        assert!(serves(&own, "/.nanosb-bin/exec-agent"));
+        assert!(!serves(&own, "/bin/sh"));
+        // A sandbox of an earlier version.
+        assert!(serves(&own[..1], "/agent/exec-agent"));
+        assert!(agent_share(&[]).is_none());
     }
 
     #[test]

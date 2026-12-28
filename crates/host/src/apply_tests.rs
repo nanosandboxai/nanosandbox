@@ -675,9 +675,9 @@ fn docker_config() -> sandbox::AgentSandboxConfig {
 fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("d");
-    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    std::fs::create_dir_all(dir.join("agent-bin")).unwrap();
     std::fs::write(dir.join("exec.sock"), b"live listener").unwrap();
-    std::fs::write(dir.join("agent/exec-agent"), b"running agent").unwrap();
+    std::fs::write(dir.join("agent-bin/exec-agent"), b"running agent").unwrap();
     let c = docker_config();
     let first = plan_apply(&c, &dir, false).unwrap();
     assert!(first
@@ -687,11 +687,12 @@ fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
         .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
     // Unix: Docker plans the resident exec agent. Windows: the exec
     // channel is always wired and the agent boots the disk image.
-    let agent = cfg!(unix).then_some("/agent/exec-agent");
+    let agent = cfg!(unix).then_some("/.nanosb-bin/exec-agent");
     assert_eq!(first.rc.exec_agent.as_deref(), agent);
     assert_eq!(first.docker.agent_mount.is_some(), cfg!(unix));
     if cfg!(unix) {
         assert!(first.extra_mounts_json.starts_with(r#"[{"tag":"agent""#));
+        assert!(first.extra_mounts_json.contains(r#"{"tag":"agent-bin""#));
     }
     write_state(&dir, &first.desired_hash, SandboxState::Running);
     let again = plan_apply(&c, &dir, false).unwrap();
@@ -701,10 +702,26 @@ fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
         b"live listener"
     );
     assert_eq!(
-        std::fs::read(dir.join("agent/exec-agent")).unwrap(),
+        std::fs::read(dir.join("agent-bin/exec-agent")).unwrap(),
         b"running agent"
     );
     assert!(!dir.join("docker-data.img").exists());
+}
+
+/// The exec agent moved to a share of its own: a sandbox that an earlier
+/// version applied is unchanged all the same.
+#[test]
+fn the_exec_agents_path_of_an_earlier_version_hashes_the_same() {
+    let config = |path: &str| {
+        serde_json::json!({"command": path, "exec_agent": path, "image": "a"}).to_string()
+    };
+    let (earlier, now) = (
+        config("/agent/exec-agent"),
+        config("/.nanosb-bin/exec-agent"),
+    );
+    assert_eq!(config_hash(&now), config_hash(&earlier));
+    assert_eq!(legacy_config_hash(&now), sha256_hex(&earlier));
+    assert_ne!(config_hash(&now), config_hash(&config("/bin/sh")));
 }
 
 /// A real apply creates the Docker files only right before the spawn, and
@@ -730,7 +747,7 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");
     assert_eq!(res.unwrap(), Some(42));
     assert!(dir.join("docker-data.img").exists());
-    assert_eq!(dir.join("agent/exec-agent").exists(), cfg!(unix));
+    assert_eq!(dir.join("agent-bin/exec-agent").exists(), cfg!(unix));
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }
 

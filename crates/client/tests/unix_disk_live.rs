@@ -898,7 +898,7 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
     assert_eq!(c, 0, "{out}{err}");
     rooted.remove(true).unwrap();
     // An agent of another version, as an update leaves it.
-    let staged = dir.join("agent").join("exec-agent");
+    let staged = dir.join("agent-bin").join("exec-agent");
     let current = std::fs::read(&staged).unwrap();
     let old = std::env::var_os("NANOSB_OLD_AGENT")
         .map(|p| std::fs::read(p).unwrap())
@@ -964,7 +964,7 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
             _ => sb.snapshot_fork(&snap, &new).unwrap(),
         }
         let mine = nanosb_client::sandbox_dir(&new)
-            .join("agent")
+            .join("agent-bin")
             .join("exec-agent");
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
         std::fs::write(&mine, &old).unwrap();

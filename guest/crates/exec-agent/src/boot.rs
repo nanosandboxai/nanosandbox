@@ -911,7 +911,7 @@ mod linux {
         ran: Option<Ran>,
     }
 
-    fn setup(a: &BootArgs) -> Result<Setup, String> {
+    fn setup(a: &BootArgs, relay: Option<crate::monitor::RelayConn>) -> Result<Setup, String> {
         let mut image = None;
         let mut boot_root = None;
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
@@ -920,6 +920,13 @@ mod linux {
             let rw = super::resolve_device(rw, sys)?;
             let (lower, old) = overlay_root(&lower, &rw)?;
             (image, boot_root) = (Some(lower), Some(old));
+        }
+        // The image's root is `/` now: hand it to the relay, which watches
+        // its directories, before anything else is written in it. The
+        // workload starts only after the ack.
+        if let Some(r) = relay {
+            r.hand_root()
+                .map_err(|e| format!("kernel-sensor relay: {e}; not starting the workload"))?;
         }
         let user = a.user.as_deref().and_then(|spec| expected_user(spec, a));
         let mut tree = Tree::open(Path::new("/"), image, user, crate::notice)
@@ -990,7 +997,20 @@ mod linux {
                 std::process::exit(2);
             }
         };
-        let Setup { user, docker, ran } = match setup(&a) {
+        // First thing: reach the kernel-sensor relay, which verifies boot
+        // now; the root follows after the switch, on this connection (eBPF
+        // sensor design §4.4, rulings R16/R17). With the relay configured,
+        // not reaching it fails the start.
+        let relay = match crate::monitor::connect_relay() {
+            Ok(r) => r,
+            Err(e) => {
+                diag(&format!(
+                    "exec-agent boot: kernel-sensor relay: {e}; not starting the workload"
+                ));
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        };
+        let Setup { user, docker, ran } = match setup(&a, relay) {
             Ok(s) => s,
             Err(e) => {
                 diag(&format!("exec-agent boot: {e}"));

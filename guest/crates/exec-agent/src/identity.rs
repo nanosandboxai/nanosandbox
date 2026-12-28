@@ -26,6 +26,27 @@ pub fn configure(user: Option<Ids>, by_default: bool) {
     let _ = CHANNEL.set((user, by_default));
 }
 
+/// The workload user the host recorded for a directory root, or why it cannot be
+/// told. Read once, by [`remember`] before the workload exists: what changes the
+/// file later changes nobody's identity.
+static RECORDED: OnceLock<Result<Option<Ids>, String>> = OnceLock::new();
+
+/// Read the workload user of a directory root. Called as the agent starts.
+#[cfg(target_os = "linux")]
+pub fn remember() {
+    recorded();
+}
+
+fn recorded() -> &'static Result<Option<Ids>, String> {
+    // The host wrote the ids, and the init was told so.
+    RECORDED.get_or_init(|| {
+        recorded_user(
+            std::fs::read_to_string(WORKLOAD_USER_FILE),
+            std::env::var("KRUN_CONFIG").is_ok_and(|f| f == WORKLOAD_USER_FILE),
+        )
+    })
+}
+
 /// The ids a request runs with; `None` is the agent's own identity. A
 /// configured workload user that cannot be told is an error: the request must
 /// not run as root instead.
@@ -40,10 +61,7 @@ pub fn for_request(workload_user: bool, agent_identity: bool) -> Result<Option<I
     }
     match channel {
         Some((user, _)) => Ok(user),
-        // A directory root: the host wrote the ids, and the init was told so.
-        None => recorded_user(
-            std::fs::read_to_string(WORKLOAD_USER_FILE),
-            std::env::var("KRUN_CONFIG").is_ok_and(|f| f == WORKLOAD_USER_FILE),
-        ),
+        // A directory root.
+        None => recorded().clone(),
     }
 }
