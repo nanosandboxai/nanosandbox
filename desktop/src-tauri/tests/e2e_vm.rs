@@ -1711,7 +1711,8 @@ impl Talks {
             memory_mb: Some(512),
             timeout_secs: Some(900),
             home_volume,
-            env_file: Some(self.state.path().join("keys.env")),
+            // (Claude needs none, and with one a restart would ask for it again.)
+            env_file: (agent != "claude").then(|| self.state.path().join("keys.env")),
             ..NewAgentReq::default()
         };
         let state = self.state.path();
@@ -1915,8 +1916,30 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
         assert_eq!(list(&copy).unwrap().len(), 2);
         assert_eq!(list(&one).unwrap().len(), 1);
     }
+    let snap = nanosb_desktop::commands::snapshots::create(&client, &caps, &one.name).unwrap();
     t.stop(&one);
     assert_eq!(list(&one), Err(NOT_RUNNING.into()));
+
+    // It goes on where it was, and so does a fork, which has the same home.
+    let runs = |s: &KillOnDrop| {
+        client.sandbox(s.name.clone()).start().unwrap();
+        let socket = &t.status.helper_socket;
+        wait_for(socket, &s.name, Duration::from_secs(60), "running", |s| {
+            s == Some(SandboxState::Running)
+        });
+    };
+    let fork = KillOnDrop {
+        name: format!("{}-fork", one.name),
+        socket: t.status.helper_socket.clone(),
+    };
+    nanosb_desktop::commands::snapshots::fork(&client, &caps, &snap.id, &fork.name).unwrap();
+    for sandbox in [&one, &fork] {
+        runs(sandbox);
+        assert!(in_home(&dir(sandbox)), "{}", sandbox.name);
+        assert_eq!(list(sandbox), Ok(vec!["fix the login".into()]));
+        t.stop(sandbox);
+    }
+    nanosb_desktop::commands::snapshots::remove(&client, &caps, &snap.id).unwrap();
 
     // One from before: its home volume has no conversations, its own folder has.
     let old = t.sandbox("claude", HomeChoice::Auto);
@@ -1942,20 +1965,13 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
         std::fs::write(&path, json.to_string()).unwrap();
     }
     assert_eq!(found, 2, "both files said where the conversations are");
-    client.sandbox(old.name.clone()).start().unwrap();
-    wait_for(
-        &t.status.helper_socket,
-        &old.name,
-        Duration::from_secs(60),
-        "running again",
-        |s| s == Some(SandboxState::Running),
-    );
+    runs(&old);
     assert!(!in_home(&dir(&old)));
     talk(&old, "eeee-5", "from before");
     assert_eq!(list(&old), Ok(vec!["from before".into()]));
     t.stop(&old);
     assert_eq!(list(&old), Ok(vec!["from before".into()]), "also stopped");
-    drop((one, old));
+    drop((one, fork, old));
     t.remove_volumes();
 }
 
