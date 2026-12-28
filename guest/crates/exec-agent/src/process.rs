@@ -74,6 +74,7 @@ pub struct Sink {
     carry_out: Utf8Carry,
     carry_err: Utf8Carry,
     exited: Option<i32>,
+    exited_at: Option<Instant>,
     detached_at: Option<Instant>,
 }
 
@@ -87,6 +88,7 @@ impl Sink {
             carry_out: Utf8Carry::new(),
             carry_err: Utf8Carry::new(),
             exited: None,
+            exited_at: None,
             detached_at: None,
         }
     }
@@ -117,6 +119,7 @@ impl Sink {
 
     pub fn exit(&mut self, code: i32) {
         self.exited = Some(code);
+        self.exited_at = Some(Instant::now());
         if let Some(w) = self.writer.as_ref() {
             if w.exit(code).is_err() {
                 self.lose_writer();
@@ -165,6 +168,10 @@ impl Sink {
 
     pub fn exited(&self) -> Option<i32> {
         self.exited
+    }
+
+    pub fn exited_at(&self) -> Option<Instant> {
+        self.exited_at
     }
 
     pub fn attached(&self) -> bool {

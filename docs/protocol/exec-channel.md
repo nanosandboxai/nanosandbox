@@ -241,6 +241,9 @@ A **session** (`SESSION_OPEN`) outlives its connection:
   kills it N seconds after the last detach. A reaper runs every second.
 - **Exited sessions.** A session that has exited and is detached is forgotten
   after 5 minutes.
+- **Limit.** An agent has at most 16 sessions. A `SESSION_OPEN` beyond that forgets
+  the session that exited first, or, when all of them still run, is answered with
+  `ERROR` ("too many sessions") and `EXIT` 127, as any command that cannot start.
 - **Process groups.** A tty session's process group is killed as a whole, so no
   orphan keeps the PTY open.
 
