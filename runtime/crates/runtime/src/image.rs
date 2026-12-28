@@ -5,7 +5,7 @@
 
 use crate::auth::CredentialStore;
 use crate::blob_download;
-use crate::config::RegistryConfig;
+use crate::config::{PullPolicy, RegistryConfig};
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
 use oci_client::client::{ClientConfig, ClientProtocol};
@@ -1003,6 +1003,8 @@ pub struct ImageManager {
     credentials: Arc<CredentialStore>,
     /// Per-registry configurations (stored for future use)
     registry_configs: Vec<RegistryConfig>,
+    /// What the user has to know of a start with an older image than the registry has.
+    older: std::sync::Mutex<Option<String>>,
     /// Per-image pull coordination: serializes concurrent pulls of the same image
     /// so only the first caller downloads while others wait and use cached blobs.
     inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -1065,6 +1067,7 @@ impl ImageManager {
             registry_clients,
             credentials,
             registry_configs,
+            older: Default::default(),
             inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
     }
@@ -1111,6 +1114,12 @@ impl ImageManager {
     /// ([`CredentialStore::notice`]).
     pub fn sign_in_notice(&self) -> Option<String> {
         self.credentials.notice()
+    }
+
+    /// The notice of a start that goes on with the image that is here, as the newer one
+    /// of the registry did not come whole.
+    pub fn older_notice(&self) -> Option<String> {
+        self.older.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Get the cache directory
@@ -1403,6 +1412,22 @@ impl ImageManager {
         };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 
+        // A start can go on with what is here when the newer image does not come.
+        let here = for_start.then(|| self.whole(&image_ref)).flatten();
+        let instead = |why: Error| {
+            let Some(here) = here.clone() else {
+                return Err(why);
+            };
+            let notice = format!(
+                "The registry has a newer {}, which could not be pulled whole. The sandbox \
+                 started with the older one that is here. {why}",
+                image_ref.full_ref()
+            );
+            warn!("{notice}");
+            *self.older.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
+            Ok(here)
+        };
+
         // Step 2: Check which layers are already cached locally
         let mut missing_layers = Vec::new();
         let mut layer_digests = Vec::new();
@@ -1468,7 +1493,7 @@ impl ImageManager {
                 failed = failed.or(done.err());
             }
             if let Some(e) = failed {
-                return Err(e);
+                return instead(e);
             }
 
             info!("All layers downloaded in {:?}", download_start.elapsed());
@@ -1483,14 +1508,11 @@ impl ImageManager {
 
         if !config_path.exists() {
             debug!("Downloading config blob: {}", config_digest_short);
-            fetch_blob(
-                client,
-                &reference,
-                &manifest.config,
-                &self.blobs_dir(),
-                &None,
-            )
-            .await?;
+            let config = &manifest.config;
+            let got = fetch_blob(client, &reference, config, &self.blobs_dir(), &None).await;
+            if let Err(e) = got {
+                return instead(e);
+            }
         }
 
         let total_size: u64 = manifest.layers.iter().map(|l| l.size as u64).sum();
@@ -1547,8 +1569,11 @@ impl ImageManager {
     /// [`Self::pull`], which does not wait long for the registry when the image is
     /// here. Saves the registry round trip (about 1 s) on
     /// repeated starts; `nanosb pull` always asks the registry.
-    pub async fn pull_for_start(&self, image: &str) -> Result<PulledImage> {
-        self.pull_for_start_with_progress(image, None).await
+    ///
+    /// `policy` [`PullPolicy::Missing`] asks the registry only when the image is not
+    /// whole here, and [`PullPolicy::Never`] refuses such an image.
+    pub async fn pull_for_start(&self, image: &str, policy: PullPolicy) -> Result<PulledImage> {
+        self.pull_for_start_with_progress(image, policy, None).await
     }
 
     /// [`Self::pull_for_start`], reporting per-blob [`LayerProgress`] to
@@ -1556,9 +1581,24 @@ impl ImageManager {
     pub async fn pull_for_start_with_progress(
         &self,
         image: &str,
+        policy: PullPolicy,
         on_progress: Option<PullProgressFn>,
     ) -> Result<PulledImage> {
         let image_ref = ImageRef::parse(image)?;
+        match policy {
+            PullPolicy::Always => {}
+            PullPolicy::Never => return self.only_here(image),
+            PullPolicy::Missing => {
+                // (A record of an earlier version names no config, which has the image's
+                // PATH: that one is pulled.)
+                let here = self.whole(&image_ref);
+                if let Some(here) = here.filter(|i| i.image_config_digest.is_some()) {
+                    info!("Image {} is here; using it", image_ref.full_ref());
+                    return Ok(here);
+                }
+                return self.pull_as(image, on_progress, true).await;
+            }
+        }
         let max_age = cached_tag_max_age();
         if let Some(cached) = self.confirmed_cached_pull(&image_ref, max_age) {
             info!(
@@ -1571,7 +1611,26 @@ impl ImageManager {
         self.pull_as(image, on_progress, true).await
     }
 
-    /// [`Self::cached_pull`], when the registry confirmed the tag less than
+    /// The image as it is here, whole; for [`PullPolicy::Never`], which pulls nothing.
+    pub fn only_here(&self, image: &str) -> Result<PulledImage> {
+        let image_ref = ImageRef::parse(image)?;
+        self.whole(&image_ref).ok_or_else(|| {
+            let image = image_ref.full_ref();
+            Error::ImageNotFound(format!(
+                "{image} is not here, or not whole, and the pull policy is 'never'. \
+                 Pull it first: nanosb pull {image}"
+            ))
+        })
+    }
+
+    /// [`Self::cached_pull`] with the image's config, which has its environment.
+    fn whole(&self, image_ref: &ImageRef) -> Option<PulledImage> {
+        let here = self.cached_pull(image_ref)?;
+        let config = here.image_config_digest.as_ref();
+        config.is_none_or(|d| self.layer_exists(d)).then_some(here)
+    }
+
+    /// [`Self::whole`], when the registry confirmed the tag less than
     /// `max_age` ago (the record's modification time).
     fn confirmed_cached_pull(
         &self,
@@ -1588,7 +1647,7 @@ impl ImageManager {
         if age >= max_age {
             return None;
         }
-        self.cached_pull(image_ref)
+        self.whole(image_ref)
     }
 
     /// The cached image for `image_ref`, if its manifest record and every

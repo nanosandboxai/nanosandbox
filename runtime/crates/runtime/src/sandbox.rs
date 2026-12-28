@@ -200,7 +200,10 @@ impl Sandbox {
             boot(BootEvent::phase(BootPhase::Image));
             debug!("Pulling image: {}", config.image);
             let pulled = match &on_boot {
-                None => image_manager.pull_for_start(&config.image).await?,
+                None => {
+                    let policy = config.pull_policy;
+                    image_manager.pull_for_start(&config.image, policy).await?
+                }
                 Some(cb) => {
                     let tally = Arc::new(std::sync::Mutex::new(PullTally::new(&config.image)));
                     let (cb2, t2) = (Arc::clone(cb), Arc::clone(&tally));
@@ -211,7 +214,11 @@ impl Sandbox {
                         }
                     });
                     let pulled = image_manager
-                        .pull_for_start_with_progress(&config.image, Some(on_layer))
+                        .pull_for_start_with_progress(
+                            &config.image,
+                            config.pull_policy,
+                            Some(on_layer),
+                        )
                         .await?;
                     cb(tally.lock().unwrap_or_else(|e| e.into_inner()).finished());
                     pulled
@@ -320,7 +327,8 @@ impl Sandbox {
                 // Pull the image
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);
-                let pulled_image = image_manager.pull_for_start(&config.image).await?;
+                let policy = config.pull_policy;
+                let pulled_image = image_manager.pull_for_start(&config.image, policy).await?;
                 for (key, value) in &pulled_image.env {
                     config
                         .env
@@ -436,7 +444,8 @@ impl Sandbox {
     pub fn boot_notices(&self) -> Vec<String> {
         let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
         let pull = self.image_manager.sign_in_notice();
-        pull.into_iter().chain(boot).collect()
+        let older = self.image_manager.older_notice();
+        pull.into_iter().chain(older).chain(boot).collect()
     }
 
     /// Where what the last boot said is, when it is not in this process's log

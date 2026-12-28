@@ -2,7 +2,7 @@
 //! its connection breaks or a server of it has trouble.
 use super::*;
 use crate::auth::CredentialStore;
-use crate::config::RegistryConfig;
+use crate::config::{PullPolicy, RegistryConfig};
 use crate::image::LayerProgress;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -55,6 +55,8 @@ struct Registry {
     password: bool,
     /// It takes requests and says nothing, whatever it is.
     gone: Arc<AtomicBool>,
+    /// Its image is another one now, whose layer does not come.
+    newer: Arc<AtomicBool>,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -76,12 +78,22 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
     let passwords = Arc::new(AtomicUsize::new(0));
     let (count, seen) = (asked.clone(), passwords.clone());
     let gone = Arc::new(AtomicBool::new(false));
-    let away = gone.clone();
+    let newer = Arc::new(AtomicBool::new(false));
+    let (away, changed) = (gone.clone(), newer.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (count, seen, away) = (count.clone(), seen.clone(), away.clone());
+            let (count, seen) = (count.clone(), seen.clone());
+            let (away, changed) = (away.clone(), changed.clone());
             std::thread::spawn(move || {
-                serve(stream, how, parts, config_too, &count, &seen, &away);
+                serve(
+                    stream,
+                    how,
+                    parts,
+                    config_too,
+                    &count,
+                    &seen,
+                    (&away, &changed),
+                );
             });
         }
     });
@@ -91,6 +103,7 @@ fn registry(how: How, parts: bool, config_too: bool) -> Registry {
         passwords,
         password: false,
         gone,
+        newer,
     }
 }
 
@@ -101,7 +114,7 @@ fn serve(
     config_too: bool,
     asked: &AtomicUsize,
     passwords: &AtomicUsize,
-    gone: &AtomicBool,
+    (gone, newer): (&AtomicBool, &AtomicBool),
 ) {
     let mut from = BufReader::new(stream.try_clone().unwrap());
     let mut to = stream;
@@ -188,7 +201,10 @@ fn serve(
             let manifest = format!(
                 r#"{{"schemaVersion":2,"mediaType":"{kind}","config":{},"layers":[{}]}}"#,
                 descriptor(&config, "application/vnd.oci.image.config.v1+json"),
-                descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+                match newer.load(Ordering::SeqCst) {
+                    true => descriptor(b"newer", "application/vnd.oci.image.layer.v1.tar"),
+                    false => descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+                },
             );
             let more = format!(
                 "Content-Type: {kind}\r\nDocker-Content-Digest: {}\r\n",
@@ -519,6 +535,26 @@ async fn a_registry_that_says_nothing_is_asked_three_times() {
     assert_eq!(r.asked.load(Ordering::SeqCst), 3);
 }
 
+/// The record of the one image here.
+fn record(home: &Path) -> std::path::PathBuf {
+    let mut at = home.join("manifests");
+    while at.is_dir() {
+        at = std::fs::read_dir(&at)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+    }
+    at
+}
+
+/// As if the registry had confirmed what is here long ago, and not a moment.
+fn long_ago(home: &Path) {
+    let file = std::fs::File::options().write(true).open(record(home));
+    file.unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+}
+
 /// A start waits a few seconds for a registry when the image is here already.
 #[tokio::test]
 async fn a_start_does_not_wait_long_for_what_is_here() {
@@ -526,28 +562,15 @@ async fn a_start_does_not_wait_long_for_what_is_here() {
     let r = registry(How::BreaksOnce, true, false);
     assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
     let image = format!("{}/test/image:v1", r.host);
-    let find = |dir: &Path| -> Vec<std::path::PathBuf> {
-        let all = std::fs::read_dir(dir).unwrap();
-        all.map(|e| e.unwrap().path()).collect()
-    };
-    // (The registry confirmed it a moment ago: as if that were long ago.)
-    let mut records = find(&home.path().join("manifests"));
-    while records.iter().any(|p| p.is_dir()) {
-        let next = records.iter().flat_map(|p| match p.is_dir() {
-            true => find(p),
-            false => vec![p.clone()],
-        });
-        records = next.collect();
-    }
-    for record in &records {
-        let file = std::fs::File::options().write(true).open(record).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH).unwrap();
-    }
+    long_ago(home.path());
     r.gone.store(true, Ordering::SeqCst);
     r.asked.store(0, Ordering::SeqCst);
     let manager = manager(&r, home.path(), true);
     let start = std::time::Instant::now();
-    manager.pull_for_start(&image).await.unwrap();
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap();
     assert!(start.elapsed() < SILENCE, "{:?}", start.elapsed());
     assert_eq!(r.asked.load(Ordering::SeqCst), 1);
     // Who asks for a pull by name has the three tries.
@@ -559,8 +582,92 @@ async fn a_start_does_not_wait_long_for_what_is_here() {
     let layer = layer.strip_prefix("sha256:").unwrap();
     std::fs::remove_file(home.path().join("blobs/sha256").join(layer)).unwrap();
     r.asked.store(0, Ordering::SeqCst);
-    manager.pull_for_start(&image).await.unwrap_err();
+    manager
+        .pull_for_start(&image, PullPolicy::Always)
+        .await
+        .unwrap_err();
     assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+}
+
+/// What the names of the policies promise, whatever the registry does.
+#[tokio::test]
+async fn missing_and_never_do_not_ask_for_what_is_here() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let blob = |bytes: &[u8]| {
+        let digest = sha(bytes);
+        let name = digest.strip_prefix("sha256:").unwrap();
+        home.path().join("blobs/sha256").join(name)
+    };
+    let manager = manager(&r, home.path(), true);
+    let ask = |policy| manager.pull_for_start(&image, policy);
+    let asked = || r.asked.swap(0, Ordering::SeqCst);
+    let refused = |e: crate::Error| {
+        let why = e.to_string();
+        let how = format!("nanosb pull {image}");
+        assert!(why.contains("'never'") && why.contains(&how), "{why}");
+    };
+
+    r.gone.store(true, Ordering::SeqCst);
+    refused(ask(PullPolicy::Never).await.unwrap_err());
+    assert_eq!(asked(), 0);
+    r.gone.store(false, Ordering::SeqCst);
+    ask(PullPolicy::Missing).await.unwrap();
+    long_ago(home.path());
+    r.gone.store(true, Ordering::SeqCst);
+    asked();
+    ask(PullPolicy::Missing).await.unwrap();
+    ask(PullPolicy::Never).await.unwrap();
+    assert_eq!(asked(), 0, "however old");
+
+    // Not whole: without its layer, and without its config.
+    for part in [layer(), b"{}".to_vec()] {
+        std::fs::remove_file(blob(&part)).unwrap();
+        asked();
+        r.gone.store(true, Ordering::SeqCst);
+        refused(ask(PullPolicy::Never).await.unwrap_err());
+        assert_eq!(asked(), 0);
+        r.gone.store(false, Ordering::SeqCst);
+        ask(PullPolicy::Missing).await.unwrap();
+        assert!(blob(&part).exists());
+    }
+    // A record of v0.3.0 does not name the config, which has the PATH.
+    let record = record(home.path());
+    let text = std::fs::read_to_string(&record).unwrap();
+    let mut info: serde_json::Value = serde_json::from_str(&text).unwrap();
+    info.as_object_mut().unwrap().remove("image_config_digest");
+    std::fs::write(&record, info.to_string()).unwrap();
+    ask(PullPolicy::Never).await.unwrap();
+    ask(PullPolicy::Missing).await.unwrap();
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("image_config_digest"), "{text}");
+}
+
+/// The registry has a newer image, and its layer does not come.
+#[tokio::test]
+async fn a_start_goes_on_with_the_older_image_when_the_newer_does_not_come() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, true, false);
+    let image = format!("{}/test/image:v1", r.host);
+    let manager = manager(&r, home.path(), false);
+    let old = manager.pull(&image).await.unwrap();
+    long_ago(home.path());
+    r.newer.store(true, Ordering::SeqCst);
+
+    manager.pull(&image).await.unwrap_err();
+    assert_eq!(manager.older_notice(), None);
+    let started = manager.pull_for_start(&image, PullPolicy::Always).await;
+    assert_eq!(started.unwrap().layers, old.layers);
+    let notice = manager.older_notice().unwrap();
+    assert!(
+        notice.contains("newer") && notice.contains(&image),
+        "{notice}"
+    );
+    // Nothing here to go on with.
+    std::fs::remove_dir_all(home.path().join("manifests")).unwrap();
+    let started = manager.pull_for_start(&image, PullPolicy::Always).await;
+    started.unwrap_err();
 }
 
 /// An account may be locked after a few wrong ones.
