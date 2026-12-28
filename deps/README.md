@@ -9,7 +9,7 @@ Run on Windows 11 x64 as a normal user (no admin). Outputs go to `deps/out/`
 | Input | Value |
 |---|---|
 | Source | `https://github.com/containers/libkrun` (default) or the fork `https://github.com/nanosandboxai/libkrun`, commit `f6f5811a91bb44015a4c46b02e529f06e55dc166` (fetched by SHA) |
-| Patches | `libkrun-patches/0001…0026` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
+| Patches | `libkrun-patches/0001…0027` (applied in order; their SHA-256 is written to `BUILDINFO.txt`) |
 | Features | `blk,net,ffi` (krun.dll); `timesync` (krun-init) |
 | Outputs | `krun.dll`, `krun.dll.lib`, `libkrun.h`; `krun-init`: the patched guest init (static x86_64 musl ELF, no extension), shipped as `bin\krun-init` next to `krun.dll`. `nanosb-win-vmm` boots every guest with it instead of the init embedded by `krun-init-blob`, because patches 0004 (guest exit code with a block-device root), 0005 (console reopened on the final /dev, so `tty`/ttyname() work) and 0026 (waits for the console and its ports) live in it; a missing `krun-init` is a typed spec error, never a silent fallback. |
 | Toolchain | Rust 1.100.1 + `x86_64-unknown-linux-musl` target, LLVM 23.1.7 (`C:\llvm`), VS 2022 Build Tools |
@@ -30,7 +30,7 @@ different MSVC toolset and so gives a different, equally reproducible hash; the 
 hashes of the files actually shipped.
 
 The `krun.dll` hash below is of a build with patches 0001–0006. Patches 0007
-to 0026 change it: OPEN until a build with the pinned LLVM gives the new one.
+to 0027 change it: OPEN until a build with the pinned LLVM gives the new one.
 The `krun-init` hash is of a build without patch 0026, the only one of them that
 changes it: OPEN too.
 
@@ -170,7 +170,15 @@ waits for nothing, and an older init takes no notice of the variable. The fork's
 - Shown on macOS (arm64), where this libkrun runs too: with a console that comes
   60 ms to 1 s late, 0 of 30 runs had their output with the old init, 30 of 30 with
   the new one; the same for a terminal.
-- OPEN: not run on Windows yet (`the_first_output_is_there_on_a_busy_host`).
+- On Windows with a console a second late: 8 of 8 sandboxes lost their output without
+  the patch, 0 of 8 with it (nanosandbox's `the_first_output_is_there_on_a_busy_host`).
+- OPEN: this repository's own live test of that name has not run yet.
+
+**A reset of the rng device (patch 0027).** The guest's kernel resets every virtio device
+when it shuts down. When the event loop had not seen the rng device's activation by
+then, `krun.dll` aborted ("queues should exist") and the exit code of the sandbox was
+lost. Seen once on Windows, with the event loop held up on purpose; the same panic is
+reproduced on macOS and gone with the patch. OPEN: not run on Windows yet.
 
 **What the server accepts (patches 0010–0020).**
 
