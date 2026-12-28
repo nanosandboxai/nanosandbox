@@ -98,6 +98,23 @@ mod tests {
                 "volume_browse",
                 super::volumes::host_path(&c, &caps, "v").map(drop),
             ),
+            (
+                "volume_create_shared",
+                super::volumes::create_shared(&c, &caps, "v", 1 << 30),
+            ),
+            (
+                "volume_save",
+                super::volumes::save(&c, &caps, "v").map(drop),
+            ),
+            (
+                "volume_versions",
+                super::volumes::versions(&c, &caps, "v").map(drop),
+            ),
+            (
+                "volume_restore",
+                super::volumes::restore(&c, &caps, "v", "c1"),
+            ),
+            ("volume_copy", super::volumes::copy(&c, &caps, "v", "w")),
         ];
         for (name, res) in calls {
             let err = res.expect_err(name);
