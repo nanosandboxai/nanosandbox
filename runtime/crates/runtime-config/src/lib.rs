@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub mod firmware;
+pub mod own_disk;
 pub use firmware::{
     firmware_dir, firmware_dir_for, firmware_dir_in, install_root, runtime_dir, runtime_dir_from,
     LIBKRUNFW, RUNTIME_DIR_ENV,
@@ -40,6 +41,25 @@ pub enum WorkspaceMode {
     Isolated,
     /// Mount the source project directory read-write directly (legacy opt-in).
     Shared,
+}
+
+/// When a start asks the image's registry (`SandboxSpec.pull_policy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PullPolicy {
+    /// Once its last word is older than `NANOSB_IMAGE_MAX_AGE_SECS`.
+    #[default]
+    Always,
+    /// Only when the image is not here, or not whole.
+    Missing,
+    /// Never: such an image is refused.
+    Never,
+}
+
+impl PullPolicy {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Console I/O specification for the "next" runtime mode.
@@ -82,6 +102,15 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// `exec-agent boot`, which reads them once the new root is up.
 pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
 
+/// What the error of a start says when the disk image that the user gave as the root is not
+/// the one that the sandbox's own disk was made over. Only a new disk helps, or the old image.
+pub const ROOT_IMAGE_CHANGED: &str =
+    "the disk image of the root is another one than the sandbox's disk was made over";
+
+/// Beginning of the names of such disks once the sandbox has a new one: they are kept in its
+/// folder, `rw-other-image.ext4`, `rw-other-image-2.ext4`, …
+pub const OTHER_IMAGE_DISK: &str = "rw-other-image";
+
 /// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
 /// on Windows, which has no such root).
 pub fn image_root_is_folder() -> bool {
@@ -101,9 +130,8 @@ pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
 
 /// The line `exec-agent boot` writes to its stderr when the boot is over, before
-/// anything but itself can write there. A host that asks for it (Windows, where
-/// the workload has the same stream next) knows by it what the boot said, and
-/// takes it out. Never in the workload's environment. Every agent that writes it
+/// anything but itself can write there. The workload has the same stream next: a host
+/// that asks for the line knows by it what the boot said, and takes it out. Never in the workload's environment. Every agent that writes it
 /// has this name in its file ([`agent_marks_boot_end`]).
 pub const BOOT_END_ENV: &str = "NANOSB_BOOT_END_MARK";
 
@@ -170,6 +198,10 @@ pub struct SandboxConfig {
 
     /// OCI image reference (e.g., "ghcr.io/nanosandboxai/nanosandbox/claude:latest")
     pub image: String,
+
+    /// When a start asks the image's registry.
+    #[serde(default, skip_serializing_if = "PullPolicy::is_default")]
+    pub pull_policy: PullPolicy,
 
     /// CPU cores to allocate
     #[serde(default = "default_cpus")]
@@ -284,6 +316,12 @@ pub struct SandboxConfig {
     #[serde(default, skip_serializing)]
     pub disk_dir: Option<std::path::PathBuf>,
 
+    /// Whoever starts this reads the console through what takes out the line that ends
+    /// the boot ([`BOOT_END_ENV`]): only then the guest writes it. Set by the
+    /// supervisor at boot, never part of a stored config.
+    #[serde(default, skip_serializing)]
+    pub hears_boot: bool,
+
     /// Console I/O specification for next mode.
     /// Ignored in legacy mode.
     #[serde(default, skip_serializing)]
@@ -383,6 +421,7 @@ impl Default for SandboxConfig {
         Self {
             name: String::new(),
             image: String::new(),
+            pull_policy: PullPolicy::default(),
             cpus: default_cpus(),
             memory_mb: default_memory(),
             mounts: Vec::new(),
@@ -406,6 +445,7 @@ impl Default for SandboxConfig {
             disk_quota_mb: 0,
             fresh_rootfs: false,
             disk_dir: None,
+            hears_boot: false,
             console: None,
             extra_mounts: Vec::new(),
             vsock_socket: None,

@@ -21,6 +21,8 @@ mod docker;
 mod flush;
 mod fs;
 #[cfg(target_os = "linux")]
+mod grow;
+#[cfg(target_os = "linux")]
 mod home;
 mod identity;
 #[cfg(target_os = "linux")]

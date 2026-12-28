@@ -3,4 +3,4 @@
 /**
  * What becomes of the sandbox's own writable disk.
  */
-export type RecreateDisk = "Kept" | "New" | "Replaced";
+export type RecreateDisk = "Kept" | "New" | "Replaced" | "SetAside";

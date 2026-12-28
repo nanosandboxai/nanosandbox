@@ -261,6 +261,7 @@ mod linux {
             Ok(file) => crate::flush::keep_disk(file.into()),
             Err(e) => diag(&format!("exec-agent: open {RW}: {e}")),
         }
+        crate::grow::own_disk(rw, RW);
         for d in ["upper", "work"] {
             step(&format!("mkdir {RW}/{d}"), mkdir_p(&format!("{RW}/{d}")))?;
         }
@@ -482,6 +483,52 @@ mod linux {
             std::env::set_var("HOME", h);
         }
         Ok(())
+    }
+
+    /// What becoming the workload needs after the boot is over, tried in a process of its
+    /// own while it is not: from then on the host does not listen to this one any more.
+    /// That process says why it can't be done, and the error is empty then.
+    fn rehearse(user: Option<&WorkloadUser>) -> Result<(), String> {
+        in_a_child(|| {
+            let Some(u) = user else { return true };
+            let tried = drop_to(u);
+            if let Err(e) = &tried {
+                diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
+            }
+            tried.is_ok()
+        })
+        .map_err(|e| match e.is_empty() {
+            true => e,
+            false => format!("try to become the workload: {e}"),
+        })
+    }
+
+    /// Whether `tried` holds in a process of its own; the error is empty when it does not.
+    fn in_a_child(tried: impl FnOnce() -> bool) -> Result<(), String> {
+        use std::os::unix::process::ExitStatusExt;
+        // SAFETY: there is one thread, and the child only ends.
+        match unsafe { libc::fork() } {
+            0 => {
+                let code = i32::from(!tried());
+                unsafe { libc::_exit(code) }
+            }
+            pid if pid < 0 => Err(format!("fork: {}", io::Error::last_os_error())),
+            pid => {
+                let mut status = 0;
+                while unsafe { libc::waitpid(pid, &mut status, 0) } != pid {
+                    let e = io::Error::last_os_error();
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        return Err(format!("wait for it: {e}"));
+                    }
+                }
+                let status = std::process::ExitStatus::from_raw(status);
+                match (status.success(), status.signal()) {
+                    (true, _) => Ok(()),
+                    (false, Some(_)) => Err(format!("it was ended ({status})")),
+                    (false, None) => Err(String::new()),
+                }
+            }
+        }
     }
 
     /// The host's sign that the workload ran: a file in the boot root, which
@@ -970,6 +1017,14 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
+        if !a.command.is_empty() {
+            if let Err(e) = rehearse(user.as_ref()) {
+                if !e.is_empty() {
+                    diag(&format!("exec-agent boot: {e}"));
+                }
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        }
         // Nothing else has run yet. Without the mark the host would take what the
         // workload says for the boot's, so then there is no workload.
         if let Some(mark) = end_mark {
@@ -1096,6 +1151,24 @@ mod linux {
         fn exit_codes_are_a_shells() {
             assert_eq!(exit_code(7 << 8), 7);
             assert_eq!(exit_code(9), 137);
+        }
+
+        /// A user nobody can be (as root), and one that this process may not become.
+        #[test]
+        fn a_user_that_cannot_be_is_found_before_the_boot_is_over() {
+            assert_eq!(rehearse(None), Ok(()));
+            let me = unsafe { (libc::getuid(), libc::getgid()) };
+            let nobody = WorkloadUser {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            };
+            assert!(rehearse(Some(&nobody)).is_err());
+            // Ended, and not by a word of its own.
+            let killed = in_a_child(|| unsafe { libc::raise(libc::SIGKILL) } == 0);
+            let why = killed.unwrap_err();
+            assert!(why.contains("SIGKILL"), "{why}");
+            // This process is still who it was.
+            assert_eq!(unsafe { (libc::getuid(), libc::getgid()) }, me);
         }
 
         /// Boot `cmd` in a process of its own as `main` does. The sleeps hold up

@@ -119,6 +119,7 @@ impl SnapshotStore {
         let state = dir.join("state");
         let copied = Frozen::new(sandbox_dir, &dir.join(".clone-probe")).and_then(|frozen| {
             copy_tree(sandbox_dir, &state, &|| frozen.check())?;
+            copy_size(sandbox_dir, &state).map_err(SnapshotError::Io)?;
             frozen.check()
         });
         drop(hold);
@@ -249,6 +250,11 @@ impl SnapshotStore {
         let src = self.get(id)?;
         let src_state = self.root.join(&src.id).join("state");
         let _ = new_sandbox; // name rewrite handled by the caller's deploy path
+        if src_state.join(DISK).exists() {
+            // What is noted there is of the disk that this one replaces, and a snapshot of
+            // an earlier version brings no note of its own.
+            OwnDisk::forget(new_sandbox_dir).map_err(SnapshotError::Io)?;
+        }
         copy_tree(&src_state, new_sandbox_dir, &|| Ok(()))?;
         Ok(src)
     }
@@ -286,6 +292,7 @@ const PARTIAL_FILE: &str = ".partial";
 
 use nanosb_host::supervisor::disk_swap::is_aside;
 use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
+use runtime::config::own_disk::{OwnDisk, DISK};
 
 /// The file in a sandbox's folder that is locked while a snapshot of it is
 /// taken. The lock ends with its holder, however that ends.
@@ -539,6 +546,16 @@ fn copy_tree(
     Ok(())
 }
 
+/// The copy of a disk has the size that is noted of it, whatever its file system says; a note
+/// that is of another disk is not copied.
+fn copy_size(from: &Path, to: &Path) -> std::io::Result<()> {
+    OwnDisk::forget(to)?;
+    match OwnDisk::of_disk(from, nanosb_platform::fs::lasting_id) {
+        Some(own) => OwnDisk { file: None, ..own }.write(to),
+        None => Ok(()),
+    }
+}
+
 /// Deterministic content hash of a snapshot directory (relative path + bytes).
 fn hash_dir(dir: &Path) -> String {
     let mut hasher = Sha256::new();
@@ -725,6 +742,39 @@ mod tests {
             "payload-123"
         );
         assert!(restore_dir.join("config.json").is_file());
+    }
+
+    /// The note of the disk's size goes with the disk: that of the one there before says
+    /// nothing about the restored one, whose file may be shorter than the disk is.
+    #[test]
+    fn a_restored_disk_has_no_note_of_another_one() {
+        let (_t, sb) = sandbox_with_marker();
+        std::fs::write(sb.join(DISK), "disk").unwrap();
+        let (_s, store) = store();
+        let own = |bytes| OwnDisk {
+            bytes,
+            ..Default::default()
+        };
+        let there = tempfile::tempdir().unwrap();
+        let there = there.path();
+        for noted in [None, Some(own(5))] {
+            if let Some(noted) = noted {
+                noted.write(&sb).unwrap();
+            }
+            let info = store.create(&sb, "box", None, None).unwrap();
+            own(9).write(there).unwrap();
+            store.materialize(&info.id, "box", there).unwrap();
+            assert_eq!(OwnDisk::read(there), noted);
+        }
+        // The copy is another file, and it is noted of that one; what is noted of a disk that
+        // is no longer there is not.
+        let id = nanosb_platform::fs::lasting_id(&sb.join(DISK));
+        for (file, noted) in [(id, Some(own(7))), (Some(([1; 16], None)), None)] {
+            OwnDisk { file, ..own(7) }.write(&sb).unwrap();
+            let info = store.create(&sb, "box", None, None).unwrap();
+            store.materialize(&info.id, "box", there).unwrap();
+            assert_eq!(OwnDisk::read(there), noted);
+        }
     }
 
     #[test]

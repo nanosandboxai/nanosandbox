@@ -902,12 +902,18 @@ impl WhpRuntime {
         let users = config.rootfs.as_ref().is_some_and(|r| r.is_users_image());
         let base_dir = sb.base.parent().filter(|_| !users);
         let spare_dir = base_dir.map(Path::to_path_buf);
+        let format = config.rootfs.as_ref().and_then(|r| r.format.as_deref());
+        let mark = users
+            .then(|| super::root_mark::mark_of(&sb.base, format.unwrap_or("raw")))
+            .transpose()?;
+        let over = mark.map(|mark| (sb.base.as_path(), mark));
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
             id,
             &disk_dir,
             config.disk_quota_mb,
             config.fresh_rootfs,
             spare_dir.as_deref(),
+            over,
         )?;
         let t_rw_disk = t_start.elapsed();
 
@@ -923,9 +929,10 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
-        // Another one for each start: no program says it by chance.
-        let knows = std::fs::read(&agent).is_ok_and(|a| runtime_config::agent_marks_boot_end(&a));
-        sb.boot_end = knows.then(|| format!("nanosb-boot-end-{}", uuid::Uuid::new_v4().simple()));
+        sb.boot_end = config
+            .hears_boot
+            .then(|| super::disk_boot::boot_end_mark(&agent))
+            .flatten();
         let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         // Live mounts (`mount_add`) link host dirs into this share with
         // junctions; links of an earlier boot are gone in the guest, so
@@ -1502,7 +1509,7 @@ impl super::VmDriver for WhpRuntime {
         Some(super::BootOutput {
             end_mark: sb.boot_end.clone()?,
             ran_sign: sb.ran_sign.clone()?,
-            kernel_log: vm_log(&sb.bundle),
+            kernel_log: Some(vm_log(&sb.bundle)),
             kernel_log_from: sb.vm_log_from,
         })
     }

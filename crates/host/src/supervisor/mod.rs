@@ -221,8 +221,8 @@ impl SupervisorState {
 /// ([`disk_swap`]).
 pub const DISK_DAMAGED: &str = "the sandbox's disk is damaged: give it a new one with `nanosb restart --new-disk <sandbox>` (installed packages and other files on the disk are lost; conversations and sign-ins are kept)";
 
-/// Whether the sandbox in `dir` last failed to start because its own disk is
-/// damaged.
+/// Whether the sandbox in `dir` last failed to start because of its own disk
+/// ([`StartFailure::disk_damaged`]).
 pub fn disk_damaged(dir: &std::path::Path) -> bool {
     client::SupervisorClient::at(dir.to_path_buf())
         .read_state()
@@ -245,10 +245,19 @@ pub struct StartFailure {
 }
 
 impl StartFailure {
-    /// Whether the start failed on the sandbox's own damaged disk.
+    /// Whether the sandbox's disk is sound, but was made over another image than the root is
+    /// now. It has files that are nowhere else.
+    pub fn over_another_image(&self) -> bool {
+        self.reason.contains(runtime_config::ROOT_IMAGE_CHANGED)
+    }
+
+    /// Whether the start failed on the sandbox's own disk, so that a new one helps: it is
+    /// damaged, or was made over another image than the root is now.
     pub fn disk_damaged(&self) -> bool {
-        self.disk_damaged
-            .unwrap_or_else(|| self.reason.starts_with(DISK_DAMAGED))
+        self.over_another_image()
+            || self
+                .disk_damaged
+                .unwrap_or_else(|| self.reason.starts_with(DISK_DAMAGED))
     }
 }
 
