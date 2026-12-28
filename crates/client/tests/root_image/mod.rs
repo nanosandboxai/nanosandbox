@@ -1,7 +1,7 @@
 //! A disk image of the user's as the root: the same on every system
 //! (`unix_disk_live`, `windows_disk_live`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nanosb_client::protocol::{MountSpec, RootfsKind, RootfsSpec};
@@ -15,6 +15,17 @@ fn root(path: &Path, fstype: &str, format: &str) -> RootfsSpec {
         format: Some(format.into()),
         read_only: true,
     }
+}
+
+/// `NANOSB_CLI`, else the one above the test binary.
+fn nanosb() -> PathBuf {
+    if let Some(cli) = std::env::var_os("NANOSB_CLI") {
+        return cli.into();
+    }
+    let name = format!("nanosb{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().unwrap();
+    let mut above = exe.ancestors().skip(1).map(|dir| dir.join(&name));
+    above.find(|p| p.exists()).expect("nanosb is not built")
 }
 
 /// `script` in the sandbox, once its agent answers.
@@ -117,6 +128,38 @@ pub fn check(client: &SandboxClient, image: &str, dir: &Path) {
     assert!(e.contains("is in use by"), "{e}");
     let _ = client.sandbox(name("writer")).remove(true);
     sb.remove(true).unwrap();
+
+    // Another image at the same path: the sandbox's disk holds changes to the first one.
+    let path = dir.join("again.img");
+    std::fs::copy(raw("ext4"), &path).unwrap();
+    let b = of("again").rootfs(root(&path, "ext4", "raw"));
+    let sb = client.create_with(b).expect("again");
+    assert_eq!(sh(&sb, "echo mine > /mine; cat /of-the-image"), "ext4\n");
+    sb.snapshot_create(Some(&snapshot)).expect("snapshot");
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    std::fs::copy(raw("ext3"), &path).unwrap();
+    let copy = client.sandbox(name("copy"));
+    sb.snapshot_fork(&snapshot, copy.name()).expect("fork");
+    for sb in [&sb, &copy] {
+        let e = sb.start().expect_err("over another image").to_string();
+        assert!(
+            e.contains("is another one") && e.contains("--new-disk"),
+            "{e}"
+        );
+        assert!(e.contains("again.img"), "{e}");
+    }
+    copy.remove(true).unwrap();
+    sb.snapshot_remove(&snapshot).unwrap();
+    let out = std::process::Command::new(nanosb())
+        .args(["restart", "--new-disk", sb.name()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let seen = sh(&sb, "cat /of-the-image; test -e /mine || echo gone");
+    assert_eq!(seen, "ext3\ngone\n");
+    sb.remove(true).unwrap();
+    std::fs::remove_file(&path).unwrap();
 
     // An ephemeral one goes with its stop.
     let b = of("eph").rootfs(root(&raw("ext4"), "ext4", "raw"));

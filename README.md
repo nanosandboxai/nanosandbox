@@ -580,7 +580,8 @@ overridable via the `NANOSB_*` environment variables above.
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)
-  and its project stay. Only a damaged disk is ever replaced, and it is kept
+  and its project stay. Only a damaged disk is ever replaced, or one over a `disk_image`
+  root that has changed since, and it is kept
   as `rw-damaged.ext4` in the sandbox's folder until the sandbox runs on the
   new one; if it does not start, the old one is put back. If that is cut short
   the same command goes on with the kept disk. A snapshot or fork of a running sandbox clones

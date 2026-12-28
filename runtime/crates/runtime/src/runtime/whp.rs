@@ -870,12 +870,18 @@ impl WhpRuntime {
         let users = config.rootfs.as_ref().is_some_and(|r| r.is_users_image());
         let base_dir = sb.base.parent().filter(|_| !users);
         let spare_dir = base_dir.map(Path::to_path_buf);
+        let format = config.rootfs.as_ref().and_then(|r| r.format.as_deref());
+        let mark = users
+            .then(|| super::disk_locks::mark_of(&sb.base, format.unwrap_or("raw")))
+            .transpose()?;
+        let over = mark.map(|mark| (sb.base.as_path(), mark));
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
             id,
             &disk_dir,
             config.disk_quota_mb,
             config.fresh_rootfs,
             spare_dir.as_deref(),
+            over,
         )?;
         let t_rw_disk = t_start.elapsed();
 

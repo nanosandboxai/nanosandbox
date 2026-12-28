@@ -300,6 +300,30 @@ fn lock(file: File, exclusive: bool) -> Result<File, TryLockError> {
     Ok(file)
 }
 
+/// What tells the image from another one at the same path: the size, the time and the first
+/// 64 KiB of each of its files, where a file system has its UUID and when it was last written.
+pub fn mark_of(image: &Path, format: &str) -> std::io::Result<[u8; 16]> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut all = sha2::Sha256::new();
+    for path in chain(image, format) {
+        let mut file = File::open(&path)?;
+        let meta = file.metadata()?;
+        let since = std::time::UNIX_EPOCH;
+        let time = meta.modified()?.duration_since(since).unwrap_or_default();
+        let mut start = Vec::new();
+        file.by_ref().take(64 * 1024).read_to_end(&mut start)?;
+        all.update(meta.len().to_be_bytes());
+        // (Whole seconds: a copy that keeps the time may keep no more.)
+        all.update(time.as_secs().to_be_bytes());
+        all.update((start.len() as u64).to_be_bytes());
+        all.update(&start);
+    }
+    let mut mark = [0; 16];
+    mark.copy_from_slice(&all.finalize()[..16]);
+    Ok(mark)
+}
+
 /// The image and the files it takes data from: the extents of a VMDK, the backing
 /// file of a qcow2, and so on. What cannot be read is left to the VM to report.
 fn chain(path: &Path, format: &str) -> Vec<PathBuf> {
@@ -516,6 +540,35 @@ mod tests {
         let one = get(&[image(&at("top.qcow2"), "qcow2", false)]).unwrap();
         let two = get(&[image(&at("other.qcow2"), "qcow2", false)]).unwrap();
         assert_eq!((one.files.len(), two.files.len()), (3, 3));
+    }
+
+    #[test]
+    fn a_rebuilt_image_has_another_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (raw, vmdk) = (dir.path().join("a.raw"), dir.path().join("a.vmdk"));
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |bytes: &[u8], at| {
+            std::fs::write(&raw, bytes).unwrap();
+            let file = File::options().write(true).open(&raw).unwrap();
+            file.set_modified(at).unwrap();
+            (
+                mark_of(&raw, "raw").unwrap(),
+                mark_of(&vmdk, "vmdk").unwrap(),
+            )
+        };
+        let text = "# Disk DescriptorFile\nversion=1\n\nRW 2 FLAT \"a.raw\" 0\n";
+        std::fs::write(&vmdk, text).unwrap();
+        let first = write(b"one", old);
+        assert_eq!(write(b"one", old), first);
+        for other in [
+            write(b"two", old),
+            write(b"one ", old),
+            write(b"one", old + Duration::from_secs(1)),
+        ] {
+            // Also the one that takes its data from it.
+            assert!(other.0 != first.0 && other.1 != first.1);
+        }
+        assert!(mark_of(&dir.path().join("none"), "raw").is_err());
     }
 
     #[test]

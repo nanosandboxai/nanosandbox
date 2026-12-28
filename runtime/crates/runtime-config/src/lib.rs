@@ -82,6 +82,11 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// `exec-agent boot`, which reads them once the new root is up.
 pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
 
+/// What the error of a start says when the disk image that the user gave as the root is not
+/// the one that the sandbox's own disk was made over. Only a new disk helps, or the old image.
+pub const ROOT_IMAGE_CHANGED: &str =
+    "the disk image of the root is another one than the sandbox's disk was made over";
+
 /// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
 /// on Windows, which has no such root).
 pub fn image_root_is_folder() -> bool {

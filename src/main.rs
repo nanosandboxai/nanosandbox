@@ -1608,7 +1608,7 @@ mod cli {
             let claim = nanosb_host::starting::claim(&dir)?;
             if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
                 anyhow::bail!(
-                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
+                    "the disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
                     nanosb_platform::shell::word_or(&sandbox_id.to_string(), "name")
                 );
             }
@@ -1616,10 +1616,10 @@ mod cli {
             let swap = nanosb_host::supervisor::disk_swap::set_aside(&claim)?.ok_or_else(sound)?;
             match swap.kept_at() {
                 Some(kept) => println!(
-                    "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
+                    "Starting {sandbox_id} on a new disk. The old one is kept at {} until it runs.",
                     kept.display()
                 ),
-                None => println!("Starting {sandbox_id} on a new disk. The damaged one was gone."),
+                None => println!("Starting {sandbox_id} on a new disk. The old one was gone."),
             }
             // Not through the helper: the claim is this process's.
             let started = nanosb_cli::deploy::restart_claimed(
@@ -1644,7 +1644,7 @@ mod cli {
                 }
                 Err(e) if swap.kept_at().is_none() => Err(e),
                 Err(e) => match swap.undo() {
-                    Ok(()) => Err(e.context("it did not start, so its damaged disk was put back")),
+                    Ok(()) => Err(e.context("it did not start, so its old disk was put back")),
                     Err(kept) => Err(e.context(kept)),
                 },
             };

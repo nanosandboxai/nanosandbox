@@ -14,7 +14,7 @@
 //! through that root, as it does for a directory root.
 
 use crate::disk_image;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
@@ -160,12 +160,18 @@ pub fn guest_command(
 /// spare from `spare_dir` when one of that size is ready (see
 /// [`disk_image::make_spare_writable_disk`]). A kept disk is used as it is
 /// and never read here: a guest wrote it.
+///
+/// `over`: the user's image that is the root, by its mark
+/// ([`super::disk_locks::mark_of`]). The disk holds only the changes to that image and has the
+/// mark as the UUID of its file system, wherever it is copied; that is all that is read of it.
+/// Over another image it would mix the files of both, so that is an error.
 pub fn prepare_writable_disk(
     id: &str,
     disk_dir: &Path,
     quota_mb: u64,
     fresh: bool,
     spare_dir: Option<&Path>,
+    over: Option<(&Path, [u8; 16])>,
 ) -> Result<(PathBuf, u64)> {
     std::fs::create_dir_all(disk_dir)?;
     let rw_disk = disk_dir.join(RW_DISK);
@@ -179,6 +185,19 @@ pub fn prepare_writable_disk(
     }
     if (fresh || stale) && rw_disk.exists() {
         std::fs::remove_file(&rw_disk)?;
+    }
+    if let Some((image, mark)) = over {
+        if !rw_disk.exists() {
+            disk_image::create_marked_disk(&rw_disk, rw_bytes, mark)?;
+        } else if disk_image::disk_uuid(&rw_disk)? != mark {
+            return Err(Error::SandboxCreationFailed(format!(
+                "{} ({}): put that one back, or give the sandbox a new disk with \
+                 `nanosb restart --new-disk <sandbox>` (installed packages and other files on \
+                 the disk are lost)",
+                runtime_config::ROOT_IMAGE_CHANGED,
+                image.display()
+            )));
+        }
     }
     if !rw_disk.exists()
         && !spare_dir.is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
@@ -260,22 +279,22 @@ mod tests {
     #[test]
     fn writable_disk_follows_quota_and_fresh() {
         let d = tempfile::tempdir().unwrap();
-        let (rw, bytes) = prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        let (rw, bytes) = prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
         assert_eq!(std::fs::metadata(&rw).unwrap().len(), bytes);
         assert_eq!(bytes, disk_image::writable_disk_bytes(64));
         // The disk survives a restart with the same quota...
         let marker = d.path().join("marker");
         std::fs::hard_link(&rw, &marker).unwrap();
-        let (rw2, _) = prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        let (rw2, _) = prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
         assert_eq!(rw2, rw);
         assert!(same_file(&rw, &marker));
         // ...a changed quota or `fresh` recreates it.
-        let (_, bytes3) = prepare_writable_disk("t", d.path(), 128, false, None).unwrap();
+        let (_, bytes3) = prepare_writable_disk("t", d.path(), 128, false, None, None).unwrap();
         assert_eq!(bytes3, disk_image::writable_disk_bytes(128));
         assert!(!same_file(&rw, &marker));
         std::fs::remove_file(&marker).unwrap();
         std::fs::hard_link(&rw, &marker).unwrap();
-        prepare_writable_disk("t", d.path(), 128, true, None).unwrap();
+        prepare_writable_disk("t", d.path(), 128, true, None, None).unwrap();
         assert!(!same_file(&rw, &marker));
     }
 
@@ -293,7 +312,7 @@ mod tests {
         std::fs::write(&rw, &garbage).unwrap();
         // Not even readable (root reads it all the same).
         mode(0o000);
-        prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        prepare_writable_disk("t", d.path(), 64, false, None, None).unwrap();
         mode(0o600);
         assert!(std::fs::read(&rw).unwrap() == garbage, "changed");
         let names: Vec<_> = std::fs::read_dir(d.path())
@@ -309,8 +328,43 @@ mod tests {
             .unwrap()
             .finish()
             .unwrap();
-        let (rw, _) = prepare_writable_disk("t", d.path(), 64, true, Some(&dir)).unwrap();
+        let (rw, _) = prepare_writable_disk("t", d.path(), 64, true, Some(&dir), None).unwrap();
         assert!(has_journal(&rw).unwrap() && !spare.exists());
+    }
+
+    /// The disk of a sandbox over an image of the user's knows which one that is.
+    #[test]
+    fn a_disk_is_not_used_over_another_image() {
+        let d = tempfile::tempdir().unwrap();
+        let image = Path::new("/images/root.img");
+        let over = |mark: u8, fresh: bool| {
+            let over = Some((image, [mark; 16]));
+            prepare_writable_disk("t", d.path(), 64, fresh, None, over).map_err(|e| e.to_string())
+        };
+        let (rw, bytes) = over(1, false).unwrap();
+        assert_eq!(std::fs::metadata(&rw).unwrap().len(), bytes);
+        assert!(nanosb_ext4::has_journal(&rw).unwrap());
+        over(1, false).unwrap();
+        let why = over(2, false).unwrap_err();
+        assert!(why.contains(runtime_config::ROOT_IMAGE_CHANGED), "{why}");
+        assert!(
+            why.contains("root.img") && why.contains("--new-disk"),
+            "{why}"
+        );
+        // It goes with the disk, wherever that is copied.
+        let copy = d.path().join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::copy(&rw, copy.join(RW_DISK)).unwrap();
+        let there = |mark| {
+            let over = Some((image, [mark; 16]));
+            prepare_writable_disk("c", &copy, 64, false, None, over)
+        };
+        assert!(there(1).is_ok() && there(2).is_err());
+        // A new disk is over the new image. One from a registry's is over none of the user's.
+        over(2, true).unwrap();
+        assert!(over(1, false).is_err());
+        prepare_writable_disk("t", d.path(), 64, true, None, None).unwrap();
+        assert!(over(2, false).is_err());
     }
 
     #[cfg(unix)]

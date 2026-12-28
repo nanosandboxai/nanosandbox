@@ -146,7 +146,13 @@ A **`disk_image`** root is the same on macOS, Linux and Windows. Nothing is ever
 into the image: the sandbox gets a writable disk of its own over it, as over an image from
 a registry, which a stop keeps and a snapshot copies. So `read_only: true` has to be given,
 and several sandboxes can use one image at the same time, but no sandbox can have it as a
-writable mount meanwhile. The file system begins with the image; one with partitions is
+writable mount meanwhile. That holds among sandboxes only: another program on the
+computer can still write to it, so leave it alone while a sandbox uses it. The sandbox's
+disk has only what differs from the image. When the image at the path is another one by the
+next start (its size, time or beginning), also of a snapshot's copy, the start is refused:
+put the first one back, or give the sandbox a new disk with `nanosb restart --new-disk`. An
+image that was not unmounted cleanly lacks its last changes: its journal is not applied, as
+nothing is written to it. Run `e2fsck` on it first. The file system begins with the image; one with partitions is
 refused. The image needs no boot loader, kernel or init. Its architecture has to be that of
 the computer. On macOS, Linux and Windows a sandbox with such a root did not start up to
 0.4.0-rc5.
