@@ -27,7 +27,8 @@ on:
         description: 'Version (X.Y.Z); empty: the vX.Y.Z tag, else VERSION'
         required: false
         type: string
-  pull_request:
+  pull_request: # not for drafts (docs/ci.md)
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - '.github/workflows/release-windows.yml'
       - 'scripts/release/windows/**'
@@ -43,6 +44,12 @@ on:
         description: 'Version to build (defaults to VERSION)'
         required: false
         type: string
+
+# As in ci.yml: a new commit replaces its pull request's older run. A release
+# (workflow_call) or a manual run has a group of its own.
+concurrency:
+  group: release-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -61,6 +68,7 @@ permissions:
 jobs:
   exec-agent:
     name: exec-agent (x86_64 musl)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
