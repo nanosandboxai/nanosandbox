@@ -147,6 +147,10 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 A pre-boot patch applied to the rootfs before the VM boots. Tagged union on
 `op` (serde `tag = "op"`, `snake_case`).
 
+All `patches` of a spec together can have 127 KiB as JSON, and so can all `scripts`,
+unless the root is a `local_dir`: more is refused at the create. Put a long text into a
+file, and use `copy_file`.
+
 They are applied in order, as root, before the workload starts, on every boot over what
 the disk has by then: on a `local_dir` root by the host, on an image's root by the
 guest's agent, on every system the same. What they make below the user's home is the

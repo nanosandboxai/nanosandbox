@@ -4,6 +4,8 @@
 `patches` change a sandbox's root before its command starts, and `scripts` puts programs
 at `/.nanosb/scripts/<name>`. Both work the same on macOS, Linux and Windows.
 
+- All `patches` together, and all `scripts` together, can have 127 KiB. Put a longer text
+  into a file, and use `copy_file`.
 - They run in order, as root, on **every** start, over what the sandbox's disk has by then.
 - What they make below the user's home belongs to the sandbox's user.
 - `copy_file` and `copy_dir` read their source on your computer anew on each start. When
