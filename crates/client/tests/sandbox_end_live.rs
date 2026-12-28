@@ -21,6 +21,10 @@ use nanosb_protocol::{ErrorCode, SandboxState};
 /// No answer about a sandbox that ends takes longer.
 const LIMIT: Duration = Duration::from_secs(25);
 
+/// The runtime gives a start 90 s for its guest (docs/runtime-capability-contract.md),
+/// more than a client waits by itself.
+const START_LIMIT: Duration = Duration::from_secs(120);
+
 fn image() -> String {
     std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
 }
@@ -30,7 +34,12 @@ const UNTIL_TOLD: &str =
     "echo 'log one'; while [ ! -e /tmp/go ]; do sleep 0.05; done; echo 'log two'; exit 3";
 
 fn sandbox(d: &Daemon, name: &str, script: &str) -> SandboxGuard {
+    sandbox_within(d, name, script, Duration::from_secs(30))
+}
+
+fn sandbox_within(d: &Daemon, name: &str, script: &str, limit: Duration) -> SandboxGuard {
     let client = SandboxClient::connect(&d.socket).unwrap();
+    let client = client.with_timeout(limit);
     images::pull_once(&image(), |i| client.image_pull(i, |_| ()));
     let spec = SandboxBuilder::new(image())
         .name(name)
@@ -296,7 +305,9 @@ fn the_first_output_is_there_on_a_busy_host() {
                         return;
                     }
                     let name = format!("f{}-{n}", std::process::id());
-                    let sb = sandbox(&d, &name, SCRIPT);
+                    let asked = Instant::now();
+                    let sb = sandbox_within(&d, &name, SCRIPT, START_LIMIT);
+                    eprintln!("round {n}: started after {:.1?}", asked.elapsed());
                     let on = sb.client.sandbox(name.clone());
                     let since = Instant::now();
                     let said = loop {
