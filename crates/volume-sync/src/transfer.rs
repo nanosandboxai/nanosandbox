@@ -177,7 +177,8 @@ impl Sync {
     fn lost(&self, volume: &SharedVolume) -> Result<String> {
         let name = volume.name();
         let copied = volume.keep_as_copy(&self.home, &self.registry)?;
-        Ok(copied.unwrap_or_else(|| {
+        let notice = volume.link()?.and_then(|l| l.notice);
+        Ok(copied.or(notice).unwrap_or_else(|| {
             format!("volume '{name}' is written somewhere else now, and this device may not write to it")
         }))
     }

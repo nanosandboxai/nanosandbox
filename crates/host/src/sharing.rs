@@ -340,12 +340,20 @@ impl SharedVolume {
         home: &Path,
         registry: &VolumeRegistry,
     ) -> std::result::Result<Option<String>, VolumeError> {
-        // First, so that nothing starts with it any more.
-        let link = self.change_link(|link| link.writes = false)?;
+        // First, so that nothing starts with it any more, and nothing is sent.
+        let link = self.change_link(|link| {
+            link.writes = false;
+            (link.waiting, link.sending, link.problem) = (None, None, None);
+        })?;
         let Some(link) = link.filter(Link::is_unsaved) else {
             return Ok(None);
         };
         if self.in_use()? {
+            let notice = format!(
+                "'{}' was continued somewhere else. When the sandbox that uses it here stops, its work becomes a volume of its own",
+                self.name()
+            );
+            self.change_link(|l| l.notice = Some(notice))?;
             return Ok(None);
         }
         let device = Sharing::load(home).map_err(VolumeError::Io)?.device;
@@ -358,7 +366,6 @@ impl SharedVolume {
         );
         self.change_link(|l| {
             l.saved = link.changes;
-            (l.waiting, l.sending, l.problem) = (None, None, None);
             l.notice = Some(notice.clone());
         })?;
         Ok(Some(notice))
@@ -540,8 +547,11 @@ mod tests {
         v.begin_writing().unwrap();
         let lock = v.dir().join(crate::shared_volumes::LOCK_FILE);
         let vm = nanosb_platform::sys::try_lock_exclusive(&lock).unwrap();
+        v.change_link(|l| l.wait_for("x", l.changes, true)).unwrap();
         assert_eq!(v.keep_as_copy(h.home(), &h.registry).unwrap(), None);
         assert_eq!(h.registry.list().len(), 1);
+        assert_eq!(linked(&v).waiting, None, "nothing is sent any more");
+        assert!(linked(&v).notice.unwrap().contains("stops"));
         drop(vm);
         let told = h.stop(&v).unwrap();
         let copy = h.registry.list().remove(1);
