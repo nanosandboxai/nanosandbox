@@ -214,9 +214,11 @@ jobs:
           export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
           ( cd runtime/deps/libkrunfw && make )
-          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
-            cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
-          sudo ldconfig 2>/dev/null || true
+          # Where the runtime loads it from; no sudo on a self-hosted runner.
+          mkdir -p "$HOME/.nanosandbox/libs" "$HOME/.nanosandbox/bin"
+          # (`make` names it by its full version.)
+          fw="$(find runtime/deps/libkrunfw -maxdepth 1 -name 'libkrunfw.so.5.*' | sort -V | tail -1)"
+          install -m 755 "$fw" "$HOME/.nanosandbox/libs/libkrunfw.so.5"
           ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
 
       - name: Build nanosb

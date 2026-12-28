@@ -10,7 +10,8 @@ if ! zypper --non-interactive install --no-recommends "$PYELFTOOLS" 2>/dev/null;
     PYELFTOOLS="python311-pyelftools"
 fi
 
-zypper --non-interactive install --no-recommends \
+# --force-resolution: the image has busybox-gawk, which has to go for gawk.
+zypper --non-interactive install --force-resolution --no-recommends \
     gcc \
     make \
     curl \
@@ -26,6 +27,7 @@ zypper --non-interactive install --no-recommends \
     cpio \
     patch \
     diffutils \
+    findutils \
     gawk \
     clang-devel \
     glibc-devel-static \
