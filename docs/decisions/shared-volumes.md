@@ -46,6 +46,12 @@ is a whole copy. Versions that someone asked for stay until the volume is remove
 **Where the host cannot clone** (ext4, NTFS), a volume can be saved and copied only while no sandbox writes to it (`invalid_state` otherwise). The save at a
 stop is a whole copy there, and the next start with the volume waits for it.
 
+## The size of a disk
+
+It is `quota_bytes` in `volume.json`, and the file can be shorter. libkrun's raw images (imago 0.2.3) cut the file when a guest frees the last blocks of the disk, and
+ext4 then refuses the disk. So the end is given back, as zeros, before a VM starts with it and in every copy (`runtime_config::mend_disk`). A saved version has the size of its time, and going back to
+it brings that size back.
+
 ## Consequences
 
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one

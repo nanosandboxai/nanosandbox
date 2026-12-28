@@ -293,6 +293,31 @@ fn a_home_volume_goes_from_sandbox_to_sandbox() {
     c.volume_remove("copy").unwrap();
 }
 
+/// libkrun cuts the disk's file when the guest frees its last blocks.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_volume_that_was_full_and_emptied_starts_again() {
+    let d = Daemon::start("f");
+    d.client
+        .volume_create(VolumeBuilder::shared("home", 64 * MIB).build())
+        .unwrap();
+    let home = MountSpec::volume("home", HOME, false);
+    let one = d
+        .sandbox("one", std::slice::from_ref(&home))
+        .expect("create");
+    sh(
+        &one,
+        "echo kept > ~/a; yes 2>/dev/null | head -c 100000000 > ~/big 2>/dev/null; \
+         sync; rm ~/big; sync; sleep 1",
+    );
+    end(&one);
+    let saved = d.client.volume_checkpoints("home").unwrap();
+    assert_eq!(saved[0].disk_bytes, 64 * MIB);
+    let two = d.sandbox("two", &[home]).expect("the next sandbox");
+    assert_eq!(sh(&two, "cat ~/a"), "kept");
+    end(&two);
+}
+
 #[test]
 #[ignore = "boots microVMs"]
 fn a_volume_that_cannot_be_used_stops_the_start() {
