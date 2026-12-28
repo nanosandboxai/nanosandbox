@@ -338,6 +338,7 @@ pub fn run() {
             window_menu::window_native_controls,
             quit::quit_guard_set,
             quit::app_quit,
+            commands::workflow::discards_run,
             commands::skills::sandbox_skills_save_picks,
             commands::mcp::mcp_list,
             commands::mcp::mcp_save,
@@ -383,6 +384,12 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|app, event| {
+            // A running `/discard` is waited for first, with the window there.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if commands::workflow::discards_hold(app, code.unwrap_or(0)) {
+                    api.prevent_exit();
+                }
+            }
             // Save the last state before the process goes (the debounce
             // window may still be open).
             if matches!(

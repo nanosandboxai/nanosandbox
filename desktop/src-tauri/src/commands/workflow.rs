@@ -5,6 +5,7 @@
 //! answer with a [`CommandOutcome::Confirm`]; [`command_confirm`] runs them.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -201,6 +202,10 @@ pub fn ask_discard(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> 
 pub struct Discards {
     now: Mutex<Running>,
     ended: Condvar,
+    /// The app has waited for them, and goes.
+    waited: AtomicBool,
+    /// [`discards_hold`] waits for them.
+    held: AtomicBool,
 }
 
 #[derive(Default)]
@@ -234,10 +239,18 @@ impl Discards {
     }
 
     /// The app goes: what was not begun gives up, and the rest is waited for up to
-    /// `within`. Returns the panes of those that are cut off.
-    fn leave(&self, within: Duration) -> Vec<String> {
+    /// `within`; `waits` is told of them first. Returns the panes of those that are cut
+    /// off.
+    fn leave(&self, within: Duration, waits: impl FnOnce(&[String])) -> Vec<String> {
         let mut now = self.now();
         now.leaving = true;
+        let panes = now.panes.clone();
+        drop(now);
+        if panes.is_empty() {
+            return panes;
+        }
+        waits(&panes);
+        let now = self.now();
         let left = self
             .ended
             .wait_timeout_while(now, within, |now| !now.panes.is_empty());
@@ -258,27 +271,105 @@ impl Drop for Discarding<'_> {
 /// How long the end of the app waits for the running `/discard`s.
 const DISCARD_WAIT: Duration = Duration::from_secs(30);
 
-/// Before the app goes: wait for the running `/discard`s. One that has to be cut off is
-/// told at the next launch ([`discards_cut_off`]).
+/// The app was asked to go with `code`. True: it waits for the running `/discard`s first,
+/// says so in its window, which stays meanwhile, and goes then by itself.
+pub fn discards_hold(app: &AppHandle, code: i32) -> bool {
+    let Some(discards) = app.try_state::<Discards>() else {
+        return false;
+    };
+    let panes = discards.now().panes.clone();
+    if discards.waited.load(Ordering::SeqCst) || panes.is_empty() {
+        return false;
+    }
+    if discards.held.swap(true, Ordering::SeqCst) {
+        return true;
+    }
+    super::app::notify(app, closes_after(&panes));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        discards_end(&app);
+        app.exit(code);
+    });
+    true
+}
+
+fn closes_after(panes: &[String]) -> String {
+    format!(
+        "The app closes once /discard of {} has ended (it waits for up to {} s).",
+        panes.join(", "),
+        DISCARD_WAIT.as_secs()
+    )
+}
+
+/// Whether a `/discard` runs: the window stays then while the app waits for it.
+#[tauri::command]
+pub fn discards_run(discards: tauri::State<'_, Discards>) -> bool {
+    !discards.now().panes.is_empty()
+}
+
+/// Before the app goes: wait for the running `/discard`s. One that is cut off is told at
+/// the next launch ([`discards_cut_off`]), also when the app itself is ended meanwhile.
 pub fn discards_end(app: &AppHandle) {
     let Some(discards) = app.try_state::<Discards>() else {
         return;
     };
-    if !discards.now().panes.is_empty() {
-        eprintln!("nanosb-desktop: waiting for /discard to end");
-        // (Not a window that does not answer.)
-        for window in app.webview_windows().values() {
-            let _ = window.hide();
-        }
-    }
-    let cut = discards.leave(DISCARD_WAIT);
-    if cut.is_empty() {
+    if discards.waited.load(Ordering::SeqCst) {
         return;
     }
-    eprintln!("nanosb-desktop: /discard was cut off: {}", cut.join(", "));
-    if let Err(e) = note_cut_off(&nanosb_host::supervisor::nanosb_home(), &cut) {
-        eprintln!("nanosb-desktop: that could not be noted: {e}");
+    let held = discards.held.load(Ordering::SeqCst);
+    let home = nanosb_host::supervisor::nanosb_home();
+    let cut = leave_noted(&discards, &home, DISCARD_WAIT, || {
+        eprintln!("nanosb-desktop: waiting for /discard to end");
+        // (Not a window that does not answer: nothing else runs now.)
+        for window in app.webview_windows().values().filter(|_| !held) {
+            let _ = window.hide();
+        }
+    });
+    discards.waited.store(true, Ordering::SeqCst);
+    if !cut.is_empty() {
+        eprintln!("nanosb-desktop: /discard was cut off: {}", cut.join(", "));
     }
+}
+
+/// [`Discards::leave`], with a note of them for as long as they run: who is ended while it
+/// waits leaves it.
+fn leave_noted(
+    discards: &Discards,
+    home: &Path,
+    within: Duration,
+    waits: impl FnOnce(),
+) -> Vec<String> {
+    let note = |panes: &[String]| {
+        if let Err(e) = note_cut_off(home, panes) {
+            eprintln!("nanosb-desktop: /discard could not be noted: {e}");
+        }
+    };
+    let mut noted = false;
+    let cut = discards.leave(within, |panes| {
+        note(panes);
+        noted = true;
+        waits();
+    });
+    if !cut.is_empty() {
+        note(&cut);
+    } else if noted {
+        let _ = std::fs::remove_file(cut_off_file(home));
+    }
+    cut
+}
+
+/// `discard-cut-off.json`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CutOff {
+    /// The app that waits for them, or that waited, and when it was started.
+    pid: i32,
+    started: u64,
+    panes: Vec<String>,
+}
+
+fn started(pid: i32) -> Option<u64> {
+    let process = nanosb_platform::process::ProcessHandle::open(pid).ok()?;
+    process.creation_stamp().ok()
 }
 
 fn cut_off_file(home: &Path) -> PathBuf {
@@ -288,16 +379,38 @@ fn cut_off_file(home: &Path) -> PathBuf {
 fn note_cut_off(home: &Path, panes: &[String]) -> std::io::Result<()> {
     let file = cut_off_file(home);
     std::fs::create_dir_all(home.join("desktop"))?;
-    std::fs::write(file, serde_json::to_vec(panes)?)
+    let pid = std::process::id() as i32;
+    let note = CutOff {
+        pid,
+        started: started(pid).unwrap_or(0),
+        panes: panes.to_vec(),
+    };
+    // Whole or not at all: the app may be ended at any moment.
+    let tmp = file.with_extension(format!("{pid}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(&note)?)?;
+    std::fs::rename(tmp, file)
 }
 
-/// What the user is told at launch of a `/discard` that the last end of the app cut off.
-/// Once.
+/// What the user is told at launch of a `/discard` that the last end of the app cut off,
+/// once; or that the app they closed still waits for it.
 pub fn discards_cut_off(home: &Path) -> Option<String> {
+    cut_off_said(home, std::process::id() as i32)
+}
+
+fn cut_off_said(home: &Path, me: i32) -> Option<String> {
     let file = cut_off_file(home);
     let text = std::fs::read(&file).ok()?;
+    let note = serde_json::from_slice::<CutOff>(&text).ok();
+    if let Some(n) = note.as_ref().filter(|n| n.pid != me) {
+        if started(n.pid) == Some(n.started) {
+            return Some(format!(
+                "The app that you closed still waits for /discard of {}, and closes then.",
+                n.panes.join(", ")
+            ));
+        }
+    }
     let _ = std::fs::remove_file(&file);
-    let panes: Vec<String> = serde_json::from_slice(&text).ok()?;
+    let panes = note?.panes;
     (!panes.is_empty()).then(|| {
         format!(
             "/discard of {} was cut off when the app was quit: the clone may be reset in part. Run it there again.",
@@ -327,7 +440,7 @@ pub fn discard(
     let asker = clone_ops::Asker {
         leaves: &|| discards.leaving(),
         // The sandbox goes on without the app.
-        down_within: std::time::Duration::ZERO,
+        down_within: Duration::ZERO,
         host_begins: &|| {},
     };
     clone_ops::discard(&clone, &base, Some(&sandbox), &asker, guest)
@@ -789,7 +902,8 @@ mod tests {
         let (tmp, ws, id, _src, clone) = pane_with_clone();
         commit(&clone, "agent.txt");
         let discards = Discards::default();
-        assert!(discards.leave(Duration::ZERO).is_empty());
+        let never = |_: &[String]| panic!("there is none");
+        assert!(discards.leave(Duration::ZERO, never).is_empty());
 
         let discards = Discards::default();
         let (runs, begun) = std::sync::mpsc::channel();
@@ -807,18 +921,26 @@ mod tests {
         std::thread::scope(|s| {
             let run = s.spawn(|| discard(&ws, id, &discards, guest));
             begun.recv().unwrap();
-            let cut = discards.leave(Duration::from_millis(50));
-            assert_eq!(cut, [pane_label(&ws, id)]);
-            assert!(discards.leave(Duration::from_secs(60)).is_empty());
-            assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
-            run.join().unwrap().unwrap();
-
             let home = tmp.path().join("home");
             assert_eq!(discards_cut_off(&home), None);
-            note_cut_off(&home, &cut).unwrap();
+            // It is noted before the wait: an app that is ended meanwhile leaves the note.
+            let noted = || {
+                // Another launch finds the app that waits, and leaves the note alone.
+                let said = cut_off_said(&home, 0).unwrap();
+                assert!(said.contains("still waits"), "{said}");
+                assert!(cut_off_file(&home).exists());
+            };
+            let cut = leave_noted(&discards, &home, Duration::from_millis(50), noted);
+            assert_eq!(cut, [pane_label(&ws, id)]);
             let said = discards_cut_off(&home).unwrap();
             assert!(said.contains(&cut[0]) && said.contains("in part"), "{said}");
             assert_eq!(discards_cut_off(&home), None, "told once");
+
+            // Once all have ended there is nothing to tell.
+            assert!(leave_noted(&discards, &home, Duration::from_secs(60), noted).is_empty());
+            assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
+            assert!(!cut_off_file(&home).exists());
+            run.join().unwrap().unwrap();
         });
         let late = discard(&ws, id, &discards, |_, _| unreachable!("it is closing"));
         assert!(late.unwrap_err().message.contains("closing"));

@@ -851,10 +851,14 @@ answers `hello` is not restarted automatically (it may be another client's,
 busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
 
 **Quit and `/discard`.** A `/discard` that runs is waited for first, up to 30 s
-(`commands::workflow::discards_end`, on `RunEvent::Exit` and before the updater's
-restart): one that is cut off leaves half of the files reset, and git's lock in a
-sandbox that goes on. If it takes longer, `$NANOSB_HOME/desktop/discard-cut-off.json`
-names the pane and the next launch says so.
+(`commands::workflow::discards_end`, on `RunEvent::ExitRequested`, `RunEvent::Exit` and
+before the updater's restart): one that is cut off leaves half of the files reset, and
+git's lock in a sandbox that goes on. The window stays meanwhile and says what the app
+waits for (`discards_hold`; closing it asks `discards_run` first); when macOS itself ends
+the app (the Dock's Quit, logging out), it is hidden.
+`$NANOSB_HOME/desktop/discard-cut-off.json` names the panes from before the wait until
+all have ended, so a forced quit leaves it too: the next launch says what was cut off,
+and one while the app still waits says that.
 
 **Quit (decision R1).** When the app exits (⌘Q, closing the window, any
 exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
