@@ -16,6 +16,9 @@
 //!
 //!   cargo test -p nanosb-client --test boot_env_live -- --ignored --nocapture
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -118,6 +121,7 @@ fn boot_env_file_is_removed_and_docker_auth_scrubbed() {
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let name = format!("bootenv-{}", std::process::id());
     let _guard = SandboxGuard {
         client: client.clone(),

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notification Variants</title>
+<style>
+:root{
+  --bg-app:#08070d; --bg-surface:#121018; --bg-elevated:#1a1722; --bg-header:#15121b; --bg-input:#1e1c26; --bg-term:#0c0b11;
+  --accent:#ff6b6b; --accent-2:#8b7bff; --accent-rgb:255,107,107;
+  --text:#f0eded; --text-subtle:#c9c4d4; --text-muted:#8f8999;
+  --ok:#6ee7b7; --warn:#fcd34d; --err:#f14c4c;
+  --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05); --border-focus:rgba(255,107,107,.55);
+  --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box} html,body{margin:0}
+body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+.sk-nav{display:flex;gap:6px;flex-wrap:wrap;padding:14px 20px;align-items:center;border-bottom:1px solid var(--border-subtle)}
+.sk-nav h1{font-size:13px;font-weight:600;margin:0 14px 0 0;color:var(--text-subtle)}
+.sk-nav button{background:transparent;border:1px solid var(--border);color:var(--text-muted);border-radius:999px;padding:5px 12px;font:12px var(--sans);cursor:pointer}
+.sk-nav button.on{color:var(--text);border-color:var(--border-focus);background:rgba(var(--accent-rgb),.08)}
+.sk-note{max-width:1180px;margin:14px auto 0;padding:0 20px;color:var(--text-muted);font-size:12.5px}.sk-note b{color:var(--text-subtle)}
+.stage{padding:16px 20px 40px;display:flex;justify-content:center}
+.v{display:none}.v.on{display:block}
+svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.win{position:relative;width:1180px;max-width:100%;height:560px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:grid;grid-template-rows:42px 1fr 24px;box-shadow:0 30px 80px rgba(0,0,0,.55)}
+.bar{display:flex;align-items:center;gap:10px;padding:0 10px;background:var(--bg-header);border-bottom:1px solid var(--border-subtle)}
+.dots{display:flex;gap:8px;padding:0 4px}.dots i{width:12px;height:12px;border-radius:50%;background:#3a3642}
+.cmd{margin:0 auto;width:560px;height:30px;border:1px solid var(--border);border-radius:8px;background:var(--bg-input);display:flex;align-items:center;padding:0 10px;color:var(--text-muted);font-size:12px}
+.bell{position:relative;width:30px;height:28px;border:1px solid var(--border);border-radius:7px;display:grid;place-items:center;color:var(--text-muted)}
+.bell b{position:absolute;top:-4px;right:-4px;min-width:15px;height:15px;border-radius:8px;background:var(--accent);color:#1a0a0c;font:600 9.5px/15px var(--sans);text-align:center;padding:0 3px}
+.main{display:grid;grid-template-columns:52px 1fr;min-height:0}
+.rail{background:var(--bg-header);border-right:1px solid var(--border-subtle)}
+.content{padding:16px;color:var(--text-muted)}.content .ph{border:1px dashed var(--border);border-radius:8px;height:100%;display:grid;place-items:center}
+.status{display:flex;align-items:center;gap:14px;padding:0 10px;font:11px var(--mono);color:var(--text-muted);background:var(--bg-header);border-top:1px solid var(--border-subtle)}
+.toast{width:340px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 18px 40px rgba(0,0,0,.55);padding:10px 12px;display:flex;gap:10px;align-items:flex-start;font-size:12.5px}
+.toast .ic{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;flex:none;margin-top:1px}
+.toast.ok .ic{color:var(--ok)} .toast.err{border-color:rgba(241,76,76,.4)} .toast.err .ic{color:var(--err)} .toast.warn .ic{color:var(--warn)}
+.toast .b{flex:1;min-width:0}.toast .b b{display:block;font-weight:600;color:var(--text)}.toast .b span{color:var(--text-muted)}
+.toast .x{color:var(--text-muted)}
+.toast .act{color:var(--accent);font-weight:500;margin-top:4px;display:inline-block}
+.stack{position:absolute;display:flex;flex-direction:column;gap:8px;z-index:3}
+.pill{background:var(--bg-surface);border:1px solid var(--border);border-radius:999px;box-shadow:0 12px 30px rgba(0,0,0,.5);padding:6px 14px;display:flex;align-items:center;gap:8px;font-size:12.5px}
+.panel{position:absolute;right:10px;top:46px;width:360px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 18px 40px rgba(0,0,0,.6);padding:6px;z-index:3}
+.panel .h{display:flex;align-items:center;padding:6px 8px;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)}
+.panel .h span{margin-left:auto;text-transform:none;letter-spacing:0;color:var(--accent)}
+.panel .it{display:flex;gap:10px;padding:7px 8px;border-radius:6px;font-size:12.5px}
+.panel .it.unread{background:rgba(var(--accent-rgb),.06)}
+.panel .it small{margin-left:auto;color:var(--text-muted);white-space:nowrap}
+.smsg{display:flex;align-items:center;gap:6px;color:var(--text-subtle)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="m5.5 8 1.8 1.8L10.5 6.5"/></symbol>
+  <symbol id="err" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h.01"/></symbol>
+  <symbol id="warn" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2z"/><path d="M8 6.5v3M8 11.3h.01"/></symbol>
+  <symbol id="x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="bell" viewBox="0 0 16 16"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/></symbol>
+</svg>
+<nav class="sk-nav" id="nav">
+  <h1>Notifications · 3 places to centralise them</h1>
+  <button data-v="A" class="on">A · Bottom-right stack</button>
+  <button data-v="B">B · Top-centre pill</button>
+  <button data-v="C">C · Status bar + bell</button>
+</nav>
+<p class="sk-note" id="note"></p>
+<div class="stage">
+
+<section class="v on" id="A" data-note="<b>A · Bottom-right stack (Docker Desktop, VS Code, Slack).</b> One toaster for the whole app, bottom right above the status bar. Newest at the bottom, max 3 visible (older collapse into “+2 more”). Success and info fade after 4 s; errors and warnings stay until dismissed and can carry an action (Retry, Open settings). Every toast is also kept in the bell's list. Pages never draw their own toasts or inline 'saved' notes. <b>Recommended</b>: away from the toolbar and the terminal's typing line, familiar, room for an action.">
+<div class="win">
+  <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="cmd">nanosandbox ⎇ main │ Search…</span><span class="bell"><svg class="i"><use href="#bell"/></svg><b>2</b></span></div>
+  <div class="main"><div class="rail"></div><div class="content"><div class="ph">Any page</div></div></div>
+  <div class="status">● runtime 0.3.0 · 4 running</div>
+  <div class="stack" style="right:12px;bottom:34px">
+    <div class="toast ok"><span class="ic"><svg class="i"><use href="#ok"/></svg></span><div class="b"><b>Volume pgdata created</b><span>Managed by Nanosandbox</span></div><span class="x"><svg class="i"><use href="#x"/></svg></span></div>
+    <div class="toast err"><span class="ic"><svg class="i"><use href="#err"/></svg></span><div class="b"><b>Can't start claude-3cf3</b><span>The disk is too full: 785 MB free, 2 GB needed.</span><br><span class="act">Open storage</span></div><span class="x"><svg class="i"><use href="#x"/></svg></span></div>
+  </div>
+</div>
+</section>
+
+<section class="v" id="B" data-note="<b>B · Top-centre pill (macOS / Raycast style).</b> Short messages drop in as a pill just under the toolbar's command group, one at a time (a queue). Errors become a wider card in the same place and stay until dismissed. Very visible and calm, but covers the top of the content (tabs, page titles) and has little room for detail or actions.">
+<div class="win">
+  <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="cmd">nanosandbox ⎇ main │ Search…</span><span class="bell"><svg class="i"><use href="#bell"/></svg></span></div>
+  <div class="main"><div class="rail"></div><div class="content"><div class="ph">Any page</div></div></div>
+  <div class="status">● runtime 0.3.0 · 4 running</div>
+  <div class="stack" style="left:50%;transform:translateX(-50%);top:50px;align-items:center">
+    <div class="pill"><svg class="i" style="color:var(--ok)"><use href="#ok"/></svg>Volume pgdata created</div>
+    <div class="toast err" style="width:440px"><span class="ic"><svg class="i"><use href="#err"/></svg></span><div class="b"><b>Can't start claude-3cf3</b><span>The disk is too full: 785 MB free, 2 GB needed.</span> <span class="act">Open storage</span></div><span class="x"><svg class="i"><use href="#x"/></svg></span></div>
+  </div>
+</div>
+</section>
+
+<section class="v" id="C" data-note="<b>C · Status bar + bell (IDE style, quietest).</b> Short messages show for a few seconds at the left of the status bar; the bell counts unread ones and its panel is the full history (grouped by today/earlier, with actions). Errors still pop the bell panel open once. Never covers content, but easy to miss: only good if most messages are low-stakes.">
+<div class="win">
+  <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="cmd">nanosandbox ⎇ main │ Search…</span><span class="bell" style="border-color:var(--border-focus)"><svg class="i"><use href="#bell"/></svg><b>3</b></span></div>
+  <div class="main"><div class="rail"></div><div class="content"><div class="ph">Any page</div></div></div>
+  <div class="status"><span class="smsg"><svg class="i" style="width:12px;height:12px;color:var(--ok)"><use href="#ok"/></svg>Volume pgdata created</span><span style="margin-left:auto">● runtime 0.3.0 · 4 running</span></div>
+  <div class="panel">
+    <div class="h">Notifications<span>Mark all read</span></div>
+    <div class="it unread"><svg class="i" style="color:var(--err)"><use href="#err"/></svg><div>Can't start claude-3cf3 — disk too full<br><span style="color:var(--accent);font-size:12px">Open storage</span></div><small>now</small></div>
+    <div class="it unread"><svg class="i" style="color:var(--ok)"><use href="#ok"/></svg><div>Volume pgdata created</div><small>1 m</small></div>
+    <div class="it"><svg class="i" style="color:var(--warn)"><use href="#warn"/></svg><div>2 leftover clones cleaned up</div><small>12 m</small></div>
+  </div>
+</div>
+</section>
+</div>
+<script>
+const nav=document.getElementById("nav"),note=document.getElementById("note");
+function show(v){document.querySelectorAll(".v").forEach(s=>s.classList.toggle("on",s.id===v));nav.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.v===v));note.innerHTML=document.getElementById(v).dataset.note;}
+nav.addEventListener("click",e=>{const b=e.target.closest("button");if(b)show(b.dataset.v);});
+show("A");
+</script>
+</body>
+</html>

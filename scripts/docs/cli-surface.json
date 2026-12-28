@@ -243,31 +243,28 @@
   "sources": {
     "cli": "src/main.rs",
     "extractor": "scripts/docs/extract-cli-surface.py",
-    "tui": "src/tui/commands.rs"
+    "tui": "crates/commands/src/lib.rs"
   },
   "tui": {
     "commands": [
       "/add",
-      "/ag",
       "/agent",
       "/apply",
       "/branches",
       "/clearhistory",
       "/close",
       "/copy",
-      "/des",
       "/destroy",
       "/diff",
       "/discard",
       "/disk",
-      "/edit",
       "/env",
       "/exec",
       "/focus",
       "/gc",
       "/gitsync",
       "/help",
-      "/home/developer",
+      "/icons",
       "/kill",
       "/logs",
       "/mcp",
@@ -280,17 +277,14 @@
       "/quit",
       "/reconnect",
       "/restart",
-      "/restartweb",
       "/resume",
       "/sandboxes",
       "/sb",
-      "/sk",
       "/skills",
       "/status",
       "/stop",
       "/sync",
       "/theme",
-      "/tmp",
       "/zoom"
     ],
     "help_entries": [
@@ -315,8 +309,8 @@
         "pattern": "/open [n|name]"
       },
       {
-        "description": "Kill sandbox & remove panel",
-        "pattern": "/kill [n|name]"
+        "description": "Kill sandbox & remove panel (--keep-clone: leave its clone, unsaved)",
+        "pattern": "/kill [n|name] [--keep-clone]"
       },
       {
         "description": "Copy panel content to clipboard",
@@ -331,7 +325,11 @@
         "pattern": "/theme [name]"
       },
       {
-        "description": "Set/list panel env vars",
+        "description": "Show/hide agent icons",
+        "pattern": "/icons [on|off]"
+      },
+      {
+        "description": "Set a variable of the sandbox, or list them",
         "pattern": "/env [KEY=VALUE]"
       },
       {
@@ -415,8 +413,8 @@
         "pattern": "/stop [n|name]"
       },
       {
-        "description": "Restart a sandbox (in place when running)",
-        "pattern": "/restart [n|name]"
+        "description": "Restart a sandbox (in place when running; --discard-unsaved: also one whose own disk has unsaved work)",
+        "pattern": "/restart [n|name] [--discard-unsaved]"
       },
       {
         "description": "Pause a running sandbox",

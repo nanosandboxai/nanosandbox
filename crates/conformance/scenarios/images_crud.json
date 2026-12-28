@@ -1,0 +1,50 @@
+{
+  "id": "images_crud",
+  "description": "helper-only: list cached images with used_by, pull with progress, remove conflicts while in use, forced remove, prune unused",
+  "capabilities": ["lifecycle", "images"],
+  "steps": [
+    {
+      "expect": { "type": "image_list" },
+      "respond": {
+        "type": "images",
+        "images": [
+          { "reference": "docker.io/library/alpine:3.20", "digest": "sha256:aa", "size_bytes": 3400000, "pulled_at_ms": 1000, "used_by": ["box"] },
+          { "reference": "docker.io/library/node:20", "digest": "sha256:bb", "size_bytes": 50000000, "pulled_at_ms": 2000, "used_by": [] }
+        ]
+      }
+    },
+    {
+      "expect": { "type": "image_pull", "reference": "alpine:3.20" },
+      "respond": [
+        { "type": "ok", "version": "1.0.0" },
+        { "type": "event", "event": "image_pull", "layer": "sha256:l1", "current": 0, "total": 100, "done": false },
+        { "type": "event", "event": "image_pull", "layer": "sha256:l1", "current": 100, "total": 100, "done": true },
+        { "type": "event", "event": "done" }
+      ]
+    },
+    {
+      "expect": { "type": "image_remove", "reference": "alpine:3.20", "force": false },
+      "respond": { "type": "error", "code": "invalid_state", "message": "image 'docker.io/library/alpine:3.20' is used by sandbox(es): box (remove with force to delete anyway)" }
+    },
+    {
+      "expect": { "type": "image_remove", "reference": "node:20", "force": true },
+      "respond": { "type": "ok", "version": "1.0.0" }
+    },
+    {
+      "expect": { "type": "image_prune" },
+      "respond": { "type": "image_pruned", "removed": ["docker.io/library/python:3.12"], "freed_bytes": 1234 }
+    }
+  ],
+  "assert": {
+    "images_contain": ["docker.io/library/alpine:3.20", "docker.io/library/node:20"],
+    "image_used_by": { "docker.io/library/alpine:3.20": ["box"], "docker.io/library/node:20": [] },
+    "pull_acked": true,
+    "pull_progress_frames": 2,
+    "pull_last_done": true,
+    "error_code": "invalid_state",
+    "error_message_contains": "box",
+    "image_remove_acked": true,
+    "prune_removed": ["docker.io/library/python:3.12"],
+    "prune_freed_bytes": 1234
+  }
+}

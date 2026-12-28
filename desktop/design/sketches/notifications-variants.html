@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notifications Pane Variants</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg-app:#08070d; --bg-surface:#121018; --bg-elevated:#1a1722; --bg-header:#15121b; --bg-input:#1e1c26;
+  --accent:#ff6b6b; --accent-2:#8b7bff; --accent-rgb:255,107,107;
+  --text:#f0eded; --text-subtle:#c9c4d4; --text-muted:#8f8999;
+  --ok:#6ee7b7; --warn:#fcd34d; --err:#f14c4c;
+  --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05); --border-focus:rgba(255,107,107,.55);
+  --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box} html,body{margin:0}
+body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;padding:20px 24px 60px}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+.lead{color:var(--text-muted);font-size:12.5px;max-width:1100px;margin:0 0 22px}
+.lead b{color:var(--text-subtle);font-weight:500}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 32px;max-width:1180px}
+.cell .cap{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-subtle);margin-bottom:4px}
+.cell .why{font-size:12px;color:var(--text-muted);margin:0 0 12px;min-height:52px}
+.cell .why b{color:var(--text-subtle);font-weight:500}
+.scene{position:relative;height:520px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.scene .top{height:44px;background:var(--bg-header);border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:flex-end;padding:0 10px}
+.bellb{width:32px;height:30px;border:1px solid var(--border);border-radius:7px;display:grid;place-items:center;color:var(--text);position:relative;background:var(--bg-elevated)}
+.bellb .dot{position:absolute;top:4px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bg-elevated)}
+svg.i{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.pop{position:absolute;top:50px;right:10px;width:380px;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.6);overflow:hidden}
+.hd{display:flex;align-items:center;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--border-subtle)}
+.hd b{font-weight:600;font-size:13px}
+.hd .m{margin-left:auto;display:flex;gap:4px;align-items:center}
+.ghost{border:0;background:transparent;color:var(--text-muted);font:500 11.5px var(--sans);padding:3px 6px;border-radius:5px;display:inline-flex;align-items:center;gap:4px}
+.ghost:hover{background:rgba(255,255,255,.06);color:var(--text)}
+.btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--bg-elevated);color:var(--text);border-radius:6px;padding:3px 9px;font:500 11.5px var(--sans);white-space:nowrap}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#1a0a0c}
+.btn.v{background:rgba(139,123,255,.14);border-color:rgba(139,123,255,.35);color:#cfc8ff}
+.mono{font-family:var(--mono);font-size:11px}
+.muted{color:var(--text-muted)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border-radius:999px;border:1px solid var(--border);font:500 10.5px var(--mono);color:var(--text-subtle);background:var(--bg-input)}
+.tone{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.t-ok{background:var(--ok)}.t-info{background:var(--accent-2)}.t-warn{background:var(--warn)}.t-err{background:var(--err)}
+.sec{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);padding:10px 14px 4px;display:flex;align-items:center}
+.sec span{margin-left:auto;text-transform:none;letter-spacing:0}
+.ft{border-top:1px solid var(--border-subtle);padding:8px 14px;display:flex;align-items:center;font-size:11.5px;color:var(--text-muted)}
+.ft .ghost{margin-left:auto}
+
+/* A · compact rows + grouping */
+.a-row{display:flex;gap:10px;padding:8px 14px;align-items:flex-start}
+.a-row:hover{background:rgba(255,255,255,.03)}
+.a-row .tone{margin-top:6px}
+.a-row .b{flex:1;min-width:0}
+.a-row .ti{font-size:12.5px;display:flex;gap:6px;align-items:baseline}
+.a-row .ti time{margin-left:auto;color:var(--text-muted);font-size:11px;flex:none}
+.a-row .de{color:var(--text-muted);font-size:11.5px;margin-top:1px}
+.a-row .acts{display:flex;gap:6px;margin-top:7px}
+.a-row.unread{background:rgba(139,123,255,.06)}
+.stack{margin:2px 14px 0 31px;border-left:1px solid var(--border);padding-left:10px;display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--text-subtle)}
+.stack div{display:flex}.stack time{margin-left:auto;color:var(--text-muted);font-size:11px}
+
+/* B · cards */
+.cards{padding:10px;display:flex;flex-direction:column;gap:8px}
+.card{border:1px solid var(--border);border-radius:9px;background:var(--bg-elevated);padding:10px 12px;position:relative}
+.card.need{border-color:rgba(139,123,255,.4);box-shadow:inset 3px 0 0 var(--accent-2)}
+.card .r1{display:flex;align-items:center;gap:7px;font-size:12.5px}
+.card .r1 time{margin-left:auto;color:var(--text-muted);font-size:11px}
+.card .r2{color:var(--text-muted);font-size:11.5px;margin:4px 0 0}
+.card .r3{display:flex;gap:6px;margin-top:9px;align-items:center}
+.card .x{position:absolute;top:8px;right:8px;opacity:0}
+.card:hover .x{opacity:1}
+.url{display:flex;align-items:center;gap:6px;margin-top:6px;padding:4px 8px;border-radius:6px;background:var(--bg-input);font:10.5px var(--mono);color:var(--text-muted);white-space:nowrap;overflow:hidden}
+.url span{overflow:hidden;text-overflow:ellipsis}
+
+/* C · filter tabs + timeline */
+.seg{display:flex;gap:2px;padding:3px;margin:8px 14px 2px;border-radius:8px;background:var(--bg-input)}
+.seg span{flex:1;text-align:center;padding:4px 6px;border-radius:6px;font-size:11.5px;color:var(--text-muted)}
+.seg span.on{background:var(--bg-elevated);color:var(--text);box-shadow:0 1px 0 rgba(255,255,255,.04)}
+.seg .n{display:inline-block;min-width:16px;padding:0 4px;margin-left:4px;border-radius:999px;background:var(--accent);color:#1a0a0c;font:600 10px var(--sans)}
+.pin{margin:8px 14px 4px;padding:10px 12px;border-radius:9px;background:linear-gradient(180deg,rgba(139,123,255,.12),rgba(139,123,255,.04));border:1px solid rgba(139,123,255,.3)}
+.pin .r1{display:flex;gap:8px;align-items:center;font-size:12.5px}
+.pin .r1 time{margin-left:auto;color:var(--text-muted);font-size:11px}
+.tl{position:relative;padding:2px 14px 6px 14px}
+.tl::before{content:"";position:absolute;left:17px;top:8px;bottom:12px;width:1px;background:var(--border)}
+.tl .e{display:flex;gap:10px;padding:5px 0;align-items:flex-start;position:relative}
+.tl .e .tone{margin-top:5px;box-shadow:0 0 0 3px var(--bg-surface)}
+.tl .e .b{flex:1;font-size:12px}
+.tl .e .b .de{color:var(--text-muted);font-size:11.5px}
+.tl .e time{color:var(--text-muted);font-size:11px;flex:none}
+
+/* D · side drawer grouped by sandbox */
+.drawer{position:absolute;top:44px;right:0;bottom:0;width:400px;background:var(--bg-surface);border-left:1px solid var(--border);box-shadow:-20px 0 40px rgba(0,0,0,.45);display:flex;flex-direction:column}
+.dim{position:absolute;inset:44px 400px 0 0;background:rgba(0,0,0,.35)}
+.fake{position:absolute;inset:56px 412px 12px 12px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fake div{border:1px dashed var(--border);border-radius:8px}
+.srch{margin:10px 14px 4px;display:flex;gap:6px;align-items:center;padding:5px 9px;border:1px solid var(--border);border-radius:7px;background:var(--bg-input);color:var(--text-muted);font-size:12px}
+.grp{margin:6px 10px;border:1px solid var(--border-subtle);border-radius:9px;overflow:hidden}
+.grp .gh{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--bg-header);font-size:12px}
+.grp .gh .st{margin-left:auto;font-size:11px;color:var(--text-muted)}
+.grp .ge{display:flex;gap:8px;padding:6px 10px 6px 12px;font-size:12px;border-top:1px solid var(--border-subtle)}
+.grp .ge .tone{margin-top:5px}
+.grp .ge time{margin-left:auto;color:var(--text-muted);font-size:11px;flex:none}
+.grp .ge .de{color:var(--text-muted);font-size:11.5px}
+.scroll{overflow:auto;flex:1}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="bell" viewBox="0 0 16 16"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/></symbol>
+  <symbol id="x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="ext" viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M12 9.5V13H3V4h3.5"/></symbol>
+  <symbol id="copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/></symbol>
+  <symbol id="chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+  <symbol id="broom" viewBox="0 0 16 16"><path d="M10 2 7 8M4 9h6l1 5H3z"/></symbol>
+  <symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+  <symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M3.8 3.8l1.4 1.4M10.8 10.8l1.4 1.4M3.8 12.2l1.4-1.4M10.8 5.2l1.4-1.4"/></symbol>
+  <symbol id="pin" viewBox="0 0 16 16"><path d="M6 2h4l-.5 4 2.5 2H4l2.5-2zM8 8v6"/></symbol>
+</svg>
+
+<h1>Notifications pane · 4 options</h1>
+<p class="lead">Today's popover repeats the same long sentence for every kill, dumps the raw OAuth URL as text and offers no actions, so <b>what needs me</b> (a sign-in link) is buried under <b>what just happened</b> (kills). Each option fixes that in a different way. Same tokens as <span class="mono">ui-kit.html</span>; data from the current screenshot.</p>
+
+<div class="grid">
+
+<!-- A -->
+<div class="cell">
+  <div class="cap">A · Compact list, repeats collapsed</div>
+  <p class="why">Smallest change to <span class="mono">nsb-notifications</span>. <b>Short title + one muted line</b>; notices of the same kind within a few minutes stack into one row ("3 sandboxes killed") that expands. The sign-in URL becomes <b>Open / Copy</b> buttons. Header gets <b>Mark all read · Clear</b>.</p>
+  <div class="scene"><div class="top"><span class="bellb"><svg class="i"><use href="#bell"/></svg><i class="dot"></i></span></div>
+    <div class="pop">
+      <div class="hd"><b>Notifications</b><span class="muted" style="font-size:11.5px">6</span><span class="m"><button class="ghost"><svg class="i"><use href="#check"/></svg>Mark read</button><button class="ghost">Clear</button></span></div>
+      <div class="a-row unread"><i class="tone t-info"></i><div class="b">
+        <div class="ti">Sign-in needed · <span class="chip">gemini</span><time>7m</time></div>
+        <div class="de">accounts.google.com wants you to sign in</div>
+        <div class="acts"><button class="btn v"><svg class="i"><use href="#ext"/></svg>Open sign-in</button><button class="btn"><svg class="i"><use href="#copy"/></svg>Copy link</button></div>
+      </div></div>
+      <div class="a-row"><i class="tone t-ok"></i><div class="b">
+        <div class="ti">3 sandboxes killed <svg class="i muted"><use href="#chev"/></svg><time>just now</time></div>
+        <div class="de">No project clone on record, teardown skipped</div>
+      </div></div>
+      <div class="stack">
+        <div><span class="mono">goose-e612fa68</span><time>just now</time></div>
+        <div><span class="mono">codex-d794b80f</span><time>5m</time></div>
+        <div><span class="mono">gemini-2195b84f</span><time>6m</time></div>
+      </div>
+      <div class="a-row" style="margin-top:6px"><i class="tone t-warn"></i><div class="b">
+        <div class="ti">Leftover clones found<time>12m</time></div>
+        <div class="de">2 clones from earlier sessions use 340 MB</div>
+        <div class="acts"><button class="btn"><svg class="i"><use href="#broom"/></svg>Run cleanup</button></div>
+      </div></div>
+      <div class="a-row"><i class="tone t-ok"></i><div class="b">
+        <div class="ti">Startup cleanup done<time>14m</time></div>
+      </div></div>
+    </div>
+  </div>
+</div>
+
+<!-- B -->
+<div class="cell">
+  <div class="cap">B · Actionable cards</div>
+  <p class="why">Every notice is a <b>card with its sandbox chip and one primary action</b>; a card that needs you has an accent rail and sits on top. Hover shows <b>×</b> to dismiss one. Long URLs are truncated in a mono "well" and never wrap.</p>
+  <div class="scene"><div class="top"><span class="bellb"><svg class="i"><use href="#bell"/></svg><i class="dot"></i></span></div>
+    <div class="pop">
+      <div class="hd"><b>Notifications</b><span class="m"><button class="ghost">Clear all</button><button class="ghost"><svg class="i"><use href="#gear"/></svg></button></span></div>
+      <div class="cards">
+        <div class="card need"><button class="ghost x"><svg class="i"><use href="#x"/></svg></button>
+          <div class="r1"><i class="tone t-info"></i>Sign-in link detected<span class="chip">gemini</span><time>7m</time></div>
+          <div class="url"><svg class="i"><use href="#ext"/></svg><span>accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeass…</span></div>
+          <div class="r3"><button class="btn v">Open in browser</button><button class="btn"><svg class="i"><use href="#copy"/></svg>Copy</button></div>
+        </div>
+        <div class="card"><button class="ghost x"><svg class="i"><use href="#x"/></svg></button>
+          <div class="r1"><i class="tone t-ok"></i>Killed<span class="chip">goose-e612fa68</span><time>now</time></div>
+          <p class="r2">Teardown skipped, no project clone on record.</p>
+          <div class="r3"><button class="btn"><svg class="i"><use href="#broom"/></svg>nanosb cleanup</button><button class="ghost">Why?</button></div>
+        </div>
+        <div class="card"><button class="ghost x"><svg class="i"><use href="#x"/></svg></button>
+          <div class="r1"><i class="tone t-ok"></i>Killed<span class="chip">codex-d794b80f</span><time>5m</time></div>
+          <p class="r2">Teardown skipped, no project clone on record.</p>
+        </div>
+        <div class="card"><button class="ghost x"><svg class="i"><use href="#x"/></svg></button>
+          <div class="r1"><i class="tone t-ok"></i>Killed<span class="chip">gemini-2195b84f</span><time>6m</time></div>
+          <p class="r2">Teardown skipped, no project clone on record.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- C -->
+<div class="cell">
+  <div class="cap">C · "Needs you" pinned + activity timeline</div>
+  <p class="why">Splits notices into <b>Needs you</b> (sign-ins, errors, warnings: sticky until handled) and <b>Activity</b> (kills, cleanups: a quiet timeline). A segmented filter carries the count; the bell's badge counts only "Needs you".</p>
+  <div class="scene"><div class="top"><span class="bellb"><svg class="i"><use href="#bell"/></svg><i class="dot"></i></span></div>
+    <div class="pop">
+      <div class="hd"><b>Notifications</b><span class="m"><button class="ghost">Mark all read</button></span></div>
+      <div class="seg"><span class="on">All</span><span>Needs you<i class="n">1</i></span><span>Activity</span></div>
+      <div class="sec">Needs you</div>
+      <div class="pin">
+        <div class="r1"><i class="tone t-info"></i>Sign in to Google for <b style="font-weight:500">gemini</b><time>7m</time></div>
+        <div class="r3" style="display:flex;gap:6px;margin-top:9px"><button class="btn v"><svg class="i"><use href="#ext"/></svg>Open sign-in</button><button class="btn"><svg class="i"><use href="#copy"/></svg>Copy link</button><button class="ghost" style="margin-left:auto">Dismiss</button></div>
+      </div>
+      <div class="sec">Activity<span>this session</span></div>
+      <div class="tl">
+        <div class="e"><i class="tone t-ok"></i><div class="b">Killed <span class="mono">goose-e612fa68</span><div class="de">teardown skipped · no clone</div></div><time>now</time></div>
+        <div class="e"><i class="tone t-ok"></i><div class="b">Killed <span class="mono">codex-d794b80f</span><div class="de">teardown skipped · no clone</div></div><time>5m</time></div>
+        <div class="e"><i class="tone t-ok"></i><div class="b">Killed <span class="mono">gemini-2195b84f</span><div class="de">teardown skipped · no clone</div></div><time>6m</time></div>
+        <div class="e"><i class="tone t-ok"></i><div class="b">Startup cleanup done</div><time>14m</time></div>
+      </div>
+      <div class="ft"><span>Leftover clones? <span class="mono">nanosb cleanup</span></span><button class="ghost"><svg class="i"><use href="#broom"/></svg>Run</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- D -->
+<div class="cell">
+  <div class="cap">D · Full-height drawer, grouped by sandbox</div>
+  <p class="why">The bell opens a <b>right-side drawer</b> (like an inbox) instead of a small popover: room for long sessions, a <b>search</b>, and notices <b>grouped under the sandbox</b> they came from, with its state. App-level notices get their own "Nanosandbox" group.</p>
+  <div class="scene"><div class="top"><span class="bellb" style="border-color:var(--border-focus)"><svg class="i"><use href="#bell"/></svg></span></div>
+    <div class="fake"><div></div><div></div></div><div class="dim"></div>
+    <div class="drawer">
+      <div class="hd"><b>Notifications</b><span class="muted" style="font-size:11.5px">6 this session</span><span class="m"><button class="ghost">Clear</button><button class="ghost"><svg class="i"><use href="#x"/></svg></button></span></div>
+      <div class="srch"><svg class="i"><use href="#search"/></svg>Filter by sandbox or text</div>
+      <div class="scroll">
+        <div class="grp"><div class="gh"><i class="tone t-info"></i><b style="font-weight:500">gemini</b><span class="mono muted">2195b84f</span><span class="st">killed</span></div>
+          <div class="ge"><i class="tone t-info"></i><div>Sign-in link detected<div style="display:flex;gap:6px;margin-top:6px"><button class="btn v"><svg class="i"><use href="#ext"/></svg>Open</button><button class="btn"><svg class="i"><use href="#copy"/></svg>Copy</button></div></div><time>7m</time></div>
+          <div class="ge"><i class="tone t-ok"></i><div>Killed<div class="de">teardown skipped · no clone</div></div><time>6m</time></div>
+        </div>
+        <div class="grp"><div class="gh"><i class="tone t-ok"></i><b style="font-weight:500">goose</b><span class="mono muted">e612fa68</span><span class="st">killed</span></div>
+          <div class="ge"><i class="tone t-ok"></i><div>Killed<div class="de">teardown skipped · no clone</div></div><time>now</time></div>
+        </div>
+        <div class="grp"><div class="gh"><i class="tone t-ok"></i><b style="font-weight:500">codex</b><span class="mono muted">d794b80f</span><span class="st">killed</span></div>
+          <div class="ge"><i class="tone t-ok"></i><div>Killed<div class="de">teardown skipped · no clone</div></div><time>5m</time></div>
+        </div>
+        <div class="grp"><div class="gh"><svg class="i muted"><use href="#gear"/></svg><b style="font-weight:500">Nanosandbox</b><span class="st">app</span></div>
+          <div class="ge"><i class="tone t-ok"></i><div>Startup cleanup done</div><time>14m</time></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

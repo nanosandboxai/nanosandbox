@@ -1,0 +1,293 @@
+// One validation table for every field in the app (plan Part A.2). Each
+// rule is the kit's `FieldRules` (kind, min/max/step, maxlength, a
+// field-specific `validate`), so the field blocks wrong characters and
+// shows the message, and a form checks its state with `problem()` (the same
+// `fieldProblem` the kit uses) to keep Create / Save disabled. Mirrored in
+// Rust by `desktop/src-tauri/src/validation.rs` with the same messages
+// (both run `desktop/tests/validation-cases.json`). Pure: no IPC.
+import { directive, Directive, PartType, type ElementPart, type PartInfo } from "lit/directive.js";
+import { noChange } from "lit";
+import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
+import type { HostCapacityDto } from "./ipc/bindings/HostCapacityDto";
+import { ENTRY_NAME_MAX, ENV_VALUE_MAX, entryNameError, envNameError, envValueError } from "./env-vars";
+import { referenceError } from "./images";
+import { isWindows } from "./keymap";
+
+export type { FieldRules };
+
+/** The host's CPUs and memory (GB, down to a 0.5 step); null until the shell has the bootstrap. */
+export interface HostLimits {
+  cpus: number | null;
+  memoryGb: number | null;
+}
+
+let host: HostLimits = { cpus: null, memoryGb: null };
+
+/** Take the limits from `app_bootstrap`'s host capacity (the shell calls it once). */
+export function setHostLimits(cap: HostCapacityDto | null): void {
+  host = {
+    cpus: cap && cap.cpu_count > 0 ? cap.cpu_count : null,
+    memoryGb: cap?.memory_total_bytes ? Math.floor((cap.memory_total_bytes / 2 ** 30) * 2) / 2 : null
+  };
+}
+
+export function hostLimits(): HostLimits {
+  return host;
+}
+
+/** Sandbox, volume and similar names: 1–63 of `[A-Za-z0-9._-]`. */
+export const NAME_MAX = 63;
+/** A branch name's length limit. */
+export const BRANCH_MAX = 255;
+/** Settings → Terminal's scrollback (settings_store.rs). */
+export const SCROLLBACK = { min: 1000, max: 100000 } as const;
+/** The largest timeout the store keeps (u32::MAX seconds). */
+export const TIMEOUT_MAX = 4294967295;
+
+/** UTF-8 length of `s`. */
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+/** Not `.` / `..`, starting with a letter or digit (after the `name` kind's characters). */
+export function nameError(v: string): string {
+  if (v === "." || v === "..") return "Can't be . or ..";
+  if (/^[._-]/.test(v)) return "Start with a letter or digit";
+  return "";
+}
+
+/** The `git check-ref-format` subset a branch follows (after the `git-ref` kind's characters). */
+export function branchError(v: string): string {
+  if (v === "") return "";
+  if (v === "@") return "Can't be @";
+  if (v.startsWith("-")) return "Can't start with -";
+  if (v.startsWith("/") || v.endsWith("/") || v.includes("//")) return "No empty parts (a leading, trailing or double /)";
+  if (v.includes("..")) return "Can't contain ..";
+  if (v.includes("@{")) return "Can't contain @{";
+  if (v.split("/").some((p) => p.startsWith(".") || p.endsWith(".lock"))) return "A part can't start with . or end with .lock";
+  if (v.endsWith(".")) return "Can't end with .";
+  return "";
+}
+
+/** A model's length limit. */
+export const MODEL_MAX = 128;
+
+/**
+ * A model as written: no spaces or control characters. Any such model is
+ * accepted (the catalog lags new models, and the TUI takes any model); one
+ * missing from the agent's list only gets {@link modelNote}.
+ */
+export function modelError(v: string): string {
+  if (/\s/.test(v)) return "No spaces";
+  if (/[\x00-\x1f\x7f]/.test(v)) return "No control characters";
+  return "";
+}
+
+/** The non-blocking note under Model for one not in the agent's list ("" otherwise). */
+export function modelNote(v: string, models: readonly string[]): string {
+  return v !== "" && models.length > 0 && !models.includes(v) && modelError(v) === "" ? "Not in this agent's model list. It's passed to the agent as written." : "";
+}
+
+/** A full Windows path: a drive (`C:\\` or `C:/`), a UNC share (`\\\\server\\share`) or `~\\…`. */
+function isWindowsFullPath(v: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(v) || v.startsWith("\\\\") || v.startsWith("~\\");
+}
+
+/**
+ * A project path, for the platform the app runs on (`windows`): on macOS /
+ * Linux full (`/…`, `~` or `~/…`); on Windows a drive, a UNC share or the
+ * home folder (`~`, `~\\…`, `~/…`). Whether it exists is checked against the
+ * folder. Mirrors `validation.rs` `project_path_for`.
+ */
+export function projectError(v: string, windows: boolean = isWindows()): string {
+  if (v === "") return "";
+  const home = v === "~" || v.startsWith("~/");
+  if (windows) return home || isWindowsFullPath(v) ? "" : "Use a full path (starting with a drive letter, \\\\ or ~)";
+  return home || v.startsWith("/") ? "" : "Use a full path (starting with / or ~)";
+}
+
+/** A headless prompt: required, at most 32 KiB. */
+export function promptError(v: string): string {
+  if (v.trim() === "") return "Type the task for the agent";
+  if (bytes(v) > ENV_VALUE_MAX) return "The prompt is longer than 32 KiB";
+  return "";
+}
+
+/** The timeout's rule in seconds: integer ≥ 1; blank = none. */
+const RULES_TIMEOUT: FieldRules = { kind: "integer", min: 1, max: TIMEOUT_MAX };
+
+/** A timeout in a unit of `unitSecs` seconds must come to at least 1, and whole, seconds. */
+export function wholeSecondsError(v: string, unitSecs: number): string {
+  if (v.trim() === "") return "";
+  const secs = Number(v) * unitSecs;
+  if (secs < 1) return "Use at least 1 second";
+  return Number.isInteger(Number(secs.toFixed(6))) ? "" : "Use a value that comes to whole seconds";
+}
+
+/** A skill's name: at most this many characters (validation.rs `SKILL_NAME_MAX`). */
+export const SKILL_NAME_MAX = 64;
+
+/** Why a skill's Name cannot be saved ("" when it can); `RULES.skillName` runs it after the kit's checks, mirrored by validation.rs `skill_name`. */
+export function skillNameError(v: string): string {
+  if (!/^[a-z0-9-]*$/.test(v)) return "Lowercase letters, digits and - only";
+  if (v.startsWith("-")) return "Start with a letter or digit";
+  return "";
+}
+
+/** A skill catalog's name: at most this many characters (validation.rs `CATALOG_NAME_MAX`). */
+export const CATALOG_NAME_MAX = 64;
+
+/** What a catalog URL that is not https:// (or http:// on this computer) is told (validation.rs `CATALOG_URL_RULE`). */
+export const CATALOG_URL_RULE = "Use an https:// address (http:// only for localhost)";
+
+/** Why a catalog URL cannot be saved ("" when it can), after the kit's `url` kind: https:// with any host, http:// only to localhost / 127.0.0.1 (any port); mirrored by validation.rs `catalog_url`. */
+export function catalogUrlError(v: string): string {
+  const m = /^(https?):\/\/([^/?#]*)/.exec(v);
+  if (!m) return "";
+  const authority = m[2];
+  if (m[1] === "https") return authority === "" ? CATALOG_URL_RULE : "";
+  const i = authority.lastIndexOf(":");
+  const host = i < 0 ? authority : authority.slice(0, i);
+  const port = i < 0 ? null : authority.slice(i + 1);
+  const hostOk = host.toLowerCase() === "localhost" || host === "127.0.0.1";
+  return hostOk && (port === null || /^\d+$/.test(port)) ? "" : CATALOG_URL_RULE;
+}
+
+/** An MCP server's name: at most this many characters (validation.rs `MCP_NAME_MAX`). */
+export const MCP_NAME_MAX = 64;
+
+/** Why an MCP server's Name cannot be saved ("" when it can); `RULES.mcpName` runs it after the kit's checks, mirrored by validation.rs `mcp_name`. */
+export function mcpNameError(v: string): string {
+  if (!/^[A-Za-z0-9_-]*$/.test(v)) return "Letters, digits, - and _ only";
+  if (/^[-_]/.test(v)) return "Start with a letter or digit";
+  return "";
+}
+
+/** Why a remote MCP server's header name cannot be saved ("" when it can); mirrored by validation.rs `mcp_header`. */
+export function mcpHeaderError(v: string): string {
+  return /^[A-Za-z0-9-]*$/.test(v) ? "" : "Letters, digits and - only";
+}
+
+/** The rule table: one entry per kind of field. */
+export const RULES = {
+  /** vCPUs: integer 1 … host CPUs. */
+  cpus: (): FieldRules => ({ kind: "integer", min: 1, max: host.cpus ?? undefined }),
+  /** Memory (GB): decimal, step 0.5, 0.5 … host RAM. */
+  memoryGb: (): FieldRules => ({ kind: "decimal", min: 0.5, step: 0.5, max: host.memoryGb ?? undefined }),
+  /** Timeout (s): integer ≥ 1; blank = none. */
+  timeout: RULES_TIMEOUT,
+  /**
+   * Timeout in a unit of `unitSecs` seconds (the New sandbox sheet's seconds
+   * / minutes / hours): seconds are the timeout's own rule; minutes and hours
+   * take a decimal that comes to whole seconds, at least 1 second, the
+   * maximum in that unit (step 0: no step message; the stepper moves by 1).
+   */
+  timeoutIn: (unitSecs: number): FieldRules =>
+    unitSecs === 1 ? RULES_TIMEOUT : { kind: "decimal", step: 0, max: Math.floor(TIMEOUT_MAX / unitSecs), validate: (v) => wholeSecondsError(v, unitSecs) },
+  /** Terminal scrollback lines (the stepper moves by 1,000). */
+  scrollback: { kind: "integer", min: SCROLLBACK.min, max: SCROLLBACK.max, step: 1000 } satisfies FieldRules,
+  /** Volume quota (GB), integer ≥ 1 (the field is off in this build). */
+  quotaGb: { kind: "integer", min: 1 } satisfies FieldRules,
+  /** Sandbox / volume name. */
+  name: { kind: "name", maxlength: NAME_MAX, validate: nameError } satisfies FieldRules,
+  /** A secret's or a provider key's value: ≤ 32 KiB, no NUL. */
+  secretValue: { validate: envValueError } satisfies FieldRules,
+  /** Branch. */
+  branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
+  /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
+  model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
+  /** Project folder. */
+  project: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
+  /** Headless prompt. */
+  prompt: { validate: promptError } satisfies FieldRules,
+  /** A store entry's Name (Secrets, Environment): its label, unique in its store. */
+  entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
+  /** A store entry's Variable: the environment variable it sets. */
+  entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
+  /** A skill's Name: lowercase letters, digits and -, 1–64 (a folder name in the guest), unique in the store. */
+  skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
+  /** A skill catalog's Name: 1–64 characters, unique among the catalogs (any case; the store checks). */
+  catalogName: { maxlength: CATALOG_NAME_MAX, required: true } satisfies FieldRules,
+  /** A pull request's Title: 1–256 characters (the core refuses a blank one: "Title: Enter a title"). */
+  prTitle: { maxlength: 256, required: true } satisfies FieldRules,
+  /** A pull request's Description: Markdown, at most 64 KiB. */
+  prBody: { maxlength: 65_536 } satisfies FieldRules,
+  /** A skill catalog's URL: https://, or http:// to localhost / 127.0.0.1 only. */
+  catalogUrl: { kind: "url", required: true, validate: catalogUrlError } satisfies FieldRules,
+  /** An MCP server's Name: letters, digits, - and _, 1–64 (a key in the agent's config), unique in the store. */
+  mcpName: { maxlength: MCP_NAME_MAX, required: true, validate: mcpNameError } satisfies FieldRules,
+  /** A remote MCP server's URL: http:// or https:// with any host (the agent in the guest connects to it). */
+  mcpUrl: { kind: "url", required: true } satisfies FieldRules,
+  /** A remote MCP server's header name. */
+  mcpHeader: { maxlength: 128, required: true, validate: mcpHeaderError } satisfies FieldRules,
+  /** An environment key passed by name (`--use-env`). */
+  useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
+  /** Environment variable value. */
+  envValue: { validate: envValueError } satisfies FieldRules,
+  /** Image reference to pull. */
+  imageRef: { validate: referenceError } satisfies FieldRules
+};
+
+/** Why `value` breaks `rules` ("" when it does not): exactly what the field shows. */
+export function problem(value: string, rules: FieldRules): string {
+  return fieldProblem(value, rules);
+}
+
+/**
+ * `<nsb-text-field ${fieldRules(RULES.cpus())}>`: give a kit field a rule
+ * (kind, required, maxlength, min, max, step, validate) in one place.
+ */
+class RulesDirective extends Directive {
+  constructor(part: PartInfo) {
+    super(part);
+    if (part.type !== PartType.ELEMENT) throw new Error("fieldRules() goes on a kit field element");
+  }
+
+  render(_rules: FieldRules): typeof noChange {
+    return noChange;
+  }
+
+  update(part: ElementPart, [r]: [FieldRules]): typeof noChange {
+    Object.assign(part.element, {
+      kind: r.kind ?? "text",
+      required: r.required ?? false,
+      maxlength: r.maxlength,
+      min: r.min,
+      max: r.max,
+      step: r.step ?? 1,
+      validate: r.validate
+    });
+    return noChange;
+  }
+}
+
+export const fieldRules = directive(RulesDirective);
+
+/** `"2.5"` GB → `2560` MiB (the text passed `RULES.memoryGb`). */
+export function gbToMb(text: string): number {
+  return Math.round(Number(text) * 1024);
+}
+
+/** `2048` MiB → `"2"` (GB shown in a memory field). */
+export function mbToGb(mb: number): string {
+  const gb = mb / 1024;
+  return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 2) / 2);
+}
+
+/**
+ * A memory value (MiB, e.g. a saved default or the agent's own) as the
+ * memory field can hold it: rounded to the 0.5 GB step and kept within
+ * 0.5 … `maxGb` (the host's RAM; null: unknown). `note` says what changed
+ * ("" when nothing did), so the change is visible, never silent.
+ */
+export function normalizeMemory(mb: number, maxGb: number | null): { text: string; mb: number; note: string } {
+  const stepped = Math.round((mb / 1024) * 2) / 2;
+  const gb = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped));
+  const text = String(gb);
+  const out = gbToMb(text);
+  const was = Number((mb / 1024).toFixed(2));
+  return { text, mb: out, note: out === mb ? "" : `Set to ${gb} GB (was ${was} GB): memory goes in 0.5 GB steps up to this computer's RAM` };
+}
+
+/** A field's text as a number, or null when blank (the text passed its rule). */
+export function numberOrNull(text: string): number | null {
+  return text.trim() === "" ? null : Number(text);
+}

@@ -1,8 +1,10 @@
 //! Rootfs patches and named scripts, applied to a root directory.
 //!
-//! A directory root (macOS/Linux dir mode) gets them on the host before boot;
-//! a disk-mode root gets them in the guest (`exec-agent boot`), on the merged
-//! overlay before it becomes `/`. Both use this code.
+//! A directory root (macOS/Linux dir mode) gets them on the host before boot,
+//! with this code. A disk-mode root gets its patches in the guest on every boot
+//! (`exec-agent` `patches.rs`, which must not trust what the workload left on
+//! the disk), from sources staged here ([`stage`]); its scripts use
+//! [`write_scripts`].
 
 use crate::RootfsPatchConfig;
 use std::collections::HashMap;
@@ -34,10 +36,8 @@ fn chmod(target: &Path, mode: Option<u32>) -> Result<(), String> {
 /// Apply `patches` to the root at `root`, in order.
 ///
 /// Ops: `Mkdir`, `Text`, `CopyFile`, `CopyDir`, `Remove`; paths in the root are
-/// confined to it, `from` paths are read as given. `missing_ok` makes a
-/// `Remove` of a path that is already gone succeed: a disk-mode root keeps
-/// its writes across boots and gets the patches again on every boot.
-pub fn apply(root: &Path, patches: &[RootfsPatchConfig], missing_ok: bool) -> Result<(), String> {
+/// confined to it, `from` paths are read as given.
+pub fn apply(root: &Path, patches: &[RootfsPatchConfig]) -> Result<(), String> {
     for patch in patches {
         match patch {
             RootfsPatchConfig::Mkdir { path, mode } => {
@@ -78,11 +78,7 @@ pub fn apply(root: &Path, patches: &[RootfsPatchConfig], missing_ok: bool) -> Re
                 } else {
                     std::fs::remove_file(&target)
                 };
-                match r {
-                    Ok(()) => {}
-                    Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("remove {}: {e}", target.display())),
-                }
+                r.map_err(|e| format!("remove {}: {e}", target.display()))?;
             }
         }
     }
@@ -185,14 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn remove_missing_ok_only_when_asked() {
+    fn removing_what_is_not_there_is_an_error() {
         let d = tempfile::tempdir().unwrap();
         let rm = [RootfsPatchConfig::Remove {
             path: "/gone".into(),
             recursive: false,
         }];
-        assert!(apply(d.path(), &rm, false).is_err());
-        apply(d.path(), &rm, true).unwrap();
+        assert!(apply(d.path(), &rm).is_err());
     }
 
     #[test]
@@ -225,7 +220,7 @@ mod tests {
             p => panic!("{p:?}"),
         }
         let root = tempfile::tempdir().unwrap();
-        apply(root.path(), &staged, true).unwrap();
+        apply(root.path(), &staged).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.path().join("a/f")).unwrap(),
             "file"

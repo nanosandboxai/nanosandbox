@@ -1,0 +1,31 @@
+{
+  "why": "stop, start, restart (each a new boot) and remove; a running sandbox is not removed; secrets",
+  "steps": [
+    {"op": "create", "box": "${run}-a"},
+    {"op": "fs_write", "box": "${run}-a", "path": "/root/f", "data": "kept"},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "cp /proc/sys/kernel/random/boot_id /root/boot"], "expect": {"exit_code": 0, "stdout": "", "stderr": ""}},
+    {"op": "secret_set", "box": "${run}-a", "key": "TOKEN", "value": "s3cr3t"},
+    {"op": "secret_list", "box": "${run}-a", "expect": {"TOKEN": ""}},
+    {"op": "secret_remove", "box": "${run}-a", "key": "TOKEN"},
+    {"op": "secret_list", "box": "${run}-a", "expect": {}},
+    {"op": "remove", "box": "${run}-a", "error": "invalid_state"},
+    {"op": "state", "box": "${run}-a", "expect": "running"},
+    {"op": "stop", "box": "${run}-a"},
+    {"op": "get", "box": "${run}-a", "until": "stopped", "expect": {"name": "${run}-a", "state": "stopped", "paused": false, "labels": {}}},
+    {"op": "state", "box": "${run}-a", "expect": "stopped"},
+    {"op": "exec", "box": "${run}-a", "command": "true", "args": [], "error": "invalid_state"},
+    {"op": "start", "box": "${run}-a"},
+    {"op": "state", "box": "${run}-a", "expect": "running"},
+    {"op": "fs_read_to_string", "box": "${run}-a", "path": "/root/f", "expect": "kept"},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "cmp -s /root/boot /proc/sys/kernel/random/boot_id"], "expect": {"exit_code": 1, "stdout": "", "stderr": ""}},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "cp /proc/sys/kernel/random/boot_id /root/boot"], "expect": {"exit_code": 0, "stdout": "", "stderr": ""}},
+    {"op": "restart", "box": "${run}-a"},
+    {"op": "exec", "box": "${run}-a", "command": "sh", "args": ["-c", "cmp -s /root/boot /proc/sys/kernel/random/boot_id"], "expect": {"exit_code": 1, "stdout": "", "stderr": ""}},
+    {"op": "fs_read_to_string", "box": "${run}-a", "path": "/root/f", "expect": "kept"},
+    {"op": "stop", "box": "${run}-a", "force": true},
+    {"op": "get", "box": "${run}-a", "until": "stopped", "expect": {"name": "${run}-a", "state": "stopped", "paused": false, "labels": {}}},
+    {"op": "remove", "box": "${run}-a"},
+    {"op": "get", "box": "${run}-a", "error": "not_found"},
+    {"op": "list", "expect": {}}
+  ]
+}

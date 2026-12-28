@@ -1,0 +1,60 @@
+import { html, nothing } from "lit";
+import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import type { ViewKey } from "./nsb-rail";
+import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
+import "./nsb-sandboxes";
+import "./nsb-volumes";
+import "./nsb-images";
+import "./nsb-secrets";
+import "./nsb-environment";
+import "./nsb-skills";
+import "./nsb-mcp";
+import "./nsb-settings";
+
+/** What the shell hands the non-Workspace pages. */
+export interface PageContext {
+  capabilities: string[];
+  sandboxes: SandboxRow[];
+  metrics: Record<string, MetricsEvent>;
+  /** The Sandboxes table's visible names (metrics subscription). */
+  onVisibleNames: (names: string[]) => void;
+  /** A sandbox's "Open terminal". */
+  onOpenTerminal: (name: string) => void;
+  /** The runtime's lifecycle (Settings → Runtime & storage). */
+  runtimeState: RuntimeState | null;
+}
+
+/**
+ * Page routing for every view but the Workspace (which the shell keeps
+ * mounted so panes survive view switches). Each page fills `main`.
+ */
+export function renderPage(view: ViewKey, ctx: PageContext) {
+  switch (view) {
+    case "workspace":
+      return nothing;
+    case "sandboxes":
+      return html`<nsb-sandboxes
+        .rows=${ctx.sandboxes}
+        .metrics=${ctx.metrics}
+        .capabilities=${ctx.capabilities}
+        @nsb-visible-names=${(e: CustomEvent<string[]>) => ctx.onVisibleNames(e.detail)}
+        @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => ctx.onOpenTerminal(e.detail.name)}
+      ></nsb-sandboxes>`;
+    case "images":
+      return html`<nsb-images .capabilities=${ctx.capabilities}></nsb-images>`;
+    case "volumes":
+      return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
+    case "secrets":
+      return html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
+    case "environment":
+      return html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`;
+    case "skills":
+      return html`<nsb-skills></nsb-skills>`;
+    case "mcp":
+      return html`<nsb-mcp></nsb-mcp>`;
+    case "settings":
+      return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
+  }
+}

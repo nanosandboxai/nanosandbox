@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- Test-only page (e2e/kit-rows.spec.ts): every input-type kit control in an
+     nsb-row card, plus a switch, laid out by Chromium. Served by the
+     Playwright run's vite dev server; not part of the app build. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Kit rows fixture</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg-app);
+        color: var(--text);
+        font: 13px/1.45 var(--sans);
+      }
+      #card {
+        width: 640px;
+      }
+    </style>
+  </head>
+  <body>
+    <nsb-card id="card" heading="Resources &amp; policy">
+      <nsb-row label="vCPUs"
+        ><nsb-text-field id="cpus" type="number" min="1" placeholder="Agent default"><span slot="suffix">vCPU</span></nsb-text-field></nsb-row
+      >
+      <nsb-row label="Text"><nsb-text-field id="text" placeholder="nanosb/&lt;auto&gt;"></nsb-text-field></nsb-row>
+      <nsb-row label="Permissions" help="The levels /add --permissions takes."><nsb-select id="perm"></nsb-select></nsb-row>
+      <nsb-row label="Font size"><nsb-slider id="font" min="9" max="24" value="12" unit=" px"></nsb-slider></nsb-row>
+      <nsb-row label="Cursor"><nsb-segmented id="cursor"></nsb-segmented></nsb-row>
+      <nsb-row label="Cursor blink"><nsb-switch id="blink"></nsb-switch></nsb-row>
+    </nsb-card>
+    <script type="module" src="./kit-rows.ts"></script>
+  </body>
+</html>

@@ -29,7 +29,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    WaitForSingleObject, PROCESS_INFORMATION, STARTUPINFOW,
+    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 const ENV_MODE: &str = "NANOSB_XIL_CHILD";
@@ -85,9 +85,24 @@ fn current_integrity() -> u32 {
 /// Re-runs this test binary (only `test_name`) at integrity `rid`, with the
 /// child mode and endpoint path in the environment; returns its exit code.
 fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
-    // The child inherits our environment block.
-    std::env::set_var(ENV_MODE, mode);
-    std::env::set_var(ENV_PATH, path);
+    // The child gets our environment plus its mode, in a block of its own:
+    // never set in this process, where `xil_child` of the parallel run would
+    // read them and act as a child (and end the whole run).
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(k, _)| k != ENV_MODE && k != ENV_PATH)
+        .collect();
+    vars.push((ENV_MODE.into(), mode.into()));
+    vars.push((ENV_PATH.into(), path.as_os_str().to_owned()));
+    vars.sort_by_key(|(k, _)| k.to_ascii_uppercase());
+    let mut env: Vec<u16> = Vec::new();
+    for (k, v) in &vars {
+        use std::os::windows::ffi::OsStrExt;
+        env.extend(k.encode_wide());
+        env.push(u16::from(b'='));
+        env.extend(v.encode_wide());
+        env.push(0);
+    }
+    env.push(0);
     let exe = std::env::current_exe().unwrap();
     let cmdline = format!(
         "\"{}\" --exact {test_name} --nocapture --test-threads=1",
@@ -154,8 +169,8 @@ fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
                 null(),
                 null(),
                 0,
-                0,
-                null(),
+                CREATE_UNICODE_ENVIRONMENT,
+                env.as_ptr().cast(),
                 null(),
                 &si,
                 &mut pi,
@@ -178,8 +193,6 @@ fn run_child_at(rid: u32, test_name: &str, mode: &str, path: &Path) -> u32 {
         );
         code
     };
-    std::env::remove_var(ENV_MODE);
-    std::env::remove_var(ENV_PATH);
     code
 }
 

@@ -5,7 +5,7 @@
 #   1. Surface-based checks via scripts/docs/check-docs-surface.py, which
 #      validates fenced-block commands/flags, relative links, and the
 #      Windows/WHPX/HCS platform guard against scripts/docs/cli-surface.json
-#      (regenerated from src/main.rs + src/tui/commands.rs).
+#      (regenerated from src/main.rs + crates/commands/src/lib.rs).
 #   2. Grep-based spot checks on README + component docs (below).
 #
 # Usage: scripts/check-docs.sh [DOCS_DIR]
@@ -43,10 +43,13 @@ done
 
 has "README: --resume flag"       "--resume" README.md
 has "README: --session flag"      "--session" README.md
-has "README: NANOSANDBOX_HOME"    "NANOSANDBOX_HOME" README.md
+has "README: NANOSB_HOME"         "NANOSB_HOME" README.md
 has "README: SDK section"         "Language SDKs" README.md
 has "README: advanced surface"    "Advanced sandbox surface" README.md
 has "README: packaging section"   "package-sdk.sh" README.md
+has "README: desktop installer"   "releases/latest/download/install-desktop.sh" README.md
+has "README: desktop uninstaller" "uninstall-desktop.sh" README.md
+has "desktop.md: desktop installer" "install-desktop.sh" docs/desktop.md
 
 has   "install-deps README: libs path"        "nanosandbox/libs" install-deps/README.md
 has   "install-deps README: bin path"         "nanosandbox/bin" install-deps/README.md
@@ -59,6 +62,8 @@ has   "AGENTS.md: version SOT convention" "version.workspace" AGENTS.md
 has   "AGENTS.md: host layer crate"     "crates/host" AGENTS.md
 has   "README: host layer crate"        "crates/host" README.md
 hasfile() { if [ -f "$1" ]; then pass "$1 exists"; else bad "$1 missing"; fi; }
+hasfile scripts/desktop/install-desktop.sh
+hasfile scripts/desktop/uninstall-desktop.sh
 hasfile crates/host/Cargo.toml
 hasfile crates/host/src/spec.rs
 hasfile crates/host/src/deploy.rs

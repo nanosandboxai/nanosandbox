@@ -1,16 +1,12 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
 using System.Text;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 /// <summary>
-/// Real end-to-end test: drive a live microVM through the nanosandbox runtime.
+/// The smoke test: most verbs once, through `ManagedRuntime`, on a real
+/// sandbox. The exact checks are in the live corpus (LiveCorpusTest.cs).
 ///
-/// Opt-in — requires the nanosb-runtime helper, libkrun/gvproxy, and a cached
-/// image. Enable with NANOSB_E2E=1 (and optionally NANOSB_TEST_IMAGE). Mirrors
-/// the Rust reference smoke (crates/client/tests/live_conformance.rs).
+/// Opt-in: without NANOSB_E2E=1 it stays out of the unit run. With it, a
+/// missing helper or image is a failure, never a skip. NANOSB_TEST_IMAGE sets
+/// the image.
 ///
 ///   NANOSB_E2E=1 dotnet test sdk/dotnet --filter E2ETest
 /// </summary>
@@ -18,22 +14,20 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 public class E2ETest {
     [TestMethod]
     public void LiveMicroVmSmoke() {
-        if (Environment.GetEnvironmentVariable("NANOSB_E2E") != "1") {
-            Assert.Inconclusive("set NANOSB_E2E=1 to run the live microVM test");
-        }
-        if (ManagedRuntime.findRuntimeBin() == null) {
-            Assert.Inconclusive("nanosb-runtime helper not found");
-        }
-
-        var image = Environment.GetEnvironmentVariable("NANOSB_TEST_IMAGE") ?? "library/alpine:latest";
-        var pid = Process.GetCurrentProcess().Id;
-        var name = "sdk-e2e-dotnet-" + pid;
-
+        Live.Only();
+        Live.HelperBin();
+        var name = Live.Run + "-smoke";
         using var rt = ManagedRuntime.start();
+        Live.ThenCleanUp(
+            () => Live.WithLogs(new[] { name }, "the smoke test", 180, () => Smoke(rt, name)),
+            () => Live.CleanUp(rt.Socket, Live.Run));
+    }
+
+    private static void Smoke(ManagedRuntime rt, String name) {
         var client = SandboxClient.connect(rt.Socket);
         Assert.IsTrue(client.capabilities().Count > 0);
 
-        var spec = new SandboxBuilder(image).withName(name).withResources(2, 1024).build();
+        var spec = new SandboxBuilder(Live.Image).withName(name).withResources(1, 256).build();
         var box = client.create(spec);
         Assert.AreEqual("running", box.state().str("state"));
         Assert.AreEqual(name, client.get(name).str("name"));
@@ -88,7 +82,7 @@ public class E2ETest {
         box.resume();
         Assert.AreEqual("after-resume", box.exec("echo", new List<String> { "after-resume" }).str("stdout").Trim());
 
-        var vol = "vol-e2e-dotnet-" + pid;
+        var vol = name + "-vol";
         box.volumeCreate(vol, Path.Combine(rt.Dir, "vol-data"));
         Assert.IsTrue(Names(box.volumeList()).Contains(vol));
         box.volumeRemove(vol);

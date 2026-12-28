@@ -9,12 +9,16 @@
 #   curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-deps.sh | bash
 #
 # Environment variables:
-#   NANOSANDBOX_HOME - Base directory (default: ~/.nanosandbox)
+#   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
+#                      is still accepted)
 #   PURGE_DATA       - Set to 1 to skip prompt and wipe ~/.nanosandbox/ entirely
 
 set -euo pipefail
 
-NANOSANDBOX_HOME="${NANOSANDBOX_HOME:-$HOME/.nanosandbox}"
+# NANOSB_HOME is the name every nanosb component reads; NANOSANDBOX_HOME is
+# still accepted (older docs and scripts).
+NANOSANDBOX_HOME="${NANOSB_HOME:-${NANOSANDBOX_HOME:-$HOME/.nanosandbox}}"
+export NANOSB_HOME="$NANOSANDBOX_HOME"
 LIB_DIR="${NANOSANDBOX_HOME}/libs"
 BIN_DIR="${NANOSANDBOX_HOME}/bin"
 
@@ -134,6 +138,9 @@ if [ -d "$NANOSANDBOX_HOME" ]; then
     elif [ "${KEEP_DATA:-0}" = "1" ]; then
         answer="n"
     elif [ -r /dev/tty ]; then
+        if [ -d "$NANOSANDBOX_HOME/desktop" ]; then
+            printf '  The Nanosandbox desktop app uses this data too (sandboxes, images).\n' > /dev/tty
+        fi
         printf '  Remove all nanosandbox data at %s? [y/N] ' "$NANOSANDBOX_HOME" > /dev/tty
         read -r answer < /dev/tty || answer=""
     else
@@ -144,8 +151,15 @@ if [ -d "$NANOSANDBOX_HOME" ]; then
     purged=false
     case "$answer" in
         [yY]|[yY][eE][sS])
-            rm -rf "$NANOSANDBOX_HOME"
-            success "Removed $NANOSANDBOX_HOME"
+            if [ -d "$NANOSANDBOX_HOME/desktop" ]; then
+                # The desktop app's own files (its runtime, settings, secret
+                # store) belong to its installation: uninstall the app for those.
+                find "$NANOSANDBOX_HOME" -mindepth 1 -maxdepth 1 ! -name desktop -exec rm -rf {} +
+                success "Removed the data in $NANOSANDBOX_HOME (kept the desktop app's files in $NANOSANDBOX_HOME/desktop)"
+            else
+                rm -rf "$NANOSANDBOX_HOME"
+                success "Removed $NANOSANDBOX_HOME"
+            fi
             purged=true
             ;;
         *)

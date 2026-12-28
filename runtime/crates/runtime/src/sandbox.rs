@@ -2,6 +2,7 @@
 //!
 //! High-level API for creating and managing sandboxed execution environments.
 
+use crate::boot_progress::{BootEvent, BootPhase, BootProgressFn, PullTally};
 use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, RuntimeMode, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::image::{ImageManager, PulledImage};
@@ -63,6 +64,8 @@ pub struct Sandbox {
     pulled_image: Option<PulledImage>,
     /// Creation timestamp
     created_at: DateTime<Utc>,
+    /// Structured boot progress (see [`Sandbox::create_with_boot_progress`]).
+    boot_progress: Option<BootProgressFn>,
 }
 
 /// Boot `config` from the shared read-only ext4 base image of `pulled`
@@ -77,7 +80,12 @@ fn use_disk_image_rootfs(
     id: &str,
 ) -> Result<OciBundle> {
     let base = image_manager.ext4_base_image(pulled)?;
-    let bundle = OciBundle::create(&image_manager.cache_dir().join("bundles"), id)?;
+    let bundle = OciBundle::create(
+        &image_manager
+            .cache_dir()
+            .join(nanosb_platform::sys::home_dirs::BUNDLES),
+        id,
+    )?;
     config.rootfs = Some(crate::config::RootfsConfig {
         source: RootfsSource::DiskImage,
         path: Some(base.to_string_lossy().into_owned()),
@@ -89,17 +97,28 @@ fn use_disk_image_rootfs(
     Ok(bundle)
 }
 
+/// The bundle directory of a sandbox with a disk image of the user's as its root, for what
+/// its boot needs. A folder root needs none.
+fn users_image_bundle(
+    config: &SandboxConfig,
+    cache_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<OciBundle>> {
+    if !config.rootfs.as_ref().is_some_and(|r| r.is_users_image()) {
+        return Ok(None);
+    }
+    let bundles = cache_dir.join(nanosb_platform::sys::home_dirs::BUNDLES);
+    OciBundle::create(&bundles, id).map(Some)
+}
+
 /// Whether an OCI image boots in disk mode: from the image's shared ext4
 /// base with the sandbox's own fixed-size writable disk over it, so the
 /// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
 /// on Windows; on macOS and Linux for the next runtime mode, unless
 /// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
-fn disk_mode(config: &SandboxConfig) -> bool {
-    if cfg!(windows) {
-        return true;
-    }
-    config.runtime_mode == RuntimeMode::Next
-        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
+pub fn disk_mode(config: &SandboxConfig) -> bool {
+    cfg!(windows)
+        || config.runtime_mode == RuntimeMode::Next && !crate::config::image_root_is_folder()
 }
 
 impl Sandbox {
@@ -118,12 +137,36 @@ impl Sandbox {
     /// The callback is invoked at each phase of sandbox creation with a
     /// human-readable message (e.g. "Pulling image...", "Preparing rootfs...").
     pub async fn create_with_progress(
+        config: SandboxConfig,
+        on_progress: Option<&ProgressFn>,
+    ) -> Result<Self> {
+        Self::create_inner(config, on_progress, None).await
+    }
+
+    /// [`Self::create`], reporting each [`BootPhase`] to `on_boot`: `image`
+    /// (`cached`, or the pull's bytes), `rootfs` here, then `network` and
+    /// `vm` from [`Self::start_next`]. A non-OCI rootfs skips `image` and
+    /// `rootfs`.
+    pub async fn create_with_boot_progress(
+        config: SandboxConfig,
+        on_boot: BootProgressFn,
+    ) -> Result<Self> {
+        Self::create_inner(config, None, Some(on_boot)).await
+    }
+
+    async fn create_inner(
         mut config: SandboxConfig,
         on_progress: Option<&ProgressFn>,
+        on_boot: Option<BootProgressFn>,
     ) -> Result<Self> {
         let progress = |msg: &str| {
             if let Some(cb) = on_progress {
                 cb(msg);
+            }
+        };
+        let boot = |ev: BootEvent| {
+            if let Some(cb) = &on_boot {
+                cb(ev);
             }
         };
 
@@ -134,14 +177,15 @@ impl Sandbox {
         let runtime = Runtime::new().await?;
 
         // Non-OCI rootfs (local dir / disk image) boots directly from the
-        // configured path — no image pull, no OCI bundle.
+        // configured path — no image pull.
         let non_oci_rootfs = config
             .rootfs
             .as_ref()
             .is_some_and(|r| r.source != RootfsSource::Oci);
 
         let (bundle, pulled_image, image_manager) = if non_oci_rootfs {
-            (None, None, None)
+            let bundle = users_image_bundle(&config, &crate::image::default_cache_dir(), &id)?;
+            (bundle, None, None)
         } else {
             // Initialize image manager with per-registry config
             let cache_dir = crate::image::default_cache_dir();
@@ -153,8 +197,26 @@ impl Sandbox {
 
             // Pull image and create OCI bundle (all platforms use libkrun)
             progress("Pulling image...");
+            boot(BootEvent::phase(BootPhase::Image));
             debug!("Pulling image: {}", config.image);
-            let pulled = image_manager.pull_for_start(&config.image).await?;
+            let pulled = match &on_boot {
+                None => image_manager.pull_for_start(&config.image).await?,
+                Some(cb) => {
+                    let tally = Arc::new(std::sync::Mutex::new(PullTally::new(&config.image)));
+                    let (cb2, t2) = (Arc::clone(cb), Arc::clone(&tally));
+                    let on_layer: crate::image::PullProgressFn = Arc::new(move |p| {
+                        let ev = t2.lock().unwrap_or_else(|e| e.into_inner()).record(&p);
+                        if let Some(ev) = ev {
+                            cb2(ev);
+                        }
+                    });
+                    let pulled = image_manager
+                        .pull_for_start_with_progress(&config.image, Some(on_layer))
+                        .await?;
+                    cb(tally.lock().unwrap_or_else(|e| e.into_inner()).finished());
+                    pulled
+                }
+            };
             // Adopt the image's own ENV (notably PATH: agent CLIs install under
             // dirs like /root/.opencode/bin). Sandbox config wins on conflict.
             for (key, value) in &pulled.env {
@@ -167,6 +229,7 @@ impl Sandbox {
             // Disk mode: the image's shared ext4 base image is the root (WIN-29).
             if disk_mode(&config) {
                 progress("Preparing disk image...");
+                boot(BootEvent::phase(BootPhase::Rootfs));
                 let bundle = use_disk_image_rootfs(&mut config, &image_manager, &pulled, &id)?;
                 (Some(bundle), Some(pulled), Some(image_manager))
             } else {
@@ -175,7 +238,9 @@ impl Sandbox {
                 #[cfg(not(windows))]
                 {
                     // Create OCI bundle directory (empty rootfs)
-                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundles_dir = image_manager
+                        .cache_dir()
+                        .join(nanosb_platform::sys::home_dirs::BUNDLES);
                     let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                     // Extract all layers into the bundle's rootfs. The manifest
@@ -183,6 +248,7 @@ impl Sandbox {
                     // sandboxes for the same image clone the cached tree via
                     // APFS clonefile (macOS) or recursive copy (Linux).
                     progress("Preparing rootfs...");
+                    boot(BootEvent::phase(BootPhase::Rootfs));
                     debug!("Creating rootfs from {} layers", pulled.layers.len());
                     image_manager.create_rootfs(
                         &pulled.layers,
@@ -212,6 +278,7 @@ impl Sandbox {
             }),
             pulled_image,
             created_at: Utc::now(),
+            boot_progress: on_boot,
         })
     }
 
@@ -240,14 +307,15 @@ impl Sandbox {
             info!("Creating sandbox {} with image {}", id, config.image);
 
             // Non-OCI rootfs (local dir / disk image) boots directly from the
-            // configured path — no image pull, no OCI bundle.
+            // configured path — no image pull.
             let non_oci_rootfs = config
                 .rootfs
                 .as_ref()
                 .is_some_and(|r| r.source != RootfsSource::Oci);
 
             let (bundle, pulled_image) = if non_oci_rootfs {
-                (None, None)
+                let bundle = users_image_bundle(&config, image_manager.cache_dir(), &id)?;
+                (bundle, None)
             } else {
                 // Pull the image
                 progress("Pulling image...");
@@ -272,7 +340,9 @@ impl Sandbox {
                     #[cfg(not(windows))]
                     {
                         // Create OCI bundle directory (empty rootfs)
-                        let bundles_dir = image_manager.cache_dir().join("bundles");
+                        let bundles_dir = image_manager
+                            .cache_dir()
+                            .join(nanosb_platform::sys::home_dirs::BUNDLES);
                         let bundle = OciBundle::create(&bundles_dir, &id)?;
 
                         // Extract all layers into the bundle's rootfs, using the golden
@@ -305,6 +375,7 @@ impl Sandbox {
                 image_manager,
                 pulled_image,
                 created_at: Utc::now(),
+                boot_progress: None,
             })
         }
     }
@@ -345,6 +416,56 @@ impl Sandbox {
         self.runtime.as_ref().and_then(|rt| rt.vm_pid(&self.id))
     }
 
+    /// Whether the root is the sandbox's own disk over the image's (`disk_mode`),
+    /// set up by the guest agent, and not a directory.
+    pub fn has_disk_root(&self) -> bool {
+        let rootfs = self.config.rootfs.as_ref();
+        rootfs.is_some_and(|rf| rf.source == RootfsSource::DiskImage)
+    }
+
+    /// Whether the workload of a VM that has ended ran at all; if not, the
+    /// sandbox failed to start.
+    pub fn workload_ran(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|rt| rt.workload_ran(&self.id))
+    }
+
+    /// What the last boot's host side wants the user to know: a mount left
+    /// out, a copy shared instead of a file.
+    pub fn boot_notices(&self) -> Vec<String> {
+        let boot = self.runtime.iter().flat_map(|rt| rt.boot_notices(&self.id));
+        let pull = self.image_manager.sign_in_notice();
+        pull.into_iter().chain(boot).collect()
+    }
+
+    /// Where what the last boot said is, when it is not in this process's log
+    /// (see [`crate::runtime::VmDriver::boot_output`]).
+    pub fn boot_output(&self) -> Option<crate::runtime::BootOutput> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.boot_output(&self.id))
+    }
+
+    /// What saves the sandbox's work before a stop or kill, without this
+    /// sandbox's lock (see [`crate::runtime::WorkSaver`]).
+    pub fn saver(&self) -> Option<crate::runtime::WorkSaver> {
+        self.runtime.as_ref().map(|rt| rt.saver(&self.id))
+    }
+
+    /// See [`crate::runtime::Runtime::workload_ended`].
+    pub fn workload_ended(&self) -> Option<(i32, std::time::SystemTime)> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.workload_ended(&self.id))
+    }
+
+    /// What the last save of its work came to (see
+    /// [`crate::runtime::WorkState`]).
+    pub fn work_state(&self) -> Option<crate::runtime::WorkState> {
+        self.runtime.as_ref().and_then(|rt| rt.work_state(&self.id))
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self) -> Option<i32> {
         self.runtime
@@ -355,6 +476,12 @@ impl Sandbox {
     /// Get the creation timestamp
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
+    }
+
+    fn report_boot(&self, phase: BootPhase) {
+        if let Some(cb) = &self.boot_progress {
+            cb(BootEvent::phase(phase));
+        }
     }
 
     /// Start the sandbox in next mode with console fds and extra mounts.
@@ -390,6 +517,7 @@ impl Sandbox {
         let create_timeout = Duration::from_secs(300);
         let start_timeout = Duration::from_secs(600);
 
+        self.report_boot(BootPhase::Network);
         debug!("Creating VM via runtime");
         timeout(
             create_timeout,
@@ -404,6 +532,7 @@ impl Sandbox {
             self.status = SandboxStatus::Error;
         })?;
 
+        self.report_boot(BootPhase::Vm);
         debug!("Starting VM (next mode) via runtime");
         timeout(
             start_timeout,
@@ -588,11 +717,9 @@ impl Sandbox {
         }
 
         // Remove the bundle directory.
-        if let Some(bundle) = &self.bundle {
-            if bundle.path.exists() {
-                if let Err(e) = std::fs::remove_dir_all(&bundle.path) {
-                    warn!("Failed to remove bundle directory: {}", e);
-                }
+        if let Some(bundle) = self.bundle.take() {
+            if let Err(e) = bundle.remove() {
+                warn!("Failed to remove bundle directory: {}", e);
             }
         }
 

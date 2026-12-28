@@ -11,7 +11,13 @@
 #   - sdk/python/pyproject.toml
 #   - sdk/typescript/package.json
 #   - sdk/java/pom.xml
-#   - guest/crates/exec-agent/Cargo.toml
+#   - guest/crates/exec-agent/Cargo.toml, and its own Cargo.lock
+#   - desktop/package.json, desktop/package-lock.json (root package entries)
+#   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries),
+#     and the linked `../ui` entry in desktop/package-lock.json
+#   - desktop/src-tauri/tauri.conf.json
+#
+# desktop/src-tauri/Cargo.toml (nanosb-desktop) uses `version.workspace = true`.
 #
 # sdk/rust uses `version.workspace = true` (implicit) and is verified, never
 # hardcoded. sdk/go has no manifest version; sdk/ruby, sdk/kotlin and sdk/dotnet
@@ -75,7 +81,7 @@ rewrite "$REPO_ROOT/Cargo.toml" '[workspace.package]' '
 # --- 3. Cargo.lock workspace-member entries ---------------------------------
 # Every workspace member that carries the workspace version must move together,
 # otherwise the lockfile is stale (the exact bug this tooling fixes).
-export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client nanosb-host nanosb-conformance sandbox gateway runtime runtime-config libkrun-sys'
+export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker nanosb-ext4 sandbox gateway runtime runtime-config libkrun-sys'
 rewrite "$REPO_ROOT/Cargo.lock" 'name = "nanosb-cli"' '
   BEGIN { n=split(ENVIRON["LOCK_MEMBERS"], a, " "); for (i=1;i<=n;i++) members[a[i]]=1 }
   /^name = "/ {
@@ -138,6 +144,61 @@ rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" '[package]' '
   /^\[package\]/ { in_pkg=1 }
   in_pkg && /^version = / { if ($0 !~ "\"" new "\"") bad=1; found=1 }
   END { exit (bad || !found) }
+'
+
+# Its own lock file has the three of these crates that it is built from. A build
+# would write the new version there, and every checkout would be changed by it.
+for name in exec-agent nanosb-protocol runtime-config; do
+  rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.lock" "name = \"$name\"" "
+    /^name = \"/ { want = (\$0 == \"name = \\\"$name\\\"\") }
+    want && /^version = / { sub(/^version = \".*\"/, \"version = \\\"\" new \"\\\"\"); want=0 }
+    { print }
+  " "
+    /^name = \"/ { want = (\$0 == \"name = \\\"$name\\\"\") }
+    want && /^version = / { found=1; if (\$0 != \"version = \\\"\" new \"\\\"\") bad=1; want=0 }
+    END { exit (bad || !found) }
+  "
+done
+
+# --- 7b. desktop app + UI kit (package.json, package-lock.json, tauri.conf.json)
+# Only the top-level `"version"` key (2-space indent) is the package's own
+# version; nested `"version"` keys in the lockfiles belong to dependencies.
+for f in "$REPO_ROOT/desktop/package.json" "$REPO_ROOT/desktop/src-tauri/tauri.conf.json" "$REPO_ROOT/ui/package.json"; do
+  rewrite "$f" '  "version": ' '
+    !done && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); done=1 }
+    { print }
+  ' '
+    /^  "version": "/ { found=1; if ($0 !~ "\"" new "\"") bad=1; exit }
+    END { exit (bad || !found) }
+  '
+done
+# package-lock.json: the top-level version and the root package (`"": {`) entry.
+for f in "$REPO_ROOT/desktop/package-lock.json" "$REPO_ROOT/ui/package-lock.json"; do
+  rewrite "$f" '    "": {' '
+    !top && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); top=1 }
+    /^    "": \{/ { in_root=1 }
+    in_root && /^    \}/ { in_root=0 }
+    in_root && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); in_root=0 }
+    { print }
+  ' '
+    /^  "version": "/ && !top { top=1; if ($0 !~ "\"" new "\"") bad=1 }
+    /^    "": \{/ { in_root=1 }
+    in_root && /^      "version": "/ { root=1; if ($0 !~ "\"" new "\"") bad=1; in_root=0 }
+    END { exit (bad || !top || !root) }
+  '
+done
+
+# desktop/package-lock.json also records the linked UI kit (`"../ui": {`,
+# from the `file:../ui` dependency); its version is ui/package.json's.
+rewrite "$REPO_ROOT/desktop/package-lock.json" '    "../ui": {' '
+  /^    "\.\.\/ui": \{/ { in_ui=1 }
+  in_ui && /^    \}/ { in_ui=0 }
+  in_ui && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); in_ui=0 }
+  { print }
+' '
+  /^    "\.\.\/ui": \{/ { in_ui=1 }
+  in_ui && /^      "version": "/ { seen=1; if ($0 !~ "\"" new "\"") bad=1; in_ui=0 }
+  END { exit (bad || !seen) }
 '
 
 # --- 9. intra-workspace path-dependency pins --------------------------------

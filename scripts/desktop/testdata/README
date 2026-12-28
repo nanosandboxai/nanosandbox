@@ -1,0 +1,2 @@
+Test-only minisign keys (Tauri updater format) for test_update_manifest.py.
+The private keys are not kept; never use these keys for a release.

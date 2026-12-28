@@ -183,7 +183,9 @@ sandboxes:
         args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://postgres:postgres@localhost:5432/postgres"]
 
   # 11. Oh-My-OpenAgent — headless scan with an OpenAI key.
-  #     No browser sign-in; MCP/skills delivery is deferred for this agent.
+  #     Headless needs a provider key in env (it cannot be set up inside the
+  #     agent without a terminal); an interactive start may go without one
+  #     and set keys up inside the agent. MCP/skills delivery is deferred.
   oh-my-openagent-scan:
     type: oh-my-openagent
     image: oh-my-openagent

@@ -25,8 +25,27 @@ cp "$ROOT/sdk/ruby/lib/nanosandbox.rb" "$tmp/sdk/ruby/lib/"
 cp "$ROOT/sdk/go/nanosandbox/runtime.go" "$tmp/sdk/go/nanosandbox/"
 cp "$ROOT/sdk/java/src/main/java/nanosandbox/ManagedRuntime.java" "$tmp/sdk/java/src/main/java/nanosandbox/"
 cp "$ROOT/sdk/python/nanosandbox/runtime.py" "$tmp/sdk/python/nanosandbox/"
-cp "$ROOT/sdk/typescript/nanosandbox/runtime.mjs" "$tmp/sdk/typescript/nanosandbox/"
+cp "$ROOT/sdk/typescript/nanosandbox/version.mjs" "$tmp/sdk/typescript/nanosandbox/"
 cp "$ROOT/sdk/dotnet/nanosandbox/ManagedRuntime.cs" "$tmp/sdk/dotnet/nanosandbox/"
+
+# Every workspace member that carries the workspace version (the root
+# package plus each `members` manifest with `version.workspace = true`), read
+# from the real tree so a new crate missing from the bump list fails here.
+workspace_version_crates() {
+  echo nanosb-cli
+  local m
+  for m in $(awk '/^members = \[/{f=1; next} f && /^\]/{exit} f' "$1/Cargo.toml" \
+             | grep -o '"[^"]*"' | tr -d '"'); do
+    if grep -q '^version\.workspace = true' "$1/$m/Cargo.toml"; then
+      awk -F'"' '/^name = /{print $2; exit}' "$1/$m/Cargo.toml"
+    fi
+  done
+}
+
+# The version of `[[package]] name = "$2"` in the lockfile $1.
+lock_version() {
+  awk -v n="$2" '$0 == "name = \"" n "\"" {f=1; next} f && /^version = /{split($0, a, "\""); print a[2]; exit}' "$1"
+}
 
 fail=0
 ok()  { printf 'ok   %s\n' "$1"; }
@@ -47,10 +66,14 @@ has "ruby lib constant" '^  VERSION = "9\.9\.9"'          "$tmp/sdk/ruby/lib/nan
 has "go constant"       '^const sdkVersion = "9\.9\.9"'   "$tmp/sdk/go/nanosandbox/runtime.go"
 has "java constant"     'SDK_VERSION = "9\.9\.9"'         "$tmp/sdk/java/src/main/java/nanosandbox/ManagedRuntime.java"
 has "python fallback"   '^        return "9\.9\.9"'        "$tmp/sdk/python/nanosandbox/runtime.py"
-has "typescript fallback" '^  return "9\.9\.9";'          "$tmp/sdk/typescript/nanosandbox/runtime.mjs"
+has "typescript fallback" '^  return "9\.9\.9";'          "$tmp/sdk/typescript/nanosandbox/version.mjs"
 has "dotnet fallback"   'return v == null \? "9\.9\.9"'   "$tmp/sdk/dotnet/nanosandbox/ManagedRuntime.cs"
 has "cargo.lock"   'name = "nanosandbox-sdk"'             "$tmp/Cargo.lock"
 has "cargo.lock gateway" 'name = "gateway"'               "$tmp/Cargo.lock"
+for crate in $(workspace_version_crates "$ROOT"); do
+  [ "$(lock_version "$tmp/Cargo.lock" "$crate")" = "9.9.9" ] \
+    && ok "cargo.lock $crate" || bad "cargo.lock $crate (not 9.9.9)"
+done
 
 if SDK_VERSION_ROOT="$tmp" "$ROOT/scripts/set-sdk-version.sh" --check | grep -q 'version ok: 9.9.9'; then
   ok "check clean"

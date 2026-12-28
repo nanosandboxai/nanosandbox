@@ -1,0 +1,42 @@
+// Open the app in a Playwright page on the test-only IPC stub (ipc-stub.ts).
+import type { Page } from "@playwright/test";
+import type { DrawerTab } from "../../src/drawer";
+import { STUB_BUNDLE, type StubConfig } from "./config";
+import type { StubScreen } from "./ipc-stub";
+
+/** Load the app with the stub serving `screen` (and, on `sb`, the drawer's `tab`). */
+export async function openScreen(page: Page, screen: StubScreen, tab: DrawerTab | null = null): Promise<void> {
+  const config: StubConfig = { screen, tab };
+  await page.addInitScript((c: StubConfig) => {
+    window.__NSB_STUB__ = c;
+  }, config);
+  await page.addInitScript({ path: STUB_BUNDLE });
+  await page.goto("/");
+}
+
+/** Make the page report Windows to `isWindows()` (src/keymap.ts). */
+export async function forceWindows(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", configurable: true });
+    Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows", mobile: false, brands: [] }, configurable: true });
+  });
+}
+
+/**
+ * Make a Windows page (Chromium on a Windows host) report Linux; leave any
+ * other page as it is. For tests of the macOS / Linux behaviour that the
+ * stub's POSIX world needs (its home is /Users/me, so a Windows page rightly
+ * asks for a drive-letter path) or that draws the macOS / Linux window
+ * controls. The Windows behaviour has its own tests (`forceWindows`:
+ * windows-titlebar.spec.ts; the Windows path rules: tests/validation-cases.json).
+ */
+export async function posixPage(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    if (!(/^win/i.test(nav.userAgentData?.platform ?? nav.platform ?? "") || /Windows/.test(nav.userAgent))) return;
+    Object.defineProperty(navigator, "platform", { value: "Linux x86_64", configurable: true });
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (X11; Linux x86_64)", configurable: true });
+    Object.defineProperty(navigator, "userAgentData", { value: { platform: "Linux", mobile: false, brands: [] }, configurable: true });
+  });
+}

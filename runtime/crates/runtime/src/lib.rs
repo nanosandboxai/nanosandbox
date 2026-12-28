@@ -40,6 +40,8 @@
 #![warn(clippy::all)]
 
 pub mod auth;
+mod blob_download;
+pub mod boot_progress;
 pub use runtime_config as config;
 pub mod disk_image;
 pub mod error;
@@ -51,11 +53,19 @@ pub mod oci;
 pub mod registry;
 pub mod runtime;
 pub mod sandbox;
+mod tls_roots;
+
+/// Tests that change or depend on process environment variables (the
+/// Windows `NANOSB_DEPS_DIR` ones) hold this lock so they never see each
+/// other's values.
+#[cfg(all(test, windows))]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Re-exports
 pub use auth::CredentialStore;
+pub use boot_progress::{BootEvent, BootPhase, BootProgressFn};
 pub use error::{Error, Result};
-pub use image::{ImageManager, ImageRef, PruneResult, PulledImage};
+pub use image::{ImageManager, ImageRef, LayerProgress, PruneResult, PullProgressFn, PulledImage};
 pub use oci::OciBundle;
 pub use registry::{SandboxInfo, SandboxRegistry};
 pub use runtime::{detect_driver, Runtime};

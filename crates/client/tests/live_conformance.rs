@@ -17,6 +17,9 @@
 //! `NANOSB_TEST_IMAGE` (default `library/alpine:latest`). See
 //! `docs/live-verification.md` for the recorded outcome.
 
+#[path = "live_common/images.rs"]
+mod images;
+
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -84,6 +87,7 @@ fn live_conformance_smoke() {
 
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let name = daemon.name.clone();
 
     // ── lifecycle: create boots a real microVM ─────────────────────────
@@ -270,6 +274,7 @@ fn live_restart_start_kill() {
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
     let name = daemon.name.clone();
     let sandbox = client
         .create_with(
