@@ -138,6 +138,20 @@ pub fn check(client: &SandboxClient, image: &str, dir: &Path) {
     sb.snapshot_create(Some(&snapshot)).expect("snapshot");
     sb.stop(false).unwrap();
     sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    // A copy is the same image, whenever it was made.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::copy(raw("ext4"), &path).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    file.set_modified(long_ago).unwrap();
+    drop(file);
+    sb.start().expect("over a copy of the image");
+    assert_eq!(sh(&sb, "cat /mine"), "mine\n");
+    let stop = || {
+        sb.stop(false).unwrap();
+        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    };
+    stop();
     std::fs::copy(raw("ext3"), &path).unwrap();
     let copy = client.sandbox(name("copy"));
     sb.snapshot_fork(&snapshot, copy.name()).expect("fork");
@@ -151,13 +165,50 @@ pub fn check(client: &SandboxClient, image: &str, dir: &Path) {
     }
     copy.remove(true).unwrap();
     sb.snapshot_remove(&snapshot).unwrap();
-    let out = std::process::Command::new(nanosb())
-        .args(["restart", "--new-disk", sb.name()])
-        .output()
-        .unwrap();
+    let new_disk = || {
+        std::process::Command::new(nanosb())
+            .args(["restart", "--new-disk", sb.name()])
+            // (As the helper has it: with another quota the next start makes the disk anew.)
+            .env("NANOSB_SANDBOX_DISK_MB", "256")
+            .output()
+            .unwrap()
+    };
+    let out = new_disk();
     assert!(out.status.success(), "{out:?}");
     let seen = sh(&sb, "cat /of-the-image; test -e /mine || echo gone");
     assert_eq!(seen, "ext3\ngone\n");
+    // The old disk is sound: it is kept, and the user is told where.
+    let its = nanosb_platform::sys::nanosb_home()
+        .join("sandboxes")
+        .join(sb.name());
+    let (disk, kept) = (its.join("rw.ext4"), its.join("rw-other-image.ext4"));
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("It stays at") && kept.exists(), "{said}");
+    // With the first image again, that one goes on.
+    stop();
+    std::fs::copy(raw("ext4"), &path).unwrap();
+    let e = sb.start().expect_err("over another image").to_string();
+    assert!(e.contains("rw-other-image.ext4"), "{e}");
+    std::fs::rename(&disk, its.join("of-ext3")).unwrap();
+    std::fs::rename(&kept, &disk).unwrap();
+    sb.start().expect("with its first disk");
+    assert_eq!(sh(&sb, "cat /mine /of-the-image"), "mine\next4\n");
+    // One whose file system is destroyed is damaged, and over no other image.
+    stop();
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.write_all(&[0xff; 8192]).unwrap();
+    }
+    let e = sb.start().expect_err("a destroyed disk").to_string();
+    assert!(
+        e.contains("disk is damaged") && !e.contains("is another one"),
+        "{e}"
+    );
+    // So it is replaced, and not kept.
+    let out = new_disk();
+    assert!(out.status.success() && !kept.exists(), "{out:?}");
+    assert_eq!(sh(&sb, "test -e /mine || echo gone"), "gone\n");
     sb.remove(true).unwrap();
     std::fs::remove_file(&path).unwrap();
 

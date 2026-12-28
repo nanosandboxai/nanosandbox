@@ -162,9 +162,10 @@ pub fn guest_command(
 /// and never read here: a guest wrote it.
 ///
 /// `over`: the user's image that is the root, by its mark
-/// ([`super::disk_locks::mark_of`]). The disk holds only the changes to that image and has the
+/// ([`super::root_mark::mark_of`]). The disk holds only the changes to that image and has the
 /// mark as the UUID of its file system, wherever it is copied; that is all that is read of it.
-/// Over another image it would mix the files of both, so that is an error.
+/// Over another image it would mix the files of both, so that is an error. One without a file
+/// system is damaged: that is the guest's to find out, as of a disk over any other root.
 pub fn prepare_writable_disk(
     id: &str,
     disk_dir: &Path,
@@ -189,11 +190,18 @@ pub fn prepare_writable_disk(
     if let Some((image, mark)) = over {
         if !rw_disk.exists() {
             disk_image::create_marked_disk(&rw_disk, rw_bytes, mark)?;
-        } else if disk_image::disk_uuid(&rw_disk)? != mark {
+        } else if disk_image::disk_uuid(&rw_disk)?.is_some_and(|of| of != mark) {
+            let had = disk_over(disk_dir, mark).map_or_else(String::new, |disk| {
+                format!(
+                    ". The disk that it had over this one is {}: to go on with that, give it the \
+                     name {RW_DISK}, and the one there now another",
+                    disk.display()
+                )
+            });
             return Err(Error::SandboxCreationFailed(format!(
-                "{} ({}): put that one back, or give the sandbox a new disk with \
-                 `nanosb restart --new-disk <sandbox>` (installed packages and other files on \
-                 the disk are lost)",
+                "{} ({}): put that one back, or a copy of it, or give the sandbox a new disk \
+                 with `nanosb restart --new-disk <sandbox>` (its disk is kept in its folder, \
+                 with the installed packages and other files that are only there){had}",
                 runtime_config::ROOT_IMAGE_CHANGED,
                 image.display()
             )));
@@ -205,6 +213,17 @@ pub fn prepare_writable_disk(
         disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
     }
     Ok((rw_disk, rw_bytes))
+}
+
+/// A disk that was kept in `disk_dir` when the sandbox got a new one
+/// ([`runtime_config::OTHER_IMAGE_DISK`]), made over the image with `mark`.
+fn disk_over(disk_dir: &Path, mark: [u8; 16]) -> Option<PathBuf> {
+    let files = std::fs::read_dir(disk_dir).ok()?.flatten();
+    files.map(|e| e.path()).find(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(runtime_config::OTHER_IMAGE_DISK)
+            && matches!(disk_image::disk_uuid(path), Ok(Some(of)) if of == mark)
+    })
 }
 
 #[cfg(test)]
@@ -351,6 +370,13 @@ mod tests {
             why.contains("root.img") && why.contains("--new-disk"),
             "{why}"
         );
+        assert!(!why.contains("The disk that it had"), "{why}");
+        // One that it had over that image, and that was kept, is named.
+        let kept = d.path().join("rw-other-image-2.ext4");
+        disk_image::create_marked_disk(&kept, 64 << 20, [2; 16]).unwrap();
+        let why = over(2, false).unwrap_err();
+        assert!(why.contains("rw-other-image-2.ext4"), "{why}");
+        std::fs::remove_file(&kept).unwrap();
         // It goes with the disk, wherever that is copied.
         let copy = d.path().join("copy");
         std::fs::create_dir(&copy).unwrap();
@@ -360,6 +386,10 @@ mod tests {
             prepare_writable_disk("c", &copy, 64, false, None, over)
         };
         assert!(there(1).is_ok() && there(2).is_err());
+        // One whose file system is destroyed is damaged, whatever it was made over: that is
+        // the guest's to find out, as of any other disk.
+        std::fs::write(copy.join(RW_DISK), vec![0xff; 64 << 20]).unwrap();
+        there(1).unwrap();
         // A new disk is over the new image. One from a registry's is over none of the user's.
         over(2, true).unwrap();
         assert!(over(1, false).is_err());

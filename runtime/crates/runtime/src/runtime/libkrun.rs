@@ -2582,7 +2582,7 @@ impl LibkrunRuntime {
                 let spare_dir = base_dir.map(Path::to_path_buf);
                 let mark = d
                     .users_image
-                    .then(|| super::disk_locks::mark_of(&d.base, &d.base_format))
+                    .then(|| super::root_mark::mark_of(&d.base, &d.base_format))
                     .transpose()
                     .map_err(|e| format!("the disk image {}: {e}", d.base.display()))?;
                 let over = mark.map(|mark| (d.base.as_path(), mark));

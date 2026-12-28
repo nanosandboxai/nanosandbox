@@ -47,15 +47,16 @@ pub fn has_journal(path: impl AsRef<Path>) -> std::io::Result<bool> {
     Ok(get_u16(&sb, 56) == SUPER_MAGIC && get_u32(&sb, 92) & COMPAT_HAS_JOURNAL != 0)
 }
 
-/// The UUID of the file system in the raw image at `path`; nothing else is read.
-pub fn uuid(path: impl AsRef<Path>) -> std::io::Result<[u8; 16]> {
+/// The UUID of the file system in the raw image at `path`; nothing else is read. `None`: no
+/// ext2, ext3 or ext4 begins there (any more).
+pub fn uuid(path: impl AsRef<Path>) -> std::io::Result<Option<[u8; 16]>> {
     let mut sb = [0u8; 120];
     let mut f = std::fs::File::open(path)?;
     f.seek(SeekFrom::Start(1024))?;
     f.read_exact(&mut sb)?;
     let mut uuid = [0; 16];
     uuid.copy_from_slice(&sb[104..120]);
-    Ok(uuid)
+    Ok((get_u16(&sb, 56) == SUPER_MAGIC).then_some(uuid))
 }
 
 /// An empty journal's superblock (big-endian, unlike the file system's).

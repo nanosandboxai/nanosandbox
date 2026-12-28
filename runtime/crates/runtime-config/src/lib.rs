@@ -87,6 +87,10 @@ pub const PATCH_STAGE_DIR: &str = "/.nanosb/stage";
 pub const ROOT_IMAGE_CHANGED: &str =
     "the disk image of the root is another one than the sandbox's disk was made over";
 
+/// Beginning of the names of such disks once the sandbox has a new one: they are kept in its
+/// folder, `rw-other-image.ext4`, `rw-other-image-2.ext4`, …
+pub const OTHER_IMAGE_DISK: &str = "rw-other-image";
+
 /// Whether an image's root is to be a folder and not a disk (`NANOSB_OCI_ROOTFS=dir`; not
 /// on Windows, which has no such root).
 pub fn image_root_is_folder() -> bool {

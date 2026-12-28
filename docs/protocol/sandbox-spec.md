@@ -149,8 +149,14 @@ and several sandboxes can use one image at the same time, but no sandbox can hav
 writable mount meanwhile. That holds among sandboxes only: another program on the
 computer can still write to it, so leave it alone while a sandbox uses it. The sandbox's
 disk has only what differs from the image. When the image at the path is another one by the
-next start (its size, time or beginning), also of a snapshot's copy, the start is refused:
-put the first one back, or give the sandbox a new disk with `nanosb restart --new-disk`. An
+next start, also of a snapshot's copy, the start is refused. It is told by its size and its
+first 64 KiB as the sandbox reads them, where the file system has its UUID and when it was last
+written: a copy, a backup that is put back, another time of the file or the same disk as qcow2 are
+the same image. (An image that is built so that every build has the same UUID and times can be
+another one unseen: give each build its own.) Put the first one or a copy of it back, or give the
+sandbox a new disk with `nanosb restart --new-disk`: the old one is kept in the sandbox's folder
+as `rw-other-image.ext4`, and to go on with it over the first image, stop the sandbox and give it
+the name `rw.ext4`. An
 image that was not unmounted cleanly lacks its last changes: its journal is not applied, as
 nothing is written to it. Run `e2fsck` on it first. The file system begins with the image; one with partitions is
 refused. The image needs no boot loader, kernel or init. Its architecture has to be that of

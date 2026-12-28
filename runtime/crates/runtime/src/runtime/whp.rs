@@ -872,7 +872,7 @@ impl WhpRuntime {
         let spare_dir = base_dir.map(Path::to_path_buf);
         let format = config.rootfs.as_ref().and_then(|r| r.format.as_deref());
         let mark = users
-            .then(|| super::disk_locks::mark_of(&sb.base, format.unwrap_or("raw")))
+            .then(|| super::root_mark::mark_of(&sb.base, format.unwrap_or("raw")))
             .transpose()?;
         let over = mark.map(|mark| (sb.base.as_path(), mark));
         let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(

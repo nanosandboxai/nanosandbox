@@ -166,10 +166,16 @@ pub struct StartFailure {
 }
 
 impl StartFailure {
+    /// Whether the sandbox's disk is sound, but was made over another image than the root is
+    /// now. It has files that are nowhere else.
+    pub fn over_another_image(&self) -> bool {
+        self.reason.contains(runtime_config::ROOT_IMAGE_CHANGED)
+    }
+
     /// Whether the start failed on the sandbox's own disk, so that a new one helps: it is
     /// damaged, or was made over another image than the root is now.
     pub fn disk_damaged(&self) -> bool {
-        self.reason.contains(runtime_config::ROOT_IMAGE_CHANGED)
+        self.over_another_image()
             || self
                 .disk_damaged
                 .unwrap_or_else(|| self.reason.starts_with(DISK_DAMAGED))

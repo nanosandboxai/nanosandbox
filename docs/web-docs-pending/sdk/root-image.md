@@ -8,3 +8,8 @@ instead of an image from a registry, on macOS, Linux and Windows.
   or `ext2`. The file system has to begin with the image: one with partitions is refused.
 - Give `read_only: true`. Nothing is written into the image: each sandbox has a writable
   disk of its own over it, so several can use one image at the same time.
+- That disk belongs to the image. A copy of the image, a backup you put back or another time of
+  the file make no difference, but with another image at the path the sandbox does not start.
+  Put the first one back, or run `nanosb restart --new-disk <sandbox>`: the sandbox starts
+  over the new image, and its old disk is kept as `rw-other-image.ext4` in its folder. To go on
+  with that one over the first image, stop the sandbox and rename it to `rw.ext4`.

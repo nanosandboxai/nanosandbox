@@ -269,7 +269,9 @@ mod cli {
             allow_no_env: bool,
 
             /// Give a sandbox whose own disk is damaged a new one. Packages and
-            /// other files on the disk are lost; its state is kept
+            /// other files on the disk are lost; its state is kept. Also one whose
+            /// disk was made over another disk image than its root is now: that
+            /// disk stays in the sandbox's folder
             #[arg(long)]
             new_disk: bool,
 
@@ -1631,12 +1633,18 @@ mod cli {
             .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
                 Ok(()) => {
-                    swap.done();
+                    let kept = swap.done();
                     println!(
                         "{} Restarted {} on a new disk",
                         "✓".green(),
                         sandbox_id.bold()
                     );
+                    if let Some(kept) = kept {
+                        println!(
+                            "Its old disk is sound, but was made over another disk image. It stays at {}, with the installed packages and other files that are only there. Delete it once you don't need them.",
+                            kept.display()
+                        );
+                    }
                     print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
                         sandbox_id,
                     ));
