@@ -45,7 +45,8 @@ impl Setup {
     }
 
     fn restore(&self, n: u128, dst: &Path) -> Result<Metadata> {
-        restore(&self.store, &self.keys, Uuid::from_u128(n), LIMIT, dst)
+        let id = Uuid::from_u128(n);
+        restore(&self.store, &self.keys, id, LIMIT, None, dst)
     }
 
     fn checkpoint(&self, n: u128) -> Checkpoint {
@@ -169,6 +170,28 @@ fn only_changed_blocks_are_stored() {
     assert_same(&disk, &dst);
 }
 
+/// Blocks that an earlier disk has are not read from the store, and one that is
+/// not as it should be there is.
+#[test]
+fn an_earlier_disk_spares_the_store() {
+    let s = Setup::new();
+    let (disk, dst, have) = (s.path("disk.img"), s.path("new.img"), s.path("have.img"));
+    make_disk(&disk, 64 * MIB);
+    fs::copy(&disk, &have).unwrap();
+    write_at(&disk, 20 * MIB, b"new");
+    s.save(&disk, 1, Scope::Full).unwrap();
+    // It is shorter, and one of its blocks is another one.
+    let f = OpenOptions::new().write(true).open(&have).unwrap();
+    f.set_len(39 * MIB).unwrap();
+    write_at(&have, 5 * MIB, b"other");
+    fs::remove_file(s.block_file(1, 0)).unwrap();
+    let id = Uuid::from_u128(1);
+    restore(&s.store, &s.keys, id, LIMIT, Some(&have), &dst).unwrap();
+    assert_same(&disk, &dst);
+    fs::remove_file(&dst).unwrap();
+    assert!(matches!(s.restore(1, &dst), Err(Error::Missing(_))));
+}
+
 #[test]
 fn a_block_that_became_zero_leaves_the_list() {
     let s = Setup::new();
@@ -281,7 +304,7 @@ fn a_disk_over_the_limit_makes_no_file() {
     let (disk, dst) = (s.path("disk.img"), s.path("restored.img"));
     make_disk(&disk, 64 * MIB);
     s.save(&disk, 1, Scope::Full).unwrap();
-    let to = |limit| restore(&s.store, &s.keys, Uuid::from_u128(1), limit, &dst);
+    let to = |limit| restore(&s.store, &s.keys, Uuid::from_u128(1), limit, None, &dst);
     assert!(matches!(
         to(64 * MIB - 1),
         Err(Error::DiskTooLarge { bytes, limit }) if (bytes, limit) == (64 * MIB, 64 * MIB - 1)

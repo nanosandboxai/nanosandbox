@@ -2,14 +2,14 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use nanosb_platform::sparse::mark_sparse;
 use tempfile::TempPath;
 use uuid::Uuid;
 
-use crate::block::{self, BLOCK_BYTES};
+use crate::block::{self, BlockId, BLOCK_BYTES};
 use crate::error::{Error, Result};
 use crate::files::sync_parent;
 use crate::keys::SetKeys;
@@ -22,6 +22,10 @@ use crate::store::BlockStore;
 /// The largest disk is `max_disk_bytes`: a larger one is refused before a file
 /// is made, whatever the list says.
 ///
+/// `have` is an earlier disk of the volume, if there is one: a block that lies there
+/// at the same place is not read from the store. It is known by its content, so the
+/// disk may be of any age, or damaged.
+///
 /// The disk is written to `<dst>.partial`, and gets its name only when every
 /// block was checked and all is on the disk. On an error there is no `dst`
 /// and the partial file is deleted. Only a killed process leaves it; the next
@@ -32,6 +36,7 @@ pub fn restore(
     keys: &SetKeys,
     checkpoint: Uuid,
     max_disk_bytes: u64,
+    have: Option<&Path>,
     dst: &Path,
 ) -> Result<Metadata> {
     // Also a link that leads nowhere.
@@ -53,13 +58,25 @@ pub fn restore(
     })?;
     // From here on every way out deletes the partial file.
     let guard = TempPath::try_from_path(&partial).map_err(Error::io(&partial))?;
+    let mut have = match have {
+        Some(path) => Some((path, File::open(path).map_err(Error::io(path))?)),
+        None => None,
+    };
     let mut write = || -> Result<()> {
         mark_sparse(&file);
         file.set_len(metadata.disk_bytes)
             .map_err(Error::io(&partial))?;
         for (position, id) in &blocks {
-            let content = block::open(keys, *id, &store.get(id)?)?;
-            file.seek(SeekFrom::Start(u64::from(*position) * BLOCK_BYTES as u64))
+            let start = u64::from(*position) * BLOCK_BYTES as u64;
+            let known = match &mut have {
+                Some((path, disk)) => read_block(disk, start).map_err(Error::io(path))?,
+                None => None,
+            };
+            let content = match known.filter(|content| BlockId::of(keys, content) == *id) {
+                Some(content) => content,
+                None => block::open(keys, *id, &store.get(id)?)?,
+            };
+            file.seek(SeekFrom::Start(start))
                 .and_then(|_| file.write_all(&content))
                 .map_err(Error::io(&partial))?;
         }
@@ -81,6 +98,17 @@ pub fn restore(
         Error::io(dst)(e)
     })?;
     Ok(metadata)
+}
+
+/// The block at `start` of `disk`, or `None` past its end.
+fn read_block(disk: &mut File, start: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut content = vec![0; BLOCK_BYTES];
+    disk.seek(SeekFrom::Start(start))?;
+    match disk.read_exact(&mut content) {
+        Ok(()) => Ok(Some(content)),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn partial_path(dst: &Path) -> PathBuf {

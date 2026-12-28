@@ -42,7 +42,7 @@ fn the_golden_checkpoint_restores() {
 
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join("disk.img");
-    let metadata = restore(&store, &keys, checkpoint, metadata_bytes(&v), &disk).unwrap();
+    let metadata = restore(&store, &keys, checkpoint, metadata_bytes(&v), None, &disk).unwrap();
     assert_eq!(serde_json::to_value(&metadata).unwrap(), v["metadata"]);
     let block: Vec<u8> = (0..BLOCK_BYTES).map(|i| (i % 251) as u8).collect();
     let zeros = vec![0u8; BLOCK_BYTES];
