@@ -38,7 +38,7 @@ mod skills_gen;
 pub use agent_cmd::{AgentCommand, AgentCommandBuilder};
 pub use config_gen::{ConfigFile, ConfigGenerator, McpConfigFormat};
 pub use mount_planner::{
-    agent_state_prefixes, merged_config_path, resolve_agent_config_host_path,
+    agent_state_prefixes, merged_config_path, project_mount_point, resolve_agent_config_host_path,
     validate_agent_config, MountPlanner, PlannedFile, PlannedMount, GUEST_HOME,
 };
 pub use skills_gen::SkillsGenerator;

@@ -165,7 +165,7 @@ pub fn merged_config_path(relative_path: &str) -> Option<String> {
 
 /// The guest user's home directory. Pure agent images ship no `developer`
 /// user, so the runtime creates it at this fixed non-root home.
-pub const GUEST_HOME: &str = "/home/developer";
+pub use runtime_config::{project_mount_point, GUEST_HOME};
 
 /// Maximum number of `agent_config` files per sandbox.
 pub const MAX_AGENT_CONFIG_FILES: usize = 32;

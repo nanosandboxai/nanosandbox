@@ -336,6 +336,42 @@ fn config_of(sandbox_dir: &Path) -> serde_json::Value {
     serde_json::from_slice(&config).unwrap_or_default()
 }
 
+/// Where the sandbox in `sandbox_dir` has its project. Older versions put it at the
+/// guest home, and a sandbox keeps its place.
+pub fn project_place(sandbox_dir: &Path) -> String {
+    let config = config_of(sandbox_dir);
+    let place = config["project"]["mount_point"].as_str();
+    place.unwrap_or(runtime_config::GUEST_HOME).to_string()
+}
+
+/// A sandbox that exists keeps its project at the guest home, where older versions
+/// put it, when `config` only has the place that new ones get: the agent's
+/// conversations belong to that folder. Returns what to tell the user then.
+pub(crate) fn keep_place(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+) -> Option<String> {
+    let project = config.project.as_mut()?;
+    let new = runtime_config::project_mount_point(&project.path);
+    let made = config_of(sandbox_dir);
+    let at_home = made["project"].is_object()
+        && project_place(sandbox_dir).trim_end_matches('/') == runtime_config::GUEST_HOME;
+    if !at_home || project.mount_point != new {
+        return None;
+    }
+    project.mount_point = runtime_config::GUEST_HOME.into();
+    if config.workdir == new {
+        config.workdir = made["workdir"]
+            .as_str()
+            .unwrap_or(runtime_config::GUEST_HOME)
+            .into();
+    }
+    Some(format!(
+        "an earlier version made this sandbox with its project at {}, and it stays there. A new one has it at {new}: to change over, remove the sandbox and apply again, or write `mount_point: {}` to keep it without this notice.",
+        runtime_config::GUEST_HOME, runtime_config::GUEST_HOME
+    ))
+}
+
 /// Whether the root of the sandbox in `sandbox_dir`, which runs, is one that only this
 /// run has: v0.3.0 made a folder of the image for each run and deleted it with it. Its
 /// restart in place went on in that folder. (A root of the user's stays, and one that

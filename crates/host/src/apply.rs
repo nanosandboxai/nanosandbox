@@ -626,6 +626,9 @@ fn plan_apply_in(
     windows: bool,
     proc: &Path,
 ) -> anyhow::Result<ApplyPlan> {
+    let mut config = config.clone();
+    let kept = crate::agent::keep_place(sandbox_dir, &mut config.sandbox);
+    let config = &config;
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     // The records are asked in their own words.
     let config_dir = config.config_dir.as_deref();
@@ -763,7 +766,7 @@ fn plan_apply_in(
         .flatten();
     // (A folder that is not known counts as this one.)
     let only_folder = only_folder && base.is_some() && !force;
-    let notice: Vec<_> = [notice, elsewhere, of_old_run]
+    let notice: Vec<_> = [notice, kept, elsewhere, of_old_run]
         .into_iter()
         .flatten()
         .collect();

@@ -618,7 +618,7 @@ defaults:
   disk: 20480             # per-sandbox disk quota in MB (0 = unlimited)
   max_pids: 512           # guest process cap (0 = default 512)
   permissions: default
-  workdir: /home/developer  # guest working directory (default: the guest home)
+  workdir: /home/developer  # guest working directory (default: the project, else the guest home)
   workspace:
     mode: shared          # isolated | shared: where the TUI's panels and, on
                           # Windows, `nanosb apply` work; see "nanosb apply works
@@ -666,7 +666,7 @@ sandboxes:
     project:              # nanosb apply mounts this folder directly (no clone)
       path: .
       branch: main
-      mount_point: /home/developer
+      mount_point: /home/developer/my-app  # default: a folder in the home, named after the project
       auto_sync: false
 
   codex:
@@ -678,7 +678,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Refactor the module in /home/developer."
+    prompt: "Refactor the module in the project."
 
   cursor:
     type: cursor
@@ -693,7 +693,7 @@ sandboxes:
     type: opencode
     image: opencode
     auto_mode: true
-    prompt: "Scan the project in /home/developer for TODOs."
+    prompt: "Scan the project for TODOs."
 
   aider:
     type: aider
@@ -717,7 +717,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Scan the project in /home/developer for TODOs."
+    prompt: "Scan the project for TODOs."
     agent_config:
       .omo/omo.jsonc: |
         {
@@ -738,7 +738,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Refactor the module in /home/developer."
+    prompt: "Refactor the module in the project."
 
   oh-my-claude:
     type: oh-my-claude
@@ -746,7 +746,7 @@ sandboxes:
     env:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
     auto_mode: true
-    prompt: "Audit the codebase in /home/developer."
+    prompt: "Audit the codebase."
 ```
 
 Bare agent image names (`claude`, `codex`, `goose`, `cursor`, `opencode`,
@@ -755,10 +755,13 @@ Bare agent image names (`claude`, `codex`, `goose`, `cursor`, `opencode`,
 `ghcr.io/nanosandboxai/nanosandbox/<name>:latest`; any other bare name
 resolves to the matching Docker Hub library image.
 
-The guest working directory and the project mount point default to the guest
-user's **home directory** (`/home/developer`). There is no mandatory
-`/workspace`: set `workdir` or `project.mount_point` explicitly when your agent
-should start in a different directory.
+A project is mounted in a folder of its own inside the guest user's home, named
+after it (`/home/developer/<project>`), and the agent starts there. Without a
+project the working directory is the home (`/home/developer`). There is no
+mandatory `/workspace`: set `workdir` or `project.mount_point` explicitly when
+your agent should start in a different directory. A sandbox that an earlier
+version made with its project at the home itself keeps it there; write
+`mount_point: /home/developer` to have it so in a new one.
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or
 misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`
@@ -891,7 +894,7 @@ sandbox (`malformed detached leader authority`).
 
 A sandbox created with a git project (`/add --project`, the desktop's *Git
 repo*) works in an isolated clone of it: the clone, on its own `nanosb/<id>`
-branch, is what is mounted at `/home/developer`, so your folder changes only
+branch, is what the sandbox has as `/home/developer/<project>`, so your folder changes only
 through `/sync` / `/apply` (or your own `git fetch`). A folder that is not a git
 repository is mounted directly (the agent works in the folder; nothing is
 copied). For a folder holding several repositories, each is cloned and the

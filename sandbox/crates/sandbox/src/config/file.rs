@@ -720,12 +720,12 @@ fn resolve_with_scope(
             config.project = Some(ProjectConfig {
                 path,
                 branch: proj.branch.clone(),
-                mount_point: proj
-                    .mount_point
-                    .clone()
-                    .unwrap_or_else(|| "/home/developer".to_string()),
+                mount_point: proj.mount_point.clone().unwrap_or_default(),
                 auto_sync: proj.auto_sync.unwrap_or(false),
             });
+            if proj.mount_point.is_none() {
+                config.place_project();
+            }
         }
 
         // Agent: per-sandbox overrides defaults

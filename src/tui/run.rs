@@ -5164,7 +5164,11 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
             let answers =
                 runtime::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
             let client = runtime::exec::ExecClient::new(&sock);
-            let args = nanosb_host::clone_ops::discard_guest_args(&base);
+            let place = sandbox
+                .as_deref()
+                .map(|n| nanosb_host::agent::project_place(&supervisor_sandbox_dir(n)));
+            let place = place.unwrap_or_else(|| sandbox::deploy::GUEST_HOME.into());
+            let args = nanosb_host::clone_ops::discard_guest_args_at(&place, &base);
             if answers.probe().is_err() {
                 return Guest::NotAsked;
             }
@@ -5194,6 +5198,15 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     });
 }
 
+/// Where the panel's sandbox has its project.
+fn panel_project_place(panel: &super::app::AgentPanel) -> String {
+    let project = panel.original_config.as_ref();
+    project
+        .and_then(|c| c.sandbox.project.as_ref())
+        .map_or(sandbox::deploy::GUEST_HOME, |p| &p.mount_point)
+        .to_string()
+}
+
 /// `/mounts` — show the virtiofs/mount surface for the focused panel.
 fn handle_mounts(app: &mut App) {
     let panel = match app.panels.get(app.focused_panel) {
@@ -5203,8 +5216,10 @@ fn handle_mounts(app: &mut App) {
             return;
         }
     };
-    let lines = nanosb_host::clone_ops::mount_lines(&nanosb_host::clone_ops::mounts(
+    let place = panel_project_place(panel);
+    let lines = nanosb_host::clone_ops::mount_lines(&nanosb_host::clone_ops::mounts_at(
         panel.project_mount.as_ref(),
+        &place,
     ));
     push_panel_message(app, lines.join("\n"));
 }
@@ -5363,13 +5378,21 @@ fn copy_to_clipboard(text: &str) -> std::result::Result<(), String> {
 /// Get the focused panel's id, project mount root and exec socket, if available.
 fn panel_mount_root(
     app: &App,
-) -> Option<(u64, Option<std::path::PathBuf>, Option<std::path::PathBuf>)> {
+) -> Option<(
+    u64,
+    Option<super::upload::MountRoot>,
+    Option<std::path::PathBuf>,
+)> {
     let idx = app.focused_panel;
     let panel = app.panels.get(idx)?;
     let mount_root = panel
         .project_mount
         .as_ref()
-        .and_then(|pm| pm.worktree_base.clone());
+        .and_then(|pm| pm.worktree_base.clone())
+        .map(|host| super::upload::MountRoot {
+            host,
+            guest: panel_project_place(panel),
+        });
     let exec_sock = panel
         .supervisor_name()
         .map(|n| supervisor_sandbox_dir(n).join("exec.sock"))
@@ -7130,9 +7153,10 @@ pub(crate) fn add_agent_from_config(
             config.sandbox.project = Some(sandbox::ProjectConfig {
                 path: project_path.clone(),
                 branch: None,
-                mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+                mount_point: String::new(),
                 auto_sync: app.settings.gitsync.auto_sync,
             });
+            config.sandbox.place_project();
         }
     } else {
         // Config has a project — just set auto_sync from settings.

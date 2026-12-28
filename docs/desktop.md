@@ -3565,9 +3565,9 @@ Git; saved with the creation request, so a recreate keeps it):
   read-write there. No runtime or protocol change; the TUI's own create path
   (`setup_project_mount`) is unchanged.
 
-**The project's folder.** A sandbox the app creates mounts its project
+**The project's folder.** A new sandbox mounts its project
 (clone or folder) in a folder of its own under the guest home, named after
-the project, `/home/developer/<project>` (`new_agent::project_mount_point`:
+the project, `/home/developer/<project>` (`runtime_config::project_mount_point`, the same in the CLI, the TUI and `sandbox.yml`:
 letters, digits, `.`, `_` and `-`, anything else becomes `-`, never a
 leading `.` or `-`, `project` when nothing is left), and makes it the
 sandbox's `workdir`; the terminal session starts there
@@ -3586,8 +3586,8 @@ stay in the home, beside the project, no longer inside it. `/discard`
 resets the clone in the guest at that folder and `/mounts` shows it
 (`clone_ops::discard_guest_args_at`, `mounts_at`; the sandbox's `workdir`,
 `commands::workflow::guest_workspace`). Sandboxes created before keep
-`/home/developer` until recreated; the CLI, the TUI and `sandbox.yml`
-(`project.mount_point`) keep their default.
+`/home/developer`; `nanosb apply` keeps it for them too
+(`nanosb_host::agent::keep_place`).
 
 The default follows the folder: Git repo for a git repository (one or several
 repos), Folder otherwise, until Project as is picked by hand; a new project

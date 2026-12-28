@@ -28,11 +28,11 @@ pub use project::{
 };
 pub use spawn::{
     check_restart, check_restart_mounts, ended_with_run, ends_with_run, needs_clone,
-    older_run_lacks, older_run_note, prepare_agent_spawn, refuse_relative_paths,
+    older_run_lacks, older_run_note, prepare_agent_spawn, project_place, refuse_relative_paths,
     spawn_supervisor_foreground, spawn_supervisor_with_pid, supervisor_exe_default, terminal_of,
     whole_paths, wire_interactive_exec, AgentSpawn, ExecPty, CLONE_REMOVED,
 };
-pub(crate) use spawn::{config_before_whole, folder_of_run};
+pub(crate) use spawn::{config_before_whole, folder_of_run, keep_place};
 
 use crate::deploy::{
     wait_for_exec_channel, wait_for_running_progress, SUPERVISOR_START_TIMEOUT_SECS,

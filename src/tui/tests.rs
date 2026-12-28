@@ -928,7 +928,7 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()
-        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .find(|m| m.target == sandbox::deploy::project_mount_point(&src))
         .expect("a workspace mount");
     assert_eq!(std::path::PathBuf::from(&ws.host_path), clone);
     assert_ne!(std::path::PathBuf::from(&ws.host_path), src);
@@ -1590,7 +1590,7 @@ async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()
-        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .find(|m| m.target == sandbox::deploy::project_mount_point(&folder))
         .unwrap();
     assert_eq!(std::path::PathBuf::from(&ws.host_path), folder);
     // The line shows on screen.

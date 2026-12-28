@@ -440,8 +440,8 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
         .build();
     config.interactive = true;
     config.sandbox.command = Some("/bin/sh".to_string());
-    // Counts its runs in the project, and says what it was given.
-    let script = "cd /home/developer; echo run >> runs; \
+    // Counts its runs in the project, where it starts, and says what it was given.
+    let script = "echo run >> runs; \
                   echo \"RUN:$(wc -l < runs | tr -d ' ') GOT:[$TUI_TYPED]\"; \
                   while read line; do :; done";
     config.sandbox.command_args = vec!["-c".to_string(), script.to_string()];

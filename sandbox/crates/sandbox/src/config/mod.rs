@@ -644,9 +644,10 @@ impl AgentSandboxConfigBuilder {
         self.config.sandbox.project = Some(runtime_config::ProjectConfig {
             path: path.into(),
             branch: branch.map(String::from),
-            mount_point: "/home/developer".to_string(),
+            mount_point: String::new(),
             auto_sync: false,
         });
+        self.config.sandbox.place_project();
         self
     }
     pub fn agent_type(mut self, at: AgentType) -> Self {

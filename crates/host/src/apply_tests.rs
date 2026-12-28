@@ -738,6 +738,46 @@ fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
     c
 }
 
+/// A sandbox from before projects had a folder of their own keeps its project at
+/// the guest home, and is not made again. A new one gets the folder.
+#[test]
+fn an_older_sandbox_keeps_its_project_at_the_home() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, project) = (root.path().join("web"), root.path().join("my-app"));
+    std::fs::create_dir(&project).unwrap();
+    let mut c = project_config(&project);
+    c.sandbox.place_project();
+    let at = |p: &ApplyPlan| {
+        let project = p.rc.project.as_ref().unwrap().mount_point.clone();
+        (project, p.rc.workdir.clone())
+    };
+    let own = "/home/developer/my-app".to_string();
+    assert_eq!(
+        at(&plan_apply(&c, &dir, false).unwrap()),
+        (own.clone(), own)
+    );
+
+    // As the older version made it from the same file.
+    let home = "/home/developer".to_string();
+    let mut old = c.clone();
+    old.sandbox.project.as_mut().unwrap().mount_point = home.clone();
+    old.sandbox.workdir = home.clone();
+    let made = plan_apply(&old, &dir, false).unwrap();
+    write_state(&dir, &made.desired_hash, SandboxState::Stopped);
+    std::fs::write(dir.join("config.json"), &made.config_json).unwrap();
+    let p = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(at(&p), (home.clone(), home));
+    assert_eq!(p.action, ApplyAction::Started, "it is not made again");
+    assert!(p.notice.unwrap().contains("it stays there"));
+    assert_eq!(p.desired_hash, made.desired_hash);
+
+    // The file names the place: no notice. Another place moves it, as before.
+    assert_eq!(plan_apply(&old, &dir, false).unwrap().notice, None);
+    old.sandbox.project.as_mut().unwrap().mount_point = "/work".into();
+    let moved = plan_apply(&old, &dir, false).unwrap();
+    assert_eq!(moved.action, ApplyAction::Recreated);
+}
+
 /// A stopped sandbox of [`project_config`], as an earlier version made it on
 /// Windows: with a copy of its project on its own disk.
 fn write_copy(dir: &Path, project: &Path, hash: &str) {
