@@ -136,7 +136,7 @@ A non-OCI rootfs source. Only meaningful when `SandboxSpec.rootfs` is set.
 |---|---|---|---|---|---|
 | `kind` | `RootfsKind` | `kind` | `oci` | **yes** | `oci` \| `local_dir` \| `disk_image`. A `disk_image` root does not start on macOS and Linux yet: the start fails and says so. |
 | `path` | `Option<String>` | `path` | `None` (skip) | no | Directory (`local_dir`) or image file (`disk_image`). |
-| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`, which is all that a `disk_image` root on Windows can have. |
+| `fstype` | `Option<String>` | `fstype` | `None` (skip) | no | e.g. `ext4`. A `disk_image` root on Windows can have `ext4`, `ext3` and `ext2`. |
 | `format` | `Option<String>` | `format` | `None` (skip) | no | `raw` (default), `qcow2`, `vmdk`. |
 | `read_only` | `bool` | `read_only` | `false` | no | Attach the rootfs block device read-only. |
 

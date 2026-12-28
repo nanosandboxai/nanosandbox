@@ -354,7 +354,8 @@ fn plan(
 fn root_disk(config: &SandboxConfig, base: &Path) -> Result<Disk> {
     let own = config.rootfs.as_ref().filter(|r| !r.overlay);
     if let Some(fs) = own.and_then(|r| r.fstype.as_deref()) {
-        if fs != "ext4" {
+        // (The guest's ext4 driver mounts the two older ones too.)
+        if !["ext4", "ext3", "ext2"].contains(&fs) {
             return Err(unsupported(&format!("a disk-image rootfs with {fs}")));
         }
     }
@@ -1922,6 +1923,7 @@ mod tests {
         assert_eq!(qcow2, Ok((DiskFormat::Qcow2, true, 1)));
         // The image's own base is no image of the user's.
         assert_eq!(root(Some("ext4"), Some("raw"), true).unwrap().2, 0);
+        assert!(root(Some("ext3"), None, false).is_ok());
         assert!(root(Some("xfs"), None, false).unwrap_err().contains("xfs"));
         assert!(root(None, Some("vhd"), false).is_err());
     }
