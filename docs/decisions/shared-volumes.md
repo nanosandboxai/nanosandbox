@@ -100,7 +100,7 @@ it brings that size back.
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one
   volume with an old and a new runtime at the same time.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.
-- Snapshots of a sandbox do not include its shared volumes; a fork names the same ones.
+- Snapshots of a sandbox do not include its shared volumes. A fork names the same ones, but its home is a copy of the source's home as it is at the fork: only one of the two could run otherwise.
 - They work on a disk root and on a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim). There the guest init starts the agent and the program at once, so with a volume the agent
   boots the root: it mounts first and then becomes the program (`exec-agent boot --folder`).
 - A caller with its own disks, such as the containerd shim, uses `MountSpec.required` instead of a name: the same rules in the guest and the same lock, without the registry and the versions

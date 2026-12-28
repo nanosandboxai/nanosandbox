@@ -160,7 +160,8 @@ states in the gallery; the doc comment at the top of its file is the API.
   hook (field-specific rules; "" when fine) are checked in that order by
   `fieldProblem(value, rules)` (exported from `text-field`, so an app can
   check its state with the same messages). The message shows under the field
-  once it was left (blur) or `reportValidity()` ran (no browser bubble), with `aria-invalid`;
+  once it was left (blur; by a press, once that click is over, as the message moves what is
+  under the pointer) or `reportValidity()` ran (no browser bubble), with `aria-invalid`;
   validity (`setValidity`) follows the value at all times, so a form refuses
   to submit. An app's `error` wins over it. A typed value is never changed:
   only the stepper and ↑ / ↓ clamp to `min` / `max`.

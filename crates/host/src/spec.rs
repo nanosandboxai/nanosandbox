@@ -158,6 +158,11 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
     if let Some(h) = &spec.home {
         config.home = Some(h.clone());
     }
+    config.pull_policy = match spec.pull_policy {
+        nanosb_protocol::PullPolicy::Always => runtime_config::PullPolicy::Always,
+        nanosb_protocol::PullPolicy::Missing => runtime_config::PullPolicy::Missing,
+        nanosb_protocol::PullPolicy::Never => runtime_config::PullPolicy::Never,
+    };
     config.env = spec.env.clone();
     config.labels = spec.labels.clone();
     config.ephemeral = spec.ephemeral;
@@ -512,6 +517,21 @@ mod tests {
         assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
         let plain = mount_spec_to_mount(&MountSpec::bind("/", "/d")).unwrap();
         assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
+    }
+
+    #[test]
+    fn spec_to_config_keeps_the_pull_policy_for_every_start() {
+        for (policy, stored) in [
+            ("always", None),
+            ("missing", Some("missing")),
+            ("never", Some("never")),
+        ] {
+            let mut spec = SandboxSpec::new("alpine");
+            spec.pull_policy = serde_json::from_value(policy.into()).unwrap();
+            let config = serde_json::to_value(spec_to_config(&spec).unwrap()).unwrap();
+            // (The default is not written: as before, and as an older version reads it.)
+            assert_eq!(config.get("pull_policy").and_then(|p| p.as_str()), stored);
+        }
     }
 
     #[test]

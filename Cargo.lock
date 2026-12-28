@@ -5321,6 +5321,7 @@ dependencies = [
  "filetime",
  "flate2",
  "futures-util",
+ "hyper-util",
  "libc",
  "libkrun-sys",
  "log",

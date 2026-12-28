@@ -1439,6 +1439,8 @@ struct BootConfig {
     disk: Option<DiskMode>,
     /// See [`folder_ran_sign`].
     ran_sign: Option<PathBuf>,
+    /// [`SandboxConfig::hears_boot`].
+    hears_boot: bool,
     /// Where single files are staged on every boot (`file_mounts`).
     files_dir: PathBuf,
 }
@@ -1495,6 +1497,20 @@ struct SandboxState {
     boot_notices: Vec<String>,
     /// [`AGENT_RAN_FILE`] on the host, where the agent boots a folder root.
     folder_sign: Option<PathBuf>,
+    /// With what line the last start's agent ends its boot.
+    boot_end: Option<String>,
+}
+
+impl SandboxState {
+    /// The sandbox's variables, and the agent's line for the end of the boot.
+    fn boot_env(&self) -> HashMap<String, String> {
+        let mut env = self.env.clone();
+        // (It is ours to say.)
+        env.remove(runtime_config::BOOT_END_ENV);
+        let mark = self.boot_end.clone();
+        env.extend(mark.map(|m| (runtime_config::BOOT_END_ENV.to_string(), m)));
+        env
+    }
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -2174,6 +2190,19 @@ impl LibkrunRuntime {
         runtime_config::boot_failure(&Self::agent_sign(sandboxes.get(id)?)?)
     }
 
+    /// See [`super::VmDriver::boot_output`].
+    pub fn boot_output(&self, id: &str) -> Option<super::BootOutput> {
+        let sandboxes = self.lock_sandboxes();
+        let s = sandboxes.get(id)?;
+        let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        Some(super::BootOutput {
+            end_mark: s.boot_end.clone()?,
+            ran_sign: s.rootfs_path.join(sign),
+            kernel_log: None,
+            kernel_log_from: 0,
+        })
+    }
+
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         let sandboxes = self.lock_sandboxes();
@@ -2522,6 +2551,7 @@ impl LibkrunRuntime {
                 docker: config.docker.clone(),
                 disk,
                 ran_sign: folder_ran_sign(config),
+                hears_boot: config.hears_boot,
                 files_dir: super::file_mounts::files_dir(&match bundle_path {
                     Some(b) => b.to_path_buf(),
                     None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
@@ -2532,6 +2562,7 @@ impl LibkrunRuntime {
             boot_env_file: None,
             boot_notices: Vec::new(),
             folder_sign: None,
+            boot_end: None,
         };
 
         info!(
@@ -2794,12 +2825,19 @@ impl LibkrunRuntime {
                 // (Not in a folder of the user's.)
                 let base_dir = d.base.parent().filter(|_| !d.users_image);
                 let spare_dir = base_dir.map(Path::to_path_buf);
+                let mark = d
+                    .users_image
+                    .then(|| super::root_mark::mark_of(&d.base, &d.base_format))
+                    .transpose()
+                    .map_err(|e| format!("the disk image {}: {e}", d.base.display()))?;
+                let over = mark.map(|mark| (d.base.as_path(), mark));
                 let (rw, rw_bytes) = super::disk_boot::prepare_writable_disk(
                     sandbox_id,
                     &d.disk_dir,
                     d.quota_mb,
                     d.fresh,
                     spare_dir.as_deref(),
+                    over,
                 )
                 .map_err(|e| format!("writable disk: {e}"))?;
                 spare = spare_dir.map(|dir| (dir, rw_bytes));
@@ -3201,6 +3239,11 @@ impl LibkrunRuntime {
         };
 
         info!("Starting VM (next mode) for sandbox '{}'", id);
+        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+            let asks = state.boot.hears_boot && state.boot.disk.is_some();
+            let agent = asks.then(|| disk_agent_host_path(&extra_mounts));
+            state.boot_end = agent.and_then(|a| super::disk_boot::boot_end_mark(&a));
+        }
         // Before the workload does anything.
         if let Err(e) = self.publish_ports(id).await {
             let _ = self.destroy(id).await;
@@ -3240,7 +3283,7 @@ impl LibkrunRuntime {
                     .gvproxy
                     .as_ref()
                     .map(|g| g.socket_path().to_string_lossy().to_string()),
-                state.env.clone(),
+                state.boot_env(),
                 state.user.clone(),
                 state.home.clone(),
                 state.workdir.clone(),

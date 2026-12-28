@@ -243,15 +243,23 @@ and the runtime's error. While the supervisor waits for the guest exec agent
 (`guest`, capped for a VM that runs: see below), it watches the VM subprocess:
 if the VM exits first, the wait ends at once and the failure is `guest` with
 `the VM exited (code N) before its guest agent answered: <the VM's last log
-lines>`. Those lines are quoted from the stderr of the VM boot subprocess
-(`internal-boot-vm`: libkrun's own messages, e.g. "Couldn't find or load
-libkrunfw.5.dylib", and the boot child's), not from the guest console; they
-are kept in memory from the forwarded stderr, so the reason does not depend
-on where the supervisor log goes. On Windows nothing is forwarded: the lines are
-the guest kernel's, from the VM process's own log, and the guest agent's, from the
-console. They count only when the console ended without the line by which the
-agent says that its boot is over (`NANOSB_BOOT_END_MARK`, taken out of the log; an
-agent from before gives no lines), so a workload's own are never among them.
+lines>`. Those lines are, on every system, first the guest kernel's, its init's and
+the VM process's own (e.g. "Couldn't find or load libkrunfw.5.dylib"), and then the
+guest agent's, which come on the console. When the agent ended the boot itself, only
+its last line is quoted, which says why: `the VM exited (code 125) before its guest
+agent answered: exec-agent boot: rootfs patches: remove /etc: Is a directory (os
+error 21)`. The agent's lines count only when the console ended without the line by
+which the agent says that its boot is over (`NANOSB_BOOT_END_MARK`, taken out of the
+log; an agent from before gives no lines), so a workload's own are never among them.
+What is needed to become the workload's user is tried before that line, in a process of
+its own. The line is only asked for by the supervisor, which takes it out
+(`SandboxConfig.hears_boot`): whoever uses the runtime crate directly never sees it.
+Each line is made one plain line of at most 300 characters; a longer one loses its
+middle, as the cause stands at its end. The first kind is
+forwarded to the supervisor's log on macOS and Linux and kept in memory from there,
+so the reason does not depend on where that log goes; on Windows it is read from the
+VM process's own log, and counts only under the same condition. A root that is a
+folder has no agent that sets it up: there are only the lines of the first kind.
 Damage that shows only when the workload's program is read (exit code 126 or 127)
 comes after that line: on Windows such a start fails with that program as the
 reason, and the disk is not called damaged. On
