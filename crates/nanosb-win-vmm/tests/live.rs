@@ -74,6 +74,22 @@ fn collect(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String>
     })
 }
 
+/// The exit code of `vm`, or `None` for one that did not end within `limit`: it is
+/// ended then.
+fn wait_at_most(vm: &mut VmHandle, limit: Duration) -> Option<i32> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(code) = vm.try_wait().unwrap() {
+            return Some(code);
+        }
+        if Instant::now() >= deadline {
+            vm.kill().unwrap();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Lines of a stream, delivered through a channel.
 fn lines(r: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
@@ -343,10 +359,12 @@ fn the_first_output_is_there_on_a_busy_host() {
                         let mut vm = f.spawn(spec);
                         let out = collect(vm.take_stdout().unwrap());
                         let err = collect(vm.take_stderr().unwrap());
-                        let code = vm.wait().unwrap();
+                        // (Its init waits ten seconds at most.)
+                        let code = wait_at_most(&mut vm, Duration::from_secs(120));
                         let (out, err) = (out.join().unwrap(), err.join().unwrap());
-                        if (code, out.as_str(), err.as_str()) != (7, "out\n", "err\n") {
-                            wrong.push(format!("exit {code}, {out:?}, {err:?}"));
+                        if (code, out.as_str(), err.as_str()) != (Some(7), "out\n", "err\n") {
+                            let how = code.map_or("did not end".into(), |c| format!("exit {c}"));
+                            wrong.push(format!("VM {n}: {how}, {out:?}, {err:?}"));
                         }
                     }
                     wrong
