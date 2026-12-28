@@ -44,9 +44,8 @@ impl WorkState {
     }
 }
 
-/// Where the last start leaves what its boot says, on a backend that does not
-/// forward it to this process's log ([`VmDriver::boot_output`]). The guest
-/// agent's lines come first on the console's stderr, before the workload's.
+/// Where the last start leaves what its boot says ([`VmDriver::boot_output`]). The
+/// guest agent's lines come first on the console's stderr, before the workload's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootOutput {
     /// The line the guest agent writes there when the boot is over
@@ -54,8 +53,9 @@ pub struct BootOutput {
     pub end_mark: String,
     /// Not empty from just before the workload's program is executed.
     pub ran_sign: PathBuf,
-    /// The VM process's log, with the guest kernel's console in it.
-    pub kernel_log: PathBuf,
+    /// The VM process's log, with the guest kernel's console in it (Windows). `None`:
+    /// its lines are in this process's log, as `[vm-<id>] <line>`.
+    pub kernel_log: Option<PathBuf>,
     /// Where this start's lines begin in it.
     pub kernel_log_from: u64,
 }
@@ -96,9 +96,9 @@ pub trait VmDriver: Send + Sync {
     fn boot_notices(&self, id: &str) -> Vec<String>;
     /// Why the guest agent gave up the last boot, when it said so.
     fn boot_failure(&self, id: &str) -> Option<String>;
-    /// Where the lines of the last boot are (Windows). `None`: they are in this
-    /// process's log, as `[vm-<id>] <line>`, or the guest's agent is an older one
-    /// that does not say where they end.
+    /// Where the lines of the last boot are. `None`: the root is a folder, which no
+    /// agent sets up, or the guest's agent is an older one that does not say where
+    /// they end; what the VM process said is in this process's log.
     fn boot_output(&self, _id: &str) -> Option<BootOutput> {
         None
     }
@@ -191,6 +191,9 @@ impl VmDriver for super::LibkrunRuntime {
     }
     fn boot_failure(&self, id: &str) -> Option<String> {
         super::LibkrunRuntime::boot_failure(self, id)
+    }
+    fn boot_output(&self, id: &str) -> Option<BootOutput> {
+        super::LibkrunRuntime::boot_output(self, id)
     }
     fn killed(&self, id: &str) {
         super::LibkrunRuntime::killed(self, id)
