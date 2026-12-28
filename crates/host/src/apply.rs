@@ -473,17 +473,23 @@ impl ApplyPlan {
 /// `rc` with the paths of its file as the last apply of it saved them, in the
 /// sandbox's records: earlier versions put them after the folder as the file was
 /// named (`app` for `-f sandbox.yml`, `work/app` for `-f work/sandbox.yml`). `None`
-/// when that was not a file in `config_dir`, as far as its name says.
+/// when that was not a file in `config_dir`: `base` is the folder that a relative name
+/// starts at; where that is not known, as far as the name says.
 fn as_recorded(
     rc: &runtime_config::SandboxConfig,
     config_dir: Option<&Path>,
     sandbox_dir: &Path,
+    base: Option<&Path>,
 ) -> Option<runtime_config::SandboxConfig> {
     let read = |file: &str| std::fs::read(sandbox_dir.join(file)).ok();
     let origin: Origin = serde_json::from_slice(&read("origin.json")?).ok()?;
     let manifest = PathBuf::from(origin.manifest_path?);
     let (named, config_dir) = (manifest.parent()?, config_dir?);
-    if !names_folder(named, config_dir) {
+    let same = match base.filter(|_| named.is_relative()) {
+        Some(base) => is_folder(&base.join(named), config_dir),
+        None => names_folder(named, config_dir),
+    };
+    if !same {
         return None;
     }
     // Those that were whole in the file already stay as they are.
@@ -521,12 +527,8 @@ fn as_recorded(
 /// folder that a relative one started at is not known: it is one if it leads to
 /// `dir` from there or from a folder above, or has the same end.
 fn names_folder(named: &Path, dir: &Path) -> bool {
-    use nanosb_platform::fs::path_file_id;
     use std::path::Component;
-    let is_dir = |path: &Path| {
-        let ids = (path_file_id(path), path_file_id(dir));
-        path == dir || matches!(ids, (Ok(a), Ok(b)) if a == b)
-    };
+    let is_dir = |path: &Path| is_folder(path, dir);
     if named.is_absolute() {
         return is_dir(named);
     }
@@ -542,6 +544,35 @@ fn names_folder(named: &Path, dir: &Path) -> bool {
         }
     }
     dir.ends_with(end)
+}
+
+/// Whether `path` is the folder `dir`, by whatever name.
+fn is_folder(path: &Path, dir: &Path) -> bool {
+    use nanosb_platform::fs::path_file_id;
+    let ids = (path_file_id(path), path_file_id(dir));
+    path == dir || matches!(ids, (Ok(a), Ok(b)) if a == b)
+}
+
+/// The paths that `nanosb apply` of an earlier version saved for the sandbox in
+/// `sandbox_dir` without the folder they start at, each as code.
+fn folderless(sandbox_dir: &Path) -> Vec<String> {
+    let read = |file: &str| std::fs::read(sandbox_dir.join(file)).unwrap_or_default();
+    let origin: Origin = serde_json::from_slice(&read("origin.json")).unwrap_or_default();
+    let saved = serde_json::from_slice::<runtime_config::SandboxConfig>(&read("config.json"));
+    let Some(saved) = saved.ok().filter(|_| origin.manifest_path.is_some()) else {
+        return Vec::new();
+    };
+    let mounts = saved.mounts.iter().map(|m| &m.host_path);
+    let paths = mounts.chain(saved.project.iter().map(|p| &p.path));
+    // (`~name/x` was never a path from the file's folder.)
+    let relative = |p: &&PathBuf| p.is_relative() && !p.to_string_lossy().starts_with('~');
+    let shown = |p: &PathBuf| match p.as_os_str().is_empty() {
+        true => "`.`".to_string(),
+        false => format!("`{}`", p.display()),
+    };
+    let mut shown: Vec<_> = paths.filter(relative).map(shown).collect();
+    shown.dedup();
+    shown
 }
 
 /// Save the project's path in the records of the sandbox in `sandbox_dir` as `new`,
@@ -573,10 +604,29 @@ fn plan_apply_on(
     force: bool,
     windows: bool,
 ) -> anyhow::Result<ApplyPlan> {
+    plan_apply_in(config, sandbox_dir, force, windows, Path::new("/proc"))
+}
+
+/// [`plan_apply_on`]; `proc`: `/proc`, where there is one.
+fn plan_apply_in(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &Path,
+    force: bool,
+    windows: bool,
+    proc: &Path,
+) -> anyhow::Result<ApplyPlan> {
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     // The records are asked in their own words.
     let config_dir = config.config_dir.as_deref();
-    let mut recorded = as_recorded(&rc, config_dir, sandbox_dir).unwrap_or_else(|| rc.clone());
+    let folderless = folderless(sandbox_dir);
+    let origin = crate::boot_env::origin(sandbox_dir);
+    let base = (origin.manifest_path.as_deref())
+        .filter(|_| !folderless.is_empty())
+        .and_then(|manifest| crate::agent::folder_of_run(sandbox_dir, manifest, proc));
+    let base = base.as_deref();
+    let old_form =
+        |rc: &runtime_config::SandboxConfig| as_recorded(rc, config_dir, sandbox_dir, base);
+    let mut recorded = old_form(&rc).unwrap_or_else(|| rc.clone());
     let notice =
         crate::deploy::place_workspace(sandbox_dir, &mut recorded, config.own_disk, windows);
     rc.workspace_mode = recorded.workspace_mode;
@@ -603,7 +653,7 @@ fn plan_apply_on(
     let desired_hash = recorded_hash(&config_json, &rc.env, salt.as_ref());
     let (_, desired_env) = split_recorded(&desired_hash);
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
-    let old_form = match as_recorded(&rc, config_dir, sandbox_dir) {
+    let old_form = match old_form(&rc) {
         Some(old) => Some(extract_boot_env(&serde_json::to_string(&old)?)?.0),
         None => None,
     };
@@ -657,14 +707,44 @@ fn plan_apply_on(
             OldVm::Unsure => of_old_run = Some(may_hang(&config.sandbox.name, sandbox_dir)),
         }
     }
+    // Paths without their folder may lead to another one than this file's.
+    let own_disk =
+        old_project.is_some() && rc.workspace_mode == runtime_config::WorkspaceMode::Isolated;
+    let goes_on = match action {
+        ApplyAction::Unchanged => true,
+        ApplyAction::Started => windows && own_disk,
+        _ => false,
+    };
+    let elsewhere = match (base, config_dir) {
+        _ if folderless.is_empty() => None,
+        (Some(base), Some(here)) if action == ApplyAction::Recreated => {
+            let named = origin.manifest_path.as_deref().map(Path::new);
+            let its = base.join(named.and_then(Path::parent).unwrap_or(Path::new("")));
+            (!is_folder(&its, here)).then(|| {
+                format!(
+                    "it works in {} now, and is made again for {}.",
+                    its.display(),
+                    here.display()
+                )
+            })
+        }
+        (None, Some(here)) if goes_on => Some(format!(
+            "an earlier version saved {} of it without the folder that starts at, so it is not known here whether it works in {} or in another folder. If that is another one, `nanosb apply --force --sandbox {}` makes it again for this one.",
+            folderless.join(", "),
+            here.display(),
+            nanosb_platform::shell::word_or(&config.sandbox.name, "name")
+        )),
+        _ => None,
+    };
     // Said by the dry run too, while the files can still be copied.
     let ends = (action == ApplyAction::Recreated && !refused)
         .then(|| crate::agent::ends_with_run(sandbox_dir))
         .flatten();
-    let notice = match (notice, of_old_run) {
-        (Some(one), Some(two)) => Some(format!("{one} {two}")),
-        (one, two) => one.or(two),
-    };
+    let notice: Vec<_> = [notice, elsewhere, of_old_run]
+        .into_iter()
+        .flatten()
+        .collect();
+    let notice = (!notice.is_empty()).then(|| notice.join(" "));
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),

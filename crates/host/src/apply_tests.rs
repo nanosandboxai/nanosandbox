@@ -972,3 +972,63 @@ fn apply_on_windows_knows_a_disk_by_the_old_name_of_its_project() {
     let p = plan_apply_on(&from_file("other/app"), &dir, false, true).unwrap();
     assert!(p.refused, "{:?}", p.action);
 }
+
+/// The same project copied to another folder, with a manifest that an earlier version
+/// saved as `sandbox.yml`: the sandbox works in the folder it was applied in, which its
+/// supervisor is still in on Linux. Where that is not known it is said.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_the_project_is_another_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (first, copy) = (root.join("first"), root.join("copy"));
+    for folder in [&first, &copy] {
+        std::fs::create_dir_all(folder.join("app/.git")).unwrap();
+        std::fs::write(folder.join("sandbox.yml"), "").unwrap();
+    }
+    let dir = root.join("sandboxes/web");
+    let from = |folder: &Path| {
+        let mut c = project_config(&folder.join("app"));
+        c.config_dir = Some(folder.to_path_buf());
+        c
+    };
+    let mut old = plan_apply(&from(&first), &dir, false).unwrap().rc;
+    old.project.as_mut().unwrap().path = PathBuf::from("app");
+    let old = serde_json::to_string(&old).unwrap();
+    write_state(&dir, &config_hash(&old), SandboxState::Running);
+    std::fs::write(dir.join("config.json"), &old).unwrap();
+    std::fs::write(dir.join("rw.ext4"), "").unwrap();
+    let origin = Origin::manifest(Some("sandbox.yml".into()), Vec::new());
+    std::fs::write(dir.join("origin.json"), origin.to_json()).unwrap();
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let mut state = state;
+    state["supervisor_pid"] = std::process::id().into();
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
+    let proc = root.join("proc");
+    let plan = |folder: &Path| plan_apply_in(&from(folder), &dir, false, false, &proc).unwrap();
+
+    // Nobody knows: it is left alone, and the user is told.
+    for folder in [&first, &copy] {
+        let p = plan(folder);
+        assert_eq!(p.action, ApplyAction::Unchanged);
+        let said = p.notice.unwrap();
+        for part in [
+            "`app`",
+            "--force --sandbox web",
+            &folder.display().to_string(),
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    let its = proc.join(std::process::id().to_string());
+    std::fs::create_dir_all(&its).unwrap();
+    std::os::unix::fs::symlink(&first, its.join("cwd")).unwrap();
+    let p = plan(&first);
+    assert_eq!((p.action, p.notice), (ApplyAction::Unchanged, None));
+    let p = plan(&copy);
+    assert_eq!(p.action, ApplyAction::Recreated);
+    let said = p.notice.unwrap();
+    assert!(said.contains(&first.display().to_string()), "{said}");
+}

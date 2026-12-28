@@ -359,11 +359,8 @@ fn from_folder(sandbox_dir: &Path) -> (String, &'static str) {
     if applied.still_relative().is_empty() {
         return Default::default();
     }
-    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
-    let proc = supervisor.map(|pid| Path::new("/proc").join(pid.to_string()));
     let manifest = applied.origin.manifest_path.unwrap_or_default();
-    match proc.and_then(|proc| apply_folder(&proc, &manifest)) {
+    match folder_of_run(sandbox_dir, &manifest, Path::new("/proc")) {
         Some(folder) => {
             let folder = nanosb_platform::shell::word_or(&folder.to_string_lossy(), "<folder>");
             (format!(" --from {folder}"), "")
@@ -373,6 +370,15 @@ fn from_folder(sandbox_dir: &Path) -> (String, &'static str) {
             " (<folder>: the folder `nanosb apply` was run in)",
         ),
     }
+}
+
+/// [`apply_folder`] of the sandbox in `sandbox_dir`, while it runs; `proc`: `/proc`.
+pub(crate) fn folder_of_run(sandbox_dir: &Path, manifest: &str, proc: &Path) -> Option<PathBuf> {
+    use crate::supervisor::client::{Life, SupervisorClient};
+    let client = SupervisorClient::at(sandbox_dir.to_path_buf());
+    // (The pid of one that ended may be another program's.)
+    let state = (client.life() == Life::Up).then(|| client.read_state());
+    apply_folder(&proc.join(state??.supervisor_pid?.to_string()), manifest)
 }
 
 /// The folder in which `nanosb apply` was run with its `manifest`, when the supervisor
