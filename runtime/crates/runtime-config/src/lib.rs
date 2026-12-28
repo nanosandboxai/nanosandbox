@@ -779,6 +779,23 @@ pub struct Mount {
     /// sign-in not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_top: Vec<String>,
+
+    /// Folders that the volume does not have: at their places in it are folders of the
+    /// sandbox's own root, so what is written there is never in the volume and lives as
+    /// long as the sandbox. The folders of [`Self::on_top`] can lie in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_out: Vec<String>,
+}
+
+/// The variable that has Claude Code keep `.claude.json`, which can have a key, in its
+/// folder instead of the home: given where that folder is kept out of a volume at the home
+/// ([`Mount::keep_out`]). The caller gives way to one that the sandbox has already.
+pub fn claude_folder_env(mounts: &[Mount]) -> Option<(&'static str, String)> {
+    let home = mounts
+        .iter()
+        .find(|m| m.keep_out.iter().any(|f| f == ".claude"))?;
+    let home = home.container_path.trim_end_matches('/');
+    Some(("CLAUDE_CONFIG_DIR", format!("{home}/.claude")))
 }
 
 /// The file beside the disk of a shared volume that the VM writing to it locks
@@ -836,6 +853,7 @@ impl Mount {
             volume: None,
             required: false,
             on_top: Vec::new(),
+            keep_out: Vec::new(),
         }
     }
 

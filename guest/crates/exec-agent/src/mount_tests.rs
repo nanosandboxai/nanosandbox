@@ -6,9 +6,17 @@ use std::path::{Path, PathBuf};
 
 use exec_agent::tree::{open_dir, Tree, User};
 
-use crate::{apply_one_mount, home, MountPlan};
+use crate::{home, MountPlan};
 
 const UID: u32 = 4242;
+
+/// [`crate::apply_one_mount`] of a mount without folders on top.
+fn apply_one_mount(plan: &MountPlan, tree: &Tree) -> Result<std::os::fd::OwnedFd, String> {
+    let mut on_top = Vec::new();
+    let mounted = crate::apply_one_mount(plan, tree, &mut on_top)?;
+    assert!(on_top.is_empty());
+    Ok(mounted)
+}
 
 struct Root(PathBuf);
 
@@ -658,7 +666,7 @@ fn a_volume_is_filled_once() {
     let fds = || (open_dir(&disk).unwrap(), open_dir(&below).unwrap());
     let fill = || {
         let (disk, below) = fds();
-        crate::volume::fill(&disk, &below, None).unwrap()
+        crate::volume::fill(&disk, &below, None, &[]).unwrap()
     };
     assert!(fill());
     std::fs::write(disk.join("new"), "mine").unwrap();
@@ -724,46 +732,77 @@ fn a_volume_belongs_to_the_user() {
     }
 }
 
-/// A folder of a volume stays in sight below a mount that covers it, and nothing else
-/// of the volume does: a sign-in beside it goes to what is mounted there.
+/// What the volume mounted at `home` itself has, without what is mounted in it.
+fn alone(root: &Root, home: &Path) -> PathBuf {
+    let volume = root.at("volume");
+    std::fs::create_dir(&volume).unwrap();
+    let c = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+    let (from, to, none) = (c(home), c(&volume), std::ptr::null());
+    let bound =
+        unsafe { libc::mount(from.as_ptr(), to.as_ptr(), none, libc::MS_BIND, none.cast()) };
+    assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
+    volume
+}
+
+/// Conversations go into the volume, and a sign-in beside them does not: neither where a
+/// share of the host covers the folder, nor where the sandbox's own does. What is in that
+/// one, from this sandbox's last run, does not come with the first contents either.
 #[test]
-fn a_folder_of_a_volume_is_put_on_top_of_what_covers_it() {
+fn a_volume_has_the_conversations_and_no_sign_in() {
     let Some((root, tree)) = Root::new("vol-top") else {
         return;
     };
     let home = root.at("home/dev");
-    let disk = apply_one_mount(&volume("/home/dev"), &tree).unwrap();
-    // From an earlier sandbox.
-    std::fs::create_dir_all(home.join(".agent/talks")).unwrap();
-    std::fs::write(home.join(".agent/talks/one"), "first").unwrap();
-    let taken = [".agent/talks", ".agent/new/deep"]
-        .map(|folder| (folder, crate::take_folder(folder, &disk, &tree).unwrap()));
+    std::fs::create_dir_all(home.join(".tool")).unwrap();
+    std::fs::write(home.join(".tool/key"), "from before").unwrap();
+    std::fs::write(home.join("settings"), "mine").unwrap();
+    let mut plan_home = volume("/home/dev");
+    plan_home.on_top = vec![".agent/talks".into(), ".hand/new/talks".into()];
+    plan_home.keep_out = vec![".hand".into(), ".tool".into(), ".config/tool".into()];
+    let mut on_top = Vec::new();
+    crate::apply_one_mount(&plan_home, &tree, &mut on_top).unwrap();
     apply_one_mount(&plan("/home/dev/.agent", "tmpfs", None), &tree).unwrap();
     assert!(!home.join(".agent/talks").exists());
-    for (folder, taken) in &taken {
-        crate::put_on_top(&Path::new("/home/dev").join(folder), taken, &tree).unwrap();
-    }
-    let read = |p: &str| std::fs::read(home.join(p)).unwrap();
-    assert_eq!(read(".agent/talks/one"), b"first");
-    std::fs::write(home.join(".agent/talks/two"), "second").unwrap();
-    std::fs::write(home.join(".agent/sign-in"), "token").unwrap();
-    assert_eq!(owner_and_mode(&home.join(".agent/new/deep")).0, UID);
+    on_top.iter().for_each(|folder| folder.put(&tree).unwrap());
 
-    // What the volume itself has, without what is mounted in it.
-    let volume = root.at("volume");
-    std::fs::create_dir(&volume).unwrap();
-    let c = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
-    let (from, to, none) = (c(&home), c(&volume), std::ptr::null());
-    let bound =
-        unsafe { libc::mount(from.as_ptr(), to.as_ptr(), none, libc::MS_BIND, none.cast()) };
-    assert_eq!(bound, 0, "{}", std::io::Error::last_os_error());
-    let inside = volume.join(".agent");
-    assert_eq!(std::fs::read(inside.join("talks/two")).unwrap(), b"second");
-    assert!(!inside.join("sign-in").exists());
-    assert_eq!(owner_and_mode(&inside.join("new")).0, UID);
+    let write = |p: &str| std::fs::write(home.join(p), "new").unwrap();
+    let talks = [".agent/talks/one", ".hand/new/talks/one", ".config/other"];
+    let sign_ins = [
+        ".agent/sign-in",
+        ".hand/sign-in",
+        ".tool/key.new",
+        ".config/tool/key",
+    ];
+    talks.iter().chain(&sign_ins).for_each(|p| write(p));
+    // A tool renews its sign-in like this.
+    std::fs::rename(home.join(".tool/key.new"), home.join(".tool/key")).unwrap();
+    assert_eq!(std::fs::read(home.join(".tool/key")).unwrap(), b"new");
+    for own in [
+        ".hand",
+        ".hand/new",
+        ".hand/new/talks",
+        ".config",
+        ".config/tool",
+    ] {
+        assert_eq!(owner_and_mode(&home.join(own)).0, UID, "{own}");
+    }
+    assert_eq!(owner_and_mode(&home.join(".config/tool")).2, 0o700);
+
+    let volume = alone(&root, &home);
+    for there in talks.iter().chain(&["settings"]) {
+        assert!(volume.join(there).exists(), "{there}");
+    }
+    for not in [
+        ".agent/sign-in",
+        ".hand/sign-in",
+        ".tool/key",
+        ".config/tool/key",
+    ] {
+        assert!(!volume.join(not).exists(), "{not}");
+    }
 }
 
-/// A volume can come from another sandbox: a link in it has nothing else mounted.
+/// A volume can come from another sandbox: a link in it, or a file, stops the start.
 #[test]
 fn a_link_in_a_volume_leads_nowhere() {
     let Some((root, tree)) = Root::new("vol-top-link") else {
@@ -775,10 +814,24 @@ fn a_link_in_a_volume_leads_nowhere() {
     symlink("/etc", home.join(".agent/talks")).unwrap();
     symlink("../../../etc", home.join(".other")).unwrap();
     std::fs::write(home.join(".file"), "").unwrap();
-    for folder in [".agent/talks", ".other/talks", ".file", "../etc"] {
-        crate::take_folder(folder, &disk, &tree).unwrap_err();
+    let below = open_dir(&root.at("etc")).unwrap();
+    let part = |folder: &str, on_top: bool| {
+        let mut plan = volume("/home/dev");
+        let list = if on_top {
+            &mut plan.on_top
+        } else {
+            &mut plan.keep_out
+        };
+        list.push(folder.into());
+        crate::part_volume(&plan, &tree, &below, &disk).map(drop)
+    };
+    for folder in [".agent/talks", ".other/talks", ".other", ".file", "../etc"] {
+        for on_top in [true, false] {
+            let e = part(folder, on_top).unwrap_err();
+            assert!(e.contains(&format!("its folder {folder}: ")), "{e}");
+        }
     }
-    crate::take_folder(".agent/others", &disk, &tree).unwrap();
+    part(".agent/others", true).unwrap();
 }
 
 /// Without its folder on the host, an agent would write its sign-in into the volume.
@@ -789,6 +842,8 @@ fn a_share_that_keeps_files_out_of_a_volume_must_be_mounted() {
     let keeps_out =
         |plan: &MountPlan, home: &MountPlan| crate::keeps_out(plan, std::slice::from_ref(home));
     assert!(!keeps_out(&share("/home/dev/.agent"), &home));
+    home.keep_out = vec![".tool".into()];
+    assert!(keeps_out(&share("/home/dev/.agent"), &home));
     home.on_top = vec![".agent/talks".into()];
     assert!(keeps_out(&share("/home/dev/.agent"), &home));
     assert!(keeps_out(&share("/home/dev/.config/agent"), &home));

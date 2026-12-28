@@ -352,6 +352,9 @@ fn plan(
         if !m.on_top.is_empty() {
             o["on_top"] = m.on_top.clone().into();
         }
+        if !m.keep_out.is_empty() {
+            o["keep_out"] = m.keep_out.clone().into();
+        }
     }
     o
 }
@@ -648,6 +651,9 @@ fn guest_env(config: &SandboxConfig) -> BTreeMap<String, String> {
     default("TERM", "xterm-256color".into());
     default("COLORTERM", "truecolor".into());
     default("COLORFGBG", "15;0".into());
+    if let Some((name, folder)) = crate::config::claude_folder_env(&config.mounts) {
+        default(name, folder);
+    }
     if let Some(h) = &config.hostname {
         env.insert("NANOSB_HOSTNAME".into(), h.clone());
     }
@@ -1806,6 +1812,13 @@ mod tests {
         c.env.insert("TERM".into(), "dumb".into());
         assert_eq!(guest_env(&c)["TERM"], "dumb");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
+        assert!(!e.contains_key("CLAUDE_CONFIG_DIR"));
+        let mut home = Mount::bind("/disk", "/home/me");
+        home.keep_out = vec![".claude".into()];
+        c.mounts.push(home);
+        assert_eq!(guest_env(&c)["CLAUDE_CONFIG_DIR"], "/home/me/.claude");
+        c.env.insert("CLAUDE_CONFIG_DIR".into(), "/mine".into());
+        assert_eq!(guest_env(&c)["CLAUDE_CONFIG_DIR"], "/mine");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
