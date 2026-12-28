@@ -22,6 +22,14 @@ pub(crate) fn override_executable(text: &[u8]) -> Option<bool> {
     Some(mode & OWNER_RUNS != 0)
 }
 
+/// The user, the group and the mode with the kind of file in the [`OVERRIDE`]
+/// `text`; `None` where the host's own counts.
+pub(crate) fn override_parts(text: &[u8]) -> [Option<u32>; 3] {
+    let text = std::str::from_utf8(text).unwrap_or_default();
+    let mut parts = text.trim_end_matches('\0').split(':');
+    [10, 10, 8].map(|radix| u32::from_str_radix(parts.next()?, radix).ok())
+}
+
 /// The [`OVERRIDE`] `text` with a mode that says whether the file may be run.
 /// `None`: it has no mode, or is not whole.
 pub(crate) fn override_with(text: &[u8], executable: bool) -> Option<String> {
@@ -190,6 +198,13 @@ mod tests {
         for odd in [&b""[..], b"1000", b"\xff:1:0100755"] {
             assert_eq!(override_executable(odd), None);
         }
+        let parts = override_parts;
+        assert_eq!(
+            parts(b"1000:20:0100755\0"),
+            [Some(1000), Some(20), Some(0o100755)]
+        );
+        assert_eq!(parts(b"7:x:x"), [Some(7), None, None]);
+        assert_eq!(parts(b"\xff:1:0644"), [None; 3]);
         let with = |text: &[u8]| override_with(text, true);
         assert_eq!(with(b"1000:20:0100600").unwrap(), "1000:20:0100700");
         assert_eq!(with(b"1000:20:0100644\0").unwrap(), "1000:20:0100755");

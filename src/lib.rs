@@ -9,3 +9,4 @@ pub mod supervisor;
 #[cfg(feature = "tui")]
 pub mod tui;
 pub mod volume_cli;
+pub mod volume_helper;

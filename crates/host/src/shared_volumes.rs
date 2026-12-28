@@ -63,6 +63,17 @@ pub enum Error {
         id: String,
     },
     Size(u64),
+    /// Its disk has this size, and the one asked for is not larger.
+    NotLarger {
+        volume: String,
+        now: u64,
+        asked: u64,
+    },
+    /// The work on its file system failed; the volume is as it was.
+    Helper {
+        volume: String,
+        reason: String,
+    },
     Io(PathBuf, io::Error),
 }
 
@@ -92,6 +103,13 @@ impl std::fmt::Display for Error {
                 f,
                 "the size of a shared volume must be whole MiB from 64 MiB to 1 TiB, not {bytes} bytes"
             ),
+            Error::NotLarger { volume, now, asked } => write!(
+                f,
+                "volume '{volume}' has {} MiB, and a volume can only grow: {} MiB is not more",
+                now / MIB,
+                asked / MIB
+            ),
+            Error::Helper { volume, reason } => write!(f, "volume '{volume}': {reason}"),
             Error::Io(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
@@ -425,6 +443,42 @@ impl SharedVolume {
         self.set_size(bytes)
     }
 
+    /// Make the disk `bytes` large. Nobody may use the volume. `resize` has the
+    /// file system take the new space on a copy, made at `work` in the same file
+    /// system as the volumes: only when that is done does the copy become the disk.
+    pub fn grow(
+        &self,
+        bytes: u64,
+        work: &Path,
+        resize: &dyn Fn(&Path) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        check_size(bytes)?;
+        let _change = self.change()?;
+        let _writer = self.take(WAIT)?;
+        let now = self.size()?;
+        if bytes <= now {
+            return Err(Error::NotLarger {
+                volume: self.name.clone(),
+                now,
+                asked: bytes,
+            });
+        }
+        self.copy_disk(work)?;
+        runtime_config::mend_disk(work, bytes).map_err(at(work))?;
+        resize(work).map_err(|reason| Error::Helper {
+            volume: self.name.clone(),
+            reason,
+        })?;
+        File::options()
+            .write(true)
+            .open(work)
+            .and_then(|f| f.sync_all())
+            .map_err(at(work))?;
+        let disk = self.disk();
+        nanosb_platform::fs::replace_file(work, &disk).map_err(at(&disk))?;
+        self.set_size(bytes)
+    }
+
     /// Copy the present content to the new file `dst`: the disk of a new
     /// volume.
     pub fn copy_to(&self, dst: &Path, flush: &dyn Fn() -> Option<String>) -> Result<()> {
@@ -561,14 +615,48 @@ mod tests {
         let copied = root.path().join("copy");
         v.reader_disk(&copied).unwrap();
         assert_eq!((len(&copied), read(&copied).as_str()), (SIZE, "first"));
+        let e = v.grow(SIZE, &copied, &|_| panic!("worked on"));
+        assert!(matches!(e, Err(Error::NotLarger { now: SIZE, .. })));
 
         // After a larger size, an earlier version has its own again.
-        v.set_size(2 * SIZE).unwrap();
+        v.grow(2 * SIZE, &copied, &|_| Ok(())).unwrap();
+        cut(MIB);
         assert_eq!(v.size().unwrap(), 2 * SIZE);
         v.restore(&saved.id).unwrap();
         assert_eq!((v.size().unwrap(), len(&v.disk())), (SIZE, SIZE));
         assert_eq!(v.checkpoints().unwrap()[0].disk_bytes, 2 * SIZE);
         SharedVolume::open(root.path(), "a").unwrap();
+    }
+
+    #[test]
+    fn a_disk_grows_on_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        write(&v, "first");
+        let work = root.path().join("work");
+        let len = || fs::metadata(v.disk()).unwrap().len();
+        let done = |disk: &Path| {
+            assert_eq!(fs::metadata(disk).unwrap().len(), 2 * SIZE);
+            assert_eq!(len(), SIZE, "the volume itself is not worked on");
+            Ok(())
+        };
+        for small in [SIZE, SIZE - MIB] {
+            let refused = v.grow(small, &work, &|_| panic!("worked on"));
+            match refused {
+                Err(Error::NotLarger { now: SIZE, .. }) | Err(Error::Size(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        let e = v.grow(2 * SIZE, &work, &|_| Err("damaged".into()));
+        assert_eq!(e.unwrap_err().to_string(), "volume 'a': damaged");
+        assert_eq!((read(&v.disk()).as_str(), len()), ("first", SIZE));
+        let vm = use_it(&v);
+        let e = v.grow(2 * SIZE, &work, &|_| panic!("worked on"));
+        assert!(matches!(e, Err(Error::InUse(_))));
+        drop(vm);
+        v.grow(2 * SIZE, &work, &done).unwrap();
+        assert_eq!((read(&v.disk()).as_str(), len()), ("first", 2 * SIZE));
+        assert!(!work.exists());
     }
 
     /// Saving a volume in use flushes it first, and needs a clone.

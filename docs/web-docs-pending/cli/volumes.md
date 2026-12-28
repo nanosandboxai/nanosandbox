@@ -23,7 +23,9 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 | `nanosb volume save <name>` | Saves the content as a version that is kept |
 | `nanosb volume versions <name>` | Lists the saved versions, newest first |
 | `nanosb volume restore <name> <version>` | Goes back to a version. The present content is saved first |
-| `nanosb volume copy <name> <new-name>` | Makes a new volume with the same content |
+| `nanosb volume copy <name> <new-name> [--size 16g]` | Makes a new volume with the same content. `--size` is for a volume that is a folder or a disk image |
+| `nanosb volume grow <name> <size>` | Makes the volume's disk larger, for example `32g`. The content stays |
+| `nanosb volume secrets <name>` | Lists the files that look like secrets |
 | `nanosb volume rm <name>` | Removes a volume with its versions |
 
 `nanosb run --volume <name>:/path` attaches a volume. Add `:ro` to only read it. The option can be given more than once.
@@ -44,6 +46,24 @@ sandboxes:
 ```
 
 A sandbox that you made with an earlier version keeps the home it has.
+
+## Make a volume larger
+
+`nanosb volume grow home 32g` gives the volume more space. Stop the sandbox that uses it first. A volume never gets smaller.
+
+An earlier saved version has the size it had then. If you go back to it, grow the volume again.
+
+## Find secrets in a volume
+
+`nanosb volume secrets home` lists files whose names are known for secrets: SSH keys, cloud and registry sign-ins, `.env` files, shell history. It looks only at names. It does not open, change or delete a file, and it cannot find a secret in a file with another name.
+
+## Turn a folder or a disk image into a shared volume
+
+A volume that you made with an SDK can be a folder or a disk image on your device. `nanosb volume copy old new --size 16g` makes a shared volume from it. The old one stays as it is.
+
+The copy keeps owners, permissions, links and times. A link is copied as a link, so nothing outside the folder gets in. If there is a device, a pipe or a socket, or another disk is mounted inside, the command stops and names it. Stop the sandboxes that use the old volume first.
+
+On Windows, you cannot copy a folder this way yet.
 
 ## One sandbox writes at a time
 

@@ -153,6 +153,10 @@
           {
             "long": "sandbox",
             "short": null
+          },
+          {
+            "long": "yes",
+            "short": null
           }
         ],
         "hidden": false,
@@ -163,11 +167,31 @@
         "aliases": [],
         "flags": [
           {
+            "long": "env",
+            "short": "e"
+          },
+          {
+            "long": "env-file",
+            "short": null
+          },
+          {
             "long": "allow-no-env",
             "short": null
           },
           {
             "long": "new-disk",
+            "short": null
+          },
+          {
+            "long": "discard-unsaved",
+            "short": null
+          },
+          {
+            "long": "from",
+            "short": null
+          },
+          {
+            "long": "yes",
             "short": null
           }
         ],
@@ -306,7 +330,12 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "yes",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "stop",
         "subcommands": []
@@ -461,9 +490,28 @@
           },
           {
             "aliases": [],
-            "flags": [],
+            "flags": [
+              {
+                "long": "size",
+                "short": null
+              }
+            ],
             "hidden": false,
             "name": "copy",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "grow",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "secrets",
             "subcommands": []
           },
           {

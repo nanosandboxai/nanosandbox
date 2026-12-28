@@ -46,6 +46,8 @@ pub enum VolumeError {
     Invalid(String),
     Unsupported(String),
     Shared(shared_volumes::Error),
+    /// The volume could not be copied into a shared one, and why.
+    Copy(String, String),
     Io(std::io::Error),
 }
 
@@ -66,6 +68,7 @@ impl std::fmt::Display for VolumeError {
             VolumeError::Invalid(msg) => write!(f, "invalid volume: {msg}"),
             VolumeError::Unsupported(msg) => write!(f, "unsupported volume backing: {msg}"),
             VolumeError::Shared(e) => write!(f, "{e}"),
+            VolumeError::Copy(name, why) => write!(f, "volume '{name}' is not copied: {why}"),
             VolumeError::Io(e) => write!(f, "volume io error: {e}"),
         }
     }
@@ -91,6 +94,7 @@ impl VolumeError {
                 nanosb_protocol::ProtocolError::unsupported(msg.clone())
             }
             VolumeError::Shared(e) => shared_error(e),
+            VolumeError::Copy(..) => ProtocolError::io(self.to_string()),
             VolumeError::Io(e) => nanosb_protocol::ProtocolError::io(e.to_string()),
         }
     }
@@ -102,9 +106,9 @@ pub fn shared_error(e: &shared_volumes::Error) -> ProtocolError {
     let text = e.to_string();
     match e {
         E::NotFound(_) | E::NoCheckpoint { .. } => ProtocolError::not_found(text),
-        E::NotShared(_) | E::Size(_) => ProtocolError::bad_request(text),
+        E::NotShared(_) | E::Size(_) | E::NotLarger { .. } => ProtocolError::bad_request(text),
         E::InUse(_) | E::StopFirst(_) | E::NoVersion(_) => ProtocolError::invalid_state(text),
-        E::Io(..) => ProtocolError::io(text),
+        E::Helper { .. } | E::Io(..) => ProtocolError::io(text),
     }
 }
 
@@ -352,6 +356,30 @@ impl VolumeRegistry {
         made
     }
 
+    /// Make the shared volume `new_name` of `bytes` with what the volume `name`
+    /// holds, a folder or a disk image of the user's, which stays as it is. `fill`
+    /// makes the new disk from it at the path it gets, or says why not.
+    pub fn copy_into_shared(
+        &self,
+        name: &str,
+        new_name: &str,
+        bytes: u64,
+        fill: &dyn Fn(&VolumeInfo, &Path) -> Result<(), String>,
+    ) -> Result<VolumeInfo, VolumeError> {
+        let source = self.get(name)?;
+        let new_name = validate_name(new_name)?;
+        shared_volumes::check_size(bytes)?;
+        let marker = self.claim(&new_name)?;
+        let disk = marker.join(shared_volumes::DISK_FILE);
+        let made = fill(&source, &disk)
+            .map_err(|reason| VolumeError::Copy(source.name.clone(), reason))
+            .and_then(|()| self.register_shared(&new_name, &disk, bytes, None));
+        if made.is_err() {
+            give_up(&marker);
+        }
+        made
+    }
+
     fn create_disk_image(
         &self,
         spec: &VolumeSpec,
@@ -475,6 +503,16 @@ impl VolumeRegistry {
             managed: false,
             home_of: None,
         })
+    }
+
+    /// The format of the disk image of the volume `name`: `raw`, `qcow2` or `vmdk`.
+    pub fn image_format(&self, name: &str) -> Result<String, VolumeError> {
+        let path = self.root.join(validate_name(name)?).join("volume.json");
+        let text = std::fs::read(path).map_err(VolumeError::Io)?;
+        serde_json::from_slice::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|meta| meta["format"].as_str().map(String::from))
+            .ok_or_else(|| VolumeError::Invalid(format!("volume '{name}' has no disk image")))
     }
 
     /// Resolve a volume name to its host backing directory.
@@ -671,6 +709,8 @@ mod tests {
         s.fstype = Some("ext4".to_string());
         s.quota_bytes = Some(4 * 1024 * 1024);
         let info = reg.create(&s).unwrap();
+        assert_eq!(reg.image_format("img").unwrap(), "raw");
+        assert!(reg.image_format("none").is_err());
         assert_eq!(info.fstype.as_deref(), Some("ext4"));
         assert_eq!(info.quota_bytes, Some(4 * 1024 * 1024));
         let path = PathBuf::from(info.disk_image.unwrap());
@@ -856,6 +896,33 @@ mod tests {
         both.dir = Some("/tmp".into());
         assert!(matches!(reg.create(&both), Err(VolumeError::Invalid(_))));
         assert!(!tmp.path().join("volumes/bad").exists());
+    }
+
+    #[test]
+    fn an_old_volume_is_copied_into_a_shared_one() {
+        let (_tmp, reg) = temp_registry();
+        let from = reg.create(&spec("old")).unwrap();
+        let copy = |to: &str, bytes, fill: &dyn Fn(&VolumeInfo, &Path) -> Result<(), String>| {
+            reg.copy_into_shared("old", to, bytes, fill)
+        };
+        let never = |_: &VolumeInfo, _: &Path| -> Result<(), String> { panic!("copied") };
+        assert!(copy("new", 1 << 20, &never).is_err());
+        assert!(copy("old", 64 << 20, &never).is_err());
+        assert!(copy("../new", 64 << 20, &never).is_err());
+        let e = copy("new", 64 << 20, &|_, disk| {
+            std::fs::write(disk, "half").unwrap();
+            Err("no".into())
+        });
+        assert_eq!(e.unwrap_err().to_string(), "volume 'old' is not copied: no");
+        assert!(!reg.root().join("new").exists());
+        let made = copy("new", 64 << 20, &|source, disk| {
+            assert_eq!(source, &from);
+            nanosb_ext4::create_writable_disk(disk, 64 << 20).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(made.managed);
+        assert_eq!(made.quota_bytes, Some(64 << 20));
+        reg.get("old").unwrap();
     }
 
     #[test]

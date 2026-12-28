@@ -14,6 +14,8 @@ pub mod clone_ops;
 pub mod deploy;
 pub mod disk;
 pub mod doctor;
+#[cfg(unix)]
+pub mod folder_disk;
 pub mod forks;
 pub mod gitcmd;
 pub mod home_volume;

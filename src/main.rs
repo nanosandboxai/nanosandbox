@@ -559,8 +559,26 @@ mod cli {
             /// The id of the version (`nanosb volume versions`)
             version: String,
         },
-        /// Make a new volume with the present content of another one
-        Copy { name: String, new_name: String },
+        /// Make a new shared volume with the present content of another one, which
+        /// can also be a folder or a disk image and stays as it is
+        Copy {
+            name: String,
+            new_name: String,
+            /// The size of the new disk when the other one is a folder or a disk
+            /// image (default: 16g)
+            #[arg(long, value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: Option<u64>,
+        },
+        /// Make the disk of a shared volume larger. No sandbox may use it
+        Grow {
+            name: String,
+            /// The new size, such as 32g. A disk never gets smaller.
+            #[arg(value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: u64,
+        },
+        /// List the files in a shared volume whose names are known for secrets,
+        /// such as keys, tokens and .env files. Nothing is opened or changed
+        Secrets { name: String },
         /// Remove a volume with its saved versions
         Rm { name: String },
     }
@@ -1292,12 +1310,26 @@ mod cli {
                 );
                 show(serde_json::to_value(restored)?, text)
             }
-            VolumeAction::Copy { name, new_name } => {
-                let made = volumes::copy(&name, &new_name)?;
+            VolumeAction::Copy {
+                name,
+                new_name,
+                size,
+            } => {
+                let made = volumes::copy(&name, &new_name, size)?;
                 show(
                     serde_json::to_value(made)?,
                     format!("Volume '{name}' copied to '{new_name}'"),
                 )
+            }
+            VolumeAction::Grow { name, size } => {
+                let grown = volumes::grow(&name, size)?;
+                let text = format!("Volume '{name}' is larger now: {}", volumes::usage(&grown));
+                show(serde_json::to_value(grown)?, text)
+            }
+            VolumeAction::Secrets { name } => {
+                let found = volumes::secrets(&name)?;
+                let text = volumes::secrets_text(&name, &found);
+                show(serde_json::to_value(found)?, text)
             }
             VolumeAction::Rm { name } => {
                 volumes::remove(&name)?;
