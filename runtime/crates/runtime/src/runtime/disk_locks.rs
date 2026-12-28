@@ -719,11 +719,15 @@ mod tests {
         let e = get(&[disk("a/disk.raw", false), disk("a/other.raw", false)]).unwrap_err();
         assert!(e.contains("a folder of its own"), "{e}");
         let _readers = [1, 2].map(|_| get(&[disk("a/disk.raw", true)]).unwrap());
-        // Where nothing can be locked, it does not start.
-        std::fs::create_dir(at("c")).unwrap();
-        std::fs::create_dir(at("c/disk.raw")).unwrap();
-        let e = get(&[disk("c/disk.raw", true)]).unwrap_err();
-        assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+        // Where nothing can be locked, it does not start. (Windows locks another file
+        // in the place of an image.)
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(at("c")).unwrap();
+            std::fs::create_dir(at("c/disk.raw")).unwrap();
+            let e = get(&[disk("c/disk.raw", true)]).unwrap_err();
+            assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+        }
         std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap_err();
         std::fs::remove_file(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();
         std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();
