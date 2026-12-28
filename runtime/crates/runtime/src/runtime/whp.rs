@@ -609,12 +609,8 @@ fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
 /// The environment of the guest's boot. `own_folder`: the user's own folder it works
 /// in, for whose git it gets settings; they hold the user's own of that name too, and
 /// so go over them.
-fn boot_env(
-    config: &SandboxConfig,
-    tty: bool,
-    own_folder: Option<&Path>,
-) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = guest_env(config, tty).into_iter().collect();
+fn boot_env(config: &SandboxConfig, own_folder: Option<&Path>) -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = guest_env(config).into_iter().collect();
     if let Some(folder) = own_folder {
         env.extend(workspace::folder_git_env(folder, &config.env));
     }
@@ -623,7 +619,7 @@ fn boot_env(
 
 /// Guest environment: the config's variables plus what the libkrun driver
 /// adds in next mode and the agent's startup config.
-fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
+fn guest_env(config: &SandboxConfig) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = config
         .env
         .iter()
@@ -640,7 +636,7 @@ fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
         "HOME",
         config.home.clone().unwrap_or_else(|| "/root".into()),
     );
-    default("TERM", if tty { "xterm-256color" } else { "dumb" }.into());
+    default("TERM", "xterm-256color".into());
     default("COLORTERM", "truecolor".into());
     default("COLORFGBG", "15;0".into());
     if let Some(h) = &config.hostname {
@@ -974,7 +970,7 @@ impl WhpRuntime {
                     .is_some_and(|m| Path::new(&m.host_path) == p.path)
         });
         let own_folder = own_folder.map(|p| p.path.as_path());
-        spec.env.extend(boot_env(&config, tty, own_folder));
+        spec.env.extend(boot_env(&config, own_folder));
         spec.env.extend(docker_env(&config));
         spec.env
             .extend(super::disk_boot::patches_env(&patches, &config.scripts));
@@ -1755,14 +1751,17 @@ mod tests {
         let mut c = cfg();
         c.env.insert("PATH".into(), "/custom".into());
         c.hostname = Some("box".into());
-        let e = guest_env(&c, true);
+        let e = guest_env(&c);
         assert_eq!(e["PATH"], "/custom");
+        // As on macOS and Linux, also without a terminal; the user's own counts.
         assert_eq!(e["TERM"], "xterm-256color");
+        c.env.insert("TERM".into(), "dumb".into());
+        assert_eq!(guest_env(&c)["TERM"], "dumb");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
-        assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+        assert_eq!(guest_env(&c)["NANOSB_PIDS_MAX"], "64");
     }
 
     /// The user's own settings for git by environment, and ours beside them. What the
@@ -1772,7 +1771,7 @@ mod tests {
         let mut c = cfg();
         let name = "GIT_CONFIG_PARAMETERS";
         c.env.insert(name.into(), "'user.name=me'".into());
-        assert_eq!(boot_env(&c, true, None)[name], "'user.name=me'");
+        assert_eq!(boot_env(&c, None)[name], "'user.name=me'");
         let ends = "'core.autocrlf=input' 'core.safecrlf=false' ";
         for (crlf, ours) in [("false", ""), ("true", ends)] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1786,7 +1785,7 @@ mod tests {
                     .unwrap()
                     .success());
             }
-            let env = boot_env(&c, true, Some(tmp.path()));
+            let env = boot_env(&c, Some(tmp.path()));
             assert_eq!(
                 env[name],
                 format!("'gc.auto=0' 'maintenance.auto=false' {ours}'user.name=me'"),

@@ -42,7 +42,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `image` | `String` | `image` | — | **yes** | — | OCI image reference. |
 | `cpus` | `Option<u32>` | `cpus` | `None` (skip) | no | vCPU count | Cloud `vcpu`. |
 | `memory_mb` | `Option<u32>` | `memory_mb` | `None` (skip) | no | MiB | Cloud `memory_mib`. |
-| `env` | `HashMap<String,String>` | `env` | `{}` | no | — | Environment variables. |
+| `env` | `HashMap<String,String>` | `env` | `{}` | no | — | Environment variables. Without one of their own the sandbox gets `PATH`, `HOME`, `COLORTERM`, `COLORFGBG` and `TERM=xterm-256color`, on every system and also without a terminal. |
 | `mounts` | `Vec<MountSpec>` | `mounts` | `[]` | no | — | See [`MountSpec`](#mountspec). |
 | `network` | `NetworkSpec` | `network` | enabled | no | — | See [`NetworkSpec`](#networkspec). |
 | `workdir` | `Option<String>` | `workdir` | `None` (skip) | no | — | Working directory. Cloud `working_dir`. |

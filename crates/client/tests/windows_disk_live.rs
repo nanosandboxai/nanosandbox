@@ -182,6 +182,7 @@ fn exit_code_user_share_patches_and_scripts() {
     std::fs::write(folder.join("sub").join("deep"), "deep\n").unwrap();
     let script = "set -e; \
         test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
         echo written >> /work/out.txt; \
         test \"$(stat -c %U /work/out.txt)\" = developer; \
         test \"$(cat /etc/patched.txt /opt/payload.txt)\" = \"$(printf 'patched\\nfrom-host')\"; \
