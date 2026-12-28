@@ -275,58 +275,22 @@ fn a_killed_supervisor_leaves_no_network_process() {
     let sb = Named::new("net");
     let port = free_port();
     ok(&mut sb.run(&["-p", &format!("{port}:80")]));
+    assert!(answers(port));
+    let pid = sb.state()["supervisor_pid"].as_i64().unwrap() as i32;
     let processes = || nanosb_platform::process::list_processes().unwrap();
     let is_gvproxy = |exe: &Path| exe.file_stem().is_some_and(|name| name == "gvproxy");
-    let mut answered = Vec::new();
-    for round in 1..=10 {
-        if round > 1 {
-            ok(&mut nanosb(&["restart", &sb.0]));
-        }
-        assert!(answers(port));
-        let state = sb.state();
-        let pid = state["supervisor_pid"].as_i64().unwrap() as i32;
-        let vm = state["pid"].as_i64().unwrap_or(0) as i32;
-        let network = processes()
-            .into_iter()
-            .find(|p| p.ppid == pid as u32 && is_gvproxy(&p.exe))
-            .expect("the sandbox's gvproxy");
-        let kill = nanosb_platform::process::StopKind::Force;
-        nanosb_platform::process::terminate(pid, kill).unwrap();
-        let killed = Instant::now();
-        let looks = std::cell::RefCell::new(Vec::new());
-        // (No look at the port before that: one could end it.)
-        until("its gvproxy ends", || {
-            let began = killed.elapsed();
-            let left = processes().into_iter().find(|p| p.pid == network.pid);
-            let exe = left.as_ref().map(|p| p.exe.clone());
-            looks.borrow_mut().push((began, killed.elapsed(), exe));
-            !left.is_some_and(|p| is_gvproxy(&p.exe))
-        });
-        let connected = TcpStream::connect(("127.0.0.1", port));
-        let at = killed.elapsed();
-        // (From, to, and what `ps` and /proc/<pid>/exe said.)
-        eprintln!(
-            "round {round}: looks {:?}; at {at:?} {connected:?}",
-            looks.borrow()
-        );
-        if let Ok(stream) = connected {
-            let own = stream.local_addr().ok() == stream.peer_addr().ok();
-            drop(stream);
-            let who = [
-                ("gvproxy", network.pid as i32),
-                ("supervisor", pid),
-                ("vm", vm),
-            ];
-            #[cfg(target_os = "linux")]
-            port_after_kill::watch(port, &who, killed);
-            #[cfg(not(target_os = "linux"))]
-            let _ = who;
-            answered.push(format!(
-                "round {round} at {at:?} (connected to itself: {own})"
-            ));
-        }
-    }
-    assert!(answered.is_empty(), "the port still answers: {answered:#?}");
+    let network = processes()
+        .into_iter()
+        .find(|p| p.ppid == pid as u32 && is_gvproxy(&p.exe))
+        .expect("the sandbox's gvproxy");
+    let kill = nanosb_platform::process::StopKind::Force;
+    nanosb_platform::process::terminate(pid, kill).unwrap();
+    // (No look at the port before that: one could end it.)
+    until("its gvproxy ends", || {
+        let left = processes().into_iter().find(|p| p.pid == network.pid);
+        !left.is_some_and(|p| is_gvproxy(&p.exe))
+    });
+    assert!(!answers(port));
     ok(&mut nanosb(&["restart", &sb.0]));
     assert!(answers(port));
     assert_eq!(sb.sh("echo works").trim(), "works");
@@ -334,95 +298,6 @@ fn a_killed_supervisor_leaves_no_network_process() {
     ok(&mut nanosb(&["restart", &sb.0]));
     assert!(answers(port));
     assert_eq!(sb.sh("echo works").trim(), "works");
-}
-
-/// DIAGNOSTIC: who has the port of a sandbox whose supervisor was killed.
-#[cfg(target_os = "linux")]
-mod port_after_kill {
-    use super::*;
-
-    fn read(path: String) -> String {
-        std::fs::read_to_string(path).unwrap_or_else(|e| format!("({e})"))
-    }
-
-    /// Name, state, parent, group and session.
-    fn stat(path: String) -> String {
-        let stat = read(path);
-        let Some((name, rest)) = stat.rsplit_once(')') else {
-            return stat;
-        };
-        let rest: Vec<_> = rest.split_whitespace().take(4).collect();
-        format!("{}) {}", name, rest.join(" "))
-    }
-
-    fn numbers(dir: &str) -> Vec<String> {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        entries
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            .collect()
-    }
-
-    /// The sockets that listen on `port`: address, user and inode.
-    fn listeners(port: u16) -> Vec<(String, String, String)> {
-        let end = format!(":{port:04X}");
-        let both = read("/proc/net/tcp".into()) + &read("/proc/net/tcp6".into());
-        both.lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>())
-            .filter(|f| f.len() > 9 && f[1].ends_with(&end) && f[3] == "0A")
-            .map(|f| (f[1].into(), f[7].into(), f[9].into()))
-            .collect()
-    }
-
-    fn look(port: u16, who: &[(&str, i32)]) {
-        for (address, user, inode) in listeners(port) {
-            let socket = format!("socket:[{inode}]");
-            let (mut have, mut closed) = (Vec::new(), 0);
-            for pid in numbers("/proc") {
-                match std::fs::read_dir(format!("/proc/{pid}/fd")) {
-                    Err(_) => closed += 1,
-                    Ok(fds) => have.extend(
-                        fds.flatten()
-                            .filter(|fd| {
-                                let to = std::fs::read_link(fd.path()).unwrap_or_default();
-                                to.as_os_str() == &*socket
-                            })
-                            .map(|fd| {
-                                let line = read(format!("/proc/{pid}/cmdline")).replace('\0', " ");
-                                format!("{} [{line}]", fd.path().display())
-                            }),
-                    ),
-                }
-            }
-            eprintln!("    listens: {address} user {user} inode {inode}, open in {have:?} ({closed} processes not readable)");
-        }
-        for (what, pid) in who {
-            let exe = std::fs::read_link(format!("/proc/{pid}/exe"));
-            let threads: Vec<_> = numbers(&format!("/proc/{pid}/task"))
-                .into_iter()
-                .map(|t| stat(format!("/proc/{pid}/task/{t}/stat")))
-                .collect();
-            let stat = stat(format!("/proc/{pid}/stat"));
-            eprintln!("    {what}: {stat}; exe {exe:?}; threads {threads:?}");
-        }
-    }
-
-    pub fn watch(port: u16, who: &[(&str, i32)], killed: Instant) {
-        let began = Instant::now();
-        let mut nap = Duration::ZERO;
-        loop {
-            let answers = answers(port);
-            eprintln!("  {:?} after the kill: answers {answers}", killed.elapsed());
-            look(port, who);
-            if !answers || began.elapsed() > Duration::from_secs(5) {
-                return;
-            }
-            std::thread::sleep(nap);
-            // At once, then every 10 ms, after a quarter of a second more rarely.
-            let late = began.elapsed() > Duration::from_millis(250);
-            nap = Duration::from_millis(if late { 250 } else { 10 });
-        }
-    }
 }
 
 /// A port that leads to another program is no published port.

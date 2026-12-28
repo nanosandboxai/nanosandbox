@@ -210,7 +210,8 @@ pub struct SandboxConfig {
     pub project: Option<ProjectConfig>,
 
     /// SSH public key to pass via kernel cmdline for FUSE mode.
-    /// Set internally by the sandbox layer; not exposed to users.
+    /// Set internally by the sandbox layer; not exposed to users. No effect: no
+    /// driver reads it.
     #[serde(default, skip_serializing)]
     pub ssh_pubkey: Option<String>,
 
@@ -239,13 +240,13 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub workspace_mode: WorkspaceMode,
 
-    /// Max inodes the guest may create (0 = unlimited). Opt-in.
+    /// Max inodes the guest may create. No effect: nothing enforces it.
     #[serde(default)]
     pub max_inodes: u64,
     /// Max processes the guest may run (0 = unlimited). Opt-in.
     #[serde(default)]
     pub max_pids: u32,
-    /// Guest disk I/O limit in bytes/sec (0 = unlimited). Opt-in.
+    /// Guest disk I/O limit in bytes/sec. No effect: nothing enforces it.
     #[serde(default)]
     pub io_bps: u64,
 
@@ -318,7 +319,7 @@ pub struct SandboxConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registry: Vec<RegistryConfig>,
 
-    /// Stat virtualization mode (`strict`/`relaxed`/`off`).
+    /// Stat virtualization mode (`strict`/`relaxed`/`off`). No effect yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_virtualization: Option<String>,
 

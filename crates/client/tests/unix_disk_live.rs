@@ -185,6 +185,7 @@ fn exit_code_user_share_patches_and_scripts() {
     std::fs::write(&payload, "from-host\n").unwrap();
     let script = "set -e; \
         test \"$(id -un)\" = developer; \
+        test \"$TERM\" = xterm-256color; \
         echo written >> /work/out.txt; \
         cat /etc/patched.txt /opt/payload.txt; \
         test -x /.nanosb/scripts/hello; /.nanosb/scripts/hello; \
