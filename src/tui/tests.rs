@@ -4461,12 +4461,19 @@ mod a_start_under_way {
         }
 
         /// Until its supervisor wrote its state; with `told`, the app hears of
-        /// all that happens meanwhile.
+        /// all that happens meanwhile. On a busy computer that takes as long as it
+        /// does; a start that is over without it, or that hangs, says how far it came.
         async fn booting(&mut self, told: bool) {
             let state = sandbox_dir(&self.name).join("state.json");
-            let until = Instant::now() + Duration::from_secs(20);
-            while !state.exists() {
-                assert!(Instant::now() < until, "it never started");
+            let until = Instant::now() + Duration::from_secs(180);
+            loop {
+                // (In this order: a start that is over has written it before.)
+                let over = self.app.starts.values().all(|s| s.task.is_finished());
+                if state.exists() {
+                    break;
+                }
+                assert!(!over, "it started nothing: {}", self.shown());
+                assert!(Instant::now() < until, "it hangs: {}", self.shown());
                 match told {
                     true => self.pump(Duration::from_millis(20)).await,
                     false => tokio::time::sleep(Duration::from_millis(20)).await,
@@ -4476,6 +4483,28 @@ mod a_start_under_way {
                 // Its start ends, and only its event is left.
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+        }
+
+        /// How far its start is: what its panel shows, whether its supervisor was
+        /// started, what is in its folder, and what the app has not heard yet.
+        fn shown(&mut self) -> String {
+            let panels = self.app.panels.iter();
+            let panels: Vec<_> = panels
+                .map(|p| (&p.loading_message, &p.loading_error))
+                .collect();
+            let files = std::fs::read_dir(sandbox_dir(&self.name));
+            let files = files.into_iter().flatten().flatten();
+            let files: Vec<_> = files.map(|f| f.file_name()).collect();
+            let of_start = (self.supervisor(), files, self.clones());
+            let said = |ev| match ev {
+                AppEvent::SandboxFailed { error, .. } => format!("failed: {error}"),
+                AppEvent::SandboxCreating { message, .. } => message,
+                AppEvent::SupervisorReady { .. } => "ready".to_string(),
+                _ => "another event".to_string(),
+            };
+            let unheard = std::iter::from_fn(|| self.rx.try_recv().ok());
+            let unheard: Vec<_> = unheard.map(said).collect();
+            format!("{panels:?}, supervisor, files, clones: {of_start:?}, unheard: {unheard:?}")
         }
 
         async fn pump(&mut self, within: Duration) {
