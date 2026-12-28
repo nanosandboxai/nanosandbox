@@ -529,31 +529,10 @@ fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
             true,
         ),
     ];
-    // Given up while it was starting, and killed: it is `error` then, with nobody
-    // having seen how it ended, which is no failure that its state explains.
-    let dir = tmp.join("home/sandboxes/killed-ephemeral");
-    let claim = nanosb_host::starting::claim(&dir).unwrap();
-    std::fs::write(dir.join("config.json"), r#"{"ephemeral":true}"#).unwrap();
-    let mut supervisor = std::process::Command::new("sleep")
-        .arg("600")
-        .spawn()
-        .unwrap();
-    let state = serde_json::json!({
-        "sandbox_name": "killed-ephemeral", "state": "starting", "pid": null,
-        "exit_code": null, "started_at": "now", "config_hash": "x",
-        "supervisor_pid": supervisor.id(),
-    });
-    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-    let done =
-        nanosb_host::agent::abort_failed_create("killed-ephemeral", supervisor.id(), None, &claim);
-    drop(claim);
-    let _ = supervisor.wait();
-    let killed_stays = dir.join("state.json").exists();
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
     assert_eq!(stay, [false, true, true, true, true]);
-    assert!(!killed_stays, "{done}");
 }
 
 /// An isolated project's sandbox works in its clone: the workspace mount

@@ -625,13 +625,15 @@ class AttachConcurrentTest(unittest.TestCase):
     def _echo_console(conn) -> None:
         """A console that prints each input before it is acked and, for every
         third input, once more after. ``exit`` ends it; ``end`` and ``fail`` end
-        it, with an exit or an error, in place of the ack. A resize to one
-        column makes it stop reading, send an error and hang up."""
+        it, with an exit or an error, in place of the ack. After a resize to
+        one column it reads the first byte of what comes, sends an error and
+        hangs up."""
         failure = b'{"type":"error","code":"io","message":"gone"}\n'
         ok = '{"type":"ok","version":"1"}\n'
         n = 0
         try:
-            for line in conn.makefile("rb"):
+            requests = conn.makefile("rb")
+            for line in requests:
                 req = json.loads(line)
                 out = json.dumps({"type": "guest", "event": "stdout", "data": req.get("data")}) + "\n"
                 answer = ok
@@ -645,9 +647,8 @@ class AttachConcurrentTest(unittest.TestCase):
                     answer = failure.decode()
                 elif req.get("cols") == 1:
                     conn.sendall(ok.encode())
-                    time.sleep(0.3)
+                    requests.read(1)
                     conn.sendall(failure)
-                    time.sleep(0.3)
                     conn.shutdown(socket.SHUT_RDWR)
                     return
                 elif req["type"] == "attach_input":
@@ -724,7 +725,6 @@ class AttachConcurrentTest(unittest.TestCase):
     def test_an_error_during_a_send_that_fails_is_not_lost(self) -> None:
         reader = self._reader()
         self.session.resize(1, 24)
-        # More than the connection holds: the console reads no more.
         got = self._background(lambda: self.session.send_input(b"x" * (16 << 20)))()
         self.assertEqual(getattr(got, "code", got), "io")
         self.assertEqual(reader(), [], "the error was given out twice")

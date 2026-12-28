@@ -61,14 +61,10 @@ export const FILE_LINES: LogLineDto[] = [
   ] as const).map(([h, m, sec, data]) => ({ cursor: "", timestamp_ms: at(h, m, sec), source: "system", data }))
 ];
 
-/** The core's words for a run whose supervisor went without one (crates/host `ENDED_UNSEEN`). */
-export const ENDED_UNSEEN = "It ended without a word: the computer restarted, or its process was killed.";
-
 /** The drawer's Last run card (`sandbox_last_run`): only the stopped opencode-91aa4e has one. */
 function lastRun(name: string): LastRun | null {
   if (name !== "opencode-91aa4e") return null;
   const stopped = at(14, 2, 8);
-  if (window.__NSB_STOPPED_PANE__ === "unseen") return { started_ms: stopped - 72 * 60_000, stopped_ms: stopped, exit_code: null, failed: false, reason: ENDED_UNSEEN };
   return { started_ms: stopped - (72 * 60_000), stopped_ms: stopped, exit_code: 0, failed: false, reason: null };
 }
 

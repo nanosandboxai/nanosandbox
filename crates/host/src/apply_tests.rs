@@ -49,8 +49,6 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         notices: Vec::new(),
         exec_ready: false,
         ending: false,
-        ended_unseen: false,
-        stop_asked: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }

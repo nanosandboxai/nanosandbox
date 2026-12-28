@@ -4,7 +4,6 @@ import type { ImportEntry } from "./ipc/bindings/ImportEntry";
 import type { ImportOutcome } from "./ipc/bindings/ImportOutcome";
 import type { ImportResult } from "./ipc/bindings/ImportResult";
 import type { NotifyOptions } from "./notices";
-import { shellWordOr } from "./shell";
 
 /** Whether a dropped / picked path is a manifest the import accepts. */
 export function isManifestPath(path: string): boolean {
@@ -100,16 +99,21 @@ export function entryMode(e: ImportEntry): string | null {
   return null;
 }
 
+/** `s` as one shell word (single-quoted unless it is plain). */
+export function shellQuote(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+
 /**
  * The equivalent `nanosb apply` line, or null when the selection has none
  * (`--sandbox` takes one name: a partial selection of several has no line).
  */
 export function applyCommand(file: string, force: boolean, selected: string[], all: string[]): string | null {
-  const parts = ["nanosb", "apply", "-f", shellWordOr(file, "file")];
+  const parts = ["nanosb", "apply", "-f", shellQuote(file)];
   if (force) parts.push("--force");
   if (selected.length !== all.length) {
     if (selected.length !== 1) return null;
-    parts.push("--sandbox", shellWordOr(selected[0], "name"));
+    parts.push("--sandbox", selected[0]);
   }
   return parts.join(" ");
 }

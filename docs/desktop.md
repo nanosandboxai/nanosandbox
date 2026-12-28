@@ -821,10 +821,7 @@ pid with the same command line; the supervisor still `__supervise
 <sandbox>`) gets `SIGKILL`. A state that still says the sandbox runs (same
 supervisor, same start, checked again right before the write) is then
 recorded `stopped` (exit code 137), and the socket removed if nothing
-answers on it. Where the supervisor was gone already, nothing is signalled
-and nobody saw how the run ended: exit code 255 ("not known"), and the pane
-says so (see [A pane whose sandbox is not running](#a-pane-whose-sandbox-is-not-running)).
-(Windows has no command lines: the supervisor must be proven
+answers on it. (Windows has no command lines: the supervisor must be proven
 by a held connection to its own control pipe instead; see
 [Windows](#windows).) A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
 the project work and creates the sandbox again; Remove saves and removes),
@@ -4626,10 +4623,7 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
   3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot
   phase from `state.json` `boot`, `sandbox_boot_phase`, read every second
   while it starts), "Paused" (`state.json` has no paused time); the exact time is
-  the tooltip. Once the last run is read, **Failed** is what its card says too
-  (a stop the app asked for is no failure, whatever the list's state is). An
-  exit code 255 means "not known": neither this line nor the table's State
-  cell shows it ("stopped", "error"). No agent · project subtitle: the agent is in the table, the
+  the tooltip. No agent · project subtitle: the agent is in the table, the
   project in the details.
 - **••• menu** (⌘., or Ctrl+Shift+. on Linux, from anywhere in the drawer;
   Esc closes the menu first, the drawer on a second Esc): Snapshot, Fork
@@ -4836,7 +4830,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/sync now` · `/sync --dry-run` | Fetch the clone now (each sub-repo of a multi-repo project to its own `refs/nanosb/<id>`, reported per repo: "2 of 3 synced." then a line each) / say what would be fetched |
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
-| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while no sandbox runs or starts in the clone (a start that begins meanwhile waits for its end) |
+| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard` |
 | `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |

@@ -78,8 +78,7 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);
-    let word = nanosb_platform::shell::word_or(&clone, "path");
-    let way_out = format!("nanosb cleanup --clone {word} --no-limits");
+    let way_out = format!("nanosb cleanup --clone {clone} --no-limits");
     assert!(said.contains("over a limit"), "{said}");
     assert!(said.contains(&way_out), "{said}");
     assert!(c.clone.join("work").exists());
@@ -87,28 +86,6 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
     assert!(!c.clone.exists(), "{said}");
     let work = git(&c.project, &["show", "refs/nanosb/large001:work"]);
     assert_eq!(work, "w", "{said}");
-}
-
-/// A start that has not said yet what it works in keeps every clone, and is waited for
-/// once, not for each of them.
-#[test]
-fn a_start_that_says_nothing_is_waited_for_once() {
-    let c = case("starts01");
-    let mut mount = sandbox::ProjectMount::detect(&c.project).unwrap();
-    for id in ["starts02", "starts03", "starts04"] {
-        let clones = c.clone.parent().unwrap();
-        let auto = sandbox::BranchStrategy::Auto;
-        mount.setup_in(clones, id, &auto).unwrap();
-    }
-    let web = c.home.join(".nanosandbox/sandboxes/web");
-    let claim = nanosb_host::starting::claim(&web).unwrap();
-    let began = std::time::Instant::now();
-    let said = c.run(env!("CARGO_BIN_EXE_nanosb"), &["cleanup", "--dry-run"]);
-    let took = began.elapsed();
-    drop(claim);
-    let why = "sandbox 'web' is being started and may work in it";
-    assert_eq!(said.matches(why).count(), 4, "{said}");
-    assert!(took < nanosb_host::clone_ops::RECORDS_WAIT * 3, "{took:?}");
 }
 
 /// A clone that a removal left aside a moment ago is not passed over without a
@@ -122,9 +99,8 @@ fn a_clone_that_was_left_aside_is_told_and_found_by_its_name() {
     let nanosb = env!("CARGO_BIN_EXE_nanosb");
     let clone = c.clone.display().to_string();
     let said = c.run(nanosb, &["cleanup"]);
-    let word = nanosb_platform::shell::word_or(&clone, "path");
     assert!(
-        said.contains(&format!("nanosb cleanup --clone {word}")),
+        said.contains(&format!("nanosb cleanup --clone {clone}")),
         "{said}"
     );
     let said = c.run(nanosb, &["cleanup", "--clone", &clone]);

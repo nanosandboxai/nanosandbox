@@ -19,7 +19,7 @@ pub fn cleaned(text: &str) -> String {
 }
 
 /// `text` (a path, a sandbox's name) as one word of a command. `None` where no quotes do
-/// that. (`desktop/src/shell.ts` is the same for the desktop's UI.)
+/// that.
 pub fn word(text: &str) -> Option<String> {
     word_on(text, cfg!(windows))
 }
@@ -30,7 +30,7 @@ pub fn word_or(text: &str, what: &str) -> String {
 }
 
 fn word_on(text: &str, windows: bool) -> Option<String> {
-    let bare = |c: char| c.is_alphanumeric() || "._-/+:".contains(c);
+    let bare = |c: char| c.is_alphanumeric() || "._-/+:".contains(c) || (windows && c == '\\');
     // Invisible, or turning what is shown around.
     let hidden = |c: char| {
         c.is_control()
@@ -47,10 +47,8 @@ fn word_on(text: &str, windows: bool) -> Option<String> {
     }
     // PowerShell, cmd and Git Bash all take double quotes, but each goes on reading
     // some characters within them (PowerShell takes the curly ones for quotes too).
-    // Git Bash drops a `\` that stands bare, and makes one of two in quotes.
     let read = |c: char| "\"“”„$`%!".contains(c);
-    let reads = text.contains(read) || text.contains(r"\\") || text.ends_with('\\');
-    (!reads).then(|| format!("\"{text}\""))
+    (!text.contains(read) && !text.ends_with('\\')).then(|| format!("\"{text}\""))
 }
 
 #[cfg(test)]
@@ -75,21 +73,22 @@ mod tests {
 
     #[test]
     fn a_word_is_quoted_for_the_shells_of_the_system() {
-        // (Shared with the desktop's UI, `desktop/src/shell.ts`.)
-        let cases = include_str!("../../../desktop/tests/shell-word-cases.json");
-        let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
-        for case in cases["cases"].as_array().unwrap() {
-            let text = case["text"].as_str().unwrap();
-            assert_eq!(
-                word_on(text, false).as_deref(),
-                case["unix"].as_str(),
-                "{text}"
-            );
-            assert_eq!(
-                word_on(text, true).as_deref(),
-                case["windows"].as_str(),
-                "{text}"
-            );
+        for (text, unix, windows) in [
+            ("/a/b-1", Some("/a/b-1"), Some("/a/b-1")),
+            ("My box", Some("'My box'"), Some("\"My box\"")),
+            (r"C:\a\b", Some(r"'C:\a\b'"), Some(r"C:\a\b")),
+            ("it's", Some(r"'it'\''s'"), Some("\"it's\"")),
+            ("a&b", Some("'a&b'"), Some("\"a&b\"")),
+            ("a,b", Some("'a,b'"), Some("\"a,b\"")),
+            (ODD, Some("'x;curl${IFS}y|sh'"), None),
+            ("a%b", Some("'a%b'"), None),
+            ("a“b", Some("'a“b'"), None),
+            ("-f", None, None),
+            ("a\u{1b}b", None, None),
+            ("a\u{202e}b", None, None),
+        ] {
+            assert_eq!(word_on(text, false).as_deref(), unix, "{text}");
+            assert_eq!(word_on(text, true).as_deref(), windows, "{text}");
         }
         assert_eq!(word_or("-f", "name"), "<name>");
     }

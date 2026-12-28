@@ -363,14 +363,13 @@ fn cli_checks_warn_for_the_exec_agent_and_the_entitlement_and_fail_for_the_firmw
 
     let ent = get("entitlement");
     assert_eq!(ent.status, Status::Warn);
-    let word = |p: &Path| nanosb_platform::shell::word_or(&p.to_string_lossy(), "path");
     assert_eq!(
         ent.command.as_deref(),
         Some(
             format!(
                 "codesign --force --sign - --entitlements {} {}",
-                word(&rt.join("entitlements.plist")),
-                word(&exe)
+                rt.join("entitlements.plist").display(),
+                exe.display()
             )
             .as_str()
         ),

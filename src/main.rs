@@ -1740,7 +1740,7 @@ mod cli {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
-            if state.gone_without_a_word() {
+            if client.is_unseen(&state) {
                 println!(
                     "Ended:     {}",
                     nanosb_host::supervisor::client::ENDED_UNSEEN
@@ -1941,9 +1941,7 @@ mod cli {
         if let Err(e) = started {
             // A program that is not there has the same exit code whether that was
             // found while its start was waited for or a moment later.
-            // (Only as this run's state says it: an earlier one's may still be there.)
-            let state = spawned.state(&client).ok().flatten();
-            match state.and_then(|s| failed_run_code(&s)) {
+            match client.read_state().and_then(|s| failed_run_code(&s)) {
                 Some(code) if json_mode => {
                     let said = std::fs::read(client.console_log_path()).unwrap_or_default();
                     let said = String::from_utf8_lossy(&said);
@@ -1973,7 +1971,7 @@ mod cli {
 
         let mut log = nanosb_host::supervisor::log_tail::LogTail::new(client.console_log_path());
         let mut captured = String::new();
-        // Why it never ran, or that nobody saw its end.
+        // Why it never ran, if it did not.
         let (exit_code, failed) = loop {
             // The state first: what its end leaves in the log is read then.
             let ended = client.settled_state().filter(|s| !s.state.is_active());
@@ -1986,10 +1984,12 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                let why = match state.gone_without_a_word() {
-                    true => Some(nanosb_host::supervisor::client::ENDED_UNSEEN.to_string()),
-                    false => (state.failure.as_ref()).map(|_| state.start_failure_message()),
-                };
+                let unseen = client.is_unseen(&state);
+                if unseen {
+                    eprintln!("{}", nanosb_host::supervisor::client::ENDED_UNSEEN);
+                }
+                let failed = state.failure.is_some() && !unseen;
+                let why = failed.then(|| state.start_failure_message());
                 break (state.exit_code.unwrap_or(255), why);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2015,8 +2015,7 @@ mod cli {
         Ok(())
     }
 
-    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran, or
-    /// that nobody saw its end.
+    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran.
     fn print_run(
         sandbox: &str,
         image: &str,
@@ -2464,22 +2463,11 @@ mod cli {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut waited = false;
             while client.sandbox_dir().exists() && preparing() {
-                let saving = nanosb_host::starting::saving_last_run(client.sandbox_dir());
                 if !waited {
-                    match saving {
-                        true => eprintln!(
-                            "Waiting until the last run of '{sandbox_id}' is saved to its project..."
-                        ),
-                        false => eprintln!("Waiting for the start of '{sandbox_id}'..."),
-                    }
+                    eprintln!("Waiting for the start of '{sandbox_id}'...");
                 }
                 waited = true;
                 if std::time::Instant::now() >= until {
-                    if saving {
-                        anyhow::bail!(
-                            "sandbox '{sandbox_id}' does not run; its last run is still being saved to its project"
-                        );
-                    }
                     anyhow::bail!(
                         "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
                     );
@@ -3093,10 +3081,6 @@ mod cli {
         );
         let mut cleaned = 0;
         let mut kept = 0;
-        // A start that has not said yet what it works in is waited for: once, not for
-        // each clone.
-        let until = std::time::Instant::now() + nanosb_host::clone_ops::RECORDS_WAIT;
-        let left = || until.saturating_duration_since(std::time::Instant::now());
         let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
         if !dry_run {
             for stays in clone_dirs
@@ -3119,13 +3103,12 @@ mod cli {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                use nanosb_host::clone_ops::{running_user_within, why_busy};
-                let user = running_user_within(&sandboxes, &clone_path, left(), &|| false);
-                if let Some(user) = user {
-                    println!("Skipping clone {name}: {}", why_busy(&sandboxes, &user));
+                if let Some(user) = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone_path)
+                {
+                    println!("Skipping clone {name}: sandbox '{user}' runs in it");
                     continue;
                 }
-                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path, left()) {
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
                     Ok(own) => own,
                     Err(why) => {
                         println!("Skipping clone {name}: {why}");

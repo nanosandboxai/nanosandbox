@@ -1915,14 +1915,14 @@ fn sandbox_ended(
             // Somebody who works there may be in the middle of a commit. A start of this
             // one waits, or is refused, until the save is over.
             let root = nanosb_host::supervisor::sandboxes_root();
-            let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
-            if nanosb_host::clone_ops::running_user_unless(&root, &clone, &stopped).is_some() {
+            if nanosb_host::clone_ops::running_user_of(&root, &clone).is_some() {
                 return;
             }
             let Ok(held) = nanosb_host::starting::claim(&dir) else {
                 return;
             };
             held.saves_last_run();
+            let stopped = || asked.load(std::sync::atomic::Ordering::SeqCst);
             if let Err(e) = mount.suspend_unless(&stopped) {
                 let _ = tx.send(AppEvent::Notice(format!(
                     "The work of '{title}' is only in its clone {}: {e}",
@@ -4442,7 +4442,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             handle_git_status(app, tx);
         }
         Command::Discard => {
-            handle_discard(app, tx);
+            handle_discard(app);
         }
         Command::Mounts => {
             handle_mounts(app);
@@ -4825,7 +4825,7 @@ fn handle_git_status(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
 }
 
 /// `/discard` — reset the clone working tree to the recorded base commit.
-fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
+fn handle_discard(app: &mut App) {
     let Some((wt, base)) = focused_clone_and_base(app) else {
         app.set_status_message("No project clone for this panel.");
         return;
@@ -4837,31 +4837,35 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
             return;
         }
     };
-    let sandbox = app
+    // Prefer resetting inside the guest (never run host git on agent-writable
+    // state). Fall back to a hardened host reset only when the exec channel or
+    // guest git is unavailable.
+    let exec_sock = app
         .panels
         .get(app.focused_panel)
         .and_then(|p| p.supervisor_name())
-        .map(str::to_string);
-    // The guest can take its time, and a start that has not said yet what it works in
-    // is waited for.
-    in_background(app, tx, move || {
-        // Prefer resetting inside the guest (never run host git on agent-writable
-        // state). Fall back to a hardened host reset only when the exec channel or
-        // guest git is unavailable.
-        let sock = sandbox
-            .as_deref()
-            .map(|n| supervisor_sandbox_dir(n).join("exec.sock"));
-        if let Some(sock) = sock.filter(|p| p.exists()) {
-            let client = runtime::exec::ExecClient::new(sock);
-            if client.is_available() {
-                let args = nanosb_host::clone_ops::discard_guest_args(&base);
-                if client.exec("git", &args).is_ok_and(|r| r.exit_code == 0) {
-                    return Ok(nanosb_host::clone_ops::discarded_in_guest(&base));
+        .map(|n| supervisor_sandbox_dir(n).join("exec.sock"))
+        .filter(|p| p.exists());
+    if let Some(sock) = exec_sock {
+        let client = runtime::exec::ExecClient::new(sock);
+        if client.is_available() {
+            if let Ok(r) = client.exec("git", &nanosb_host::clone_ops::discard_guest_args(&base)) {
+                if r.exit_code == 0 {
+                    push_panel_message(app, nanosb_host::clone_ops::discarded_in_guest(&base));
+                    return;
                 }
             }
         }
-        nanosb_host::clone_ops::discard_host(&wt, &base, sandbox.as_deref())
-    });
+    }
+
+    let sandbox = app
+        .panels
+        .get(app.focused_panel)
+        .and_then(|p| p.supervisor_name());
+    match nanosb_host::clone_ops::discard_host(&wt, &base, sandbox) {
+        Ok(msg) => push_panel_message(app, msg),
+        Err(msg) => app.set_status_message(msg),
+    }
 }
 
 /// `/mounts` — show the virtiofs/mount surface for the focused panel.

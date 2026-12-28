@@ -1921,7 +1921,6 @@ fn removing_marker(clone: &Path) -> PathBuf {
 
 const REMOVING_PREFIX: &str = ".removing-";
 const SAVING_PREFIX: &str = ".saving-";
-const RESETTING_PREFIX: &str = ".resetting-";
 
 thread_local! {
     /// The clones that this thread saves.
@@ -1977,47 +1976,13 @@ impl Drop for Alone {
     }
 }
 
-/// Held while the files of a clone are reset: nobody saves it meanwhile, and a start
-/// that looks for the clone waits ([`reset_under_way`]). Taken before it is asked who
-/// works there: a start that is not seen then looks only later, and finds this.
-pub struct Resetting(
-    #[allow(dead_code)] Option<Removing>,
-    #[allow(dead_code)] Alone,
-);
-
-impl Resetting {
-    /// `Err`: somebody else saves or resets the clone.
-    pub fn of(clone: &Path) -> Result<Self, String> {
-        let alone = Alone::with(clone)?;
-        let name = clone.file_name().unwrap_or_default().to_string_lossy();
-        let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
-        // (A start that looks has it for a moment.)
-        let moment = std::time::Duration::from_millis(500);
-        match Removing::within(marker, moment, &|| false) {
-            Ok(None) => Err("the clone is being reset already".to_string()),
-            Ok(held) => Ok(Self(held, alone)),
-            // No locks here: as it was without them.
-            Err(_) => Ok(Self(None, alone)),
-        }
-    }
-}
-
-/// Whether the clone that `path` is, or is in, is being reset ([`Resetting`]).
-pub fn reset_under_way(path: &Path) -> bool {
-    path.ancestors().take(3).any(|clone| {
-        let name = clone.file_name().unwrap_or_default().to_string_lossy();
-        let marker = clone.with_file_name(format!("{RESETTING_PREFIX}{name}"));
-        nanosb_platform::sys::is_locked(&marker).unwrap_or(false)
-    })
-}
-
-/// Remove the [`removing_marker`]s and those of [`Alone`] and [`Resetting`] in `clones` of
+/// Remove the [`removing_marker`]s and those of [`Alone`] in `clones` of
 /// programs that died.
 fn drop_old_markers(clones: &Path) {
     for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if [REMOVING_PREFIX, SAVING_PREFIX, RESETTING_PREFIX]
+        if [REMOVING_PREFIX, SAVING_PREFIX]
             .iter()
             .any(|p| name.starts_with(p))
         {

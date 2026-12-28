@@ -828,7 +828,7 @@ fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
     ctx.stop_requested.store(true, Ordering::SeqCst);
-    super::record_ending(ctx.sandbox_dir, true);
+    super::record_ending(ctx.sandbox_dir);
     ack_ok(stream)
 }
 
@@ -998,8 +998,6 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
-            ended_unseen: false,
-            stop_asked: false,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -2354,8 +2352,6 @@ mod tests {
                 notices: Vec::new(),
                 exec_ready: false,
                 ending: false,
-                ended_unseen: false,
-                stop_asked: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }

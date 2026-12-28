@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use nanosb_platform::shell::{is_plain, word_or};
+use nanosb_platform::shell::word_or;
 
 use crate::deploy::Origin;
 
@@ -145,11 +145,7 @@ impl Found {
             said.push_str(&format!(" -e {}", word_or(k, "NAME")));
         }
         for k in &self.missing {
-            let mut given = format!("{k}=VALUE");
-            if !is_plain(k) {
-                given = word_or(&given, "NAME=VALUE");
-            }
-            said.push_str(&format!(" -e {given}"));
+            said.push_str(&format!(" -e {}=VALUE", word_or(k, "NAME")));
         }
         format!("{said} {}", word_or(name, "name"))
     }

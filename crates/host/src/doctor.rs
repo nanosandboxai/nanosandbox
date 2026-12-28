@@ -20,7 +20,6 @@
 
 use std::path::{Path, PathBuf};
 
-use nanosb_platform::shell::word_or;
 use serde::Serialize;
 
 pub use runtime_config::{firmware_dir_for, firmware_dir_in, install_root, LIBKRUNFW};
@@ -638,8 +637,8 @@ pub fn entitlement(exe: &Path, plist: &Path, p: &dyn Probe) -> Option<Check> {
             .fix("Sign it again with the entitlement.")
             .command(format!(
                 "codesign --force --sign - --entitlements {} {}",
-                word_or(&plist.to_string_lossy(), "entitlements"),
-                word_or(&exe.to_string_lossy(), "program")
+                plist.display(),
+                exe.display()
             )),
         ),
     }

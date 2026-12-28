@@ -64,7 +64,7 @@ impl BootControl {
             self.force_stop.store(true, Ordering::SeqCst);
         }
         self.stop_requested.store(true, Ordering::SeqCst);
-        super::record_ending(&self.sandbox_dir, true);
+        super::record_ending(&self.sandbox_dir);
     }
 
     fn starting(&self, what: &str) -> String {

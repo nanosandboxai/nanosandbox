@@ -83,7 +83,7 @@ pub fn of_records(
         if !found.moved.is_empty() && found.lacks().is_none() {
             let names: Vec<&str> = found.moved.iter().map(String::as_str).collect();
             say(format!(
-                "{name}: the value of {} comes from your login shell or Settings and may differ from its last run.",
+                "{name}: the value of {} is now the one of your login shell or of Settings, as the env file of its sandbox.yml does not have it any more.",
                 names.join(", ")
             ));
         }
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(env["KEY"], "key");
         assert_eq!(said.borrow().len(), 1);
         assert!(
-            said.borrow()[0].contains("the value of KEY comes from your login shell or Settings"),
+            said.borrow()[0].contains("the value of KEY is now"),
             "{said:?}"
         );
         std::fs::write(tmp.path().join(".env"), "").unwrap();

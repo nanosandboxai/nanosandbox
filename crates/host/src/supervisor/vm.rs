@@ -17,7 +17,7 @@ use std::time::Duration;
 use nanosb_platform::process::{ProcessHandle, StopKind};
 
 use super::client::SupervisorClient;
-use super::SupervisorState;
+use super::{SandboxState, SupervisorState};
 
 /// The lock file in the sandbox's folder. Its path reaches the VM process as
 /// [`LOCK_ENV`].
@@ -150,10 +150,6 @@ fn is_runtime(p: &nanosb_platform::process::ProcInfo) -> bool {
             .is_some_and(|program| file(Path::new(program)))
 }
 
-/// How an `Err` of [`end_orphan`] / [`end_vm`] ends when another run is there by
-/// now, which was left alone.
-pub const STARTED_AGAIN: &str = "was started again meanwhile";
-
 /// What [`end_orphan`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Orphan {
@@ -170,12 +166,10 @@ pub enum Orphan {
 /// the sandbox as stopped. `Err`: something may still run, so nothing of the
 /// sandbox may be saved, deleted or started.
 pub fn end_orphan(dir: &Path) -> Result<Orphan, String> {
-    // The run is noted first: one that is started after the look below is not it.
-    let first = run_at(dir);
     if SupervisorClient::at(dir.to_path_buf()).is_running() {
         return Ok(Orphan::None);
     }
-    end_vm_of(dir, first)
+    end_vm(dir)
 }
 
 /// How long [`end_vm`] waits for the VM to be gone.
@@ -185,31 +179,29 @@ const END_WAIT: Duration = Duration::from_secs(5);
 /// whatever `state.json` says. The VM ends itself then, so what is found may
 /// be gone a moment later: it is looked at again until [`END_WAIT`] is over.
 pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
-    end_vm_of(dir, run_at(dir))
-}
-
-/// [`end_vm`] for the run `first`, which was there when the look began.
-fn end_vm_of(dir: &Path, first: Option<Run>) -> Result<Orphan, String> {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let deadline = std::time::Instant::now() + END_WAIT;
     let mut ended = false;
     let mut signalled = None;
+    let run = || {
+        let state = SupervisorClient::at(dir.to_path_buf()).read_state();
+        state.map(|s| (s.started_at, s.supervisor_pid, s.supervisor_created))
+    };
+    let first = run();
     loop {
         let found = vm_of(dir);
         // A new supervisor's VM is not ours to end. (Read after the VM was
         // found: one of a later run has a later state.)
-        if found != Vm::Gone && another_run(dir, first.as_ref()) {
-            return Err(format!("'{name}' {STARTED_AGAIN}"));
+        if found != Vm::Gone && run() != first {
+            return Err(format!("'{name}' was started again meanwhile"));
         }
         match found {
             Vm::Gone => {
-                let recorded = record_stopped(dir, first.as_ref())
-                    .ok_or_else(|| format!("'{name}' {STARTED_AGAIN}"))?;
-                return Ok(match (recorded, ended) {
+                return Ok(match (record_stopped(dir), ended) {
                     (_, true) => Orphan::Ended,
                     (true, false) => Orphan::Recorded,
                     (false, false) => Orphan::None,
-                });
+                })
             }
             Vm::Runs { pid, stamp } if signalled != Some((pid, stamp)) => {
                 match ProcessHandle::open(pid) {
@@ -253,47 +245,24 @@ fn still_there(dir: &Path, name: &str, found: Vm) -> String {
     }
 }
 
-/// What tells one run's `state.json` from another's.
-type Run = (String, Option<i32>, Option<u64>);
-
-fn run_of(state: SupervisorState) -> Run {
-    (
-        state.started_at,
-        state.supervisor_pid,
-        state.supervisor_created,
-    )
-}
-
-fn run_at(dir: &Path) -> Option<Run> {
-    let state = SupervisorClient::at(dir.to_path_buf()).read_state();
-    state.map(run_of)
-}
-
-/// Whether the state in `dir` is another run's than `first`. The last word of
-/// `first` itself, which drops the supervisor's pid, is not.
-fn another_run(dir: &Path, first: Option<&Run>) -> bool {
-    let Some(now) = SupervisorClient::at(dir.to_path_buf()).read_state() else {
-        return first.is_some();
-    };
-    first.is_none_or(|first| {
-        first.0 != now.started_at || (now.state.is_active() && *first != run_of(now))
-    })
-}
-
-/// The `state.json` of the dead supervisor's run `first` says that the sandbox runs:
-/// write down that it is over, and that nobody saw how, as every look at it says.
-/// `Some(false)` when it does not say so. `None`, and nothing is written, when
-/// another supervisor's run is there by now.
-fn record_stopped(dir: &Path, first: Option<&Run>) -> Option<bool> {
+/// A dead supervisor's `state.json` says that the sandbox runs: it was killed.
+/// `false` when it does not say so.
+fn record_stopped(dir: &Path) -> bool {
     let client = SupervisorClient::at(dir.to_path_buf());
-    let Some(state) = client.read_state().filter(|s| s.state.is_active()) else {
-        return Some(false);
+    let Some(mut state) = client.read_state().filter(|s| s.state.is_active()) else {
+        return false;
     };
-    let run = run_of(state.clone());
-    if first != Some(&run) {
-        return None;
-    }
-    let state = super::client::ended_unseen(dir, state);
+    let run = (state.started_at.clone(), state.supervisor_pid);
+    state.state = SandboxState::Stopped;
+    state.pid = None;
+    state.supervisor_pid = None;
+    state.boot = None;
+    state.exec_ready = false;
+    state.exit_code = Some(137);
+    state.exited_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64);
     let tmp = dir.join("state.json.orphan.tmp");
     let written = serde_json::to_string_pretty(&state)
         .map_err(std::io::Error::other)
@@ -301,7 +270,9 @@ fn record_stopped(dir: &Path, first: Option<&Run>) -> Option<bool> {
         .and_then(|()| nanosb_platform::sys::restrict_to_user(&tmp, false))
         .and_then(|()| {
             // A new supervisor may have written meanwhile: its state stands.
-            let now = client.read_state().map(run_of);
+            let now = client
+                .read_state()
+                .map(|s| (s.started_at, s.supervisor_pid));
             if now.as_ref() != Some(&run) {
                 return std::fs::remove_file(&tmp);
             }
@@ -315,13 +286,12 @@ fn record_stopped(dir: &Path, first: Option<&Run>) -> Option<bool> {
     if !super::client::is_served(&sock) {
         let _ = std::fs::remove_file(&sock);
     }
-    Some(true)
+    true
 }
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use crate::supervisor::SandboxState;
 
     /// A process standing in for a VM: it holds `vm.lock` as the runtime's
     /// boot process does when `lock`.
@@ -401,75 +371,12 @@ pub(crate) mod tests {
         assert!(!crate::disk::gc_may_be_live(vm.dir.path(), much_later));
     }
 
-    /// One that died while starting is `error`, as every look at it says; and the
-    /// state of a supervisor that was started meanwhile stands.
-    #[test]
-    fn a_dead_start_is_recorded_and_a_new_run_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("state.json");
-        let write = |started: &str| {
-            let state = serde_json::json!({
-                "sandbox_name": "sb", "state": "starting", "pid": null, "exit_code": null,
-                "started_at": started, "config_hash": "h", "supervisor_pid": 999_999_999,
-            });
-            std::fs::write(&file, state.to_string()).unwrap();
-        };
-        let client = SupervisorClient::at(dir.path().to_path_buf());
-        write("first");
-        let first = client.read_state().map(run_of);
-        write("second");
-        let kept = std::fs::read(&file).unwrap();
-        assert_eq!(record_stopped(dir.path(), first.as_ref()), None);
-        assert_eq!(record_stopped(dir.path(), None), None);
-        assert_eq!(std::fs::read(&file).unwrap(), kept);
-
-        write("first");
-        assert_eq!(record_stopped(dir.path(), first.as_ref()), Some(true));
-        let end = client.read_state().unwrap();
-        assert!(end.ended_unseen, "{end:?}");
-        assert_eq!((end.state, end.exit_code), (SandboxState::Error, Some(255)));
-        assert_eq!(record_stopped(dir.path(), first.as_ref()), Some(false));
-    }
-
-    /// What was noted before the look is compared with: a later run is another one,
-    /// the last word of the same one is not.
-    #[test]
-    fn the_last_word_of_a_run_is_not_another_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |started: &str, state: &str, pid: Option<i32>| {
-            let state = serde_json::json!({
-                "sandbox_name": "sb", "state": state, "pid": null, "exit_code": null,
-                "started_at": started, "config_hash": "h", "supervisor_pid": pid,
-            });
-            std::fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
-        };
-        assert!(!another_run(dir.path(), None));
-        write("first", "running", Some(1));
-        let first = run_at(dir.path());
-        assert!(another_run(dir.path(), None));
-        assert!(!another_run(dir.path(), first.as_ref()));
-        write("first", "stopped", None);
-        assert!(!another_run(dir.path(), first.as_ref()));
-        write("first", "running", Some(2));
-        assert!(another_run(dir.path(), first.as_ref()));
-        write("second", "stopped", None);
-        assert!(another_run(dir.path(), first.as_ref()));
-    }
-
     /// A pid that names another process now is no VM, and is left alone.
     #[test]
     fn a_reused_pid_is_not_touched() {
         let mut vm = FakeVm::new(false, &["something else"]);
         assert_eq!(vm_of(vm.dir.path()), Vm::Gone);
         assert_eq!(end_orphan(vm.dir.path()), Ok(Orphan::Recorded));
-        // Nobody saw how it ended: not a kill (137) of its program.
-        let end = SupervisorClient::at(vm.dir.path().to_path_buf());
-        let end = end.read_state().unwrap();
-        assert!(end.ended_unseen, "{end:?}");
-        assert_eq!(
-            (end.state, end.exit_code),
-            (SandboxState::Stopped, Some(255))
-        );
         assert!(vm.alive());
     }
 

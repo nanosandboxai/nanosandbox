@@ -18,8 +18,9 @@ import (
 
 // echoConsole serves attach sessions whose console prints each input before
 // it is acked and, for every third input, once more after. "exit" ends it;
-// "end" and "fail" end it, with an exit or an error, in place of the ack. A
-// resize to one column makes it stop reading, send an error and hang up.
+// "end" and "fail" end it, with an exit or an error, in place of the ack. After
+// a resize to one column it reads the first byte of what comes, sends an error
+// and hangs up.
 func echoConsole(conn net.Conn) {
 	defer conn.Close()
 	in := bufio.NewScanner(conn)
@@ -46,9 +47,8 @@ func echoConsole(conn net.Conn) {
 			answer = `{"type":"error","code":"io","message":"gone"}` + "\n"
 		case rtype == "attach_resize" && strings.Contains(in.Text(), `"cols":1,`):
 			conn.Write([]byte(ok))
-			time.Sleep(300 * time.Millisecond)
+			conn.Read(make([]byte, 1))
 			conn.Write([]byte(`{"type":"error","code":"io","message":"gone"}` + "\n"))
-			time.Sleep(300 * time.Millisecond)
 			return
 		case rtype == "attach_input":
 			answer = out + ok
@@ -178,7 +178,6 @@ func TestAttachErrorDuringASendThatFailsIsNotLost(t *testing.T) {
 	if err := session.Resize(1, 24); err != nil {
 		t.Fatalf("resize: %v", err)
 	}
-	// More than the connection holds: the console reads no more.
 	big := []byte(strings.Repeat("x", 16<<20))
 	wantCode(t, within(t, inBackground(func() error { return session.SendInput(big) })), "io")
 	if got := within(t, reader); got.err != nil {

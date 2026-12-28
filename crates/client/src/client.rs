@@ -1553,7 +1553,9 @@ impl AttachSession {
         if self.ended {
             return Err(Error::unexpected("attach stream has ended"));
         }
-        self.conn.send(req)?;
+        if let Err(e) = self.conn.send(req) {
+            return Err(self.hung_up(e));
+        }
         loop {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("attach stream closed before ack")),
@@ -1576,6 +1578,28 @@ impl AttachSession {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Sending failed with `e`: the helper hung up. It may have said why: reads
+    /// what it sent, and returns its error if there is one.
+    fn hung_up(&mut self, e: Error) -> Error {
+        while !self.ended {
+            match self.conn.next_response() {
+                Ok(Some(Response::Error(said))) => {
+                    self.ended = true;
+                    return Error::Protocol(said);
+                }
+                Ok(Some(Response::Guest(ev))) => {
+                    self.ended = is_stream_end(&ev);
+                    if !self.ended || matches!(ev, GuestEvent::Exit { .. }) {
+                        self.pending.push_back(ev);
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        e
     }
 
     /// Read the next guest event, or `None` when the attach stream has ended.
@@ -1671,7 +1695,9 @@ impl ExecPtySession {
         if self.ended {
             return Err(Error::unexpected("exec pty stream has ended"));
         }
-        self.conn.send(req)?;
+        if let Err(e) = self.conn.send(req) {
+            return Err(self.hung_up(e));
+        }
         loop {
             match self.conn.next_response()? {
                 None => return Err(Error::unexpected("exec pty stream closed before ack")),
@@ -1690,6 +1716,26 @@ impl ExecPtySession {
                 Some(_) => {}
             }
         }
+    }
+
+    /// Sending failed with `e`: the helper hung up. It may have said why: reads
+    /// what it sent, and returns its error if there is one.
+    fn hung_up(&mut self, e: Error) -> Error {
+        while !self.ended {
+            match self.conn.next_response() {
+                Ok(Some(Response::Error(said))) => {
+                    self.ended = true;
+                    return Error::Protocol(said);
+                }
+                Ok(Some(Response::Guest(ev))) => {
+                    self.ended = is_stream_end(&ev);
+                    self.pending.push_back(ev);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        e
     }
 
     /// Read the next guest event, or `None` when the exec stream has ended.
@@ -2378,6 +2424,75 @@ mod tests {
             }
             assert_eq!(session.read_events().unwrap(), None);
             assert_eq!(session.read_events().unwrap(), None);
+        }
+    }
+
+    /// A helper that says why it hangs up while an input goes out: that is what
+    /// the input fails with, whether it had gone out by then or not.
+    #[test]
+    fn an_error_during_a_send_that_fails_is_not_lost() {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{read_message, write_message, PROTOCOL_VERSION};
+        use std::io::{Read, Write};
+        type Send = fn(&Sandbox) -> (Result<()>, Result<Option<GuestEvent>>);
+        let attach: Send = |sb| {
+            let mut session = sb.attach_session().unwrap();
+            session.resize(1, 24).unwrap();
+            (
+                session.send_input(&[b'x'; INPUT_CHUNK]),
+                session.read_events(),
+            )
+        };
+        let pty: Send = |sb| {
+            let mut session = sb.exec_pty(ExecRequest::new("cat")).unwrap();
+            session.resize(1, 24).unwrap();
+            (
+                session.send_input(&[b'x'; INPUT_CHUNK]),
+                session.read_events(),
+            )
+        };
+        for (n, send) in [attach, pty].into_iter().enumerate() {
+            let file = format!("nsb-hungup{}-{n}.sock", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            let listener = LocalListener::bind(&path).unwrap();
+            // Two connections: the client's first look, and the session.
+            let helper = std::thread::spawn(move || {
+                for _ in 0..2 {
+                    let stream = listener.accept().unwrap();
+                    let mut w = stream.try_clone().unwrap();
+                    let mut r = std::io::BufReader::new(stream);
+                    let mut line = String::new();
+                    while let Ok(Some(req)) = read_message(&mut r, &mut line) {
+                        let answer = match req {
+                            Request::Hello(_) => Response::HelloOk(HelloResponse {
+                                protocol: PROTOCOL_VERSION.into(),
+                                helper_version: "test".into(),
+                                capabilities: Capability::all().to_vec(),
+                            }),
+                            _ => Response::Ok {
+                                version: "test".into(),
+                            },
+                        };
+                        write_message(&mut w, &answer).unwrap();
+                        if matches!(
+                            req,
+                            Request::AttachResize { .. } | Request::ExecResize { .. }
+                        ) {
+                            r.read_exact(&mut [0]).unwrap();
+                            w.write_all(format!("{LAST}\n{ERROR}\n").as_bytes())
+                                .unwrap();
+                            break;
+                        }
+                    }
+                }
+            });
+            let client = SandboxClient::connect(&path).unwrap();
+            let (sent, read) = send(&client.sandbox("a"));
+            let err = sent.unwrap_err();
+            assert_eq!(err.code(), Some(nanosb_protocol::ErrorCode::Io), "{err}");
+            assert!(matches!(read, Ok(Some(GuestEvent::Stdout { .. }))));
+            helper.join().unwrap();
+            let _ = std::fs::remove_file(&path);
         }
     }
 

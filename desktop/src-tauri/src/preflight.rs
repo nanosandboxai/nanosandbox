@@ -64,7 +64,6 @@ pub use nanosb_host::doctor::{
     firmware_dir_for, firmware_dir_in, install_root, looks_loadable, Kvm, Search, KVM_DEVICE,
     LIBKRUNFW,
 };
-use nanosb_platform::shell::word_or;
 
 /// One problem and how to fix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,16 +528,12 @@ pub fn firmware_load_check(
     if !cfg!(target_os = "macos") || exe.parent() != Some(dir.join("bin").as_path()) {
         return None;
     }
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("internal-check-firmware")
+    let out = std::process::Command::new(exe)
+        .arg("internal-check-firmware")
         .env("NANOSB_HOME", nanosb_home)
         .env("NANOSB_RUNTIME_DIR", dir)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    // (It may have been installed a moment ago.)
-    let out = nanosb_platform::process::spawn_within(&mut cmd, crate::runtime_mgr::VERSION_TIMEOUT)
-        .and_then(|child| child.wait_with_output());
+        .output();
     let problem = match out {
         Ok(o) if o.status.success() => None,
         Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
@@ -604,8 +599,8 @@ fn check_entitlement(
         } else {
             format!(
                 "Re-sign it: codesign --force --sign - --entitlements {} {}",
-                word_or(&plist.to_string_lossy(), "entitlements"),
-                word_or(&exe.to_string_lossy(), "program")
+                plist.display(),
+                exe.display()
             )
         },
     ));

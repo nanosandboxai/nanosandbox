@@ -969,12 +969,15 @@ jobs:
         with: { name: "winlog-e2e_vm", path: 'C:\nsblog', retention-days: 7 }
       - name: "sdk · scripts/sdk/live.py (seven languages)"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.only == '' || contains(inputs.only, 'sdk-live')) }}
-        timeout-minutes: 90
+        timeout-minutes: 150
         run: |
           python -m unittest discover -v -s sdk/python/tests -p test_runtime.py; $unit = $LASTEXITCODE
           python scripts/sdk/live.py --tools
-          python scripts/sdk/live.py --jobs 2 --minutes 25 --helper $env:NANOSB_RUNTIME_BIN --home $env:NANOSB_HOME
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bad = 0
+          foreach ($i in 1..10) { "== round $i"; python scripts/sdk/live.py --jobs 3 --minutes 25 --helper $env:NANOSB_RUNTIME_BIN --home $env:NANOSB_HOME; if ($LASTEXITCODE -ne 0) { "ROUND $i RED"; $bad++ } else { "ROUND $i GREEN" } }
+          foreach ($i in 1..20) { cargo test --release -p nanosb-platform a_file_ -- --test-threads=4; if ($LASTEXITCODE -ne 0) { "PLATFORM $i RED"; $bad++ }; cargo test --release -p runtime --lib starts_at_the_same_time_each_have_a_disk; if ($LASTEXITCODE -ne 0) { "RUNTIME $i RED"; $bad++ } }
+          "RED IN ALL: $bad"
+          if ($bad -ne 0) { exit 1 }
           exit $unit
       - name: "runtime · crates/client/tests/upgrade_live.rs"
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (contains('crates/client/tests/upgrade_live.rs', inputs.only) || contains(inputs.only, 'crates/client/tests/upgrade_live.rs')) }}

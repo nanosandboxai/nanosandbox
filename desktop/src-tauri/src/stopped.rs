@@ -226,7 +226,7 @@ pub fn status_if_stopped(
     }
     let state = client.settled_state();
     let requested = requested || was_requested(&dir, state.as_ref());
-    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
+    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
         return Some(with_way_out(&dir, unseen));
     }
     let status = status(
@@ -347,7 +347,7 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
     let client = SupervisorClient::at(dir.clone());
     let state = client.settled_state();
     let requested = was_requested(&dir, state.as_ref());
-    if let Some(unseen) = unseen(state.as_ref(), start, requested) {
+    if let Some(unseen) = unseen(&client, state.as_ref(), start, requested) {
         return with_way_out(&dir, unseen);
     }
     let status = status(
@@ -363,10 +363,13 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
 /// The status of a run whose supervisor went without a word (the computer restarted,
 /// or it was killed), else `None`. Its 255 is no exit code and the log's last lines
 /// are no reason, so neither is shown; only a start that was cut off is a failure.
-fn unseen(state: Option<&SupervisorState>, startable: bool, requested: bool) -> Option<PaneStatus> {
-    let state = state.filter(|s| s.ended_unseen)?;
-    // One that was asked to stop was stopped: a plain stop.
-    let requested = requested || state.stop_asked;
+fn unseen(
+    client: &SupervisorClient,
+    state: Option<&SupervisorState>,
+    startable: bool,
+    requested: bool,
+) -> Option<PaneStatus> {
+    let state = state.filter(|s| client.is_unseen(s))?;
     Some(PaneStatus::Stopped {
         code: None,
         failed: !requested && state.state == SandboxState::Error,
@@ -442,7 +445,7 @@ pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>,
         u64::try_from(since.as_millis()).ok()
     });
     let requested = was_requested(&dir, Some(&state));
-    let said = unseen(Some(&state), false, requested).unwrap_or_else(|| {
+    let said = unseen(&client, Some(&state), false, requested).unwrap_or_else(|| {
         let lines = vm_lines(sandboxes_root, sandbox);
         status(Some(&state), None, &lines, false, requested)
     });
@@ -518,8 +521,6 @@ mod tests {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
-            ended_unseen: false,
-            stop_asked: false,
         }
     }
 
@@ -642,30 +643,6 @@ mod tests {
             };
             assert_eq!(status_if_stopped(root.path(), name, true), Some(killed));
             assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
-        }
-    }
-
-    /// A supervisor that died during a stop that was asked for, from anywhere:
-    /// a plain stop, also of a sandbox that was starting.
-    #[test]
-    fn a_dead_supervisor_that_was_stopping_is_a_plain_stop() {
-        let root = tempfile::tempdir().unwrap();
-        for (name, st) in [("stop", "running"), ("boot", "starting")] {
-            let dir = root.path().join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("state.json"),
-                format!(
-                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null,"ending":true,"stop_asked":true}}"#
-                ),
-            )
-            .unwrap();
-            let run = last_run(root.path(), name).unwrap().unwrap();
-            assert_eq!(
-                (run.exit_code, run.failed, run.reason),
-                (None, false, None),
-                "{name}"
-            );
         }
     }
 

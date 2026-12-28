@@ -67,11 +67,6 @@ export function isStopped(row: SandboxRow): boolean {
   return row.state === "stopped" || row.state === "error";
 }
 
-/** The exit code to show, if one is known: the runtime's 255 says "not known". */
-export function exitCode(row: SandboxRow): number | null {
-  return row.exit_code === 255 ? null : row.exit_code;
-}
-
 type Named = Pick<SandboxRow, "name" | "state">;
 
 /** The states of an action under way (activity.rs), as a sentence says them. */

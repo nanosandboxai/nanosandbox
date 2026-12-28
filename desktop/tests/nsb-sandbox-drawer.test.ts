@@ -764,24 +764,12 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       await settle(el);
       const overview = sub<Lit>(el, "nsb-sandbox-overview");
       await settle(overview);
-      expect(overview.shadowRoot?.querySelector(".why.plain")?.textContent).toContain(reason);
+      expect(overview.shadowRoot?.querySelector(".why")?.textContent).toContain(reason);
       expect(header(el).status).toBe("Stopped · 2 min ago");
       el.remove();
     } finally {
       ipc.lastRun = null;
     }
-  });
-
-  it("the_header_and_the_last_run_say_the_same_of_a_failure", async () => {
-    const { statusLine } = await import("../src/sandbox-drawer");
-    const row = { state: "error", exit_code: 255, started_at_ms: null } as Parameters<typeof statusLine>[0];
-    const words = (failed: boolean | null) =>
-      statusLine(row, failed === null ? null : { started_ms: null, stopped_ms: null, exit_code: null, failed, reason: null }, NOW).map((p) => p.text);
-    // A desktop Stop of a dead starting sandbox: `error` in the list, no failure.
-    expect(words(false)).toEqual(["Stopped"]);
-    expect(words(true)).toEqual(["Failed"]);
-    // Before the last run is read: the list's state, and no 255 as a code.
-    expect(words(null)).toEqual(["Failed"]);
   });
 
   it("failed_run_shows_its_reason_in_the_last_run_card", async () => {

@@ -348,6 +348,19 @@ pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Whether the saved config of the sandbox in `dir` names the path keyed
+/// `sought`; `None` when none of it can be read.
+fn names_clone(dir: &Path, sought: &Sought) -> Option<bool> {
+    let mut read = false;
+    let names = ["config.json", "deploy.json"].iter().any(|f| {
+        std::fs::read_to_string(dir.join(f)).is_ok_and(|text| {
+            read |= serde_json::from_str::<serde_json::Value>(&text).is_ok();
+            config_names_path(&text, sought)
+        })
+    });
+    (names || read).then_some(names)
+}
+
 /// Whether the sandbox in `dir` runs or is being started.
 fn busy(dir: &Path) -> bool {
     crate::starting::under_way(dir)
@@ -365,86 +378,21 @@ pub fn ended_but(dir: &Path) -> &'static str {
 }
 
 /// The sandbox under `sandboxes_root` that still runs in `clone`, or is being
-/// started, if any: its agent is writing there, or is going to. What one works in is
-/// what its records say, or its start under way ([`works_in`]); one that runs, or is
-/// being started, and does not say counts: nobody knows. A start writes that in a
-/// moment, so it is waited for.
+/// started, if any (its saved config names it): its agent is writing there. One that runs and
+/// whose config can't be read counts: nobody knows what it works in.
 pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
-    running_user_unless(sandboxes_root, clone, &|| false)
-}
-
-/// [`running_user_of`] for one who may be `stopped` meanwhile: a start that has not
-/// said what it works in is not waited for then, and counts.
-pub fn running_user_unless(
-    sandboxes_root: &Path,
-    clone: &Path,
-    stopped: &dyn Fn() -> bool,
-) -> Option<String> {
-    running_user_within(sandboxes_root, clone, RECORDS_WAIT, stopped)
-}
-
-/// [`running_user_of`], waiting up to `within`.
-pub fn running_user_within(
-    sandboxes_root: &Path,
-    clone: &Path,
-    within: std::time::Duration,
-    stopped: &dyn Fn() -> bool,
-) -> Option<String> {
     let sought = Sought::of(clone);
-    let until = std::time::Instant::now() + within;
-    let may = |dir: &Path| loop {
-        match works_in(dir, &sought) {
-            WorksIn::No => break false,
-            WorksIn::Yes => break busy(dir),
-            WorksIn::Unreadable | WorksIn::NotSaid => {
-                let waits = std::time::Instant::now() < until && !stopped();
-                if !waits || !crate::starting::under_way(dir) {
-                    break busy(dir);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-    };
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
-        .filter(|e| e.path().is_dir())
-        .find(|e| may(&e.path()))
+        .find(|e| names_clone(&e.path(), &sought).unwrap_or(true) && busy(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
-}
-
-/// Why a clone is left alone that `user` ([`running_user_of`]) has.
-pub fn why_busy(sandboxes_root: &Path, user: &str) -> String {
-    let dir = nanosb_protocol::dir_of(sandboxes_root, user);
-    match crate::starting::under_way(&dir) {
-        true if crate::starting::saving_last_run(&dir) => {
-            format!("the last run of sandbox '{user}' is being saved")
-        }
-        true => format!("sandbox '{user}' is being started and may work in it"),
-        false => format!("sandbox '{user}' runs in it"),
-    }
-}
-
-/// Why `/discard` leaves a clone that `user` may write in.
-fn not_reset(sandboxes_root: &Path, user: &str) -> String {
-    let dir = nanosb_protocol::dir_of(sandboxes_root, user);
-    match crate::starting::under_way(&dir) {
-        true if crate::starting::saving_last_run(&dir) => {
-            format!("The last run of '{user}' is being saved. Try again in a moment.")
-        }
-        true => format!(
-            "'{user}' is being started and may work in this clone. Try again once it runs."
-        ),
-        false => format!(
-            "'{user}' did not reset its clone. Resume it if it is paused, or stop it, and try again."
-        ),
-    }
 }
 
 /// How long [`other_user_of`] waits for a sandbox that is being made or started
 /// and whose records are not all there yet: they are written before its image is
 /// pulled.
-pub const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const RECORDS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The sandbox whose clone is being removed: as good as another one as soon as
 /// somebody starts it again.
@@ -987,29 +935,20 @@ pub fn discarded_in_guest(base: &str) -> String {
 }
 
 /// `/discard` without the guest: `git reset --hard <base>` by the host, only
-/// while `sandbox`, and any whose config names the clone (a fork), is down (one that is
-/// paused, or being started, is not). Its agent could change a folder of the clone into
-/// a link while the host writes there. A start that begins later waits for the end
-/// ([`sandbox::project::Resetting`]).
+/// while `sandbox`, or (`None`) any whose config names the clone, is down (a
+/// paused one is not). Its agent could change a folder of the clone into a link
+/// while the host writes there.
 pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
-    discard_host_in(&crate::supervisor::sandboxes_root(), clone, base, sandbox)
-}
-
-fn discard_host_in(
-    root: &Path,
-    clone: &Path,
-    base: &str,
-    sandbox: Option<&str>,
-) -> Result<String, String> {
-    // Before the question: a start that it does not find looks at this later.
-    let _reset =
-        sandbox::project::Resetting::of(clone).map_err(|e| format!("Discard refused: {e}."))?;
-    let own = sandbox.filter(|name| busy(&nanosb_protocol::dir_of(root, name)));
-    let user = own
-        .map(str::to_string)
-        .or_else(|| running_user_of(root, clone));
+    use crate::supervisor::client::SupervisorClient;
+    let runs = |name: &str| !SupervisorClient::new(name).wait_down(std::time::Duration::ZERO);
+    let user = match sandbox {
+        Some(name) => Some(name.to_string()).filter(|name| runs(name)),
+        None => running_user_of(&crate::supervisor::sandboxes_root(), clone),
+    };
     if let Some(name) = user {
-        return Err(not_reset(root, &name));
+        return Err(format!(
+            "'{name}' did not reset its clone. Resume it if it is paused, or stop it, and try again."
+        ));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     git.unsettle()
@@ -1297,55 +1236,6 @@ mod tests {
         assert!(ask().unwrap_err().contains("'cloud'"));
         std::fs::write(dir.join("config.json"), "{}").unwrap();
         assert_eq!(ask(), Ok(None));
-    }
-
-    /// A start of another sandbox is no user of a clone that it does not name, however
-    /// long it takes: `/discard` is not refused for it.
-    #[test]
-    fn only_a_start_that_may_work_in_the_clone_runs_there() {
-        use std::time::Duration;
-        let tmp = tempfile::tempdir().unwrap();
-        let (root, clone) = (tmp.path().join("sandboxes"), tmp.path().join("clones/a1"));
-        let dir = root.join("web");
-        let claim = crate::starting::claim(&dir).unwrap();
-        let ask = |ms| running_user_within(&root, &clone, Duration::from_millis(ms), &|| false);
-        // One that says nothing yet may be any.
-        assert_eq!(ask(100).as_deref(), Some("web"));
-        assert!(not_reset(&root, "web").contains("is being started"));
-        assert!(why_busy(&root, "web").contains("is being started"));
-        // Nobody waits for it who was told to stop.
-        let began = std::time::Instant::now();
-        let user = running_user_unless(&root, &clone, &|| true);
-        assert_eq!(user.as_deref(), Some("web"));
-        assert!(began.elapsed() < RECORDS_WAIT);
-        // It copies another project for minutes, and says where to.
-        claim.works_in(&tmp.path().join("clones/b1"));
-        assert_eq!(ask(0), None);
-        claim.works_in(&clone);
-        assert_eq!(ask(0).as_deref(), Some("web"));
-        std::fs::remove_file(dir.join(crate::starting::CLONE_FILE)).unwrap();
-        // Its records are waited for.
-        let no = std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(200));
-                for file in ["config.json", "deploy.json"] {
-                    std::fs::write(dir.join(file), "{}").unwrap();
-                }
-            });
-            ask(5_000)
-        });
-        assert_eq!(no, None);
-        claim.saves_last_run();
-        assert!(not_reset(&root, "web").contains("is being saved"));
-        assert!(why_busy(&root, "web").contains("is being saved"));
-        drop(claim);
-        // (A process that another test is starting holds the lock until it has
-        // become its own program.)
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while crate::starting::under_way(&dir) && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(not_reset(&root, "web").contains("did not reset its clone"));
     }
 
     /// A sandbox that is being made (a fork whose records are being copied, any
@@ -1914,43 +1804,6 @@ mod tests {
             discard_host(fake.path(), &base, None).unwrap_err(),
             "Discard refused: .git is not a real directory, so git was not run on it."
         );
-    }
-
-    /// Nobody's files are reset under them: who runs or starts there is asked first, a
-    /// fork too, and a start that comes later finds that the clone is being reset.
-    #[test]
-    fn a_clone_is_not_reset_under_a_start() {
-        use sandbox::project::reset_under_way;
-        let (tmp, _pm, clone) = repo_with_clone();
-        let base = git(&clone, &["rev-parse", "HEAD"]);
-        commit(&clone, "agent.txt");
-        let root = tmp.path().join("sandboxes");
-        for (own, other) in [("web", "web"), ("web", "fork")] {
-            let claim = crate::starting::claim(&root.join(other)).unwrap();
-            claim.works_in(&clone);
-            let why = discard_host_in(&root, &clone, &base, Some(own)).unwrap_err();
-            assert!(
-                why.contains(&format!("'{other}' is being started")),
-                "{why}"
-            );
-            assert!(clone.join("agent.txt").exists());
-            drop(claim);
-        }
-        // One that has not said yet what it works in: by then the clone is held.
-        let web = root.join("web");
-        let claim = crate::starting::claim(&web).unwrap();
-        assert!(!reset_under_way(&clone));
-        std::thread::scope(|s| {
-            let discard = s.spawn(|| discard_host_in(&root, &clone, &base, None));
-            let until = std::time::Instant::now() + RECORDS_WAIT;
-            while !reset_under_way(&clone) {
-                assert!(std::time::Instant::now() < until && !discard.is_finished());
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            claim.works_in(&tmp.path().join("elsewhere"));
-            discard.join().unwrap().unwrap();
-        });
-        assert!(!clone.join("agent.txt").exists() && !reset_under_way(&clone));
     }
 
     #[test]

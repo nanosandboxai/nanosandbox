@@ -90,8 +90,8 @@ public class AttachSessionTest {
 
     /// A console that prints each input before it is acked and, for every third
     /// input, once more after. "exit" ends it; "end" and "fail" end it, with an
-    /// exit or an error, in place of the ack. A resize to one column makes it
-    /// stop reading, send an error and hang up.
+    /// exit or an error, in place of the ack. After a resize to one column it
+    /// reads the first byte of what comes, sends an error and hangs up.
     private static void EchoConsole(Stream conn) {
         using (conn)
         using (StreamReader reader = new StreamReader(conn)) {
@@ -112,9 +112,8 @@ public class AttachSessionTest {
                     answer = FAILURE + "\n";
                 } else if (type == "attach_resize" && req.intVal("cols") == 1) {
                     Write(conn, answer);
-                    Thread.Sleep(300);
+                    conn.ReadByte();
                     Write(conn, FAILURE + "\n");
-                    Thread.Sleep(300);
                     return;
                 } else if (type == "attach_input") {
                     answer = Stdout(data) + "\n" + OK + "\n" + (n % 3 == 0 ? Stdout(data) + "\n" : "");
@@ -182,7 +181,7 @@ public class AttachSessionTest {
 
     private static void WantCode(String code, Exception e) {
         Assert.IsInstanceOfType(e, typeof(NanosbError));
-        Assert.AreEqual(code, ((NanosbError) e).errorCode);
+        Assert.AreEqual(code, ((NanosbError) e).errorCode, e.Message);
     }
 
     [TestMethod, Timeout(60000)]
@@ -217,7 +216,6 @@ public class AttachSessionTest {
         WithConsole(session => {
             Task reader = Reader(session);
             session.resize(1, 24);
-            // More than the connection holds: the console reads no more.
             byte[] big = Bytes(new String('x', 16 << 20));
             WantCode("io", Failure(OnThread(() => session.sendInput(big))));
             Assert.IsNull(Failure(reader), "the error was given out twice");

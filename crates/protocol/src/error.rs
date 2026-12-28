@@ -52,12 +52,6 @@ impl ErrorCode {
 pub struct ProtocolError {
     pub code: ErrorCode,
     pub message: String,
-    /// The request was for a run that is over, and the sandbox was started again
-    /// meanwhile: nothing was done to the new run. So that a client does not take
-    /// this `invalid_state` for a sandbox that does not answer. Additive: left out
-    /// when false, and a client that does not know it passes it over.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub started_again: bool,
 }
 
 impl ProtocolError {
@@ -65,15 +59,6 @@ impl ProtocolError {
         Self {
             code,
             message: message.into(),
-            started_again: false,
-        }
-    }
-
-    /// [`ProtocolError::started_again`].
-    pub fn started_again(message: impl Into<String>) -> Self {
-        Self {
-            started_again: true,
-            ..Self::invalid_state(message)
         }
     }
 
