@@ -1,6 +1,10 @@
 # Epics and issues — `nanosanbox-win`
 
-Roadmap: [../roadmap.md](../roadmap.md). Issues for the product repo are in
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
+
+Roadmap: [roadmap.md](roadmap.md). Issues for the product repo are in
 `docs/epics/epic-windows-support.md` in `nanosandbox`.
 
 Conventions: title `WIN-<n> — <title>`; labels `windows`, one of `P1`/`P2`/`P3`,

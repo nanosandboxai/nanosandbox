@@ -1,5 +1,9 @@
 # Nanosandbox on Windows — analysis and design
 
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
+
 Status: draft for review (2026-12-10)
 Source runtime analysed: `/Users/janvaca/devdone-labs/nanosandbox` at `cb8cca0` (v0.3.0)
 
@@ -83,8 +87,8 @@ Windows was supported until October 2026 and removed in PR #90 (about 20,000
 lines; branch `archive/windows-track`). It used a different architecture from
 macOS and Linux:
 
-- **HCS** (Host Compute Service, `computecore.dll`), the API WSL2 uses, rather
-  than WHP. One HCS utility VM per sandbox.
+- **HCS** (Host Compute Service, `computecore.dll`), the API WSL2 uses, rather (not supported)
+  than WHP. One HCS utility VM per sandbox. (not supported)
 - **HvSocket** for every host-guest channel, with a registered service GUID
   per port (FUSE rootfs 50000, gateway 50001, blobs 50002, SSH 50022, workspace
   shares 50010-50025).
@@ -98,8 +102,8 @@ macOS and Linux:
   other platforms did not use.
 
 The repository does not record why it was archived. The code suggests the cost:
-a second engine and a second transport stack to maintain, and HCS needing
-elevated rights (a third-party analysis states HCS requires admin or membership
+a second engine and a second transport stack to maintain, and HCS needing (not supported)
+elevated rights (a third-party analysis states HCS requires admin or membership (not supported)
 of Hyper-V Administrators; not verified here). **Lesson for this design: Windows
 must reuse the same engine, protocol and guest contract, differing only in a
 thin platform layer.**
@@ -147,10 +151,10 @@ not a base.
 | Option | Windows host | Why not the base |
 |---|---|---|
 | OpenVMM (Microsoft, Rust) | Yes, WHP, x64 and ARM64 | No stable embedding API, not on crates.io; would be a second engine |
-| crosvm | WHPX code exists | Reported as untested upstream; directory sharing Linux only |
+| crosvm | WHPX code exists | Reported as untested upstream; directory sharing Linux only (not supported) |
 | Cloud Hypervisor | No (MSHV is a Linux host) | Not applicable |
 | Firecracker | No | Linux/KVM only |
-| QEMU + WHPX | Yes | Heavy, slow boot, GPL binary to ship, no virtio-fs daemon on Windows |
+| QEMU + WHPX | Yes | Heavy, slow boot, GPL binary to ship, no virtio-fs daemon on Windows (not supported) |
 | HCS (archived approach) | Yes | Second engine, elevated rights, HCN NAT problems |
 
 ## 4. Approaches
@@ -181,7 +185,7 @@ TUI and SDK transport and forwards protocol frames into the distro.
   (9p), which is slow; `.wslconfig` settings are per user and shared with the
   user's other distros; some managed machines disable WSL.
 
-### C. Revive the HCS track
+### C. Revive the HCS track (not supported)
 
 Rejected. It reintroduces the second engine that was removed.
 
@@ -420,7 +424,7 @@ External:
 - [Docker Sandboxes architecture](https://docs.docker.com/ai/sandboxes/architecture/)
 - [Docker Sandboxes API (cloud)](https://docs.docker.com/ai/sandboxes-api/)
 - [libkrun upstream repository](https://github.com/containers/libkrun)
-- [stacklok/go-microvm issue 2: Windows backend options](https://github.com/stacklok/go-microvm/issues/2) (secondhand claims about libkrun WHP and HCS privileges)
+- [stacklok/go-microvm issue 2: Windows backend options](https://github.com/stacklok/go-microvm/issues/2) (secondhand claims about libkrun WHP and HCS privileges) (not supported)
 - [OpenVMM guide](https://openvmm.dev/guide/)
 - [crosvm repository](https://github.com/google/crosvm)
 - [gvisor-tap-vsock](https://pkg.go.dev/github.com/containers/gvisor-tap-vsock)

@@ -1,7 +1,7 @@
 //! Boot and own one WHP microVM through libkrun 2.0: boot subprocess,
 //! console pipes, vsock bridge, pause, stop.
 //!
-//! Part of the Windows backend for nanosandbox (see `docs/roadmap.md`).
+//! Part of the Windows backend for nanosandbox (see `docs/windows/`).
 //! nanosandbox depends on this crate only under `cfg(windows)`.
 //!
 //! One VM per process (design §5): [`VmCommand::spawn`] writes the

@@ -1,5 +1,9 @@
 # Windows: WHP Spike and Platform Seam Implementation Plan
 
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../../README.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Prove libkrun's WHP backend can carry nanosandbox on Windows 11 x64, and make the nanosandbox host-side crates build and pass their tests on Windows behind a platform seam, with no behaviour change on macOS and Linux.
@@ -24,7 +28,7 @@
 - Windows IPC is **named pipes**: `\\.\pipe\nanosb-<16 hex chars>`, DACL restricted to the current user.
 - Exit-code contract is kept: **143** for graceful stop, **137** for kill.
 - State root on Windows is `%USERPROFILE%\.nanosandbox`; `NANOSB_HOME` overrides it on every platform.
-- No second engine, no HCS, no WSL in this plan.
+- No second engine, no HCS, no WSL in this plan. (not supported)
 - Part B must not change behaviour on macOS or Linux: `cargo test --workspace` passes there after every task.
 - `nanosb-host` must stay free of the VM engine and TUI (existing CI job `host-layer`).
 

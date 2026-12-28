@@ -2,7 +2,7 @@
 
 Feasibility spike for WIN-5 … WIN-9: can libkrun's Windows Hypervisor Platform
 backend on upstream `main` (libkrun 2.0, unreleased) carry nanosandbox on
-Windows 11 x64? Results and verdict: [`docs/spike-results.md`](../docs/spike-results.md).
+Windows 11 x64? Results and verdict: [`docs/windows/spike-results.md`](../../docs/windows/spike-results.md).
 
 Nothing here is production code.
 

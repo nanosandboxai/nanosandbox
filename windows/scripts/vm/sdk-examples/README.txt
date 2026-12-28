@@ -34,8 +34,8 @@ Run (on the VM, as the user):
   powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\sdk-examples\run-all.ps1 -Sdk python,go
   powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\sdk-examples\run-python.ps1 -Only quickstart-connect
 
-Run remotely from the Mac (the VM must be running: scripts/vm/vm-up.sh):
-  cd nanosanbox-win/scripts/vm
+Run remotely from the Mac (the VM must be running: windows/scripts/vm/vm-up.sh):
+  cd windows/scripts/vm
   ./vm-exec.sh --as user --timeout 85 --tail 60 -- powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\sdk-examples\run-all.ps1
   ./vm-exec.sh --as user --timeout 30 --tail 40 -- powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\sdk-examples\run-rust.ps1
 

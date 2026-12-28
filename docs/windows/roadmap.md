@@ -1,5 +1,9 @@
 # Windows parity roadmap
 
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
+
 Status: draft for review (2026-12-11)
 Design: [windows-runtime-analysis-and-design.md](windows-runtime-analysis-and-design.md)
 Goal: every capability nanosandbox has on macOS and Linux also works on
@@ -43,7 +47,7 @@ Also here: `deps/` (pinned builds of libkrun 2.0, the libkrunfw kernel DLL,
 ## 3. Epics
 
 Issue IDs use the prefix `WIN-`. Full issue lists:
-[epics for this repo](epics/nanosanbox-win-epics.md) and
+[epics for this repo](epics.md) and
 `docs/epics/epic-windows-support.md` in `nanosandbox`.
 
 | Epic | Title | Repo | Issues | Depends on |

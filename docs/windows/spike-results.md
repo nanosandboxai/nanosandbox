@@ -1,9 +1,13 @@
 # W1 WHP spike results
 
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
+
 Spike for WIN-5 … WIN-9 (plan: `docs/superpowers/plans/2026-12-10-windows-spike-and-platform-seam.md`,
 Part A). Question: can libkrun's Windows Hypervisor Platform backend on
 upstream `main` carry nanosandbox on Windows 11 x64? Exact build steps, inputs
-and hashes: [`spike/README.md`](../spike/README.md). Run date: 2026-12-11.
+and hashes: [`spike/README.md`](../../windows/spike/README.md). Run date: 2026-12-11.
 
 **Status: DONE.** All eight checks PASS on the patched build (libkrun `f6f5811` + `deps/libkrun-patches/0001–0003`) with the production `libkrunfw.dll`, run as the normal user — see "Full matrix re-run" below. Items 6–8 were OPEN after the first run and were fixed under WIN-70, WIN-71, WIN-72.
 
@@ -218,7 +222,7 @@ closed the DNS socket without deleting its watch; Winsock reused the SOCKET
 value for the next TCP socket and `do_connect`'s `ctl_socket(Add)` hit the
 stale entry.
 
-**Fix**: [`deps/libkrun-patches/0001-utils-epoll-windows-survive-SOCKET-value-reuse-tsi_d.patch`](../deps/libkrun-patches/)
+**Fix**: [`deps/libkrun-patches/0001-utils-epoll-windows-survive-SOCKET-value-reuse-tsi_d.patch`](../../windows/deps/libkrun-patches/)
 (Add over a stale watch retires it; dgram release deregisters). Patches are
 applied on the VM by `spike/vm/apply-patches.cmd` (reset to `f6f5811`, `git
 apply` in name order), called from `spike/vm/build.cmd`.
@@ -256,7 +260,7 @@ Before (unpatched): `ln -s` → `Operation not permitted`; `case.txt` and
 `CASE.txt` collided into one file.
 
 Fixes:
-- **Symlinks** — [`deps/libkrun-patches/0002-virtio-fs-windows-make-guest-symlinks-LX_SYMLINK-rep.patch`](../deps/libkrun-patches/):
+- **Symlinks** — [`deps/libkrun-patches/0002-virtio-fs-windows-make-guest-symlinks-LX_SYMLINK-rep.patch`](../../windows/deps/libkrun-patches/):
   guest `symlink` creates a WSL-style `IO_REPARSE_TAG_LX_SYMLINK`
   (`0xa000001d`) reparse point, which needs no privilege; `readlink`/`stat`
   read it back. Unit tests `lx_symlink_payload_round_trips`,
@@ -304,7 +308,7 @@ guest − host ≈ −11 s after an ~11 s pause, constant afterwards.
    8 KiB `SIGSTKSZ` makes `sigaltstack` fail with ENOMEM on this CPU).
    `libkrunfw.dll` SHA-256 `74cda7fc1ce545633a80015df373e38637e5e7e9511b2b05c314cd593733310d`,
    `.config` SHA-256 `083489e75c8948caf19fd0881a0e9b91265d4c48cc7c86ddda63ba7e1896de64`.
-2. **Host time resync.** [`deps/libkrun-patches/0003-vsock-run-the-timesync-thread-on-Windows-follow-up-s.patch`](../deps/libkrun-patches/):
+2. **Host time resync.** [`deps/libkrun-patches/0003-vsock-run-the-timesync-thread-on-Windows-follow-up-s.patch`](../../windows/deps/libkrun-patches/):
    runs libkrun's vsock timesync thread on Windows (was macOS only) and adds
    follow-up sends after start and after a long nap. krun-init is built with
    `timesync` (`spike/boot/Cargo.toml`); `boot --vsock` adds the vsock device.

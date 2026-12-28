@@ -2,7 +2,7 @@
 //!
 //! gvproxy opens every outbound connection on the guest's behalf, so the
 //! scope is enforced there, on the host, out of the guest's reach (patch
-//! `deps/gvproxy-patches/0001`). Destinations are checked after gvproxy's NAT,
+//! `windows/deps/gvproxy-patches/0001`). Destinations are checked after gvproxy's NAT,
 //! so the host-loopback alias `192.168.127.254` counts as `127.0.0.1`.
 
 /// Destinations that are not the public internet: host loopback, private

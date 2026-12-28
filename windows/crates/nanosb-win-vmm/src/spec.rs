@@ -18,7 +18,7 @@ use crate::limits::Limits;
 pub const KRUN_DLL: &str = "krun.dll";
 /// The guest kernel, loaded by krun.dll by basename.
 pub const KRUNFW_DLL: &str = "libkrunfw.dll";
-/// The patched guest init built by `deps/build-libkrun.ps1` (patches 0004:
+/// The patched guest init built by `windows/deps/build-libkrun.ps1` (patches 0004:
 /// exit code with a block root, 0005: console reopened so ttyname() works, and
 /// 0026: the console is waited for). Required: the init embedded by krun-init-blob would report exit
 /// code 0 for every guest.

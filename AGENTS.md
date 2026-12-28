@@ -54,7 +54,8 @@ and "known limitation" never count as done.
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `desktop/` | Nanosandbox Desktop (Tauri 2 + Lit + Vite): `desktop/src` UI, `desktop/src-tauri` Rust core (`nanosb-desktop` workspace member; protocol client only, no FFI), `desktop/design/sketches` visual design |
 | `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens + `nsb-*` Lit components, Lit as the only, peer, dependency), its gallery (`ui/gallery.html`) and size gate; consumed as TypeScript sources by `desktop/` |
-| `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
+| `windows/` | Windows backend: `crates/` (WHP microVM, gvproxy sidecar, machine checks; they depend on no other crate here), `deps/` (pinned builds and patches of `krun.dll`, `libkrunfw.dll`, `gvproxy.exe`), `install/` (installer, winget), `scripts/vm/` (Azure test VM), `spike/`; rules in `windows/AGENTS.md` |
+| `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports; `docs/windows/` has the Windows design and history |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Tests of the installer scripts, and old shell CLI tests being moved to Rust (add no new ones) |
 
@@ -81,6 +82,11 @@ cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
 
 # Assert crates stay libkrun-free with --no-default-features (CI runs this)
 scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
+
+# Windows backend crates: unit tests run on every system; they may depend on no
+# other crate of the workspace (CI runs both)
+cargo test -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup
+scripts/check-win-layering.sh
 
 # Desktop app: Rust core tests (also regenerate desktop/src/ipc/bindings via ts-rs).
 # CI runs them with HOME set to a fresh temp dir and fails if anything lands in
@@ -455,11 +461,12 @@ macOS virtiofs hardening. The macOS/Linux build stays on the fork's
 `nanosandbox` branch (v1.19.5); never move it to the fork's `main`
 (libkrun 2.0, which no build uses), and never put `nanosandbox` commits there.
 
-Windows does not use the fork. `krun.dll` is built in `nanosanbox-win`
-(`deps/build-libkrun.ps1`) from upstream `containers/libkrun` at a pinned
-commit plus the patch files in `deps/libkrun-patches/`; this repository
-pins `nanosanbox-win` by `rev` (`runtime/crates/runtime/Cargo.toml`,
-`desktop/src-tauri/Cargo.toml`, the same commit in both).
+Windows does not use the fork. `windows/deps/build-libkrun.ps1` builds
+`krun.dll` from upstream `containers/libkrun` at a pinned commit plus the patch
+files in `windows/deps/libkrun-patches/`. `.github/workflows/windows-deps.yml`
+builds the deps zip, and `release-windows.yml` pins the one it packages
+(`WIN_DEPS_*`): a change in `windows/deps/` reaches users only with a new zip
+and a new pin.
 
 Before you touch the VM boot path, the guest init, vsock/console/networking FFI,
 or any pinned-libkrun feature, you MUST:
@@ -482,15 +489,12 @@ or any pinned-libkrun feature, you MUST:
    [`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md), and
    re-verify boot/exec on the Linux/KVM host.
 4. **Before a PR, every pin is pushed and on its branch.** A PR that changes or
-   depends on a pin opens only once each pinned commit is on GitHub, on the
-   branch it belongs to: `LIBKRUN_SHA` on the fork's `nanosandbox`, and the
-   `nanosanbox-win` `rev` on that repository's `main`. A pin that exists only
-   on someone's machine, or only on a side branch, blocks the PR. Check both:
+   depends on a pin opens only once the pinned commit is on GitHub, on the
+   branch it belongs to: `LIBKRUN_SHA` on the fork's `nanosandbox`. A pin that
+   exists only on someone's machine, or only on a side branch, blocks the PR:
    ```bash
    sha=$(sed -n 's/^LIBKRUN_SHA="\(.*\)"/\1/p' runtime/scripts/build-libkrun.sh)
    gh api "repos/nanosandboxai/libkrun/compare/nanosandbox...$sha" --jq .status
-   rev=$(sed -n 's/.*nanosanbox-win", rev = "\([0-9a-f]*\)".*/\1/p' desktop/src-tauri/Cargo.toml)
-   gh api "repos/nanosandboxai/nanosanbox-win/compare/main...$rev" --jq .status
    # "identical" or "behind": on the branch. "ahead" / "diverged", or 404
    # (not on GitHub): push or merge it to that branch first.
    ```

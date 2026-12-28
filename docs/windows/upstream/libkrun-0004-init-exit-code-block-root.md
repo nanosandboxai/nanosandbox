@@ -1,6 +1,10 @@
 # Draft upstream PR: init: report the exit code when the root is a block device
 
-Patch: [`deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch`](../../deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch)
+> **Historical.** Written when the Windows backend was a repository of its own
+> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../README.md).
+
+Patch: [`deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch`](../../../windows/deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch)
 (on `containers/libkrun` `main` @ `f6f5811`). Not submitted yet; nobody
 pushes without the user's go-ahead.
 
