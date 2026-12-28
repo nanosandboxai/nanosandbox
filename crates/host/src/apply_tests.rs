@@ -1029,6 +1029,29 @@ fn a_copy_of_the_project_is_another_folder() {
     assert_eq!((p.action, p.notice), (ApplyAction::Unchanged, None));
     let p = plan(&copy);
     assert_eq!(p.action, ApplyAction::Recreated);
+    // (It has a disk of its own: nothing ends with its run.)
+    assert_eq!(p.left_alone(), None);
     let said = p.notice.unwrap();
     assert!(said.contains(&first.display().to_string()), "{said}");
+
+    // v0.3.0 has its files only while it runs: for another folder alone they are not
+    // deleted unless somebody says so.
+    std::fs::remove_file(dir.join("rw.ext4")).unwrap();
+    let said = plan(&copy).left_alone().unwrap();
+    for part in [
+        &first.display().to_string(),
+        "left as it is",
+        "--yes --sandbox web",
+        "/root",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(plan(&first).left_alone(), None, "it is unchanged");
+    let forced = plan_apply_in(&from(&copy), &dir, true, false, &proc).unwrap();
+    assert_eq!(forced.left_alone(), None);
+    // What the user changed in the file is applied.
+    let mut changed = from(&copy);
+    changed.sandbox.cpus += 1;
+    let changed = plan_apply_in(&changed, &dir, false, false, &proc).unwrap();
+    assert!(changed.ends.is_some() && changed.left_alone().is_none());
 }

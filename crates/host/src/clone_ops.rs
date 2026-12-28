@@ -785,19 +785,30 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// Whether the records of the sandbox in `sandbox_dir` say what it works in, and that is
-/// not `clone`: the TUI of v0.3.0 made a clone and mounted the project's own folder. (On
-/// Windows it can be the sandbox's own disk, where nobody else has files.)
-fn works_elsewhere(sandbox_dir: &Path, clone: &Path) -> bool {
-    let read = |file: &str| std::fs::read_to_string(sandbox_dir.join(file)).ok();
-    let (Some(config), Some(deploy)) = (read("config.json"), read("deploy.json")) else {
-        return false;
-    };
+/// Why the guest of the sandbox in `sandbox_dir` may not reset what it works in, for a
+/// `/discard` of `clone`: that is another folder. The TUI of v0.3.0 made a clone and
+/// mounted the project's own folder. Records that can't be read say nothing of the clone,
+/// so it may be one. (On Windows it can be the sandbox's own disk, where nobody else has
+/// files.)
+fn works_elsewhere(sandbox_dir: &Path, clone: &Path) -> Option<&'static str> {
+    if !sandbox_dir.exists() {
+        return None;
+    }
+    let mut texts = Vec::new();
+    for file in ["config.json", "deploy.json"] {
+        let text = std::fs::read_to_string(sandbox_dir.join(file)).ok();
+        // (Written to its end.)
+        let whole = |text: &String| serde_json::from_str::<serde_json::Value>(text).is_ok();
+        let Some(text) = text.filter(whole) else {
+            return Some("may not work in this clone: its records can't be read");
+        };
+        texts.push(text);
+    }
     let clone = Sought::of(clone);
-    !crate::deploy::holds_work_here(sandbox_dir)
-        && ![config, deploy]
-            .iter()
-            .any(|text| config_names_path(text, &clone))
+    let named = texts.iter().any(|text| config_names_path(text, &clone));
+    (!named && !crate::deploy::holds_work_here(sandbox_dir)).then_some(
+        "does not work in this clone, but in a folder of its own, as an older nanosb started it",
+    )
 }
 
 /// The clone of `project` that the sandbox in `sandbox_dir` works in, by its records,
@@ -1189,15 +1200,24 @@ fn discard_in(
             ),
         });
     }
-    if let Some(own) = sandbox {
+    let elsewhere = sandbox.and_then(|own| {
         let dir = nanosb_protocol::dir_of(root, own);
-        if works_elsewhere(&dir, clone) && busy(&dir) {
-            return Err(format!(
-                "Discard refused: '{own}' does not work in this clone, but in a folder of its own, as an older nanosb started it. Nothing was changed. Undo there what you don't want, or stop the sandbox and /discard again: that resets the clone."
-            ));
+        let why = works_elsewhere(&dir, clone)?;
+        Some((busy(&dir), format!(
+            "Discard refused: '{own}' {why}. Nothing was changed. Undo there what you don't want, or stop the sandbox and /discard again: that resets the clone."
+        )))
+    });
+    let guest = match elsewhere {
+        Some((true, why)) => {
+            // (One that only starts has not all of its records yet.)
+            let own = sandbox.unwrap_or_default();
+            let starts = crate::starting::under_way(&nanosb_protocol::dir_of(root, own));
+            return Err(if starts { not_reset(root, own) } else { why });
         }
-    }
-    let guest = guest_reset();
+        // Not even while it is stopped: it may be started again by now.
+        Some((false, _)) => Guest::NotAsked,
+        None => guest_reset(),
+    };
     match guest {
         Guest::Done => return Ok(discarded_in_guest(base)),
         Guest::NotAsked if stopped() => return Err(given_up()),
@@ -2127,6 +2147,15 @@ mod tests {
         );
     }
 
+    /// What every sandbox that works in `clone` has in its folder `dir`.
+    fn records(dir: &Path, clone: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let named = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
+        for file in ["config.json", "deploy.json"] {
+            std::fs::write(dir.join(file), &named).unwrap();
+        }
+    }
+
     /// One who asked for a `/discard` and stays.
     const STAYS: Asker = Asker {
         leaves: &|| false,
@@ -2173,11 +2202,34 @@ mod tests {
         mounts(&clone);
         let done = discard_in(&root, &clone, &base, Some("web"), &STAYS, || Guest::Done);
         assert_eq!(done, Ok(discarded_in_guest(&base)));
-        // Once it is stopped the host resets the clone, which is nobody else's.
+        // Records that can't be read, or not all of them, say nothing of the clone.
+        for file in ["config.json", "deploy.json"] {
+            for broken in [true, false] {
+                mounts(&clone);
+                let file = web.join(file);
+                match broken {
+                    true => std::fs::write(&file, "{\"half").unwrap(),
+                    false => {
+                        std::fs::remove_file(&file).unwrap();
+                        std::fs::create_dir(&file).unwrap();
+                    }
+                }
+                let why = discard_in(&root, &clone, &base, Some("web"), &STAYS, || {
+                    panic!("the guest was asked: {}, {broken}", file.display())
+                })
+                .unwrap_err();
+                assert!(why.contains("can't be read"), "{why}");
+                if !broken {
+                    std::fs::remove_dir(&file).unwrap();
+                }
+            }
+        }
+        // Once it is stopped the host resets the clone, which is nobody else's. The guest
+        // is not asked then either: a restart may bring it back at any moment.
         mounts(&tmp.path().join("project"));
         state("stopped", None);
         discard_in(&root, &clone, &base, Some("web"), &STAYS, || {
-            Guest::NotAsked
+            panic!("the guest was asked")
         })
         .unwrap();
         assert!(!clone.join("agent.txt").exists());
@@ -2196,7 +2248,7 @@ mod tests {
         std::fs::write(clone.join(".git/index.lock"), "").unwrap();
         let root = tmp.path().join("sandboxes");
         let web = root.join("web");
-        std::fs::create_dir_all(&web).unwrap();
+        records(&web, &clone);
         let state = |state: &str, pid: Option<u32>| {
             let state = serde_json::json!({
                 "sandbox_name": "web", "state": state, "pid": null, "exit_code": null,
@@ -2300,11 +2352,8 @@ mod tests {
         // The guest could do it, but a fork runs there: nobody's work is lost. Without
         // the fork the guest does it, with the clone held.
         let fork = root.join("fork");
-        std::fs::create_dir_all(&fork).unwrap();
-        let named = serde_json::json!({"mounts": [{"host_path": clone}]}).to_string();
-        for file in ["config.json", "deploy.json"] {
-            std::fs::write(fork.join(file), &named).unwrap();
-        }
+        records(&fork, &clone);
+        records(&web, &clone);
         let state = |state: &str, pid: Option<u32>| {
             let state = serde_json::json!({
                 "sandbox_name": "fork", "state": state, "pid": null, "exit_code": null,
