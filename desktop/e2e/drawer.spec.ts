@@ -72,7 +72,7 @@ test("volumes_create_and_remove_with_no_running_sandbox", async ({ page }) => {
   await name.fill("scratch");
   await expect(dialog).toContainText("A volume named scratch already exists");
   await name.fill("build-cache");
-  await dialog.getByRole("radio", { name: "Existing folder" }).click();
+  await dialog.getByRole("radio", { name: "My folder" }).click();
   await dialog.getByRole("button", { name: "Choose folder" }).click();
   await expect(dialog.getByRole("textbox").nth(1)).toHaveValue("/Users/me/code/new-project");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
