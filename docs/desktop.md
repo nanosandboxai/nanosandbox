@@ -4556,6 +4556,21 @@ the copy (`SandboxInfo.held`, row state `held`, shown as *snapshotting* too):
 only then the pane says *Taking a snapshot* over its terminal, which takes no
 input until the copy is done, and what the guest answers is refused.
 
+**Files that end with the run.** nanosb v0.3.0 has the disk of a sandbox only
+while it runs. For one that it started and that still runs, the row carries
+`SandboxRow.ends_with_run`: the text of `nanosb_host::agent::ends_with_run`, the
+same as the CLI's and the TUI's, with the `cp` command that copies the files
+(looked for once in each run, `watchers.rs` `with_ends`). Every confirm that ends
+the run has it as a note with *Copy command* (`nsb-ends-note`, `Confirm.ends`,
+sketch 2c⁗⁗): Stop, Kill, Remove, Recreate, Apply and recreate, and the bulk
+delete, one note for each such sandbox. Stop asks only for such a sandbox (the
+Workspace's Stop always asks). Restart asks too: it goes on in the same run and
+keeps the files, but they are lost if it can't start again, and the confirm says
+just that; so do *Restart now* and *Delete and restart*. The palette's `/stop` and
+`/restart` answer `CommandOutcome::EndsWithRun` instead of running, and the
+Workspace asks. Any sandbox this version started has a disk of its own, and no
+note.
+
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,
 `docs/protocol/protocol.md`). A helper that does not send the field shows a

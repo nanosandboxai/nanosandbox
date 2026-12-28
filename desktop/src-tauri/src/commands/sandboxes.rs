@@ -171,7 +171,7 @@ pub async fn sandboxes_list(app: AppHandle) -> Result<SandboxList, ApiError> {
         let (client, _) = connect(&app)?;
         let watchers = app.state::<Watchers>();
         let start = watchers.begin_list();
-        let rows = rows_from_infos(&client.list(true)?);
+        let rows = watchers.with_ends(rows_from_infos(&client.list(true)?));
         Ok(watchers.set_baseline(rows, start))
     })
     .await
@@ -1260,6 +1260,7 @@ mod tests {
             state,
             overdue: false,
             saving_bytes: None,
+            ends_with_run: None,
             exit_code: None,
             ports: Vec::new(),
             project: None,

@@ -120,6 +120,10 @@ with a custom `NANOSB_HOME`, the clones and sessions that v0.3.0 left in
 (`env -u NANOSB_HOME nanosb gc`; for a clone that a saved session goes on in,
 `env -u NANOSB_HOME nanosb --session <id>`, then `/destroy`). The TUI says when a
 session goes on in a copy.
+A sandbox that v0.3.0 started has its disk only while it runs. Before `/stop`,
+`/kill`, `/quit` and `/destroy` end such a run the TUI names the command that copies
+its files, and asks (y/n). `nanosb stop` and `nanosb apply` ask the same in a terminal;
+`--yes` skips the question, and a script is not asked.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 

@@ -28,7 +28,8 @@ import type { NsbMcpAddSheet } from "./nsb-mcp-add-sheet";
 import "./nsb-mcp-catalogs";
 import type { NsbMcpCatalogs } from "./nsb-mcp-catalogs";
 import "./nsb-mcp-dialog";
-import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody } from "../store-restart";
+import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody, usersEnds } from "../store-restart";
+import { restartEnds } from "../sandboxes";
 import type { NsbMcpDialog } from "./nsb-mcp-dialog";
 
 /** The delete's one notification: `title`, or a warning naming the sandboxes whose MCP file could not be updated. */
@@ -294,9 +295,11 @@ export class NsbMcp extends LitElement {
       };
       return;
     }
+    const ends = await usersEnds(users);
     this.confirm = {
       title,
-      body: usedDeleteBody(server.name, users, " and its secrets"),
+      body: `${usedDeleteBody(server.name, users, " and its secrets")}${restartEnds(ends)}`,
+      ends,
       label: DELETE_AND_RESTART,
       stay: true,
       run: async (progress = () => undefined) => {
@@ -346,9 +349,11 @@ export class NsbMcp extends LitElement {
       };
       return;
     }
+    const ends = await usersEnds([...users]);
     this.confirm = {
       title,
-      body: `${usedDeleteBody(names, [...users], " and their secrets")}${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+      body: `${usedDeleteBody(names, [...users], " and their secrets")}${unknown ? ` ${USAGE_UNKNOWN}` : ""}${restartEnds(ends)}`,
+      ends,
       label: DELETE_AND_RESTART,
       stay: true,
       run: async (progress = () => undefined) => {

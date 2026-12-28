@@ -69,7 +69,7 @@ function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow>
     agent: null,
     model: null,
     state,
-    overdue: false, saving_bytes: null,
+    overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
     project: null,
@@ -507,6 +507,45 @@ describe("nsb-sandboxes", () => {
     expect(confirmDialog(el2)?.textContent).toContain("It is removed with its state. This cannot be undone.");
     expect([...(confirmDialog(el2)?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toContain("Remove");
     el2.remove();
+  });
+
+  // Sketch 2c⁗⁗: a sandbox of v0.3.0 has its disk only while it runs.
+  it("each_action_that_ends_a_run_says_which_files_end_with_it", async () => {
+    const ends = "An older nanosb runs 'web', and its files end with that run.";
+    const note = (el: Element) => (confirmDialog(el)?.querySelector("nsb-ends-note") as { ends: string[] } | null)?.ends ?? null;
+    ipc.actions.length = 0;
+    const el = await mount([row("new", "running"), row("web", "running", { ends_with_run: ends })]);
+    for (const [action, title, label] of [
+      ["stop", "Stop web?", "Stop"],
+      ["restart", "Restart web?", "Restart"],
+      ["kill", "Kill web?", "Kill"],
+      ["remove", "Remove web?", "Stop and remove"]
+    ] as const) {
+      el.requestAction("web", action);
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+      await el.updateComplete;
+      expect([confirmDialog(el)?.heading, note(el)]).toEqual([title, [ends]]);
+      expect(confirmDialog(el)?.querySelector("nsb-button[solid]")?.textContent?.trim()).toBe(label);
+      expect(ipc.actions).toEqual([]);
+      confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    }
+    // Several: a note for each that has something to say.
+    el.picked = ["new", "web"];
+    await el.requestBulkDelete();
+    await el.updateComplete;
+    expect([confirmDialog(el)?.heading, note(el)]).toEqual(["Delete 2 sandboxes?", [ends]]);
+    confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    // Any other is stopped and restarted without a question, and its confirms have no note.
+    el.requestAction("new", "stop");
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["new", "stop"]]));
+    await vi.waitFor(() => expect(el.renderRoot.querySelector("nsb-progress")).toBeNull());
+    el.requestAction("new", "kill");
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Kill new?"));
+    await el.updateComplete;
+    expect(note(el)).toBeNull();
+    el.remove();
   });
 
   it("remove_offers_to_keep_a_clone_it_cannot_save", async () => {
