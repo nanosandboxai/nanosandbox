@@ -15,6 +15,8 @@ permissions:
 jobs:
   smoke:
     name: smoke ${{ matrix.sdk }}
+    # Other releases of this repository (v*, windows-deps-v*) are no SDK.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'sdk-v')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
