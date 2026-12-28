@@ -59,6 +59,10 @@ fn acquire_within(
     for image in images.iter().filter(|i| !i.readonly) {
         if let Some(name) = &image.volume {
             locks.files.push(lock_volume(name, &image.path, deadline)?);
+            if let Some(bytes) = runtime_config::shared_volume_bytes(&image.path) {
+                runtime_config::mend_disk(&image.path, bytes)
+                    .map_err(|e| format!("the volume '{name}': {e}"))?;
+            }
         }
     }
     let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
@@ -640,7 +644,10 @@ mod tests {
         let e = get(&[volume(false)]).unwrap_err();
         assert!(e.contains("'home' is in use"), "{e}");
         drop(first);
+        // Its file is as long as the disk again, when an earlier guest cut it.
+        std::fs::write(dir.path().join("volume.json"), r#"{"quota_bytes":4096}"#).unwrap();
         get(&[volume(false)]).unwrap();
+        assert_eq!(std::fs::metadata(&disk).unwrap().len(), 4096);
         // Nothing can be locked under this name.
         let lock = dir.path().join(runtime_config::VOLUME_LOCK_FILE);
         std::fs::remove_file(&lock).unwrap();
