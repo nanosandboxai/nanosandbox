@@ -60,11 +60,14 @@ pub fn rebind(
                 text = moved(&text, &from2, &to2);
             }
         }
-        let quoted = |n: &str| format!("\"name\":\"{n}\"");
-        let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
-        text = text
-            .replace(&quoted(old_name), &quoted(new_name))
-            .replace(&quoted2(old_name), &quoted2(new_name));
+        // (With a blank in a file that was written to be read, as by a later mount.)
+        for colon in [":", ": "] {
+            let quoted = |n: &str| format!("\"name\"{colon}\"{n}\"");
+            let quoted2 = |n: &str| format!("\\\"name\\\"{colon}\\\"{n}\\\"");
+            text = text
+                .replace(&quoted(old_name), &quoted(new_name))
+                .replace(&quoted2(old_name), &quoted2(new_name));
+        }
         write_whole(&path, text.as_bytes())?;
     }
     Ok(())
@@ -129,7 +132,15 @@ pub fn settle_claimed(claim: &StartClaim) -> Result<bool, String> {
         return Err(not_settled(dir, &source, &"it runs"));
     }
     make_own(dir, &source).map_err(|e| not_settled(dir, &source, &e))?;
-    Ok(true)
+    // Who is told that it was done looks again: that has to end.
+    match copy_of(dir) {
+        Some(_) => Err(not_settled(
+            dir,
+            &source,
+            &"its config names the other still",
+        )),
+        None => Ok(true),
+    }
 }
 
 fn not_settled(dir: &Path, source: &str, why: &dyn std::fmt::Display) -> String {
@@ -309,6 +320,31 @@ mod tests {
         assert_eq!(std::fs::read(fork.join("deploy.json")).unwrap(), settled);
         // (The lock of its start is the fifth.)
         assert_eq!(std::fs::read_dir(&fork).unwrap().count(), 5);
+    }
+
+    /// A mount that is added later writes the config with blanks and lines.
+    #[test]
+    fn a_fork_of_a_sandbox_that_was_given_a_mount_is_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let web = source(&root);
+        let config = web.join("config.json");
+        let pretty = serde_json::to_string_pretty(&json_of(&config)).unwrap();
+        std::fs::write(&config, pretty).unwrap();
+        let fork = root.join("web-fork");
+        copy(&web, &fork);
+        settle(&root);
+        assert_eq!(json_of(&fork.join("config.json"))["name"], "web-fork");
+        assert!(copy_of(&fork).is_none());
+        // What can't be made its own is refused, and not tried for ever.
+        let odd = root.join("odd");
+        copy(&web, &odd);
+        std::fs::remove_file(odd.join("state.json")).unwrap();
+        let text = std::fs::read_to_string(&config).unwrap();
+        let text = text.replace("\"name\": ", "\"name\":  ");
+        std::fs::write(odd.join("config.json"), text).unwrap();
+        let why = settle_one(&odd).unwrap_err();
+        assert!(why.contains("names the other still"), "{why}");
     }
 
     /// Its source may be gone, and the home may be spelled another way now.
