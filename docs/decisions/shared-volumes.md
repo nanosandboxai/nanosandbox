@@ -64,6 +64,12 @@ folder inside it (`/home/developer/<project>`). So the files, tools and settings
 The agents' own folders (`~/.claude`, …) stay mounted over the home from the sandbox's `state/`, so sign-ins and conversations are not
 in the volume yet.
 
+## The size of a disk
+
+It is `quota_bytes` in `volume.json`, and the file can be shorter. libkrun's raw images (imago 0.2.3) cut the file when a guest frees the last blocks of the disk, and
+ext4 then refuses the disk. So the end is given back, as zeros, before a VM starts with it and in every copy (`runtime_config::mend_disk`). A saved version has the size of its time, and going back to
+it brings that size back.
+
 ## Consequences
 
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one
