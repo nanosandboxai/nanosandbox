@@ -244,7 +244,9 @@ and the [`../sdk`](../sdk) clients.
 
 The in-guest exec agent runs **resident alongside the PID-1 workload** (Epic 178):
 when a workload command is set the runtime exports `KRUN_EXEC_AGENT` so the
-libkrun fork's init backgrounds the agent, keeping the workload as PID 1. So
+libkrun fork's init backgrounds the agent, keeping the workload as PID 1. (With a
+shared volume or a required disk on a folder root the init starts `exec-agent boot
+--folder` instead, which mounts them first and then becomes the workload.) So
 `nanosb exec` and the containerd shim's `exec` work for a normal container, not
 only for the no-command case. See
 [`../docs/runtime-capability-contract.md`](../docs/runtime-capability-contract.md) §3.3.

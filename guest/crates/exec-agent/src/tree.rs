@@ -17,7 +17,8 @@
 //! and where the user can write. A share holds the user's files on the host:
 //! nothing there is ever removed, renamed or given another owner; only missing
 //! folders are created, as the user. With no workload user there is nobody to
-//! guard against: every link is followed and nothing is moved.
+//! guard against: every link is followed and nothing is moved. The same holds on a
+//! root that is a folder of the host ([`Tree::folder`]).
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr, OsString};
@@ -95,6 +96,9 @@ pub struct Tree {
     image: Option<OwnedFd>,
     /// Whom to guard against; `None` without a workload user.
     pub user: Option<User>,
+    /// The root is the host's folder, which may be the user's own: on it every
+    /// link is followed and nothing is moved. The volumes are guarded as ever.
+    pub folder: bool,
     report: fn(&str),
 }
 
@@ -115,6 +119,7 @@ impl Tree {
             root,
             image,
             user,
+            folder: false,
             report,
         })
     }
@@ -132,6 +137,11 @@ impl Tree {
     pub fn on_disk(&self, dir: &OwnedFd) -> io::Result<bool> {
         let dev = stat(dir)?.st_dev;
         Ok(dev == self.disk || self.volumes.borrow().contains(&dev))
+    }
+
+    /// Whether the folder `dir` is on a root that is the host's ([`Self::folder`]).
+    fn in_folder(&self, dir: &OwnedFd) -> io::Result<bool> {
+        Ok(self.folder && stat(dir)?.st_dev == self.disk)
     }
 
     /// Walk to `path`, creating what is missing.
@@ -277,7 +287,7 @@ impl Tree {
     /// Whether the link at `real` (in the folder `dir`, leading to `to`)
     /// cannot be the workload user's.
     fn may_follow(&self, dir: &OwnedFd, real: &Path, to: &Path) -> io::Result<bool> {
-        if self.user.is_none() {
+        if self.user.is_none() || self.in_folder(dir)? {
             return Ok(true);
         }
         if !self.on_disk(dir)? {
@@ -389,6 +399,9 @@ impl Tree {
         }
         if !self.on_disk(dir)? {
             return left("it is in a folder shared from the host");
+        }
+        if self.in_folder(dir)? {
+            return left("the sandbox's root is a folder of the host");
         }
         if self.user.is_none() || !user_can_write(dir)? {
             return left("it is the image's or root's");

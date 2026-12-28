@@ -558,6 +558,35 @@ fn only_a_read_only_ext4_disk_goes_without_its_journal() {
     for e in [libc::EINVAL, libc::EIO, libc::EUCLEAN, libc::ENOENT] {
         assert!(!crate::skips_journal(&disk("disk", "ext4", true), &err(e)));
     }
+    let mut volume = disk("disk", "ext4", true);
+    volume.volume = true;
+    assert!(!crate::skips_journal(&volume, &erofs));
+}
+
+/// On a root that is the host's folder nothing is renamed and links are followed;
+/// what a user left in a volume is guarded against as ever.
+#[test]
+fn a_folder_root_is_left_as_it_is_but_not_a_volume() {
+    let Some((root, mut tree)) = Root::new("folder-root") else {
+        return;
+    };
+    tree.folder = true;
+    let home = root.at("home/dev");
+    std::fs::create_dir(root.at("elsewhere")).unwrap();
+    symlink("/elsewhere", home.join("link")).unwrap();
+    std::fs::write(home.join("file"), "mine").unwrap();
+    apply_one_mount(&plan("/home/dev/link", "tmpfs", None), &tree).unwrap();
+    assert_ne!(dev(&root.at("elsewhere")), dev(&root.at("")));
+    let e = apply_one_mount(&volume("/home/dev/file"), &tree).unwrap_err();
+    assert!(e.contains("folder of the host"), "{e}");
+    assert_eq!(std::fs::read(home.join("file")).unwrap(), b"mine");
+
+    apply_one_mount(&volume("/data"), &tree).unwrap();
+    assert_eq!(owner_and_mode(&root.at("data")).0, UID);
+    symlink("/etc", root.at("data/x")).unwrap();
+    apply_one_mount(&plan("/data/x", "tmpfs", None), &tree).unwrap();
+    assert_eq!(dev(&root.at("etc")), dev(&root.at("")), "mounted on /etc");
+    assert_ne!(dev(&root.at("data/x")), dev(&root.at("data")));
 }
 
 /// A tmpfs in the place of a shared volume's disk. It is empty at each mount.

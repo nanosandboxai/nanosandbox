@@ -33,6 +33,8 @@ pub struct Image {
     pub readonly: bool,
     /// The shared volume it is the disk of.
     pub volume: Option<String>,
+    /// The sandbox must not run without its lock (`Mount::required`).
+    pub required: bool,
 }
 
 /// The locks of one VM.
@@ -56,20 +58,36 @@ fn acquire_within(
 ) -> Result<DiskLocks, String> {
     let mut locks = DiskLocks::default();
     let deadline = Instant::now() + wait;
+    let mut folders = Vec::new();
     for image in images.iter().filter(|i| !i.readonly) {
-        if let Some(name) = &image.volume {
-            locks.files.push(lock_volume(name, &image.path, deadline)?);
+        let (what, instead) = match &image.volume {
+            Some(name) => (format!("the volume '{name}'"), READ_OR_COPY),
+            None if image.required => {
+                if let Some(name) = own_volume(image, &image.path) {
+                    return Err(by_name(&image.path, &name));
+                }
+                (format!("the disk {}", image.path.display()), "")
+            }
+            None => continue,
+        };
+        // Its lock file is beside it, and there is one for a folder.
+        let folder = image.path.parent().map(identity);
+        if folders.contains(&folder) {
+            return Err(format!(
+                "{what} lies in one folder with another disk of this sandbox that must be \
+                 locked: each needs a folder of its own"
+            ));
         }
+        folders.push(folder);
+        let file = lock_volume(&what, instead, &image.path, deadline)?;
+        locks.files.push(file);
     }
-    let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
+    let mut wanted: Vec<(PathBuf, bool, bool)> = Vec::new();
     let mut seen = Vec::new();
     for image in images {
         for (n, path) in chain(&image.path, &image.format).into_iter().enumerate() {
             if let Some(name) = own_volume(image, &path) {
-                return Err(format!(
-                    "{} is the disk of the shared volume '{name}': attach the volume by its name",
-                    path.display()
-                ));
+                return Err(by_name(&path, &name));
             }
             // Only the image itself is written, not what it is based on.
             let exclusive = n == 0 && !image.readonly;
@@ -80,12 +98,12 @@ fn acquire_within(
                 Some(_) => {}
                 None => {
                     seen.push(id);
-                    wanted.push((path, exclusive));
+                    wanted.push((path, exclusive, image.required));
                 }
             }
         }
     }
-    for (path, exclusive) in wanted {
+    for (path, exclusive, required) in wanted {
         loop {
             match try_lock(&path, exclusive) {
                 Ok(file) => locks.files.push(file),
@@ -94,6 +112,12 @@ fn acquire_within(
                     continue;
                 }
                 Err(TryLockError::WouldBlock) => return Err(in_use(&path, exclusive, own_dir)),
+                Err(TryLockError::Error(e)) if required => {
+                    return Err(format!(
+                        "the disk {} cannot be locked, so it is not used: {e}",
+                        path.display()
+                    ))
+                }
                 Err(TryLockError::Error(e)) => locks.notices.push(format!(
                     "the disk image {} cannot be locked ({e}): make sure that no other sandbox \
                      uses it at the same time, or it can be damaged",
@@ -116,9 +140,19 @@ fn own_volume(image: &Image, path: &Path) -> Option<String> {
     runtime_config::shared_volume_of(&path.canonicalize().ok()?)
 }
 
-/// Take the right to write to the shared volume `name`. Unlike for the user's
-/// own images there is no going on without it.
-fn lock_volume(name: &str, disk: &Path, deadline: Instant) -> Result<File, String> {
+fn by_name(path: &Path, name: &str) -> String {
+    format!(
+        "{} is the disk of the shared volume '{name}': attach the volume by its name",
+        path.display()
+    )
+}
+
+/// What else can be done with a shared volume in use.
+const READ_OR_COPY: &str = ", attach it read-only, or use a copy";
+
+/// Take the right to write to the volume `what` with this `disk`. Unlike for the
+/// user's own images there is no going on without it.
+fn lock_volume(what: &str, instead: &str, disk: &Path, deadline: Instant) -> Result<File, String> {
     let path = disk.with_file_name(runtime_config::VOLUME_LOCK_FILE);
     let change = disk.with_file_name(runtime_config::VOLUME_CHANGE_LOCK_FILE);
     // The host may still be saving it after the last sandbox: that can take
@@ -132,13 +166,13 @@ fn lock_volume(name: &str, disk: &Path, deadline: Instant) -> Result<File, Strin
             }
             Ok(None) => {
                 return Err(format!(
-                    "the volume '{name}' is in use by another sandbox. Only one can write to it: \
-                     stop that one first, attach it read-only, or use a copy"
+                    "{what} is in use by another sandbox. Only one can write to it: \
+                     stop that one first{instead}"
                 ))
             }
             Err(e) => {
                 return Err(format!(
-                    "the volume '{name}' cannot be locked, so it is not used: {}",
+                    "{what} cannot be locked, so it is not used: {}",
                     nanosb_platform::sys::no_lock(&path, &e)
                 ))
             }
@@ -424,6 +458,7 @@ mod tests {
             format: format.into(),
             readonly,
             volume: None,
+            required: false,
         }
     }
 
@@ -649,6 +684,43 @@ mod tests {
         assert!(e.contains("cannot be locked"), "{e}");
     }
 
+    /// The same for a disk by its path that is required, also when it is only read.
+    #[test]
+    fn a_required_disk_needs_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        for d in ["a", "b"] {
+            std::fs::create_dir(at(d)).unwrap();
+            std::fs::write(at(d).join("disk.raw"), "x").unwrap();
+        }
+        std::fs::write(at("a/other.raw"), "x").unwrap();
+        let disk = |p: &str, readonly| Image {
+            required: true,
+            ..image(&at(p), "raw", readonly)
+        };
+        let first = get(&[disk("a/disk.raw", false), disk("b/disk.raw", false)]).unwrap();
+        assert_eq!((first.files.len(), first.notices.len()), (4, 0));
+        for readonly in [false, true] {
+            let e = get(&[disk("a/disk.raw", readonly)]).unwrap_err();
+            assert!(e.contains("in use by another sandbox"), "{e}");
+        }
+        drop(first);
+        // One lock file cannot stand for two disks.
+        let e = get(&[disk("a/disk.raw", false), disk("a/other.raw", false)]).unwrap_err();
+        assert!(e.contains("a folder of its own"), "{e}");
+        let _readers = [1, 2].map(|_| get(&[disk("a/disk.raw", true)]).unwrap());
+        // Where nothing can be locked, it does not start.
+        std::fs::create_dir(at("c")).unwrap();
+        std::fs::create_dir(at("c/disk.raw")).unwrap();
+        let e = get(&[disk("c/disk.raw", true)]).unwrap_err();
+        assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+        std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap_err();
+        std::fs::remove_file(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();
+        std::fs::create_dir(at("b").join(runtime_config::VOLUME_LOCK_FILE)).unwrap();
+        let e = get(&[disk("b/disk.raw", false)]).unwrap_err();
+        assert!(e.contains("cannot be locked, so it is not used"), "{e}");
+    }
+
     /// The disk of a shared volume is not a disk image to attach by its path,
     /// whatever leads there.
     #[test]
@@ -671,8 +743,14 @@ mod tests {
         ];
         for path in ways {
             for readonly in [false, true] {
-                let e = get(&[image(&path, "raw", readonly)]).unwrap_err();
-                assert!(e.contains("shared volume 'home'"), "{e}");
+                for required in [false, true] {
+                    let image = Image {
+                        required,
+                        ..image(&path, "raw", readonly)
+                    };
+                    let e = get(&[image]).unwrap_err();
+                    assert!(e.contains("shared volume 'home'"), "{e}");
+                }
             }
         }
     }

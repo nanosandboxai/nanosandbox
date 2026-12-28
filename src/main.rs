@@ -2113,14 +2113,14 @@ mod cli {
         // Optional exec channel: stage the guest agent and bridge a host vsock
         // socket so `nanosb exec` can run commands in this sandbox.
         let mut extra_mounts: Vec<runtime::config::ExtraMount> = Vec::new();
-        if exec {
+        // On a folder root the agent also mounts the volumes.
+        let mounts_volumes = !volumes.is_empty() && runtime::config::image_root_is_folder();
+        if exec || mounts_volumes {
             let sandbox_dir = SupervisorClient::new(sandbox_name)
                 .sandbox_dir()
                 .to_path_buf();
             let agent_dir = sandbox_dir.join("agent");
             let guest_path = nanosb_cli::deploy::stage_exec_agent(&agent_dir)?;
-            let exec_sock = sandbox_dir.join("exec.sock");
-            let _ = std::fs::remove_file(&exec_sock);
             extra_mounts.push(runtime::config::ExtraMount {
                 tag: "agent".to_string(),
                 host_path: agent_dir.to_string_lossy().to_string(),
@@ -2128,15 +2128,19 @@ mod cli {
                 readonly: false,
                 give: false,
             });
-            config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-            config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
-            // With no user command, PID 1 is the agent itself; otherwise the
-            // workload stays PID 1 and the agent runs resident alongside it.
-            if command.is_empty() {
-                config.command = Some(guest_path);
-                config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
-            } else {
-                config.exec_agent = Some(guest_path);
+            if exec {
+                let exec_sock = sandbox_dir.join("exec.sock");
+                let _ = std::fs::remove_file(&exec_sock);
+                config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+                config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
+                // With no user command, PID 1 is the agent itself; otherwise the
+                // workload stays PID 1 and the agent runs resident alongside it.
+                if command.is_empty() {
+                    config.command = Some(guest_path);
+                    config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
+                } else {
+                    config.exec_agent = Some(guest_path);
+                }
             }
         }
         let extra_mounts_json = serde_json::to_string(&extra_mounts)?;

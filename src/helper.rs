@@ -203,6 +203,7 @@ mod tests {
             uid: None,
             gid: None,
             volume: None,
+            required: false,
         }
     }
 

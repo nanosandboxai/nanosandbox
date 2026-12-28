@@ -52,6 +52,9 @@ stop is a whole copy there, and the next start with the volume waits for it.
   volume with an old and a new runtime at the same time.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.
 - Snapshots of a sandbox do not include its shared volumes; a fork names the same ones.
-- Only sandboxes with a disk root can have one. A folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) is refused until nanosandboxai/cloud#273.
+- They work on a disk root and on a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim). There the guest init starts the agent and the program at once, so with a volume the agent
+  boots the root: it mounts first and then becomes the program (`exec-agent boot --folder`).
+- A caller with its own disks, such as the containerd shim, uses `MountSpec.required` instead of a name: the same rules in the guest and the same lock, without the registry and the versions
+  ([spec](../protocol/sandbox-spec.md#a-required-disk)).
 - Every SDK has them on its client, and the CLI as `nanosb volume` and `nanosb run --volume`.
 - Not here yet: agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.

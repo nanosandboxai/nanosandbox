@@ -727,6 +727,10 @@ pub struct Mount {
     /// start fails when it cannot be locked or mounted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+
+    /// The same for a disk that is no shared volume (`MountSpec.required`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 /// The file beside the disk of a shared volume that the VM writing to it locks
@@ -762,6 +766,7 @@ impl Mount {
             uid: None,
             gid: None,
             volume: None,
+            required: false,
         }
     }
 
@@ -780,6 +785,12 @@ impl Mount {
             mount_type: MountType::Tmpfs,
             ..Self::bind("/", "")
         }
+    }
+
+    /// Whether the sandbox must not run without this mount: a shared volume, or
+    /// another disk that is required.
+    pub fn must_work(&self) -> bool {
+        self.volume.is_some() || self.required
     }
 
     /// Set mount as read-only
