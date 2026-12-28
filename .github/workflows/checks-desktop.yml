@@ -1,7 +1,8 @@
 name: "Checks: desktop"
 
 # The desktop group; runs after the runtime group.
-# Called by ci.yml (docs/ci.md); runs on GitHub's runners only.
+# Called by ci.yml (docs/ci.md); runs on GitHub's runners, but for the macOS
+# installer job, which runs on the project's Mac mini.
 
 on:
   workflow_call:
@@ -287,19 +288,13 @@ jobs:
           pwsh -NoProfile -File test/test_desktop_installer.ps1 -Setup $setup
           if ($LASTEXITCODE -ne 0) { throw "test_desktop_installer.ps1 failed (exit $LASTEXITCODE)" }
 
-  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`):
-  # the Linux path runs on both runners, the .dmg path (hdiutil, codesign,
-  # quarantine) only on macOS. No network, no sudo.
+  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`): the
+  # Linux path runs in both jobs, the .dmg path (hdiutil, codesign, quarantine)
+  # only on macOS. No network, no sudo.
   desktop-installer:
-    name: Desktop installer scripts (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # The job takes under a minute; the rest is room for a wait in GitHub's
-    # macOS runner queue, which the limit counts too.
-    timeout-minutes: 30
+    name: Desktop installer scripts (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -309,3 +304,40 @@ jobs:
 
       - name: Desktop update manifest tests
         run: python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
+  desktop-installer-macos:
+    name: Desktop installer scripts (macOS)
+    # The project's own Mac (docs/ci.md, "Which code the Mac mini runs"), but
+    # GitHub's for code from outside: a fork's pull request, and Dependabot's.
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request'
+           && (github.event.pull_request.head.repo.full_name != github.repository
+               || github.event.pull_request.user.login == 'dependabot[bot]'))
+          && 'macos-latest'
+          || fromJSON('["self-hosted", "macOS", "ARM64", "nanosb-mac"]') }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+          min-free-gb: ${{ runner.environment == 'github-hosted' && '1' || vars.MACOS_MIN_FREE_GB || '30' }}
+
+      # TMPDIR: what a killed run leaves is in the folder the clean-up empties.
+      - name: Desktop installer tests
+        run: TMPDIR="$RUNNER_TEMP" bash test/test_desktop_installer.sh
+
+      - name: Desktop update manifest tests
+        run: TMPDIR="$RUNNER_TEMP" python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end
