@@ -22,7 +22,8 @@ pub fn rebind(
 ) -> std::io::Result<()> {
     let esc = |p: &Path| {
         let s = serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
-        s.trim_matches('"').to_string()
+        // (Without its own quotes; a name can end with one.)
+        s[1..s.len() - 1].to_string()
     };
     // Whole path components: `box` is not the beginning of `box-2`.
     let moved = |text: &str, from: &str, to: &str| {
@@ -60,17 +61,29 @@ pub fn rebind(
                 text = moved(&text, &from2, &to2);
             }
         }
-        // (With a blank in a file that was written to be read, as by a later mount.)
-        for colon in [":", ": "] {
-            let quoted = |n: &str| format!("\"name\"{colon}\"{n}\"");
-            let quoted2 = |n: &str| format!("\\\"name\\\"{colon}\\\"{n}\\\"");
-            text = text
-                .replace(&quoted(old_name), &quoted(new_name))
-                .replace(&quoted2(old_name), &quoted2(new_name));
-        }
+        let text = match file {
+            "config.json" => renamed(&text, old_name, new_name)?,
+            _ => {
+                let mut deploy: serde_json::Value = serde_json::from_str(&text)?;
+                if let Some(config) = deploy["config_json"].as_str() {
+                    deploy["config_json"] = renamed(config, old_name, new_name)?.into();
+                }
+                deploy.to_string()
+            }
+        };
         write_whole(&path, text.as_bytes())?;
     }
     Ok(())
+}
+
+/// The sandbox's config `text` with its own name changed from `old` to `new`: no other
+/// `name` in it, as of a volume or a label.
+fn renamed(text: &str, old: &str, new: &str) -> std::io::Result<String> {
+    let mut config: serde_json::Value = serde_json::from_str(text)?;
+    if config["name"] == old {
+        config["name"] = new.into();
+    }
+    Ok(config.to_string())
 }
 
 /// Write `path` as a whole or not at all, for the same readers as before.
@@ -336,15 +349,46 @@ mod tests {
         settle(&root);
         assert_eq!(json_of(&fork.join("config.json"))["name"], "web-fork");
         assert!(copy_of(&fork).is_none());
-        // What can't be made its own is refused, and not tried for ever.
+        // What can't be made its own is refused.
         let odd = root.join("odd");
         copy(&web, &odd);
-        std::fs::remove_file(odd.join("state.json")).unwrap();
-        let text = std::fs::read_to_string(&config).unwrap();
-        let text = text.replace("\"name\": ", "\"name\":  ");
-        std::fs::write(odd.join("config.json"), text).unwrap();
+        std::fs::write(odd.join("deploy.json"), "{").unwrap();
         let why = settle_one(&odd).unwrap_err();
-        assert!(why.contains("names the other still"), "{why}");
+        assert!(why.contains("could not be made one of its own"), "{why}");
+    }
+
+    /// Only the sandbox's own name is changed, whatever is in it.
+    #[test]
+    fn a_fork_changes_its_own_name_and_no_other() {
+        for (old, new) in [("web", "web-fork"), (r#"a"b""#, r#"it's "2""#)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let (from, to) = (root.join(old), root.join(new));
+            let config = json!({
+                "name": old, "vsock_socket": from.join("exec.sock"),
+                "mounts": [{ "name": old, "host_path": from.join("state") }],
+                "labels": { "name": old },
+            });
+            for (text, dir) in [
+                (config.to_string(), &to),
+                (serde_json::to_string_pretty(&config).unwrap(), &to),
+            ] {
+                std::fs::create_dir_all(dir).unwrap();
+                let deploy = json!({ "config_json": text, "extra_mounts_json": "[]" });
+                std::fs::write(dir.join("config.json"), &text).unwrap();
+                std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+                rebind(dir, std::slice::from_ref(&from), old, new).unwrap();
+                let deploy = json_of(&dir.join("deploy.json"));
+                let inner = serde_json::from_str(deploy["config_json"].as_str().unwrap()).unwrap();
+                for config in [json_of(&dir.join("config.json")), inner] {
+                    assert_eq!(config["name"], new);
+                    assert_eq!(config["vsock_socket"], json!(to.join("exec.sock")));
+                    assert_eq!(config["mounts"][0]["host_path"], json!(to.join("state")));
+                    assert_eq!(config["mounts"][0]["name"], old, "a volume's");
+                    assert_eq!(config["labels"]["name"], old, "a label");
+                }
+            }
+        }
     }
 
     /// Its source may be gone, and the home may be spelled another way now.
