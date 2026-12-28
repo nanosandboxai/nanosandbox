@@ -218,61 +218,78 @@ pub fn check_restart(sandbox_dir: &Path) -> Result<(), String> {
     }
 }
 
-/// How the sandbox in `sandbox_dir`, which runs, is started with this version: what
-/// ends with its run and how that is kept, before the stop.
-fn start_anew(sandbox_dir: &Path) -> String {
+/// What the user has to know before the run of the sandbox in `sandbox_dir` is ended,
+/// by whatever stops it: v0.3.0 has the sandbox's root only as long as that. `None`:
+/// nothing ends that way, or it does not run.
+pub fn ends_with_run(sandbox_dir: &Path) -> Option<String> {
+    let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
     let config = config_of(sandbox_dir);
+    if !own_root_ends(sandbox_dir, &config) || !client.is_running() {
+        return None;
+    }
+    let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
+    let all = nanosb_platform::process::list_processes().unwrap_or_default();
+    let commands = all
+        .iter()
+        .filter_map(|p| Some((p.ppid, p.cmdline.as_deref()?)));
+    let id = supervisor.and_then(|pid| run_id(pid, commands));
     // (There also with a `NANOSB_HOME`.)
     let bundles = nanosb_platform::sys::user_home().join(".nanosandbox/bundles");
-    let root = own_root_ends(sandbox_dir, &config).then(|| {
-        let client = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
-        let supervisor = client.read_state().and_then(|s| s.supervisor_pid);
-        let all = nanosb_platform::process::list_processes().unwrap_or_default();
-        let commands = all
-            .iter()
-            .filter_map(|p| Some((p.ppid, p.cmdline.as_deref()?)));
-        roots_of(
-            &bundles,
-            supervisor.and_then(|pid| run_id(pid, commands)).as_deref(),
-        )
-    });
-    start_anew_with(sandbox_dir, &config, root)
-}
-
-/// [`start_anew`]; `root`: the files outside its mounts end with the run, and the
-/// folders that may be its root.
-fn start_anew_with(
-    sandbox_dir: &Path,
-    config: &serde_json::Value,
-    root: Option<Vec<PathBuf>>,
-) -> String {
-    use crate::boot_env::{find, origin, process_env, Host};
-    use nanosb_platform::shell::word_or;
     let name = sandbox_dir
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let mut said = Vec::new();
-    if let Some(roots) = root {
-        let from = match &roots[..] {
-            [] => String::new(),
-            [one] => {
-                let copy = format!("cp -Rp {} {name}-files", word_or(&one.to_string_lossy(), "its root"));
-                format!(": `{copy}` copies them while it runs")
-            }
-            several => {
-                let several = several.iter().map(|p| p.display().to_string());
-                let several: Vec<_> = several.collect();
-                format!(", from one of {}", several.join(", "))
-            }
-        };
-        said.push(format!(
-            "An older nanosb runs it, and all its files outside mounted folders (/root, installed packages) end with that run. Copy what you need first{from}."
-        ));
-    }
+    Some(ends_with_run_of(&name, &roots_of(&bundles, id.as_deref())))
+}
+
+/// [`ends_with_run`] of the sandbox `name`; `roots`: the folders one of which is its
+/// root.
+fn ends_with_run_of(name: &str, roots: &[PathBuf]) -> String {
+    use nanosb_platform::shell::word_or;
+    let to = word_or(&format!("{name}-files"), "folder");
+    let copy = match roots {
+        [] => String::new(),
+        [one] => format!(
+            " While it runs, `cp -Rp {} {to}` copies its whole disk into the current folder.",
+            word_or(&one.to_string_lossy(), "its root")
+        ),
+        several => {
+            let several = several.iter().map(|p| p.display().to_string());
+            let several: Vec<_> = several.collect();
+            format!(
+                " While it runs, its whole disk can be copied from one of {}.",
+                several.join(", ")
+            )
+        }
+    };
+    format!(
+        "An older nanosb runs '{name}', and all its files outside mounted folders (/root, installed packages) end with that run.{copy} To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume)."
+    )
+}
+
+/// How the sandbox in `sandbox_dir`, which runs, is started with this version: what
+/// ends with its run and how that is kept, before the stop.
+fn start_anew(sandbox_dir: &Path) -> String {
+    start_anew_with(
+        sandbox_dir,
+        &config_of(sandbox_dir),
+        ends_with_run(sandbox_dir),
+    )
+}
+
+/// [`start_anew`]; `ends`: [`ends_with_run`].
+fn start_anew_with(sandbox_dir: &Path, config: &serde_json::Value, ends: Option<String>) -> String {
+    use crate::boot_env::{find, origin, process_env, Host};
+    let name = sandbox_dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    // As a word of a command.
+    let word = nanosb_platform::shell::word_or(&name, "name");
+    let mut said: Vec<_> = ends.into_iter().collect();
     if config["ephemeral"] == true {
         said.push(format!(
-            "It is ephemeral: `nanosb stop {name}` removes it with everything in it, and it is made anew as it was the first time."
+            "It is ephemeral: `nanosb stop {word}` removes it with everything in it, and it is made anew as it was the first time."
         ));
         return said.join(" ");
     }
@@ -280,23 +297,23 @@ fn start_anew_with(
     let restart = found.restart_command(&name, &origin(sandbox_dir));
     if found.lacks().is_none() && !found.unnamed {
         said.push(format!(
-            "`nanosb stop {name}`, then `{restart}` starts it with this version and its variables."
+            "`nanosb stop {word}`, then `{restart}` starts it with this version and its variables."
         ));
         return said.join(" ");
     }
-    let shown = shows_env(sandbox_dir, config, &name)
+    let shown = shows_env(sandbox_dir, config, &word)
         .map(|command| format!(" (`{command}` shows them)"))
         .unwrap_or_default();
     // Which it had is not on record either.
     let (restart, each) = match found.unnamed {
         true => (
-            format!("nanosb restart -e NAME=VALUE {name}"),
+            format!("nanosb restart -e NAME=VALUE {word}"),
             " (`-e` for each variable, or none if it had none)",
         ),
         false => (restart, ""),
     };
     said.push(format!(
-        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {name}`, and `{restart}`{each} starts it with this version. `--env-file FILE` takes them from a file instead, which keeps secrets out of the shell's history."
+        "Values of variables that were given when it was made are not saved, and end with the run: note them first{shown}. Then `nanosb stop {word}`, and `{restart}`{each} starts it with this version. `--env-file FILE` takes them from a file instead, which keeps secrets out of the shell's history."
     ));
     said.join(" ")
 }
@@ -347,8 +364,8 @@ fn roots_of(bundles: &Path, id: Option<&str>) -> Vec<PathBuf> {
     roots
 }
 
-/// What shows the user the variables of the sandbox in `sandbox_dir`, which runs: its
-/// guest, or on Linux what its supervisor was started with.
+/// What shows the user the variables of the sandbox in `sandbox_dir`, which runs, `name`
+/// as a word of a command: its guest, or on Linux what its supervisor was started with.
 fn shows_env(sandbox_dir: &Path, config: &serde_json::Value, name: &str) -> Option<String> {
     // (A fork that v0.3.0 runs has its source's, where `nanosb exec` finds none.)
     if !config["vsock_socket"].is_null() && sandbox_dir.join("exec.sock").exists() {
@@ -862,6 +879,35 @@ pub struct AgentSpawn {
     pub exec_pty: Option<ExecPty>,
 }
 
+/// The program launched over the PTY. An explicit `sandbox.command` (e.g. a shell for
+/// tests) overrides the agent command.
+fn in_terminal(
+    config: &sandbox::AgentSandboxConfig,
+    plan: &sandbox::deploy::DeployPlan,
+) -> (String, Vec<String>) {
+    match &config.sandbox.command {
+        Some(c) => (c.clone(), config.sandbox.command_args.clone()),
+        None => (
+            plan.agent_command.binary.clone(),
+            plan.agent_command.args.clone(),
+        ),
+    }
+}
+
+/// What opens the agent's terminal in the sandbox in `sandbox_dir`, for one that is
+/// started from its records and not made again ([`prepare_agent_spawn`]).
+pub fn terminal_of(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &Path,
+) -> anyhow::Result<Option<ExecPty>> {
+    if !config.interactive {
+        return Ok(None);
+    }
+    let (plan, _) = super::deploy_plan_with_clone(config, sandbox_dir, None)?;
+    let (program, args) = in_terminal(config, &plan);
+    Ok(Some((sandbox_dir.join("exec.sock"), program, args)))
+}
+
 /// Build the supervisor payload for a planned agent sandbox.
 ///
 /// Interactive mode: the real TTY comes from the in-guest exec agent's PTY, not
@@ -880,15 +926,7 @@ pub fn prepare_agent_spawn(
     let mut interactive_exec: Option<(String, Vec<String>)> = None;
     let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
     if config.interactive {
-        // The program launched over the PTY. An explicit `sandbox.command`
-        // (e.g. a shell for tests) overrides the agent command.
-        let (program, args) = match &config.sandbox.command {
-            Some(c) => (c.clone(), config.sandbox.command_args.clone()),
-            None => (
-                plan.agent_command.binary.clone(),
-                plan.agent_command.args.clone(),
-            ),
-        };
+        let (program, args) = in_terminal(config, plan);
         let agent_dir = sandbox_dir.join("agent");
         let guest_path = stage_exec_agent(&agent_dir)
             .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
@@ -1125,7 +1163,7 @@ mod admission_tests {
         ] {
             assert!(!own_root_ends(&dir, &kept), "{kept}");
         }
-        let said = start_anew_with(&dir, &config, Some(vec![own.clone()]));
+        let said = start_anew_with(&dir, &config, Some(ends_with_run_of("web", &its)));
         let copy = format!("`cp -Rp '{}' web-files`", own.display());
         let at = |part: &str| said.find(part).unwrap_or_else(|| panic!("{part}: {said}"));
         assert!(at("installed packages") < at(&copy) && at(&copy) < at("`nanosb stop web`"));
@@ -1134,7 +1172,7 @@ mod admission_tests {
         // Which it is can't be told.
         let both = roots_of(&bundles, None);
         assert_eq!(both, [own.clone(), other.clone()]);
-        let said = start_anew_with(&dir, &config, Some(both));
+        let said = ends_with_run_of("web", &both);
         assert!(said.contains(&format!("one of {}, {}", own.display(), other.display())));
         // A later version's has a lock beside its root, or a disk of its own.
         std::fs::write(bundles.join("3c-4d/in-use.lock"), "").unwrap();
@@ -1146,6 +1184,23 @@ mod admission_tests {
         let said = start_anew_with(&dir, &config, None);
         assert!(said.contains("removes it with everything in it"), "{said}");
         assert!(!said.contains("nanosb restart"), "{said}");
+
+        // A name can have what a shell reads.
+        let odd = dir.with_file_name("my box; ls");
+        std::fs::rename(&dir, &odd).unwrap();
+        let said = start_anew_with(
+            &odd,
+            &serde_json::json!({ "name": "my box; ls" }),
+            Some(ends_with_run_of("my box; ls", &its)),
+        );
+        for part in [
+            " 'my box; ls-files'` copies its whole disk into the current folder",
+            "To bring files back",
+            "`nanosb stop 'my box; ls'`",
+            "`nanosb restart -e NAME=VALUE 'my box; ls'`",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
     }
 
     #[cfg(unix)]

@@ -516,6 +516,14 @@ fn plan_apply_on(
         }
     });
     let action = decide_action(stored, &desired_hash, running, force);
+    // Said by the dry run too, while the files can still be copied.
+    let ends = (action == ApplyAction::Recreated && !refused)
+        .then(|| crate::agent::ends_with_run(sandbox_dir))
+        .flatten();
+    let notice = match (notice, ends) {
+        (Some(one), Some(two)) => Some(format!("{one} {two}")),
+        (one, two) => one.or(two),
+    };
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),

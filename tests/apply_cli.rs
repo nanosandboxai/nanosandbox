@@ -523,3 +523,36 @@ fn a_wrong_folder_for_the_relative_paths_is_noticed_and_corrected() {
     let hash = nanosb_host::apply::config_hash;
     assert_eq!(hash(&saved), hash(&config));
 }
+
+/// An apply that recreates a sandbox which v0.3.0 has running deletes its root with it:
+/// the dry run says so, while the files can still be copied.
+#[cfg(unix)]
+#[test]
+fn a_dry_run_says_what_a_recreate_deletes() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let dir = web(home.path());
+    write_state(&dir, "another");
+    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    serve(&dir.join("control.sock"));
+    let dry_run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
+            .args(["apply", "--dry-run", "-f"])
+            .arg(&file)
+            .env("HOME", home.path())
+            .env("NANOSB_HOME", home.path().join(".nanosandbox"))
+            .env("NANOSB_REGISTRY_PATH", home.path().join("no-registry"))
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        assert!(text(&out.stdout).contains("recreated"), "{out:?}");
+        text(&out.stderr)
+    };
+    let ends = "(/root, installed packages) end with that run";
+    let said = dry_run();
+    assert!(said.contains(ends), "{said}");
+    std::fs::write(dir.join("rw.ext4"), "").unwrap();
+    let said = dry_run();
+    assert!(!said.contains(ends), "{said}");
+}

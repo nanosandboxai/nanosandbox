@@ -141,3 +141,21 @@ fn a_running_fork_is_not_restarted_with_its_sources_channel() {
     let left: serde_json::Value = serde_json::from_slice(&read(&state)).unwrap();
     assert_eq!(left, own);
 }
+
+/// v0.3.0 has a sandbox's root only while it runs. A stop asks nothing, and says so.
+#[test]
+fn a_stop_says_what_ends_with_a_run_of_v0_3_0() {
+    let home = Home::new();
+    let ends = "(/root, installed packages) end with that run";
+    let stop = || {
+        let mut stop = home.command(env!("CARGO_BIN_EXE_nanosb"));
+        let out = stop.args(["stop", "web"]).output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    // (Its supervisor here does not answer: it runs on.)
+    let said = stop();
+    assert!(said.contains(ends), "{said}");
+    std::fs::write(home.dir("web").join("rw.ext4"), "").unwrap();
+    let said = stop();
+    assert!(!said.contains(ends), "{said}");
+}

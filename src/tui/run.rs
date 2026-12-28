@@ -633,6 +633,9 @@ pub(crate) async fn shut_down(
         .collect();
     let mut still_running = std::collections::HashSet::new();
     if !supervisor_names.is_empty() {
+        for ends in supervisor_names.iter().filter_map(|n| ends_with_run(n)) {
+            eprintln!("{ends}");
+        }
         eprintln!("Stopping {} sandbox(es)...", supervisor_names.len());
         let handles: Vec<_> = supervisor_names
             .into_iter()
@@ -3164,6 +3167,21 @@ fn show_reconnecting(panel: &mut AgentPanel) {
     panel.loading_tick = 0;
 }
 
+/// What ends with the run of the sandbox `name` ([`nanosb_host::agent::ends_with_run`]),
+/// before the TUI stops it.
+fn ends_with_run(name: &str) -> Option<String> {
+    nanosb_host::agent::ends_with_run(&supervisor_sandbox_dir(name))
+}
+
+/// Show it until Esc.
+fn say_what_ends(app: &mut App, ends: Option<String>) {
+    if let Some(content) = ends {
+        let role = MessageRole::System;
+        app.add_system_message(ChatMessage { role, content });
+        app.system_message_ticks = None;
+    }
+}
+
 fn spawn_supervisor_stop(name: String) {
     tokio::task::spawn_blocking(move || {
         let client = crate::supervisor::client::SupervisorClient::new(&name);
@@ -4202,8 +4220,11 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 asked: true,
                 keep_clone,
             };
-            if start_kill(app, idx, kill, tx).is_none() {
-                app.set_status_message("Another sandbox is being stopped. Try again in a moment.");
+            let ends = app.panels[idx].supervisor_name().and_then(ends_with_run);
+            match start_kill(app, idx, kill, tx) {
+                None => app
+                    .set_status_message("Another sandbox is being stopped. Try again in a moment."),
+                Some(_) => say_what_ends(app, ends),
             }
         }
         Command::McpList => {
@@ -4535,6 +4556,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 .clone()
                 .unwrap_or_else(|| app.panels[idx].agent_name.clone());
             if let Some(sname) = app.panels[idx].supervisor_name().map(str::to_string) {
+                say_what_ends(app, ends_with_run(&sname));
                 spawn_supervisor_stop(sname);
                 app.set_status_message(format!(
                     "Stopped '{}'. Panel kept; use /kill to remove.",
@@ -7234,13 +7256,15 @@ fn work_in_folder_message(lines: &[String]) -> String {
 }
 
 /// As [`work_in_folder_message`], for panels whose sandbox still runs so.
-fn joined_in_folder_message(lines: &[String]) -> String {
+pub(crate) fn joined_in_folder_message(lines: &[String], ends: &[String]) -> String {
     format!(
         "Panels that joined a sandbox which nanosb v0.3.0 started, and which still works in the \
-         project's own folder:\n{}\nAll of its work is there, and none in the panel's clone: \
-         /diff and /sync do not show it. To go on in a clone: commit it in that folder, then \
-         /kill the panel and /add the agent again; its new clone starts at your last commit.",
-        lines.join("\n")
+         project's own folder:\n{}\nWhat it did in the project is there, and not in the panel's \
+         clone: /diff and /sync do not show it. To go on in a clone: commit it in that folder, \
+         then /kill the panel and /add the agent again; its new clone starts at your last \
+         commit.{}",
+        lines.join("\n"),
+        ends.iter().map(|n| format!("\n{n}")).collect::<String>()
     )
 }
 
@@ -7263,6 +7287,7 @@ pub(crate) fn resume_session(
     let (mut not_set, mut no_servers) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut elsewhere, mut refused) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut in_folder, mut joined) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut ends = Vec::<String>::new();
     for sp in &session.panels {
         let mut config = sp.config.clone();
         // Values that an older nanosb saved.
@@ -7374,7 +7399,10 @@ pub(crate) fn resume_session(
                         let title = panel.display_name.as_ref().unwrap_or(&agent_type);
                         // (A panel joins a sandbox that runs, as it is.)
                         let lines = match goes_on(&config.sandbox.name) {
-                            true => &mut joined,
+                            true => {
+                                ends.extend(nanosb_host::agent::ends_with_run(&dir));
+                                &mut joined
+                            }
                             false => &mut in_folder,
                         };
                         lines.push(format!("  {title}: {}", path.display()));
@@ -7500,7 +7528,7 @@ pub(crate) fn resume_session(
         said.insert(0, work_in_folder_message(&in_folder));
     }
     if !joined.is_empty() {
-        said.insert(0, joined_in_folder_message(&joined));
+        said.insert(0, joined_in_folder_message(&joined, &ends));
     }
     if !said.is_empty() {
         app.set_system_message_persistent(ChatMessage {
@@ -7544,6 +7572,7 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
             lines.push(format!(
                 "Changed since the sandbox started; it gets them by {how}."
             ));
+            lines.extend(panel.supervisor_name().and_then(ends_with_run));
         }
         let content = lines.join("\n");
         panel.chat_history.push(ChatMessage { role, content });
@@ -7557,6 +7586,8 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
     let has_sandbox = panel.supervisor_name().is_some();
     panel.env_changed = starts || has_sandbox;
     let runs = panel.supervisor_name().is_some_and(goes_on);
+    let ends = panel.supervisor_name().and_then(ends_with_run);
+    let ends = ends.map(|n| format!("\n{n}")).unwrap_or_default();
     let content = if starts {
         format!("Set {key}. The sandbox is being started without it: /restart it once it runs.")
     } else if !has_sandbox {
@@ -7568,7 +7599,7 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
         format!(
             "Set {key}. This panel joined a sandbox that ran already: /stop it, then \
              /restart starts it with {key}, in a new clone. The one it has stays, and \
-             you are told how to save it."
+             you are told how to save it.{ends}"
         )
     } else {
         let what = match &panel.headless_state {
@@ -7577,7 +7608,7 @@ fn handle_env(app: &mut App, assignment: Option<(String, String)>) {
             Some(_) => "runs its task, which has ended, again from the start",
         };
         let question = format!(
-            "Set {key}. The agent gets it when its sandbox starts again, which {what}. \
+            "Set {key}. The agent gets it when its sandbox starts again, which {what}.{ends}\n\
              Restart it now? (y/n)\nLater: /restart."
         );
         app.offered_restart = Some((panel_id, question.clone()));

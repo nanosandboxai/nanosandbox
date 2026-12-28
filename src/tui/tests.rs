@@ -2576,6 +2576,68 @@ async fn handler_env_list_shows_no_value() {
     assert!(list.contains("/stop, then /restart"), "{list}");
 }
 
+/// v0.3.0 has a sandbox's root only while it runs: whatever in the TUI ends that run,
+/// or tells the user to, says so. One of this version has a disk of its own.
+#[tokio::test]
+async fn what_ends_with_a_run_of_v0_3_0_is_said_before_it() {
+    ensure_fake_running_supervisor();
+    const ENDS: &str = "(/root, installed packages) end with that run";
+    let name = format!("old-run-{}", std::process::id());
+    let dir = nanosb_host::supervisor::sandbox_dir(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    let state = serde_json::json!({
+        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
+        "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
+    });
+    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let project = tempfile::tempdir().unwrap();
+    new_repository(project.path());
+    for old in [true, false] {
+        if !old {
+            std::fs::write(dir.join("rw.ext4"), "").unwrap();
+        }
+        // The panel started it, or joined it; its variables; and its end.
+        for joined in [false, true] {
+            let mut app = env_app();
+            app.panels[0].set_supervisor(name.clone());
+            if joined {
+                let config = app.panels[0].original_config.as_mut().unwrap();
+                config.sandbox.project = Some(runtime::config::ProjectConfig {
+                    path: project.path().to_path_buf(),
+                    branch: None,
+                    mount_point: "/home/developer".into(),
+                    auto_sync: false,
+                });
+            }
+            set_env(&mut app, "K", "V").await;
+            let said = app.system_messages.last().unwrap().content.clone();
+            assert_eq!(app.offered_restart.is_some(), !joined, "{said}");
+            assert_eq!(said.contains(ENDS), old, "{said}");
+            handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
+            let list = &app.panels[0].chat_history.last().unwrap().content;
+            assert_eq!(list.contains(ENDS), old, "{list}");
+        }
+        let mut app = env_app();
+        app.panels[0].set_supervisor(name.clone());
+        handle_command(&mut app, Command::Stop { target: None }, &tx).await;
+        let said = app.system_messages.iter().any(|m| m.content.contains(ENDS));
+        assert_eq!(said, old, "/stop");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A panel that joins a sandbox of v0.3.0: only what it did in the project is there.
+#[test]
+fn a_joined_sandbox_of_v0_3_0_says_what_its_end_deletes() {
+    let ends = ["its files end".to_string()];
+    let said = super::run::joined_in_folder_message(&["  web: /app".to_string()], &ends);
+    assert!(said.contains("/kill the panel"), "{said}");
+    assert!(said.ends_with("\nits files end"), "{said}");
+    assert!(!said.contains("All of its work"), "{said}");
+}
+
 /// A git repository with a commit (without one it is a plain folder).
 fn new_repository(dir: &std::path::Path) {
     for args in [

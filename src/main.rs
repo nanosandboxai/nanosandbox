@@ -2505,6 +2505,9 @@ mod cli {
                 if verbose {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
+                if let Some(n) = nanosb_host::agent::ends_with_run(client.sandbox_dir()) {
+                    eprintln!("{} {n}", "notice:".yellow());
+                }
                 let told = client.boot_notices();
                 let asked = client.read_state();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
