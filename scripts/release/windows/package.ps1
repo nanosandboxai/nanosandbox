@@ -32,9 +32,9 @@
 
 .EXAMPLE
   pwsh scripts/release/windows/package.ps1 -Version 0.3.0 -Nanosb target\release\nanosb.exe `
-    -Runtime target\release\nanosb-runtime.exe -Setup win\target\release\nanosb-win-setup.exe `
-    -ExecAgent exec-agent-x86_64 -DepsZip deps-windows-amd64.zip -InstallerDir win\install -OutDir dist `
-    -PeCheck win\deps\check-pe-imports.ps1
+    -Runtime target\release\nanosb-runtime.exe -Setup target\release\nanosb-win-setup.exe `
+    -ExecAgent exec-agent-x86_64 -DepsZip deps-windows-amd64.zip -InstallerDir windows\install -OutDir dist `
+    -PeCheck windows\deps\check-pe-imports.ps1
 #>
 [CmdletBinding()]
 param(

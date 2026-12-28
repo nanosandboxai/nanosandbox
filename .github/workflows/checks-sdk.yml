@@ -14,6 +14,7 @@ jobs:
   build-harness:
     name: build harness
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -29,6 +30,7 @@ jobs:
     name: rust
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -52,6 +54,7 @@ jobs:
     name: python
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -76,6 +79,7 @@ jobs:
     name: typescript
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v7
@@ -99,6 +103,7 @@ jobs:
     name: go
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v7
@@ -120,6 +125,7 @@ jobs:
     name: ruby
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
@@ -143,6 +149,7 @@ jobs:
     name: java
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v6
@@ -169,6 +176,7 @@ jobs:
     name: kotlin
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v6
@@ -193,6 +201,7 @@ jobs:
     name: dotnet
     needs: [build-harness]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6
@@ -221,6 +230,7 @@ jobs:
   build-harness-windows:
     name: build harness + helper (windows)
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -245,6 +255,7 @@ jobs:
   rust-windows:
     name: rust (windows)
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -259,6 +270,7 @@ jobs:
     name: python (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -281,6 +293,7 @@ jobs:
     name: typescript (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -303,6 +316,7 @@ jobs:
     name: go (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -326,6 +340,7 @@ jobs:
     name: ruby (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -348,6 +363,7 @@ jobs:
     name: java (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -374,6 +390,7 @@ jobs:
     name: kotlin (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
@@ -398,6 +415,7 @@ jobs:
     name: dotnet (windows)
     needs: [build-harness-windows]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:

@@ -15,6 +15,8 @@ vm_run_ps() {
 # so a merge that is not on the remote can't be sent.
 resolve_base() {  # <repo>
   local first base
+  # A branch that is gone from the remote is no place the VM can fetch from.
+  git -C "$1" fetch -q --prune origin || return 1
   first="$(git -C "$1" rev-list --topo-order --reverse HEAD --not --remotes=origin | head -n 1)"
   if [ -z "$first" ]; then git -C "$1" rev-parse HEAD; return; fi
   if [ -n "$(git -C "$1" rev-list --merges HEAD --not --remotes=origin)" ]; then

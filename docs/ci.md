@@ -35,6 +35,10 @@ own pull request, so the setting that every external contributor's run needs an
 approval has to stay on, and nobody approves a run without reading its changes.
 The other self-hosted machines run no pull request's code at all.
 
+While that Mac is down, set the repository variable `MACOS_CHECKS_ON_GITHUB` to
+`true`: the job then runs on GitHub's macOS runners. Otherwise it waits in the
+queue, and "All checks" with it. A run that already waits has to be started again.
+
 ## The checks layer
 
 `.github/workflows/ci.yml` runs the checks: the gates, then one reusable

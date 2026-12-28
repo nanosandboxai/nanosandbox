@@ -32,7 +32,7 @@ All downloads come from the official upstream locations.
 ## WIN-5: building libkrun `main` for `x86_64-pc-windows-msvc`
 
 On the VM (VS 2022 Build Tools environment from `vcvars64.bat`, as
-`scripts/vm/vm-exec.sh` sets up), as SYSTEM:
+`windows/scripts/vm/vm-exec.sh` sets up), as SYSTEM:
 
 ```bat
 :: one-time (spike/vm/01-setup.ps1): LLVM to C:\llvm, musl target, clone + checkout
@@ -54,7 +54,7 @@ Artifacts: `target\release\krun.dll` (3.7 MB, C API through the `ffi`
 feature) and `krun.dll.lib`. Build time: 1 min 16 s on the 4-vCPU VM.
 
 - **No patches to libkrun were needed** for the required checks (1–5). Items
-  6–8 use our patches in `deps/libkrun-patches/`, applied on the VM by
+  6–8 use our patches in `windows/deps/libkrun-patches/`, applied on the VM by
   `spike/vm/apply-patches.cmd` (called from `spike/vm/build.cmd`).
 - **Rust 1.94.0 (the pinned nanosandbox toolchain) does not build it**:
   `if let` guards (`src/devices/src/virtio/fs/windows/passthrough.rs:1916`)
@@ -108,7 +108,7 @@ overlay and lets `krun-init` pivot to `/dev/vda` (ext4) — the
 `set_root_disk_remount` path from upstream's `test_root_disk_remount`.
 
 Images were built on the Mac in Docker (`alpine:3.22` + `e2fsprogs`), then
-copied to the VM with `scripts/vm/vm-put.sh`:
+copied to the VM with `windows/scripts/vm/vm-put.sh`:
 
 ```sh
 tar xzf alpine-minirootfs-3.25.0-x86_64.tar.gz -C /r
@@ -128,16 +128,16 @@ busybox has no `mke2fs`, so building the image inside a guest was not an option.
 ```bat
 :: build (as SYSTEM): shim DLL + boot.exe -> C:\dev\spike\bin
 call C:\dev\spike\build.cmd
-:: run (as the normal user: scripts/vm/vm-exec.sh --as user)
+:: run (as the normal user: windows/scripts/vm/vm-exec.sh --as user)
 C:\dev\spike\bin\boot.exe run --vcpus 2 --ram 1024 -- "uname -a; nproc; echo SPIKE_OK"
 cmd /c C:\dev\spike\full-matrix.cmd     :: checks 1-8, production kernel (bin-prod)
 :: individual items: win70.cmd (TSI stress), win71.cmd (virtio-fs), win72.cmd (pause)
 ```
 
 `build.cmd` first resets `C:\dev\spike\libkrun` to the pinned commit and
-applies `deps/libkrun-patches/*.patch` (`apply-patches.cmd`). The production
+applies `windows/deps/libkrun-patches/*.patch` (`apply-patches.cmd`). The production
 `libkrunfw.dll` (-windows config) is built once with `build-krunfw.cmd`
-(kernel compiled in a libkrun guest, `deps/libkrunfw/build-in-guest.sh`) into
+(kernel compiled in a libkrun guest, `windows/deps/libkrunfw/build-in-guest.sh`) into
 `C:\dev\spike\krunfw-win`; `full-matrix.cmd` and `win72.cmd` copy it with
 `boot.exe` into `C:\dev\spike\bin-prod`. `matrix1*.cmd`, `matrix2.cmd` and
 `matrix3*.cmd` are the first, unpatched run (shim kernel); `matrix3.cmd`'s
@@ -149,8 +149,7 @@ opens the root disk read-write.
 
 ## Getting files onto the VM
 
-`nanosanbox-win` has no commits on its remote, so `sync-to-vm.sh` cannot be
-used. `scripts/vm/vm-put.sh` (added for this spike) sends files through
+`windows/scripts/vm/vm-put.sh` (added for this spike) sends files through
 run-command, gzip + base64, in chunks of ~2.5 MB of base64 per call (2.9 MB
 tested), with a SHA-256 check. The 64 MiB root image (4.1 MB gzipped) took
 two calls.

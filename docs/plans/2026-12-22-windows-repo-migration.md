@@ -124,7 +124,8 @@ Archiving right after the merge gives the same daily benefit (nobody can change 
 
 | # | Check | Where |
 |---|---|---|
-| 1 | fmt, `clippy --workspace --all-targets -D warnings`, docs gate, version scripts, live-suite list | CI |
+| 1 | fmt, `Cargo.lock` up to date, docs gate, version scripts, live-suite list | CI |
+| 1a | `clippy --workspace --all-targets -D warnings` (CI runs clippy for each group of crates) | macOS |
 | 2 | All of `ci.yml`, "All checks" green, with the three Windows crates tested and linted on `windows-latest` | CI |
 | 3 | `scripts/check-win-layering.sh` | CI |
 | 4 | `windows-deps.yml` builds the zip; contents match its `SHA256SUMS` | CI |

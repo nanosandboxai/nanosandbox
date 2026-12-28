@@ -21,3 +21,5 @@ Design and history: [`docs/windows/`](../docs/windows/).
   changes, look at its counterpart in the fork
   (`runtime/scripts/patches/README.md`).
 - The `.patch` files are byte-exact inputs (`.gitattributes`); do not reformat them.
+- Do not push, open pull requests, publish or start the VM without the user's
+  go-ahead.

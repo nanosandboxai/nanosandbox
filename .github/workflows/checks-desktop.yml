@@ -309,8 +309,11 @@ jobs:
     name: Desktop installer scripts (macOS)
     # The project's own Mac (docs/ci.md, "Which code the Mac mini runs"), but
     # GitHub's for code from outside: a fork's pull request, and Dependabot's.
+    # The repository variable MACOS_CHECKS_ON_GITHUB=true sends it there always,
+    # for as long as that Mac is down.
     runs-on: >-
-      ${{ (github.event_name == 'pull_request'
+      ${{ (vars.MACOS_CHECKS_ON_GITHUB == 'true'
+           || github.event_name == 'pull_request'
            && (github.event.pull_request.head.repo.full_name != github.repository
                || github.event.pull_request.user.login == 'dependabot[bot]'))
           && 'macos-latest'

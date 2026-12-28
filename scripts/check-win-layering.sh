@@ -16,7 +16,7 @@ if grep -n 'nanosanbox-win' Cargo.lock >&2; then
 fi
 
 for crate in "${crates[@]}"; do
-  if ! tree="$(cargo tree -p "$crate" -e normal --target x86_64-pc-windows-msvc --prefix none 2>&1)"; then
+  if ! tree="$(cargo tree -p "$crate" -e normal,build,dev --target x86_64-pc-windows-msvc --prefix none 2>&1)"; then
     echo "ERROR: cannot resolve crate '$crate':" >&2
     echo "$tree" >&2
     fail=1
@@ -30,7 +30,7 @@ for crate in "${crates[@]}"; do
       "$root"/windows/crates/*) ;;
       *) outside+=("${line%% *}") ;;
     esac
-  done < <(grep -E '^[^ ]+ v[^ ]+ \((/|[A-Za-z]:)' <<<"$tree" | sort -u)
+  done < <(grep -E '^[^ ]+ v[^ ]+ (\(proc-macro\) )?\((/|[A-Za-z]:)' <<<"$tree" | sed 's/ (proc-macro)//' | sort -u)
   if [ ${#outside[@]} -gt 0 ]; then
     echo "ERROR: '$crate' depends on workspace crates outside windows/crates/: ${outside[*]}" >&2
     fail=1

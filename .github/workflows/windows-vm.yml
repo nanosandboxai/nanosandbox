@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: branch, tag or SHA to test (pushed)
+        description: branch, tag or SHA to test (pushed, with windows/scripts/vm in it)
         default: main
       as:
         description: security context (system | user | admin)

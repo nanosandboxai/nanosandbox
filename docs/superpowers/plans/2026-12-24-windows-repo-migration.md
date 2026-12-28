@@ -170,7 +170,7 @@ git ls-files 'windows/deps/*.patch' | git check-attr --stdin text | grep -v 'tex
 **Files:**
 - Modify: `windows/scripts/vm/{_common.sh,sync-to-vm.sh}`, `windows/scripts/vm/sdk-examples/README.txt`, `.claude/skills/windows-{vm-testing,porting-rules}/SKILL.md`, `AGENTS.md`, `windows/AGENTS.md`, `README.md`, `docs/windows.md`, `docs/epics/epic-windows-support.md`, `docs/live-verification-windows.md`, `runtime/scripts/patches/README.md`, `crates/platform/src/lx.rs` (comment)
 - Delete: `windows/scripts/vm/sync-win-repo.sh`, `windows/.claude/`
-- Create: `test/test_sync_to_vm_base.sh`
+- Create: `scripts/ci/test_sync_to_vm.py`
 
 **Interfaces:** Produces `resolve_base <repo-dir>` in `_common.sh`: prints the base commit, or returns 1 with a message on stderr.
 
@@ -243,7 +243,7 @@ git fetch origin && git merge-base --is-ancestor f0187c2c origin/main && echo HI
 ### Task 10: Archive, then delete
 
 - [ ] **Step 1 (ask), right after the merge:** in `nanosanbox-win` replace the README with "Moved to nanosandboxai/nanosandbox, folder `windows/`" and delete `windows-vm.yml` (it fails every night). Then `gh repo archive nanosandboxai/nanosanbox-win`.
-- [ ] **Step 2 (user):** Azure access for `nanosandbox`: environment `windows-vm`, a federated credential for `repo:nanosandboxai/nanosandbox:environment:windows-vm`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, the variable `WINDOWS_VM_ENABLED=true`. Then `gh workflow run windows-vm.yml` is green. Until then BLOCKED; it does not hold up the deletion.
+- [ ] **Step 2 (user):** Azure access for `nanosandbox`: environment `windows-vm`, a federated credential for `repo:nanosandboxai/nanosandbox:environment:windows-vm`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, the variable `WINDOWS_VM_ENABLED=true`; the environment's deployment branches limited to `main`, or anyone with write access could use the login from any branch. Then `gh workflow run windows-vm.yml` is green. Until then BLOCKED; it does not hold up the deletion.
 - [ ] **Step 3:** Save a full copy and prove that it restores:
 
 ```bash
