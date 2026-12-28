@@ -993,12 +993,15 @@ fn apply_planned_on(
     }
     // Held until it runs.
     let home = p.home.as_ref();
-    let _home = home
+    let home = home
         .map(|home| backend.make_home(home, &p.sandbox_dir))
         .transpose()
         .map_err(fail)?;
     // No VM runs now (stopped above, or never started).
-    crate::deploy::materialize_docker(&p.rc, &starting, &p.docker).map_err(fail)?;
+    if let Err(e) = crate::deploy::materialize_docker(&p.rc, &starting, &p.docker) {
+        home.map(home_volume::Claim::give_up);
+        return Err(fail(e));
+    }
     // From whatever folder it is started again.
     let manifest = std::path::absolute(manifest_path)
         .map(|p| p.to_string_lossy().into_owned())
@@ -1014,7 +1017,15 @@ fn apply_planned_on(
         origin_json: origin.to_json(),
         timeout_secs: p.rc.timeout_secs,
     };
-    let spawned = backend.spawn(&sp, &starting).map_err(fail)?;
+    // (Once it was spawned its record names the home, and the next apply starts it with
+    // that.)
+    let spawned = match backend.spawn(&sp, &starting) {
+        Ok(spawned) => spawned,
+        Err(e) => {
+            home.map(home_volume::Claim::give_up);
+            return Err(fail(e));
+        }
+    };
     let pid = spawned.pid;
     match backend.wait_running(&p.name, &p.sandbox_dir, &spawned) {
         Ok(()) => Ok(Some(pid)),
