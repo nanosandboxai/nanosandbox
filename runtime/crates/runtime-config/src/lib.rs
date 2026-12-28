@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub mod firmware;
+pub mod volume_helper;
 pub use firmware::{
     firmware_dir, firmware_dir_for, firmware_dir_in, install_root, runtime_dir, runtime_dir_from,
     LIBKRUNFW, RUNTIME_DIR_ENV,

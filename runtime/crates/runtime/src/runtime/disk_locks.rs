@@ -412,7 +412,8 @@ fn chain(path: &Path, format: &str) -> Vec<PathBuf> {
     files
 }
 
-fn references(path: &Path, format: &str) -> Vec<PathBuf> {
+/// The other files that the image itself names: what it is based on, and its parts.
+pub(super) fn references(path: &Path, format: &str) -> Vec<PathBuf> {
     use std::io::{Read, Seek, SeekFrom};
     if format == "raw" {
         return Vec::new();

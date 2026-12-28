@@ -34,6 +34,8 @@ mod serve;
 mod session;
 #[cfg(target_os = "linux")]
 mod volume;
+#[cfg(target_os = "linux")]
+mod volume_job;
 mod vsock;
 mod wire;
 mod workspace;
@@ -65,6 +67,11 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // `exec-agent volume JOB ...`: the volume helper's program (volume_job.rs).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("volume") {
+        volume_job::main(&args[2..]);
     }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the

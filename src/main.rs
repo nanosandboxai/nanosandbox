@@ -3966,6 +3966,8 @@ const EXIT_BROKEN_PIPE: i32 = 141;
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
+    #[cfg(unix)]
+    runtime::runtime::volume_vm::boot_if_asked();
     // Not for the other commands: the user's programs start from them.
     let mode = std::env::args().nth(1);
     if matches!(mode.as_deref(), Some("internal-boot-vm" | "__supervise")) {

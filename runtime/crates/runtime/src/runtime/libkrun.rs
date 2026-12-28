@@ -771,7 +771,7 @@ const VM_OWNER_ENV: &str = "NANOSB_VM_OWNER";
 
 /// The lock file this VM holds for its whole life, with its pid and creation
 /// stamp in it (`nanosb_host::supervisor::vm`). Set by the supervisor.
-const VM_LOCK_ENV: &str = "NANOSB_VM_LOCK";
+pub(super) const VM_LOCK_ENV: &str = "NANOSB_VM_LOCK";
 
 /// How long a new VM waits for the sandbox's previous one to be gone.
 const VM_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -780,7 +780,7 @@ const VM_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// killed can't end it, and it would go on writing to the sandbox's disk and
 /// folders, beside the VM of the next start. (On Windows a job object does
 /// this.) Also takes the sandbox's VM lock, so that never two of them run.
-fn bind_to_owner() -> std::result::Result<(), String> {
+pub(super) fn bind_to_owner() -> std::result::Result<(), String> {
     let owner = std::env::var(VM_OWNER_ENV)
         .ok()
         .and_then(|p| p.parse::<i32>().ok());
@@ -884,15 +884,6 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        // The directory `preload_libkrunfw` loads the firmware from (honors
-        // NANOSB_HOME); a fixed `~/.nanosandbox/libs` would deny that read.
-        // A symlinked firmware (Homebrew) also needs its target's directory.
-        let firmware_dirs: Vec<String> = crate::firmware::macos_firmware_dir()
-            .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| d.to_string_lossy().into_owned())
-            .collect();
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -923,7 +914,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         let paths = super::sandbox::VmSandboxPaths::from_parts(
             &config.rootfs_path,
             mounts,
-            firmware_dirs,
+            firmware_read_dirs(),
             writable.into_iter(),
         );
         paths.apply();
@@ -1215,6 +1206,41 @@ fn decode_wait_status(status: libc::c_int) -> i32 {
     }
 }
 
+/// The folders the VM process must be able to read for [`preload_libkrunfw`], which
+/// honors NANOSB_HOME; a fixed `~/.nanosandbox/libs` would deny that. A symlinked
+/// firmware (Homebrew) also needs its target's directory.
+#[cfg(target_os = "macos")]
+pub(super) fn firmware_read_dirs() -> Vec<String> {
+    crate::firmware::macos_firmware_dir()
+        .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// This program as a VM process: `word` is its first argument, and it reads what to
+/// boot from its stdin. It ends with this process.
+pub(super) fn vm_command(word: &str) -> std::result::Result<std::process::Command, String> {
+    // Tests run with the test binary, and name the real program here.
+    let exe_path = match std::env::var("NANOSB_BINARY_PATH") {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => {
+            std::env::current_exe().map_err(|e| format!("Failed to get current exe path: {e}"))?
+        }
+    };
+    #[cfg(target_os = "macos")]
+    ensure_hypervisor_entitlement(&exe_path)?;
+    let mut cmd = std::process::Command::new(&exe_path);
+    cmd.arg(word)
+        .env(VM_OWNER_ENV, std::process::id().to_string())
+        // A group of its own, to be ended as one.
+        .process_group(0);
+    #[cfg(target_os = "linux")]
+    cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
+    Ok(cmd)
+}
+
 /// Make `libkrunfw.5.dylib` available to libkrun's internal
 /// `dlopen("libkrunfw.5.dylib")` (bare name).
 ///
@@ -1229,7 +1255,7 @@ fn decode_wait_status(status: libc::c_int) -> i32 {
 /// without the hardened runtime. It is safe because this runs in the VM's own
 /// process.
 #[cfg(target_os = "macos")]
-fn preload_libkrunfw() {
+pub(super) fn preload_libkrunfw() {
     // Shared with `firmware::search_dirs` so the Docker netfilter marker check
     // looks at the same directories, in the same order.
     if let Some(dir) = crate::firmware::macos_firmware_dir() {
@@ -1280,7 +1306,7 @@ fn load_firmware(path: &Path) -> std::result::Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn preload_libkrunfw() {
+pub(super) fn preload_libkrunfw() {
     // On Linux, dlopen search paths work normally.
 }
 
@@ -2879,30 +2905,15 @@ impl LibkrunRuntime {
         let config_json = serde_json::to_string(&request)
             .map_err(|e| format!("Failed to serialize boot config: {}", e))?;
 
-        let exe_path = if let Ok(path_str) = std::env::var("NANOSB_BINARY_PATH") {
-            PathBuf::from(path_str)
-        } else {
-            std::env::current_exe().map_err(|e| format!("Failed to get current exe path: {}", e))?
-        };
-
-        #[cfg(target_os = "macos")]
-        ensure_hypervisor_entitlement(&exe_path)?;
-
-        let mut cmd = std::process::Command::new(&exe_path);
-        cmd.arg("internal-boot-vm")
-            .env(VM_OWNER_ENV, std::process::id().to_string())
-            .stdin(std::process::Stdio::piped())
+        let mut cmd = vm_command("internal-boot-vm")?;
+        cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-
-        #[cfg(target_os = "linux")]
-        cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
 
         unsafe {
             let inherit: Vec<std::os::fd::RawFd> =
                 locks.files.iter().map(|f| f.as_raw_fd()).collect();
             cmd.pre_exec(move || {
-                libc::setpgid(0, 0);
                 for fd in &inherit {
                     if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
                         return Err(std::io::Error::last_os_error());
