@@ -336,12 +336,11 @@ mod tests {
 }
 
 /// The transport of a published port, `tcp` or `udp`. Ports are published on this
-/// computer's loopback only (no LAN exposure, no firewall prompt); another
-/// `bind_address` is refused, not left out.
+/// computer's `127.0.0.1` only (no LAN exposure, no firewall prompt); another
+/// `bind_address` is refused, not left out, `::1` too: nothing would answer there.
 pub(crate) fn publish_protocol(pm: &crate::config::PortMapping) -> Result<&'static str> {
     if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
-        let ip = addr.parse::<std::net::IpAddr>();
-        if addr != "localhost" && !ip.is_ok_and(|ip| ip.is_loopback()) {
+        if !["localhost", "127.0.0.1"].contains(&addr) {
             return Err(crate::error::Error::InvalidConfig(format!(
                 "port {} can't be published on {addr}: ports are published on 127.0.0.1 only",
                 pm.host_port
@@ -397,11 +396,11 @@ mod publish_tests {
         };
         assert_eq!(said(&pm), Ok("tcp"));
         pm.protocol = "UDP".into();
-        for loopback in ["", "127.0.0.1", "::1", "localhost"] {
+        for loopback in ["", "127.0.0.1", "localhost"] {
             pm.bind_address = Some(loopback.into());
             assert_eq!(said(&pm), Ok("udp"), "{loopback}");
         }
-        for other in ["0.0.0.0", "192.168.1.5", "::", "example.org"] {
+        for other in ["0.0.0.0", "192.168.1.5", "::", "::1", "example.org"] {
             pm.bind_address = Some(other.into());
             let why = said(&pm).unwrap_err();
             assert!(why.contains("8080") && why.contains(other), "{why}");

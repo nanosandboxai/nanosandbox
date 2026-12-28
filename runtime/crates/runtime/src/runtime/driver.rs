@@ -18,14 +18,30 @@ pub enum HoldSignal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkState {
     /// All of it is in the project, the sandbox's branch at commit `head`, in
-    /// the project's ref `to`.
-    Saved { head: String, to: String },
+    /// the project's ref `to`. But for what git ignores, which no save takes:
+    /// `ignored` names the topmost of it (empty: nothing is ignored).
+    Saved {
+        head: String,
+        to: String,
+        ignored: String,
+        /// The refs its other work is in, and their commits.
+        more: Vec<(String, String)>,
+    },
     /// Not all of it: why, and what stayed in the sandbox.
     Unsaved(String),
     /// Not all of it, for what saving again does not change (a commit that
     /// fails, a repository inside the project, names git refuses): what to fix
     /// in the sandbox.
     Stuck(String),
+}
+
+impl WorkState {
+    /// Whether this save is the last one of its run. A complete one always is: nothing
+    /// runs in the guest since and its disks are held, so another one could only fail,
+    /// and hide it. Any other, unless it was `cut` for a stop, whose own save follows.
+    pub fn stands(&self, cut: bool) -> bool {
+        matches!(self, Self::Saved { .. }) || !cut
+    }
 }
 
 /// Where the last start leaves what its boot says, on a backend that does not
@@ -204,6 +220,21 @@ pub async fn detect_driver() -> Result<Box<dyn VmDriver>> {
 
 #[cfg(test)]
 mod tests {
+    /// A stop that comes while a complete save is finished off changes nothing of it.
+    #[test]
+    fn a_complete_save_stands_whatever_comes_after() {
+        use super::WorkState;
+        let saved = WorkState::Saved {
+            head: "a".into(),
+            to: "r".into(),
+            ignored: String::new(),
+            more: Vec::new(),
+        };
+        assert!(saved.stands(true) && saved.stands(false));
+        let cut = WorkState::Unsaved("stopped".into());
+        assert!(cut.stands(false) && !cut.stands(true));
+    }
+
     use super::*;
 
     #[cfg(unix)]

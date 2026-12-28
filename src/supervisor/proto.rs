@@ -52,6 +52,8 @@ pub struct Ctx<'a> {
     pub exec_session: &'a Mutex<Option<ExecHandle>>,
     /// The sandbox's end, for a `wait` and a followed log.
     pub end: &'a super::End,
+    /// What this connection is still owed when the supervisor ends.
+    pub owed: &'a super::owed::Owed,
     /// Set by a restart handler; the lifecycle loop re-boots the VM.
     pub restart_requested: &'a AtomicBool,
     /// One-shot reply slot owned by the restart handler that set the flag.
@@ -141,6 +143,7 @@ pub fn serve(
     if send(&mut stream, &hello_ok).is_err() {
         return;
     }
+    ctx.owed.greeted();
 
     let mut scratch = String::new();
     // Read while a command ran, and none of its input: the next request.
@@ -185,14 +188,15 @@ pub fn serve(
                 // The supervisor stays until this is answered. Not for a stream
                 // that ends when its client says so: a console is told the exit,
                 // an upload has its client to wait for.
-                let _answering = (!matches!(
-                    req,
+                match req {
                     Request::Attach { .. }
-                        | Request::AttachDefault { .. }
-                        | Request::FsWriteStream(_)
-                ))
-                .then(|| ctx.end.answering());
-                if handle(&mut stream, &mut reader, ctx, req, &mut next).is_err() {
+                    | Request::AttachDefault { .. }
+                    | Request::FsWriteStream(_) => ctx.owed.nothing(),
+                    _ => ctx.owed.asked(),
+                }
+                let done = handle(&mut stream, &mut reader, ctx, req, &mut next);
+                ctx.owed.nothing();
+                if done.is_err() {
                     break;
                 }
             }
@@ -824,7 +828,7 @@ fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
     ctx.stop_requested.store(true, Ordering::SeqCst);
-    super::record_ending(ctx.sandbox_dir);
+    super::record_ending(ctx.sandbox_dir, true);
     ack_ok(stream)
 }
 
@@ -994,6 +998,8 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -1477,8 +1483,13 @@ fn stream_exec_stream(
     let (over, taken) = (AtomicBool::new(false), AtomicU64::new(0));
     let client = reader.get_ref().try_clone()?;
     // The command may take nothing, so its connection takes no Kill either.
+    // Once: the guest may be slow to answer, or never do.
+    let asked = AtomicBool::new(false);
     let end = || {
         let _ = connection.shutdown();
+        if asked.swap(true, Ordering::SeqCst) {
+            return;
+        }
         if let Err(e) = c.end(&id) {
             tracing::warn!("ending a command whose stream is over: {e}");
         }
@@ -2256,6 +2267,7 @@ mod tests {
         force_stop: AtomicBool,
         running: AtomicBool,
         end: crate::supervisor::End,
+        owed: crate::supervisor::owed::Owed,
         scrollback: Arc<Mutex<ScrollbackRing>>,
         subscribers: Subscribers,
         stdin_writer: Arc<Mutex<std::io::PipeWriter>>,
@@ -2289,6 +2301,7 @@ mod tests {
                 force_stop,
                 running,
                 end: Default::default(),
+                owed: crate::supervisor::owed::Owed::accepted(),
                 scrollback,
                 subscribers,
                 stdin_writer: Arc::new(Mutex::new(stdin_writer)),
@@ -2318,6 +2331,7 @@ mod tests {
                 volumes: &self.volumes,
                 exec_session: &self.exec_session,
                 end: &self.end,
+                owed: &self.owed,
                 restart_requested: &self.restart_requested,
                 restart_reply: &self.restart_reply,
             }
@@ -2340,6 +2354,8 @@ mod tests {
                 notices: Vec::new(),
                 exec_ready: false,
                 ending: false,
+                ended_unseen: false,
+                stop_asked: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }
@@ -3276,6 +3292,16 @@ mod tests {
             .unwrap();
         // A guest that reads nothing.
         let guest = guest_starts(&listener);
+        // It is asked once, on a connection of its own, to end the command.
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            while let Ok(s) = listener.accept() {
+                count.fetch_add(1, Ordering::SeqCst);
+                kept.push(s);
+            }
+        });
         let data = "x".repeat(1000);
         let input = serde_json::json!({"type": "exec_input", "data": data}).to_string() + "\n";
         let limit = Some(Duration::from_millis(500));
@@ -3284,6 +3310,7 @@ mod tests {
         drop((writer, client));
         let within = Duration::from_secs(5);
         served.recv_timeout(within).expect("the command goes on");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
         drop(guest);
         let _ = std::fs::remove_dir_all(&h.dir);
     }
@@ -3480,6 +3507,7 @@ mod tests {
             volumes: &volumes,
             exec_session: &exec_session,
             end: &end,
+            owed: &crate::supervisor::owed::Owed::accepted(),
             restart_requested: &restart_requested,
             restart_reply: &restart_reply,
         };

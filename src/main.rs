@@ -5,7 +5,7 @@
 pub use nanosb_cli::supervisor;
 
 mod cli {
-    use clap::{Parser, Subcommand, ValueEnum};
+    use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
     use colored::Colorize;
     use indicatif::{ProgressBar, ProgressStyle};
     use sandbox::{normalize_image, ImageManager};
@@ -277,6 +277,17 @@ mod cli {
             /// lacks (Windows): that work is lost
             #[arg(long, requires = "new_disk")]
             discard_unsaved: bool,
+
+            /// The folder `nanosb apply` was run in, for a sandbox of which an
+            /// earlier version saved relative paths: saves the whole paths.
+            /// Again with another folder, to correct it
+            #[arg(long, value_name = "FOLDER")]
+            from: Option<std::path::PathBuf>,
+
+            /// With --from: also when the sandbox.yml it was applied from is not
+            /// there
+            #[arg(long, requires = "from")]
+            yes: bool,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -599,10 +610,40 @@ mod cli {
         pb
     }
 
+    /// `--sandbox <name>` picks sandboxes of a file, for the TUI and `apply`. Any other
+    /// command would ignore it, and `rm box --sandbox other` remove `box`.
+    pub(super) fn sandbox_flag_is_used(
+        matches: &clap::ArgMatches,
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<(), clap::Error> {
+        let Some((name, given)) = matches.subcommand().filter(|(name, _)| *name != "apply") else {
+            return Ok(());
+        };
+        let mut cli = Cli::command();
+        let command = cli.find_subcommand_mut(name);
+        // (That of a command's own sandbox has the same id.)
+        let own = command.as_ref().is_some_and(|c| {
+            let mut own = c.get_arguments();
+            own.any(|a| a.get_id() == "sandbox")
+        });
+        let after =
+            !own && given.value_source("sandbox") == Some(clap::parser::ValueSource::CommandLine);
+        let is_flag = |a: &String| a == "--sandbox" || a.starts_with("--sandbox=");
+        let before = args.by_ref().take_while(|a| a != name).any(|a| is_flag(&a));
+        if !after && !before {
+            return Ok(());
+        }
+        let why = format!("`nanosb {name}` takes no --sandbox: name the sandbox itself");
+        Err(cli.error(clap::error::ErrorKind::ArgumentConflict, why))
+    }
+
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
-        let cli = Cli::parse();
-        nanosb_host::forks::settle(&crate::supervisor::sandboxes_root());
+        let matches = Cli::command().get_matches();
+        if let Err(why) = sandbox_flag_is_used(&matches, std::env::args()) {
+            why.exit();
+        }
+        let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
         // Initialize logging:
         // - File: always writes to ~/.nanosandbox/logs/nanosb.YYYY-MM-DD (daily rotation)
@@ -854,6 +895,8 @@ mod cli {
                 allow_no_env,
                 new_disk,
                 discard_unsaved,
+                from,
+                yes,
             }) => {
                 cmd_restart(
                     &sandbox,
@@ -862,6 +905,7 @@ mod cli {
                     allow_no_env,
                     new_disk,
                     discard_unsaved,
+                    from.as_deref().map(|folder| (folder, yes)),
                     cli.verbose,
                 )
                 .await
@@ -1302,6 +1346,8 @@ mod cli {
         if !path.exists() {
             anyhow::bail!("manifest not found: {}", path.display());
         }
+        // Saved with the sandbox: it must name this file from any folder.
+        let path = sandbox::whole_config_file(&path).map_err(anyhow::Error::msg)?;
 
         let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
             .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -1475,6 +1521,49 @@ mod cli {
         }
     }
 
+    /// `nanosb restart --from`: save the whole paths of `sandbox_id` for the relative
+    /// ones that an earlier version saved, which start at `folder`.
+    fn save_paths_from(
+        sandbox_id: &SandboxName,
+        folder: &std::path::Path,
+        yes: bool,
+    ) -> anyhow::Result<()> {
+        use std::io::IsTerminal;
+        let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
+        if !dir.exists() {
+            anyhow::bail!("sandbox not found: {}", sandbox_id);
+        }
+        anyhow::ensure!(folder.is_dir(), "{} is no folder", folder.display());
+        // Refused while it runs: its supervisor has the paths it needs.
+        let claim = nanosb_host::starting::claim(&dir)?;
+        let whole = nanosb_host::agent::whole_paths(&dir, folder).map_err(anyhow::Error::msg)?;
+        let Some(whole) = whole else {
+            eprintln!("note: '{sandbox_id}' has no relative paths; --from changes nothing");
+            return Ok(());
+        };
+        for (saved, path) in &whole.paths {
+            println!("{saved} is {}", path.display());
+        }
+        // `.` is in every folder: that alone doesn't show that this is the one.
+        if !whole.manifest.is_file() && !yes {
+            let warning = format!(
+                "'{sandbox_id}' was applied from {}, which is not there: this may be the wrong folder",
+                whole.manifest.display()
+            );
+            if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+                anyhow::bail!("{warning}. Nothing was changed; --yes takes it anyway");
+            }
+            eprint!("{} {warning}. Take it? [y/N] ", "warning:".yellow());
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+                anyhow::bail!("nothing was changed");
+            }
+        }
+        whole.save(&claim).map_err(anyhow::Error::msg)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_restart(
         sandbox_id: &SandboxName,
         env_args: &[String],
@@ -1482,6 +1571,7 @@ mod cli {
         allow_no_env: bool,
         new_disk: bool,
         discard_unsaved: bool,
+        from: Option<(&std::path::Path, bool)>,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
@@ -1497,8 +1587,11 @@ mod cli {
             users_shell: true,
             flags: Some((env_args, &env_files)),
         };
-        // Refused before anything is stopped.
-        nanosb_host::agent::check_restart(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
+        if let Some((folder, yes)) = from {
+            save_paths_from(sandbox_id, folder, yes)?;
+        }
+        // A restart re-uses the saved mounts: refuse when the clone is gone.
+        nanosb_host::agent::check_restart_mounts(&nanosb_host::supervisor::sandbox_dir(sandbox_id))
             .map_err(|why| anyhow::anyhow!(why))?;
         let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
         if new_disk {
@@ -1515,7 +1608,8 @@ mod cli {
             let claim = nanosb_host::starting::claim(&dir)?;
             if let Some(why) = nanosb_host::deploy::kept_work(&dir).filter(|_| !discard_unsaved) {
                 anyhow::bail!(
-                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {sandbox_id}`)"
+                    "the damaged disk of '{sandbox_id}' was kept: {why} (`nanosb restart --new-disk --discard-unsaved {}`)",
+                    nanosb_platform::shell::word_or(&sandbox_id.to_string(), "name")
                 );
             }
             nanosb_cli::deploy::check_env(&dir, sandbox_id, env).map_err(say_how)?;
@@ -1591,6 +1685,7 @@ mod cli {
         let Some(EnvMissing(name, _)) = e.downcast_ref::<EnvMissing>() else {
             return e;
         };
+        let name = nanosb_platform::shell::word_or(name, "name");
         anyhow::anyhow!(
             "{e}.\n  With values:    nanosb restart -e KEY=VALUE {name}   (-e KEY: this shell's value; --env-file FILE)\n  Without them:   nanosb restart --allow-no-env {name}"
         )
@@ -1604,18 +1699,14 @@ mod cli {
         if SupervisorClient::new(sandbox_id).life() == Life::Up {
             if env.given.is_some() {
                 anyhow::bail!(
-                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {sandbox_id}` first"
+                    "'{sandbox_id}' is running with the environment it was started with; `nanosb stop {}` first",
+                    nanosb_platform::shell::word_or(sandbox_id, "name")
                 );
             }
             // Its own supervisor does it, whether a helper runs or not.
             let in_place = nanosb_client::SandboxClient::for_sandbox(sandbox_id)
                 .and_then(|client| client.sandbox(sandbox_id).restart());
             let Err(e) = in_place else {
-                let dir = nanosb_host::supervisor::sandbox_dir(sandbox_id);
-                let lacks = nanosb_host::agent::older_run_lacks(&dir);
-                if let Some(note) = nanosb_host::agent::older_run_note(&dir, &lacks) {
-                    eprintln!("note: {note}");
-                }
                 return Ok(());
             };
             // Respawning while a delivered in-place restart is still running
@@ -1645,10 +1736,16 @@ mod cli {
         }
 
         println!("Name:      {}", sandbox_id);
-        if let Some(state) = client.read_state() {
+        if let Some(state) = client.settled_state() {
             println!("State:     {:?}", state.state);
             println!("PID:       {:?}", state.pid);
             println!("Exit code: {:?}", state.exit_code);
+            if state.gone_without_a_word() {
+                println!(
+                    "Ended:     {}",
+                    nanosb_host::supervisor::client::ENDED_UNSEEN
+                );
+            }
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
             for n in &state.notices {
@@ -1834,13 +1931,32 @@ mod cli {
             &starting,
         )?;
         let client = SupervisorClient::new(sandbox_name);
-        wait_supervisor_running(
+        let started = wait_supervisor_running(
             &client,
             &spawned,
             nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
         )
-        .await?;
+        .await;
         drop(starting);
+        if let Err(e) = started {
+            // A program that is not there has the same exit code whether that was
+            // found while its start was waited for or a moment later.
+            // (Only as this run's state says it: an earlier one's may still be there.)
+            let state = spawned.state(&client).ok().flatten();
+            match state.and_then(|s| failed_run_code(&s)) {
+                Some(code) if json_mode => {
+                    let said = std::fs::read(client.console_log_path()).unwrap_or_default();
+                    let said = String::from_utf8_lossy(&said);
+                    print_run(sandbox_name, &image, code, &said, Some(&e.to_string()))?;
+                    std::process::exit(code);
+                }
+                Some(code) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(code);
+                }
+                _ => return Err(e),
+            }
+        }
         print_boot_notices(&client);
         if detach {
             if json_mode {
@@ -1857,9 +1973,10 @@ mod cli {
 
         let mut log = nanosb_host::supervisor::log_tail::LogTail::new(client.console_log_path());
         let mut captured = String::new();
-        let exit_code = loop {
+        // Why it never ran, or that nobody saw its end.
+        let (exit_code, failed) = loop {
             // The state first: what its end leaves in the log is read then.
-            let ended = client.read_state().filter(|s| !s.state.is_active());
+            let ended = client.settled_state().filter(|s| !s.state.is_active());
             let new = log.read().unwrap_or_default();
             if follow && !json_mode {
                 use std::io::Write;
@@ -1869,19 +1986,25 @@ mod cli {
                 captured.push_str(&new);
             }
             if let Some(state) = ended {
-                break state.exit_code.unwrap_or(0);
+                let why = match state.gone_without_a_word() {
+                    true => Some(nanosb_host::supervisor::client::ENDED_UNSEEN.to_string()),
+                    false => (state.failure.as_ref()).map(|_| state.start_failure_message()),
+                };
+                break (state.exit_code.unwrap_or(255), why);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         };
 
         if json_mode {
-            let json = serde_json::json!({
-                "sandbox": sandbox_name,
-                "image": image,
-                "exit_code": exit_code,
-                "output": captured,
-            });
-            println!("{}", serde_json::to_string_pretty(&json)?);
+            print_run(
+                sandbox_name,
+                &image,
+                exit_code,
+                &captured,
+                failed.as_deref(),
+            )?;
+        } else if let Some(why) = failed {
+            eprintln!("Error: {why}");
         }
         if verbose {
             eprintln!("sandbox '{}' finished", sandbox_name);
@@ -1890,6 +2013,35 @@ mod cli {
             std::process::exit(exit_code);
         }
         Ok(())
+    }
+
+    /// What `nanosb run --format json` prints at the end. `failed`: why it never ran, or
+    /// that nobody saw its end.
+    fn print_run(
+        sandbox: &str,
+        image: &str,
+        exit_code: i32,
+        output: &str,
+        failed: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut json = serde_json::json!({
+            "sandbox": sandbox,
+            "image": image,
+            "exit_code": exit_code,
+            "output": output,
+        });
+        if let Some(why) = failed {
+            json["error"] = why.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&json)?);
+        Ok(())
+    }
+
+    /// The exit code of `nanosb run` for a sandbox whose VM ended before its program
+    /// ran. `None`: `state` is of no such start.
+    pub(super) fn failed_run_code(state: &crate::supervisor::SupervisorState) -> Option<i32> {
+        let in_guest = state.failure.as_ref()?.phase == nanosb_host::supervisor::boot::GUEST;
+        state.exit_code.filter(|c| in_guest && (1..256).contains(c))
     }
 
     /// Parse `--port` specs into (host, guest) pairs. Format: "HOST:GUEST" or "PORT" (same).
@@ -2166,7 +2318,7 @@ mod cli {
                 continue;
             }
             let client = crate::supervisor::client::SupervisorClient::at(dir.clone());
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             // `is_running` is authoritative: a persisted `running` state whose
             // supervisor is gone (dead/reused PID) must not display as Running.
@@ -2312,11 +2464,22 @@ mod cli {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut waited = false;
             while client.sandbox_dir().exists() && preparing() {
+                let saving = nanosb_host::starting::saving_last_run(client.sandbox_dir());
                 if !waited {
-                    eprintln!("Waiting for the start of '{sandbox_id}'...");
+                    match saving {
+                        true => eprintln!(
+                            "Waiting until the last run of '{sandbox_id}' is saved to its project..."
+                        ),
+                        false => eprintln!("Waiting for the start of '{sandbox_id}'..."),
+                    }
                 }
                 waited = true;
                 if std::time::Instant::now() >= until {
+                    if saving {
+                        anyhow::bail!(
+                            "sandbox '{sandbox_id}' does not run; its last run is still being saved to its project"
+                        );
+                    }
                     anyhow::bail!(
                         "sandbox '{sandbox_id}' is still being prepared (or cleared up after) and has no supervisor to stop. Try again in a moment, or end the program that starts it (nanosb, or the desktop app)"
                     );
@@ -2354,8 +2517,9 @@ mod cli {
                         nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
                     if let (Some(p), false) = (saving, said_saving) {
                         eprintln!(
-                            "Saving the sandbox's work to the project ({} MB so far)",
-                            p.moved_bytes / 1_000_000
+                            "Saving the sandbox's work to the project{}",
+                            nanosb_host::supervisor::save_progress::size(p.moved_bytes)
+                                .map_or_else(String::new, |size| format!(" ({size} so far)"))
                         );
                         said_saving = true;
                     }
@@ -2372,6 +2536,9 @@ mod cli {
                     );
                 }
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                if let Some(saved) = nanosb_host::deploy::saved_at_stop(client.sandbox_dir()) {
+                    println!("{saved}");
+                }
                 // What the stop left undone.
                 for n in client.boot_notices().iter().filter(|n| !told.contains(n)) {
                     eprintln!("{} {n}", "notice:".yellow());
@@ -2406,17 +2573,17 @@ mod cli {
                     }
                     let asked = client.read_state();
                     let _ = client.stop(true);
-                    // And as long as a save of its work moves on (Windows).
-                    let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
-                        crate::supervisor::GRACEFUL_STOP_WAIT,
-                    );
+                    // A stop brings the sandbox's work to the project first
+                    // (Windows), for as long as that moves on.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
                         if client.over_since(asked.as_ref()) {
                             reached = true;
                             break;
                         }
-                        if wait.over(client.sandbox_dir()) || !client.is_running() {
+                        if std::time::Instant::now() > deadline || !client.is_running() {
                             reached |= client.read_state().is_some_and(|s| {
                                 matches!(
                                     s.state,
@@ -2562,7 +2729,7 @@ mod cli {
                 })
                 .unwrap_or((0, 0));
             let client = crate::supervisor::client::SupervisorClient::new(&name);
-            let state = client.read_state();
+            let state = client.settled_state();
             let running = client.is_running();
             let status = if running {
                 match state.as_ref().map(|s| &s.state) {
@@ -2892,15 +3059,12 @@ mod cli {
         let canonical_path = project_path
             .canonicalize()
             .unwrap_or_else(|_| project_path.clone());
-        // (Only of this home: whether a sandbox works in one of another can't be told
-        // here.)
-        let mut clone_dirs = vec![sandbox::project::clones_dir(&canonical_path)];
-        clone_dirs.retain(|d| d.exists());
-        if only.is_none() {
-            if let Some(line) = nanosb_host::clone_ops::clones_elsewhere(Some(&canonical_path)) {
-                println!("{line}");
-            }
-        }
+        // `$NANOSB_HOME/clones/<hash>`, and the older `~/.nanosandbox/clones/<hash>`.
+        let mut clone_dirs: Vec<std::path::PathBuf> =
+            sandbox::project::clones_dirs(&canonical_path)
+                .into_iter()
+                .filter(|d| d.exists())
+                .collect();
         let mut canonical_path = canonical_path;
         let mut project_path = project_path;
         let only = match only {
@@ -2929,6 +3093,10 @@ mod cli {
         );
         let mut cleaned = 0;
         let mut kept = 0;
+        // A start that has not said yet what it works in is waited for: once, not for
+        // each clone.
+        let until = std::time::Instant::now() + nanosb_host::clone_ops::RECORDS_WAIT;
+        let left = || until.saturating_duration_since(std::time::Instant::now());
         let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
         if !dry_run {
             for stays in clone_dirs
@@ -2951,12 +3119,13 @@ mod cli {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                if let Some(user) = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone_path)
-                {
-                    println!("Skipping clone {name}: sandbox '{user}' runs in it");
+                use nanosb_host::clone_ops::{running_user_within, why_busy};
+                let user = running_user_within(&sandboxes, &clone_path, left(), &|| false);
+                if let Some(user) = user {
+                    println!("Skipping clone {name}: {}", why_busy(&sandboxes, &user));
                     continue;
                 }
-                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path) {
+                let own = match nanosb_host::agent::only_user(&sandboxes, &clone_path, left()) {
                     Ok(own) => own,
                     Err(why) => {
                         println!("Skipping clone {name}: {why}");
@@ -2980,7 +3149,8 @@ mod cli {
                     nanosb_host::agent::needs_clone(&dir, &clone_path)
                 });
                 let stuck = stuck.map(|own| {
-                    format!("the sandbox '{own}' can't be started without it (`nanosb rm {own}` removes what is left of it)")
+                    let name = nanosb_platform::shell::word_or(own, "name");
+                    format!("the sandbox '{own}' can't be started without it (`nanosb rm {name}` removes what is left of it)")
                 });
                 if dry_run {
                     println!("Would clean clone: {}", name);
@@ -3084,7 +3254,34 @@ mod cli {
         let root = crate::supervisor::nanosb_home();
 
         // Collect all clone paths referenced by any saved session.
-        let mut referenced = sandbox::session::named_clones();
+        let mut referenced: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
+        let sessions_dir = root.join("sessions");
+        if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
+            for e in entries.flatten() {
+                let dir = e.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    for f in files.flatten() {
+                        if let Ok(text) = std::fs::read_to_string(f.path()) {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if let Some(panels) = v.get("panels").and_then(|p| p.as_array()) {
+                                    for p in panels {
+                                        if let Some(cp) =
+                                            p.get("clone_path").and_then(|c| c.as_str())
+                                        {
+                                            referenced.insert(std::path::PathBuf::from(cp));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // The sandboxes' saved configs, read before step 1 removes dead
         // ones: they name each clone's branch (`nanosb.branch`).
@@ -3152,8 +3349,9 @@ mod cli {
             // project's `refs/nanosb/*`, as a teardown does) and removed only
             // when everything in it was saved.
             if !dry_run {
-                for project in std::fs::read_dir(sandbox::project::clones_root())
-                    .into_iter()
+                for project in sandbox::project::clones_roots()
+                    .iter()
+                    .filter_map(|root| std::fs::read_dir(root).ok())
                     .flat_map(|projects| projects.flatten())
                 {
                     for stays in sandbox::project::sweep_removed(&project.path()) {
@@ -3161,16 +3359,18 @@ mod cli {
                     }
                 }
             }
+            // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
             for clone in nanosb_host::clone_ops::kept_clones() {
                 println!(
                     "Left the clone you chose to keep: {} (`nanosb cleanup` in its project saves and removes it)",
                     clone.display()
                 );
             }
-            // Only of this home: whether a sandbox works in one of another can't be
-            // told here.
-            let clones = sandbox::project::clones_root();
-            for dir in nanosb_host::disk::gc_clone_candidates(&clones, &referenced) {
+            let candidates: Vec<std::path::PathBuf> = sandbox::project::clones_roots()
+                .iter()
+                .flat_map(|clones| nanosb_host::disk::gc_clone_candidates(clones, &referenced))
+                .collect();
+            for dir in candidates {
                 if dry_run {
                     removed_clones += 1;
                     println!(
@@ -3193,10 +3393,6 @@ mod cli {
                     }
                 }
             }
-        }
-
-        if let Some(line) = nanosb_host::clone_ops::clones_elsewhere(None) {
-            println!("{line}");
         }
 
         // 3. gvproxy processes of sandboxes whose supervisor was killed.
@@ -3297,15 +3493,6 @@ mod cli {
                 println!("{}", Table::new(rows));
                 println!("\nResume latest: nanosb -r");
                 println!("Resume specific: nanosb --session <id>");
-                let theirs = sessions.iter().filter(|entry| entry.elsewhere);
-                let theirs: Vec<&str> = theirs.map(|entry| &*entry.id).collect();
-                if let Some(home) = sandbox::project::other_home().filter(|_| !theirs.is_empty()) {
-                    println!(
-                        "In {}, where nanosb v0.3.0 left them (a resume goes on in a copy of the session and its clones): {}",
-                        home.display(),
-                        theirs.join(", ")
-                    );
-                }
             }
             OutputFormat::Json => {
                 let json_sessions: Vec<_> = sessions
@@ -3592,15 +3779,14 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod cli_parse_tests {
-    use super::cli::{Cli, Commands};
-    use clap::Parser;
+    use super::cli::{sandbox_flag_is_used, Cli, Commands};
+    use clap::{CommandFactory, Parser};
 
     /// Every argument that names a sandbox is a [`SandboxName`], whatever it is
     /// called, and refuses text that is no name. A new one that is not is found by
     /// what its help says.
     #[test]
     fn every_sandbox_argument_takes_only_a_name() {
-        use clap::CommandFactory;
         let is_name = |arg: &clap::Arg| {
             use super::cli::{ExistingName, SandboxName};
             let id = arg.get_value_parser().type_id();
@@ -3643,6 +3829,49 @@ mod cli_parse_tests {
             }
         }
         assert_eq!(seen, 14);
+    }
+
+    /// `rm box --sandbox other` named two and removed the first.
+    #[test]
+    fn a_sandbox_flag_that_would_be_ignored_is_refused() {
+        let refused = |line: &str| {
+            let args = || line.split(' ').map(String::from);
+            let matches = Cli::command().try_get_matches_from(args()).unwrap();
+            sandbox_flag_is_used(&matches, args()).is_err()
+        };
+        for line in [
+            "nanosb rm box --sandbox other",
+            "nanosb stop box --sandbox=other",
+            "nanosb --sandbox other rm box",
+            "nanosb --sandbox other restart box",
+            "nanosb ps --sandbox other",
+        ] {
+            assert!(refused(line), "{line}");
+        }
+        for line in [
+            "nanosb rm box",
+            "nanosb restart box",
+            "nanosb --sandbox other",
+            "nanosb apply --sandbox other",
+            "nanosb --sandbox other apply",
+            "nanosb exec box prog --sandbox other",
+        ] {
+            assert!(!refused(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_failed_in_the_guest_has_the_exit_code_of_that() {
+        let state = |phase: &str, code: i32| {
+            let state = serde_json::json!({
+                "sandbox_name": "b", "state": "error", "pid": null, "exit_code": code,
+                "started_at": "t", "config_hash": "h",
+                "failure": {"phase": phase, "reason": "why"},
+            });
+            super::cli::failed_run_code(&serde_json::from_value(state).unwrap())
+        };
+        assert_eq!(state("guest", 127), Some(127));
+        assert_eq!((state("image", -1), state("guest", -1)), (None, None));
     }
 
     #[test]

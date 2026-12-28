@@ -117,6 +117,24 @@ pub struct SupervisorState {
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ending: bool,
+    /// Nobody saw how the run ended, as its supervisor went without a word (the
+    /// computer restarted, or it was killed): the `exit_code` 255 is none of its
+    /// program ([`client::ended_unseen`]). Omitted from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_unseen: bool,
+    /// Somebody asked for the stop that is under way (beside [`Self::ending`],
+    /// which a supervisor also says when its program ended by itself). Omitted
+    /// from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_asked: bool,
+}
+
+impl SupervisorState {
+    /// Whether the user is told [`client::ENDED_UNSEEN`]: nobody saw the end, and
+    /// nobody had asked for it.
+    pub fn gone_without_a_word(&self) -> bool {
+        self.ended_unseen && !self.stop_asked
+    }
 }
 
 /// What a [`StartFailure::reason`] says when the guest kernel found the
@@ -294,6 +312,8 @@ mod tests {
             notices: Vec::new(),
             exec_ready: false,
             ending: false,
+            ended_unseen: false,
+            stop_asked: false,
         }
     }
 

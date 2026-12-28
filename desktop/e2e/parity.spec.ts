@@ -412,6 +412,41 @@ test.describe("parity", () => {
     await pane.screenshot({ path: "design/parity/pane-stopped-app.png" });
   });
 
+  // 1h: a sandbox that ended without a word (the computer restarted): the pane, and
+  // the drawer's Last run card.
+  test("parity_unseen_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws-unseen"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .pane.loading").screenshot({ path: "design/parity/pane-unseen-sketch.png" });
+  });
+
+  test("parity_unseen_app", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_STOPPED_PANE__ = "unseen";
+    });
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    const pane = page.locator('nsb-pane[aria-label^="codex"]');
+    await pane.getByRole("button", { name: "Recreate" }).waitFor();
+    await page.waitForTimeout(600);
+    await pane.screenshot({ path: "design/parity/pane-unseen-app.png" });
+  });
+
+  test("parity_unseen_drawer_app", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_STOPPED_PANE__ = "unseen";
+      window.sessionStorage.setItem("nsb-stub.sandboxes_drawer_width", "420");
+    });
+    await drawerOn(page, "opencode-91aa4e");
+    await page.locator("nsb-sandbox-overview").getByRole("region", { name: "Last run" }).waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(800);
+    await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-unseen-app.png" });
+  });
+
   // A pane's saved conversations (sketch 1f): the sheet over the Workspace.
   test("parity_conversations_sketch", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });

@@ -719,7 +719,7 @@ export class NsbPane extends LitElement {
     if (!pane || this.busy || this.ending() !== null) return;
     this.busy = true;
     try {
-      await sandboxRecreate(pane.sandbox, !!this.recreateKeeps?.loses);
+      await sandboxRecreate(pane.sandbox, this.recreateKeeps?.loses ?? null);
     } catch (err) {
       notifyError(`Could not recreate ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -1079,8 +1079,9 @@ export class NsbPane extends LitElement {
   /** What a stopped pane says under its headline: the reason in plain words, else how it stopped. */
   private renderStoppedMsg(pane: Pane) {
     if (pane.status.kind !== "Stopped") return nothing;
-    const { reason, code } = pane.status;
-    if (reason) return html`<div class="msg" title=${reason}>${plainFailure(reason)}</div>`;
+    const { reason, code, failed } = pane.status;
+    // (In red only when it failed.)
+    if (reason) return html`<div class="msg ${failed ? "" : "plain"}" title=${reason}>${plainFailure(reason)}</div>`;
     const how = code !== null && code !== 0 ? `The sandbox stopped (exit code ${code}).` : "The sandbox is not running.";
     return html`<div class="msg plain">${how}</div>`;
   }
