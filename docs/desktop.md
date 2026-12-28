@@ -4556,21 +4556,6 @@ the copy (`SandboxInfo.held`, row state `held`, shown as *snapshotting* too):
 only then the pane says *Taking a snapshot* over its terminal, which takes no
 input until the copy is done, and what the guest answers is refused.
 
-**Files that end with the run.** nanosb v0.3.0 has the disk of a sandbox only
-while it runs. For one that it started and that still runs, the row carries
-`SandboxRow.ends_with_run`: the text of `nanosb_host::agent::ends_with_run`, the
-same as the CLI's and the TUI's, with the `cp` command that copies the files
-(looked for once in each run, `watchers.rs` `with_ends`). Every confirm that ends
-the run has it as a note with *Copy command* (`nsb-ends-note`, `Confirm.ends`,
-sketch 2c⁗⁗): Stop, Kill, Remove, Recreate, Apply and recreate, and the bulk
-delete, one note for each such sandbox. Stop asks only for such a sandbox (the
-Workspace's Stop always asks). Restart asks too: it goes on in the same run and
-keeps the files, but they are lost if it can't start again, and the confirm says
-just that; so do *Restart now* and *Delete and restart*. The palette's `/stop` and
-`/restart` answer `CommandOutcome::EndsWithRun` instead of running, and the
-Workspace asks. Any sandbox this version started has a disk of its own, and no
-note.
-
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,
 `docs/protocol/protocol.md`). A helper that does not send the field shows a
@@ -4851,7 +4836,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/sync now` · `/sync --dry-run` | Fetch the clone now (each sub-repo of a multi-repo project to its own `refs/nanosb/<id>`, reported per repo: "2 of 3 synced." then a line each) / say what would be fetched |
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
-| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while no sandbox runs or starts in the clone (a start that begins meanwhile waits for its end) |
+| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard`, only while the sandbox is stopped. Both are refused while a fork runs or starts in the clone, and a start that begins meanwhile waits for the end |
 | `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |

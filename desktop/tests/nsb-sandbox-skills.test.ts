@@ -175,27 +175,6 @@ describe("nsb-sandbox-skills", () => {
     expect(q(el, ".restart-line")).toBeNull();
   });
 
-  it("a_restart_says_which_files_hang_on_the_run", async () => {
-    const calls = stub({ view: view(), running: true });
-    const el = await mount();
-    el.ends = "its files end with its run";
-    await toggle(el, "c");
-    button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
-    await settle(el);
-    const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.restart")!;
-    expect((dialog.querySelector("nsb-ends-note") as unknown as { ends: string[] }).ends).toEqual(["its files end with its run"]);
-    expect(light(dialog)).toContain("if it can't start again, its run ends");
-    dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "later" } }));
-    await settle(el);
-    // The bar's Restart asks for such a sandbox.
-    const asked: { title: string; ends?: readonly string[] }[] = [];
-    el.addEventListener("nsb-confirm", (e) => asked.push((e as CustomEvent).detail));
-    button(q(el, ".restart-line"), "Restart")!.click();
-    await settle(el);
-    expect(asked.map((c) => [c.title, c.ends])).toEqual([["Restart claude-a3f9c1?", ["its files end with its run"]]]);
-    expect(calls.map(([c]) => c)).not.toContain("sandbox_action");
-  });
-
   it("later_leaves_restart_to_load_changes_with_a_restart_button", async () => {
     const calls = stub({ view: view(), running: true });
     const el = await mount();

@@ -41,7 +41,7 @@ const ROW: SandboxRow = {
   agent: "claude",
   model: "opus-4",
   state: "running",
-  overdue: false, saving_bytes: null, ends_with_run: null,
+  overdue: false, saving_bytes: null,
   exit_code: null,
   ports: [],
   project: "/Users/me/code/examples",
@@ -428,25 +428,6 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     expect(el.sheet).toBe("env");
     expect(bar).toHaveLength(3);
-  });
-
-  it("a_sandbox_whose_files_end_with_its_run_is_said_so_first", async () => {
-    const actions: unknown[] = [];
-    const el = await mount({}, { sandbox_action: (a) => void actions.push([a.name, a.action]) });
-    el.row = { ...el.row!, ends_with_run: "its files end with its run" };
-    for (const [action, title] of [
-      ["restart", "Restart claude-3cf31efa?"],
-      ["stop", "Stop claude-3cf31efa?"]
-    ]) {
-      await el.onMenu(action);
-      await el.updateComplete;
-      const dialog = root(el).querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.confirm")!;
-      expect([dialog.open, dialog.heading]).toEqual([true, title]);
-      expect((dialog.querySelector("nsb-ends-note") as unknown as { ends: string[] }).ends).toEqual(["its files end with its run"]);
-      dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
-      await el.updateComplete;
-    }
-    expect(actions).toEqual([]);
   });
 
   it("stop_asks_first_and_restart_runs_at_once", async () => {

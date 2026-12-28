@@ -293,123 +293,6 @@ impl ApplyAction {
     }
 }
 
-/// Longer than a supervisor of v0.3.0 takes to restart its VM in place, when its state
-/// names the old one.
-const LOST_VM_WAIT: std::time::Duration = match cfg!(test) {
-    true => std::time::Duration::from_millis(200),
-    false => std::time::Duration::from_secs(10),
-};
-
-/// What became of the VM of a sandbox that v0.3.0 has running, by its supervisor.
-#[derive(PartialEq)]
-enum OldVm {
-    /// It runs, for all that is known; or a later version runs it, which says itself
-    /// what became of its VM.
-    Runs,
-    /// Nothing goes on in it, and no run of it left files in its root.
-    Lost,
-    /// It may hang.
-    Unsure,
-}
-
-/// Whether anything goes on in the sandbox of `client`: v0.3.0 says `running` also when
-/// the VM is gone, or when it hangs, since a device of it could not be started (on macOS
-/// with any relative path in its sandbox.yml). What an apply is asked for is that it
-/// runs; but making it again deletes its root, so in doubt it is left as it is.
-/// (`within`: it may be restarting.)
-fn old_vm(client: &SupervisorClient, within: std::time::Duration) -> OldVm {
-    use nanosb_platform::process::ProcessHandle;
-    let old = || {
-        let state = client.read_state()?;
-        let old = state.state == SandboxState::Running && state.supervisor_created.is_none();
-        Some((state.pid.filter(|pid| old && *pid > 0)?, state.started_at))
-    };
-    let gone = || {
-        old().filter(|(pid, _)| {
-            ProcessHandle::open(*pid).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
-    };
-    let Some((pid, _)) = old() else {
-        return OldVm::Runs;
-    };
-    let hangs = hangs(client.sandbox_dir(), pid);
-    let Some(first) = gone() else {
-        return hangs;
-    };
-    let until = std::time::Instant::now() + within;
-    while std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if gone().as_ref() != Some(&first) {
-            return OldVm::Runs;
-        }
-    }
-    OldVm::Lost
-}
-
-/// Whether the VM `pid` of the sandbox in `sandbox_dir` hangs, by the log of its
-/// supervisor of v0.3.0. That goes on through restarts in place, so an old failure stays
-/// in it.
-fn hangs(sandbox_dir: &Path, pid: i32) -> OldVm {
-    let logs = sandbox_dir.join("logs");
-    let log = std::fs::read(logs.join("supervisor.log")).unwrap_or_default();
-    let log = String::from_utf8_lossy(&log);
-    // Each start of its VM, and the line that says that it failed.
-    let mut starts: Vec<(&str, Option<&str>)> = Vec::new();
-    let mut nobodys = false;
-    for line in log.lines() {
-        if line.contains(" started for sandbox '") {
-            starts.push((line, None));
-        } else if line.contains("Failed to activate device: BadActivate") {
-            match starts.last_mut() {
-                Some((_, failed)) => *failed = Some(line),
-                None => nobodys = true,
-            }
-        }
-    }
-    let its = |line: &str| line.contains(&format!("(pid: {pid})"));
-    let failed = match starts.last() {
-        Some((start, None)) if its(start) => return OldVm::Runs,
-        Some((start, Some(failed))) if its(start) => *failed,
-        // What runs now is not in the log.
-        _ => {
-            let any = nobodys || starts.iter().any(|(_, failed)| failed.is_some());
-            return if any { OldVm::Unsure } else { OldVm::Runs };
-        }
-    };
-    // Its guest never ran, so there is nothing of a user's in its root.
-    let never_ran = starts.iter().all(|(_, failed)| failed.is_some());
-    // `\x1b[2m2026-12-28T02:20:47.279704Z\x1b[0m ...`
-    let at = failed.split_once('Z').and_then(|(at, _)| {
-        let at = at.rsplit('m').next()?;
-        chrono::DateTime::parse_from_rfc3339(&format!("{at}Z")).ok()
-    });
-    let silent = at.is_some_and(|at| {
-        ["stdout.log", "stderr.log", "console.log"]
-            .iter()
-            .all(|file| {
-                let written = logs.join(file).metadata().and_then(|m| m.modified());
-                written.is_ok_and(|written| written <= std::time::SystemTime::from(at))
-            })
-    });
-    // An exec channel could be asked; `nanosb apply` of v0.3.0 gave a sandbox none.
-    let config = std::fs::read(sandbox_dir.join("config.json")).unwrap_or_default();
-    let config: serde_json::Value = serde_json::from_slice(&config).unwrap_or_default();
-    match never_ran && silent && config["vsock_socket"].is_null() {
-        true => OldVm::Lost,
-        false => OldVm::Unsure,
-    }
-}
-
-/// What to do about a sandbox whose VM may hang ([`OldVm::Unsure`]).
-fn may_hang(name: &str, sandbox_dir: &Path) -> String {
-    let word = nanosb_platform::shell::word_or(name, "name");
-    let ends = crate::agent::ends_with_run(sandbox_dir).unwrap_or_default();
-    let said = format!(
-        "a device of '{name}' could not be started, so it may hang (`nanosb logs {word}`). That is not certain, and it is left as it is. If nothing goes on in it, `nanosb apply --force --sandbox {word}` makes it again. {ends}"
-    );
-    said.trim_end().to_string()
-}
-
 /// The action for an entry: no saved state → create; `force` or a changed
 /// config hash → recreate; running → unchanged; else start.
 pub fn decide_action(
@@ -452,22 +335,11 @@ pub struct ApplyPlan {
     /// What the user has to know of where the sandbox works
     /// ([`crate::deploy::place_workspace`]).
     pub notice: Option<String>,
-    /// What the user loses with the run that the apply ends
-    /// ([`crate::agent::ends_with_run`]): in a terminal they are asked first.
-    pub ends: Option<String>,
     /// The project's path as an earlier version saved it, when that is another
     /// text for the same folder ([`as_recorded`]).
     old_project: Option<PathBuf>,
     /// The apply will do nothing but say `notice`: it would lose work.
     pub refused: bool,
-}
-
-impl ApplyPlan {
-    /// All that the user has to know before the apply.
-    pub fn said(&self) -> Option<String> {
-        let said: Vec<_> = self.notice.iter().chain(&self.ends).cloned().collect();
-        (!said.is_empty()).then(|| said.join(" "))
-    }
 }
 
 /// `rc` with the paths of its file as the last apply of it saved them, in the
@@ -643,28 +515,7 @@ fn plan_apply_on(
             s.config_hash.as_str()
         }
     });
-    let mut action = decide_action(stored, &desired_hash, running, force);
-    let mut of_old_run = None;
-    if action == ApplyAction::Unchanged {
-        match old_vm(&client, LOST_VM_WAIT) {
-            // A new start mounts them, but the root of this run ends with it.
-            OldVm::Runs if running => {
-                let lacks = crate::agent::older_run_lacks(sandbox_dir);
-                of_old_run = crate::agent::older_run_note(sandbox_dir, &lacks);
-            }
-            OldVm::Runs => {}
-            OldVm::Lost => action = ApplyAction::Recreated,
-            OldVm::Unsure => of_old_run = Some(may_hang(&config.sandbox.name, sandbox_dir)),
-        }
-    }
-    // Said by the dry run too, while the files can still be copied.
-    let ends = (action == ApplyAction::Recreated && !refused)
-        .then(|| crate::agent::ends_with_run(sandbox_dir))
-        .flatten();
-    let notice = match (notice, of_old_run) {
-        (Some(one), Some(two)) => Some(format!("{one} {two}")),
-        (one, two) => one.or(two),
-    };
+    let action = decide_action(stored, &desired_hash, running, force);
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),
@@ -679,7 +530,6 @@ fn plan_apply_on(
         running,
         desired_hash,
         notice,
-        ends,
         old_project,
         refused,
     })

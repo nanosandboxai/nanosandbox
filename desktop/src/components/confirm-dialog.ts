@@ -3,14 +3,11 @@ import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
-import { endsNote } from "./nsb-ends-note";
 
 /** A destructive action waiting for the user's OK. */
 export interface Confirm {
   title: string;
   body: string;
-  /** The files that end with the runs this ends, and how to copy them first (`endsWith` in `sandboxes.ts`). */
-  ends?: readonly string[];
   /** The confirm button's label (e.g. "Kill"). */
   label: string;
   /** `progress` (only with `stay`) updates the dialog's status line. */
@@ -105,7 +102,7 @@ export function renderConfirmDialog(
     .open=${live(c !== null)}
     @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm", e.detail.value)}
   >
-    ${last?.body ?? ""} ${endsNote(last?.ends)}
+    ${last?.body ?? ""}
     ${busy || run.error
       ? html`<div slot="body">
           ${busy ? html`<div class="confirm-status" role="status">${run.busy}</div>` : nothing}

@@ -509,7 +509,6 @@ test.describe("parity", () => {
     ["unsaved-work", "unsaved-work-sketch.png"],
     ["saved-work", "saved-work-sketch.png"],
     ["recreate-own-disk", "recreate-own-disk-sketch.png"],
-    ["ends-with-run", "ends-with-run-sketch.png"],
     ["first", "first-sketch.png"]
   ];
   for (const [id, file] of SKETCHES) {
@@ -572,18 +571,6 @@ test.describe("parity", () => {
     await page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/saved-work-app.png" });
-  });
-
-  // Stop of a sandbox whose files end with its run (v0.3.0, 2c⁗⁗).
-  test("parity_ends_with_run_app", async ({ page }) => {
-    await page.addInitScript(() => (window.__NSB_ENDS__ = "web-preview"));
-    await openScreen(page, "sb");
-    const view = page.locator("nsb-sandboxes");
-    await view.getByRole("row", { name: /web-preview/ }).waitFor();
-    await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => el.requestAction("web-preview", "stop"));
-    await page.getByRole("alertdialog", { name: "Stop web-preview?" }).waitFor();
-    await page.waitForTimeout(800);
-    await page.screenshot({ path: "design/parity/ends-with-run-app.png" });
   });
 
   // New sandbox with the Model suggestions open (the kit combobox; the

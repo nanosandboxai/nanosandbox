@@ -115,8 +115,6 @@ declare global {
     __NSB_DISK_ONLY__?: string;
     /** This sandbox works on its own disk and is all saved: Remove answers SavedWork, Recreate says what it loses (2c⁗″, 2c⁗‴). */
     __NSB_DISK_SAVED__?: string;
-    /** This sandbox was started by v0.3.0: the core's `ends_with_run` while it runs (2c⁗⁗). */
-    __NSB_ENDS__?: string;
     /** The arguments of each recreate asked for. */
     __NSB_RECREATED__?: unknown[];
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
@@ -268,17 +266,9 @@ const BOOTSTRAP: AppBootstrap = {
   host: { cpu_count: 10, memory_total_bytes: 24 * GIB, memory_available_bytes: 14.9 * GIB, disk_free_bytes: 200 * GIB }
 };
 
-/** What the core says of a sandbox that v0.3.0 started. */
-const endsWithRun = (name: string): string =>
-  `An older nanosb runs '${name}', and all its files outside mounted folders (/root, installed packages) end with that run. While it runs, \`cp -Rp /Users/me/.nanosandbox/bundles/138489cd-d368-4a68-8371-9e1069518001/rootfs ${name}-files\` copies its whole disk into the current folder. To bring files back, put them into a folder that is mounted into the sandbox (its project, a volume).`;
-
 function sandboxes(now: number): SandboxRow[] {
-  return allSandboxes(now).map((r) => (r.name === window.__NSB_ENDS__ && r.state !== "stopped" ? { ...r, ends_with_run: endsWithRun(r.name) } : r));
-}
-
-function allSandboxes(now: number): SandboxRow[] {
   const ago = (ms: number) => now - ms;
-  const base = { overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, labels: {} };
+  const base = { overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, labels: {} };
   return [
     {
       ...base,
@@ -1280,7 +1270,6 @@ class StubBackend {
     const row = this.rows.find((r) => r.name === name);
     if (!row) return;
     const next = { ...row, overdue: false, saving_bytes: null, ...over };
-    if (next.state === "stopped" || next.state === "error") next.ends_with_run = null;
     this.rows = this.rows.map((r) => (r.name === name ? next : r));
     (window.__NSB_ROW_STATES__ ??= []).push(`${name}:${next.state}`);
     await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [next], removed: [] });
@@ -1714,10 +1703,6 @@ class StubBackend {
           throw { code: "Conflict", message: `A sandbox named ${taken} already exists` } satisfies ApiError;
         }
         const focused = this.snap.panes.find((p) => p.id === this.snap.focused) ?? null;
-        // `/stop` and `/restart` ask while files hang on the run (workspace.rs `asks_first`).
-        const ends = this.rows.find((r) => r.name === focused?.sandbox)?.ends_with_run;
-        const action = /^\/(stop|restart)$/.exec(String(args.input).trim())?.[1] as "stop" | "restart" | undefined;
-        if (focused && ends && action) return { kind: "EndsWithRun", sandbox: focused.sandbox, action, ends } satisfies CommandOutcome;
         return stubCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
       }
       case "command_confirm":

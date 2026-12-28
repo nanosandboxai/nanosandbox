@@ -1636,23 +1636,6 @@ pub fn plan(cmd: Command) -> Plan {
     }
 }
 
-/// What a `/stop` or `/restart` of `sandbox` has to ask first: `ends_of` says which
-/// files end with its run, if any do.
-fn asks_first(
-    action: SandboxAction,
-    sandbox: &str,
-    ends_of: &dyn Fn(&str) -> Option<String>,
-) -> Option<CommandOutcome> {
-    if !matches!(action, SandboxAction::Stop | SandboxAction::Restart) {
-        return None;
-    }
-    Some(CommandOutcome::EndsWithRun {
-        sandbox: sandbox.to_string(),
-        action,
-        ends: ends_of(sandbox)?,
-    })
-}
-
 /// Result of `command_run`, for the Workspace to act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind")]
@@ -1667,14 +1650,6 @@ pub enum CommandOutcome {
         pane_id: u32,
         label: String,
         keep_clone: bool,
-    },
-    /// `/stop` or `/restart` of a sandbox whose files hang on its run
-    /// ([`crate::dto::SandboxRow::ends_with_run`]): ask the user, then call
-    /// `sandbox_action`.
-    EndsWithRun {
-        sandbox: String,
-        action: SandboxAction,
-        ends: String,
     },
     /// `/copy`: copy the pane's terminal buffer (WebView-side).
     Copy { pane_id: u32 },
@@ -2464,11 +2439,6 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
                 .get(id)
                 .map(|p| p.sandbox.clone())
                 .ok_or_else(|| not_found(id))?;
-            if let Some(asks) = asks_first(action, &sandbox, &|name| {
-                nanosb_host::agent::ends_with_run(&nanosb_host::supervisor::sandbox_dir(name))
-            }) {
-                return Ok(asks);
-            }
             super::sandboxes::run_action(app, &sandbox, action)?;
             message(format!("{action:?} '{sandbox}': done."))
         }
@@ -2999,23 +2969,6 @@ mod tests {
             p("/restart 0"),
             Plan::Lifecycle(SandboxAction::Restart, Some("0".into()))
         );
-    }
-
-    /// The palette's `/stop` and `/restart` ask like the buttons; what ends no run, or
-    /// a run that nothing hangs on, just runs. (`/kill` always asks.)
-    #[test]
-    fn a_command_that_ends_files_asks_first() {
-        let ends_of = |name: &str| (name == "old").then(|| "its files".to_string());
-        for action in [SandboxAction::Stop, SandboxAction::Restart] {
-            let asks = CommandOutcome::EndsWithRun {
-                sandbox: "old".into(),
-                action,
-                ends: "its files".into(),
-            };
-            assert_eq!(asks_first(action, "old", &ends_of), Some(asks));
-            assert_eq!(asks_first(action, "new", &ends_of), None);
-        }
-        assert_eq!(asks_first(SandboxAction::Pause, "old", &ends_of), None);
     }
 
     #[test]

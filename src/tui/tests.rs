@@ -2576,113 +2576,6 @@ async fn handler_env_list_shows_no_value() {
     assert!(list.contains("/stop, then /restart"), "{list}");
 }
 
-/// v0.3.0 has a sandbox's root only while it runs: whatever in the TUI tells the user to
-/// end that run says so, and what ends it asks first. One of this version has a disk of
-/// its own.
-#[tokio::test]
-async fn a_run_of_v0_3_0_ends_after_a_yes_only() {
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    ensure_fake_running_supervisor();
-    const ENDS: &str = "(/root, installed packages) end with that run";
-    let name = format!("old-run-{}", std::process::id());
-    let dir = nanosb_host::supervisor::sandbox_dir(&name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("config.json"), "{}").unwrap();
-    let state = serde_json::json!({
-        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
-        "started_at": "t", "config_hash": "h", "supervisor_pid": std::process::id(),
-    });
-    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let project = tempfile::tempdir().unwrap();
-    new_repository(project.path());
-    for old in [true, false] {
-        if !old {
-            std::fs::write(dir.join("rw.ext4"), "").unwrap();
-        }
-        // The panel started it, or joined it; its variables; and its end.
-        for joined in [false, true] {
-            let mut app = env_app();
-            app.panels[0].set_supervisor(name.clone());
-            if joined {
-                let config = app.panels[0].original_config.as_mut().unwrap();
-                config.sandbox.project = Some(runtime::config::ProjectConfig {
-                    path: project.path().to_path_buf(),
-                    branch: None,
-                    mount_point: "/home/developer".into(),
-                    auto_sync: false,
-                });
-            }
-            set_env(&mut app, "K", "V").await;
-            let said = app.system_messages.last().unwrap().content.clone();
-            assert_eq!(app.offered_restart.is_some(), !joined, "{said}");
-            assert_eq!(said.contains(ENDS), old, "{said}");
-            handle_command(&mut app, Command::Env { assignment: None }, &tx).await;
-            let list = &app.panels[0].chat_history.last().unwrap().content;
-            assert_eq!(list.contains(ENDS), old, "{list}");
-        }
-        // What ends it is asked about first, and done after a yes only.
-        let kill = Command::Kill {
-            panel: None,
-            keep_clone: false,
-        };
-        let stop = Command::Stop { target: None };
-        let restart = Command::Restart {
-            target: None,
-            discard_unsaved: false,
-        };
-        for command in [stop, kill, Command::Quit, Command::Destroy, restart] {
-            for answer in ['n', 'y'] {
-                let what = format!("old: {old}, {command:?}, {answer}");
-                let mut app = env_app();
-                app.panels[0].set_supervisor(name.clone());
-                // (Else a restart is one in place, which keeps the files.)
-                let restarts = matches!(command, Command::Restart { .. });
-                app.panels[0].env_changed = restarts;
-                let done = |app: &App| {
-                    let panel = app.panels.first();
-                    let panel = panel.is_none_or(|p| p.stop_asked || p.reconnecting);
-                    app.should_quit || panel
-                };
-                handle_command(&mut app, command.clone(), &tx).await;
-                assert_eq!(app.offered_end.is_some(), old, "{what}");
-                assert_eq!(done(&app), !old, "{what}");
-                if !old {
-                    continue;
-                }
-                let asked = app.system_messages.last().unwrap().content.clone();
-                assert!(asked.contains(ENDS) && asked.ends_with("(y/n)"), "{asked}");
-                for key in ['x', answer] {
-                    assert!(
-                        app.offered_end.is_some(),
-                        "{what}: another key is no answer"
-                    );
-                    let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
-                    super::run::handle_key_event(&mut app, key, &tx).await;
-                }
-                assert!(app.offered_end.is_none(), "{what}");
-                assert_eq!(done(&app), answer == 'y', "{what}");
-                assert_eq!(
-                    app.should_quit,
-                    answer == 'y' && matches!(command, Command::Quit | Command::Destroy),
-                    "{what}"
-                );
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A panel that joins a sandbox of v0.3.0: only what it did in the project is there.
-#[test]
-fn a_joined_sandbox_of_v0_3_0_says_what_its_end_deletes() {
-    let ends = ["its files end".to_string()];
-    let said = super::run::joined_in_folder_message(&["  web: /app".to_string()], &ends);
-    assert!(said.contains("/kill the panel"), "{said}");
-    assert!(said.ends_with("\nits files end"), "{said}");
-    assert!(!said.contains("All of its work"), "{said}");
-}
-
 /// A git repository with a commit (without one it is a plain folder).
 fn new_repository(dir: &std::path::Path) {
     for args in [
@@ -3145,67 +3038,16 @@ async fn restart_with_a_removed_clone_says_to_recreate() {
         &tx,
     )
     .await;
-    // It stays until Esc: what to do can take longer than a status line does.
-    let shown = app.system_messages.last().unwrap().content.clone();
-    assert!(app.system_message_ticks.is_none(), "{shown}");
+    let shown = app
+        .status_message
+        .as_ref()
+        .map(|m| format!("{m:?}"))
+        .unwrap_or_default();
     assert!(
         shown.contains("This sandbox's project clone was removed; recreate the sandbox."),
         "{shown}"
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// `/restart` of a fork that v0.3.0 has running: it is not stopped, and the steps are
-/// there to be read.
-#[tokio::test]
-async fn a_restart_that_an_older_run_can_not_do_says_what_to_do() {
-    ensure_fake_running_supervisor();
-    let root = nanosb_host::supervisor::sandboxes_root();
-    let name = format!("old-fork-{}", std::process::id());
-    let dir = root.join(&name);
-    std::fs::create_dir_all(&dir).unwrap();
-    let config = serde_json::json!({
-        "name": "old-source", "vsock_socket": root.join("old-source").join("exec.sock"),
-    });
-    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
-    let state = serde_json::json!({
-        "sandbox_name": name, "state": "running", "pid": null, "exit_code": null,
-        "started_at": "2026-01-01T00:00:00Z", "config_hash": "h",
-        "supervisor_pid": std::process::id(),
-    });
-    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
-    let mut app = App::new();
-    let mut panel = AgentPanel::new("claude");
-    panel.set_supervisor(name.clone());
-    app.panels.push(panel);
-    app.focused_panel = 0;
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let restart = Command::Restart {
-        target: None,
-        discard_unsaved: false,
-    };
-    handle_command(&mut app, restart, &tx).await;
-    let _ = std::fs::remove_dir_all(&dir);
-    let shown = app.system_messages.last().unwrap().content.clone();
-    assert!(app.system_message_ticks.is_none(), "{shown}");
-    assert!(shown.contains("Nothing was stopped"), "{shown}");
-    assert!(shown.contains(&format!("nanosb stop {name}")), "{shown}");
-}
-
-/// A session of another home goes on in a copy: that is said, with both places.
-#[test]
-fn a_session_that_goes_on_in_a_copy_says_so() {
-    assert_eq!(super::run::in_a_copy_message(&[]), None);
-    let said = super::run::in_a_copy_message(&[("/u/clones/a".into(), "/n/clones/a".into())]);
-    let said = said.unwrap();
-    for part in [
-        "in a copy",
-        "/u/clones/a",
-        "now /n/clones/a",
-        "originals stay",
-    ] {
-        assert!(said.contains(part), "{part}: {said}");
-    }
 }
 
 #[tokio::test]
@@ -3629,6 +3471,59 @@ async fn handler_discard_falls_back_to_host_reset() {
     );
 }
 
+/// Who leaves waits for a `/discard` that was begun: a reset that is cut short leaves
+/// half of the files. One that has not begun gives up, and changes nothing.
+#[tokio::test]
+async fn leaving_does_not_cut_a_discard_short() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let done = tmp.path().join("done");
+    let (stop, at) = (std::sync::Arc::new(AtomicBool::new(false)), done.clone());
+    let asked = stop.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        while !asked.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(at, "").unwrap();
+        Ok("reset".to_string())
+    });
+    app.discards.push(super::app::Discard { stop, task });
+
+    // This one waits for a save of the clone, so nothing of it was begun.
+    let (src, clone, base) = make_review_fixture(tmp.path(), "sbx");
+    std::fs::write(clone.join("f.txt"), "dirty\n").unwrap();
+    let marker = clone.with_file_name(format!(
+        ".saving-{}",
+        clone.file_name().unwrap().to_string_lossy()
+    ));
+    let saves = nanosb_platform::sys::try_lock_exclusive(&marker).unwrap();
+    assert!(saves.is_some());
+    app.panels
+        .push(panel_with_review(&src, &clone, "sbx", &base));
+    app.focused_panel = 0;
+    handle_command(&mut app, Command::Discard, &tx).await;
+    assert_eq!(app.discards.len(), 2);
+    // (Its clone is not what leaving is asked to save here.)
+    app.panels.clear();
+
+    shut_down(&mut app, &mut rx, None).await;
+    assert!(done.exists() && app.discards.is_empty());
+    let said = rx.recv().await.unwrap();
+    let AppEvent::PanelText { text: Err(why), .. } = said else {
+        panic!("it was reset");
+    };
+    assert!(why.contains("given up"), "{why}");
+    assert_eq!(
+        std::fs::read_to_string(clone.join("f.txt")).unwrap(),
+        "dirty\n"
+    );
+    drop(saves);
+}
+
 #[test]
 fn docker_variant_images_detect_their_agent() {
     for (img, agent) in [
@@ -3783,8 +3678,6 @@ pub(crate) fn ensure_fake_running_supervisor() {
         });
         // (As every sandbox that runs has: what it works in is known.)
         let _ = std::fs::write(sbox.join("config.json"), "{}");
-        // (A disk of its own, as this version gives it.)
-        let _ = std::fs::write(sbox.join("rw.ext4"), "");
         let _ = std::fs::write(sbox.join("state.json"), state.to_string());
         let _ = std::fs::write(sbox.join("config.json"), r#"{"mounts":[]}"#);
         std::env::set_var("NANOSB_HOME", home);
@@ -4445,7 +4338,7 @@ mod a_start_under_way {
         let name = format!("under-way-{tag}-{}", std::process::id());
         let stub = tmp.path().join("stub.sh");
         let script = format!(
-            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\n: > rw.ext4\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
+            "#!/bin/sh\necho $$ > '{}'\nprintf '%s' \"$NANOSB_BOOT_ENV\" > '{}'\ncd '{}' || exit 1\nprintf '%s' '{}'$$'}}' > s.tmp && mv s.tmp state.json\nexec sleep {}\n",
             tmp.path().join("pid").display(),
             tmp.path().join("env").display(),
             sandbox_dir(&name).display(),
@@ -4508,19 +4401,12 @@ mod a_start_under_way {
         }
 
         /// Until its supervisor wrote its state; with `told`, the app hears of
-        /// all that happens meanwhile. On a busy computer that takes as long as it
-        /// does; a start that is over without it, or that hangs, says how far it came.
+        /// all that happens meanwhile.
         async fn booting(&mut self, told: bool) {
             let state = sandbox_dir(&self.name).join("state.json");
-            let until = Instant::now() + Duration::from_secs(180);
-            loop {
-                // (In this order: a start that is over has written it before.)
-                let over = self.app.starts.values().all(|s| s.task.is_finished());
-                if state.exists() {
-                    break;
-                }
-                assert!(!over, "it started nothing: {}", self.shown());
-                assert!(Instant::now() < until, "it hangs: {}", self.shown());
+            let until = Instant::now() + Duration::from_secs(20);
+            while !state.exists() {
+                assert!(Instant::now() < until, "it never started");
                 match told {
                     true => self.pump(Duration::from_millis(20)).await,
                     false => tokio::time::sleep(Duration::from_millis(20)).await,
@@ -4530,28 +4416,6 @@ mod a_start_under_way {
                 // Its start ends, and only its event is left.
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-        }
-
-        /// How far its start is: what its panel shows, whether its supervisor was
-        /// started, what is in its folder, and what the app has not heard yet.
-        fn shown(&mut self) -> String {
-            let panels = self.app.panels.iter();
-            let panels: Vec<_> = panels
-                .map(|p| (&p.loading_message, &p.loading_error))
-                .collect();
-            let files = std::fs::read_dir(sandbox_dir(&self.name));
-            let files = files.into_iter().flatten().flatten();
-            let files: Vec<_> = files.map(|f| f.file_name()).collect();
-            let of_start = (self.supervisor(), files, self.clones());
-            let said = |ev| match ev {
-                AppEvent::SandboxFailed { error, .. } => format!("failed: {error}"),
-                AppEvent::SandboxCreating { message, .. } => message,
-                AppEvent::SupervisorReady { .. } => "ready".to_string(),
-                _ => "another event".to_string(),
-            };
-            let unheard = std::iter::from_fn(|| self.rx.try_recv().ok());
-            let unheard: Vec<_> = unheard.map(said).collect();
-            format!("{panels:?}, supervisor, files, clones: {of_start:?}, unheard: {unheard:?}")
         }
 
         async fn pump(&mut self, within: Duration) {
@@ -4988,154 +4852,6 @@ mod a_start_under_way {
         assert_eq!(again.panels[0].clone_path.as_ref(), Some(&stray));
         assert!(stray.join("work").exists());
         assert_eq!(saved_refs(&of_session), "");
-    }
-
-    /// The sandbox of v0.3.0's TUI worked in the project's folder, not in the clone
-    /// that its session names. The resume moves nothing and says where the work is.
-    #[tokio::test]
-    async fn work_of_v0_3_0_in_the_projects_folder_is_named() {
-        let (mut c, clone) = Case::with_work_and_env("folder", "runs").await;
-        let project = c.app.project_path.clone().unwrap();
-        let session = c.quit(&project).await;
-        std::fs::write(project.join("by-the-agent"), "work").unwrap();
-        // As that version left its sandbox.
-        let deploy = sandbox_dir(&c.name).join("deploy.json");
-        let text = std::fs::read_to_string(&deploy).unwrap();
-        let (of_clone, of_project) = (clone.to_str().unwrap(), project.to_str().unwrap());
-        assert!(text.contains(of_clone), "{text}");
-        std::fs::write(&deploy, text.replace(of_clone, of_project)).unwrap();
-
-        c.resume(&session).await;
-        assert_eq!(c.error(), None);
-        let said = c.app.system_messages.last().unwrap().content.clone();
-        let real = project.canonicalize().unwrap();
-        let place = format!(
-            "in the project's own folder:\n  {}: {}\n",
-            c.name,
-            real.display()
-        );
-        assert!(said.contains(&place), "{said}");
-        assert!(
-            said.contains("commit it in that folder, then /kill"),
-            "{said}"
-        );
-        assert!(said.contains("Nothing was moved or lost"), "{said}");
-        assert_eq!(
-            std::fs::read(project.join("by-the-agent")).unwrap(),
-            b"work"
-        );
-        assert!(!clone.join("by-the-agent").exists());
-
-        // Its sandbox works in the clone now: that is said once.
-        let session = c.quit(&project).await;
-        c.resume(&session).await;
-        let again = c.app.system_messages.iter();
-        assert!(!again.map(|m| &m.content).any(|m| m.contains("own folder")));
-    }
-
-    /// A sandbox that has the session's work on its own disk (0.4.0-rc1 to rc5 on
-    /// Windows) is started from its records: nothing is made again, and the clone that
-    /// it never worked in stays. Only the user's word gives that disk up.
-    #[tokio::test]
-    async fn a_resume_goes_on_with_the_work_on_the_sandboxs_own_disk() {
-        let (mut c, clone) = Case::with_work_and_env("own-disk", "runs").await;
-        let project = c.app.project_path.clone().unwrap();
-        let session = c.quit(&project).await;
-        let dir = sandbox_dir(&c.name);
-        let state: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-        let run = state["started_at"].as_str().unwrap();
-        // (The stub's disk has no size, which would be another one than the config's.)
-        std::fs::remove_file(dir.join("rw.ext4")).unwrap();
-        let why = Err(("its last commit did not come".to_string(), false));
-        nanosb_host::deploy::record_work(&dir, run, why).unwrap();
-        // Its records are not what the panel's config would make.
-        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
-        let (was, own) = (r#"\"memory_mb\":64"#, r#"\"memory_mb\":65"#);
-        let deploy = read("deploy.json");
-        assert!(deploy.contains(was), "{deploy}");
-        std::fs::write(dir.join("deploy.json"), deploy.replace(was, own)).unwrap();
-
-        // Elsewhere than on Windows no sandbox is known to be one: it is refused.
-        c.resume(&session).await;
-        let refused = c.error().unwrap().to_string();
-        assert!(
-            refused.contains("its last commit did not come"),
-            "{refused}"
-        );
-        c.app.panels[0].own_disk = true;
-        c.app.panels[0].loading_error = None;
-        let config = c.app.panels[0].original_config.clone().unwrap();
-        let id = c.app.panels[0].panel_id;
-        super::super::run::start_panel(&mut c.app, config, id, &c.tx);
-        c.until("its start is over", |c| c.app.starts.is_empty())
-            .await;
-        assert_eq!(c.error(), None);
-        assert!(c.app.panels[0].supervisor_name().is_some(), "it runs");
-        assert!(read("deploy.json").contains(own), "it was made again");
-        assert_eq!(c.clones(), std::slice::from_ref(&clone));
-        assert!(
-            nanosb_host::deploy::kept_work(&dir).is_some(),
-            "nothing says any more that the work is on its disk"
-        );
-        let _ = c.quit(&project).await;
-    }
-
-    /// The same, with the clone gone: that session has no clone to name from then on, and
-    /// each later resume finds the disk by the project alone. A project that is not
-    /// there any more is told where its work is.
-    #[tokio::test]
-    async fn each_resume_goes_on_with_the_work_on_the_sandboxs_own_disk() {
-        let (mut c, clone) = Case::with_work_and_env("own-disk-2", "runs").await;
-        let project = c.app.project_path.clone().unwrap();
-        let mut session = c.quit(&project).await;
-        let dir = sandbox_dir(&c.name);
-        // As 0.4.0-rc1 to rc5 made it on Windows.
-        let isolated = |json: &str| {
-            let mut config: serde_json::Value = serde_json::from_str(json).unwrap();
-            config["workspace_mode"] = "isolated".into();
-            config["project"] = serde_json::json!({
-                "path": project, "branch": null, "mount_point": "/home/developer", "auto_sync": false,
-            });
-            config.to_string()
-        };
-        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
-        std::fs::write(dir.join("config.json"), isolated(&read("config.json"))).unwrap();
-        let mut deploy: serde_json::Value = serde_json::from_str(&read("deploy.json")).unwrap();
-        deploy["config_json"] = isolated(deploy["config_json"].as_str().unwrap()).into();
-        // (That clone is no mount of an isolated workspace there.)
-        let deploy = deploy.to_string();
-        let its = |path: &Path| path.display().to_string();
-        assert!(deploy.contains(&its(&clone)), "{deploy}");
-        let deploy = deploy.replace(&its(&clone), &its(&project));
-        std::fs::write(dir.join("deploy.json"), deploy).unwrap();
-        std::fs::remove_dir_all(&clone).unwrap();
-        for time in ["first", "second", "third"] {
-            let state: serde_json::Value = serde_json::from_str(&read("state.json")).unwrap();
-            let run = state["started_at"].as_str().unwrap();
-            std::fs::remove_file(dir.join("rw.ext4")).unwrap();
-            let why = Err(("its last commit did not come".to_string(), false));
-            nanosb_host::deploy::record_work(&dir, run, why).unwrap();
-            c.app.windows = true;
-            c.resume(&session).await;
-            assert_eq!(c.error(), None, "{time}");
-            assert!(c.app.panels[0].supervisor_name().is_some(), "{time}");
-            assert_eq!(c.clones(), Vec::<PathBuf>::new(), "{time}");
-            session = c.quit(&project).await;
-            assert!(session.panels[0].clone_path.is_none(), "{time}");
-        }
-        // (An earlier session of it, which names the clone.)
-        session.panels[0].clone_path = Some(clone);
-        let moved = project.with_file_name("moved");
-        std::fs::rename(&project, &moved).unwrap();
-        c.app.windows = true;
-        c.resume(&session).await;
-        let said = c.app.system_messages.last().unwrap().content.clone();
-        for part in ["own disk", &c.name, &project.display().to_string()] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
-        assert!(!said.contains("refs/nanosb"), "{said}");
-        std::fs::rename(&moved, &project).unwrap();
     }
 
     /// The older form of a session, with the clone and its folder's record gone: it is

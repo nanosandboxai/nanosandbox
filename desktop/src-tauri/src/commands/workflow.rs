@@ -196,7 +196,7 @@ pub fn ask_discard(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> 
 
 /// Run `/discard` after the confirm: the in-guest reset first (host git
 /// never touches agent-writable state when the guest can do it), else the
-/// hardened host reset. `guest_reset` runs `git <args>` in `sandbox` and
+/// hardened host reset; neither while a fork runs or starts in the clone. `guest_reset` runs `git <args>` in `sandbox` and
 /// says whether it exited 0 (`false` when exec is unavailable).
 pub fn discard(
     ws: &Workspace,
@@ -206,13 +206,9 @@ pub fn discard(
     let (clone, base) = clone_and_base(ws, id)?;
     let sandbox = ws.sandbox_of(id)?;
     let workspace = guest_workspace(&sandbox);
-    if guest_reset(
-        &sandbox,
-        &clone_ops::discard_guest_args_at(&workspace, &base),
-    ) {
-        return Ok(message(clone_ops::discarded_in_guest(&base)));
-    }
-    clone_ops::discard_host(&clone, &base, Some(&sandbox))
+    let args = clone_ops::discard_guest_args_at(&workspace, &base);
+    let guest = || guest_reset(&sandbox, &args);
+    clone_ops::discard(&clone, &base, Some(&sandbox), &|| false, guest)
         .map(message)
         .map_err(conflict)
 }

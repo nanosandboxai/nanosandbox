@@ -18,14 +18,8 @@ serde_json = "1"
 # Ages a cached image record (docker_lifecycle_live).
 filetime = "0.2"
 tempfile = "3"
-# Checks the published files of the releases it upgrades from (upgrade_live).
-sha2 = "0.11"
 # The Windows TUI suite renders nanosb's output and drives a pseudoconsole.
 vt100 = "0.16"
-
-# The pseudoterminal of upgrade_live.
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = [
