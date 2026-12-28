@@ -311,6 +311,9 @@ additive only.
 - **Atomic commits.** One logical change per commit, with a conventional-commit
   subject (`feat:`, `fix:`, `chore:`, `docs:`, `ci:`) matching existing history.
 - Never commit unless the user asked for it.
+- **Open unfinished work as a draft pull request.** A draft runs no checks;
+  marking it ready starts them all ([`docs/ci.md`](docs/ci.md)). Mark it ready
+  only when it is finished and its local checks pass.
 - **Resolve every merge conflict (MANDATORY).** All conflicts in a PR or branch
   MUST be resolved before merge — never merge with conflict markers, and never
   resolve by dropping a side. Resolve by combining both sides so **no new or
