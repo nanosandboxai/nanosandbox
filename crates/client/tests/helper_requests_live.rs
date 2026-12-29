@@ -336,3 +336,85 @@ fn a_command_that_closes_its_input_and_writes_on_ends_with_its_stream() {
         assert_eq!(on.shell(count).unwrap().stdout.trim(), "0", "{round}");
     }
 }
+
+/// The guest's agent, spoken to directly as the cloud's node does, with exec channel v2
+/// (docs/protocol/exec-channel.md): `bytes` go into `cat` and come back at the same time.
+#[cfg(unix)]
+fn through_cat(socket: &std::path::Path, seed: usize, bytes: usize) {
+    use nanosb_protocol::exec_v2::{encode, encode_json, kind, HEADER_LEN};
+    use std::io::{Read, Write};
+
+    let part = move |at: usize, len: usize| -> Vec<u8> {
+        (at..at + len)
+            .map(|n| (n / 4093 + n * 7 + seed) as u8)
+            .collect()
+    };
+    let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    // Nothing for this long is a hang.
+    let still = Some(Duration::from_secs(30));
+    s.set_read_timeout(still).unwrap();
+    s.set_write_timeout(still).unwrap();
+    let hello = br#"{"type":"hello","versions":[2]}"#;
+    s.write_all(&(hello.len() as u32).to_le_bytes()).unwrap();
+    s.write_all(hello).unwrap();
+    let mut len = [0; 4];
+    s.read_exact(&mut len).unwrap();
+    let mut ack = vec![0; u32::from_le_bytes(len) as usize];
+    s.read_exact(&mut ack).unwrap();
+    assert!(String::from_utf8_lossy(&ack).contains("hello_ack"));
+    let request = serde_json::json!({ "command": "cat", "args": [] });
+    s.write_all(&encode_json(kind::REQ, &request)).unwrap();
+
+    let mut to = s.try_clone().unwrap();
+    let writer = std::thread::spawn(move || {
+        const CHUNK: usize = 64 * 1024;
+        for at in (0..bytes).step_by(CHUNK) {
+            let data = part(at, CHUNK.min(bytes - at));
+            to.write_all(&encode(kind::STDIN, &data))
+                .unwrap_or_else(|e| panic!("input stuck at {at} of {bytes}: {e}"));
+        }
+        to.write_all(&encode(kind::STDIN_CLOSE, &[])).unwrap();
+    });
+    let mut got = 0;
+    loop {
+        let mut header = [0; HEADER_LEN];
+        s.read_exact(&mut header)
+            .unwrap_or_else(|e| panic!("output stuck at {got} of {bytes}: {e}"));
+        let mut data = vec![0; u32::from_le_bytes(header[2..6].try_into().unwrap()) as usize];
+        s.read_exact(&mut data).unwrap();
+        match header[0] {
+            kind::STDOUT => {
+                assert!(data == part(got, data.len()), "other bytes after {got}");
+                got += data.len();
+            }
+            kind::STARTED => {}
+            kind::EXIT => break,
+            k => panic!("frame {k:#x}: {}", String::from_utf8_lossy(&data)),
+        }
+    }
+    writer.join().unwrap();
+    assert_eq!(got, bytes);
+}
+
+/// A command with much input and output at once goes through, alone and beside others. In
+/// libkrun a request for credit could be overtaken by a newer credit update: the guest took
+/// back what it had been told, and both sides waited for ever.
+#[cfg(unix)]
+#[test]
+#[ignore = "boots a microVM"]
+fn much_input_and_output_at_once_does_not_hang() {
+    let d = start_daemon("cat");
+    let sb = sandbox(&d, "cat");
+    let socket = nanosb_client::sandbox_dir(&sb.name).join("exec.sock");
+    let t = std::time::Instant::now();
+    for round in 0..3 {
+        through_cat(&socket, round, 100 << 20);
+    }
+    std::thread::scope(|scope| {
+        for seed in 0..4 {
+            let socket = &socket;
+            scope.spawn(move || through_cat(socket, seed, 50 << 20));
+        }
+    });
+    println!("500 MB in and out in {:?}", t.elapsed());
+}

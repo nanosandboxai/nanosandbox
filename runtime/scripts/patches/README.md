@@ -148,6 +148,14 @@ packet back at the end of the queue when the guest has no buffer, so packets cha
 (test `what_waited_for_a_buffer_goes_in_its_order`). `main` had it too (`dc1a18ad`), until
 `3af16739` corrected it the same way.
 
+**Wrong upstream too, also on `main`:** a request for credit was sent after the proxy was
+unlocked (`push_credit_req`), so a newer credit update could come first. The guest then took
+back what it had been told, and a command with much input and output hung on Linux. It is sent
+under the lock now (`a_request_for_credit_keeps_its_place`), and no packet overtakes one that
+waits for a buffer (`what_waits_is_not_overtaken`). Live:
+`much_input_and_output_at_once_does_not_hang` in `helper_requests_live`. Look for both at every
+move to a newer upstream.
+
 **Not taken from upstream's `recv_pkt`:** it closes on every read error. On Linux a host that
 leaves without reading all gives ECONNRESET before what it wrote itself; that would be lost
 (tests `end_tests`, `Host::Written`).
