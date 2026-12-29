@@ -3714,6 +3714,8 @@ write to. `agent_check` says what it would get (`CreateCheck.home`, `home_volume
   created). **Home** offers *Start with a copy* (chosen) and *Start with an empty home*. The answer is `NewAgentReq.home_volume`
   (`auto`, `copy`, `off`); a request saved without it reads as `auto`. The `/add` line cannot say it, and says so.
 
+The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
+
 A create that meets a home in use without an answer (another start was faster, `/add` in the palette, a recreate) stops before
 anything is made, with the error code `HomeInUse`. Its pane then asks the same (`Pane.startup.home_in_use`), under the heading
 *The home of shop is in use*, and one notification points to it. The buttons call `pane_retry` with the answer, which later Retries keep.
@@ -3983,6 +3985,17 @@ defensively and give an empty list rather than an error):
 | Cursor | `state/.cursor/chats/<md5(workdir)>/<chat id>/store.db` | folder name · `meta` table `name` (hex JSON) | no |
 | Crush | `<project clone>/.crush/crush.db`, table `sessions` (top level, `message_count` > 0) | `id` · `title` | no |
 
+**In the home volume.** A sandbox that was made with the project's
+[home volume](decisions/shared-volumes.md#conversations-in-sign-ins-out) has these stores there and not in `state/`
+(not OpenCode and Crush). The host cannot read that disk, so the core asks the running sandbox and reads a private copy with the same
+layout (`home_talks.rs`, `nanosb_host::conversations`): only files that changed are copied, the newest first. For the continue
+flag only the newest 40 files are. The project's sandboxes share the store, so:
+
+- a **new** sandbox starts its agent on a new conversation, and the earlier ones of the project are in its list;
+- every later open continues the latest conversation of the project's folder, whichever sandbox had it;
+- while the sandbox does not run, nothing can be listed: "The conversations are in the project's home volume. Start the sandbox to see them." (`SessionList.why`);
+- if a running sandbox does not give them, the agent starts on a new conversation (the reason is in the app's log), and a chosen one can be tried again.
+
 SQLite stores are opened read-only (never written) with a 200 ms busy
 timeout. Conversations without a user message (an agent started and left)
 count for neither the picker nor the continue flag, so an OpenCode database
@@ -4026,7 +4039,8 @@ runtime restart or a dropped terminal), a pane restored after a relaunch and
 are kept) continue the last conversation. Crush keeps its conversations in
 the project clone, so a Recreate, which tears the clone down, starts Crush
 on a new one; Aider never continues one. **Remove** deletes the sandbox
-folder and the conversations in its `state/`; Crush's, in the project
+folder and the conversations in its `state/`; those in the project's home
+volume stay; Crush's, in the project
 clone, go with the clone (a Folder-mode pane's folder is never touched).
 
 Another conversation instead, once: the pane menu's **New conversation**
@@ -4049,7 +4063,7 @@ opens (`resume::resume_by_id`: it matches `^[A-Za-z0-9_.-]{1,128}$` and the
 readers still list it, else the open fails with "That conversation is no
 longer saved in this sandbox." and the request is dropped, never replaced
 by another conversation); `pane_start` checks it before the sandbox
-starts. The next open continues the latest again. The old conversation
+starts, unless the conversations are in the home volume. The next open continues the latest again. The old conversation
 stays on disk, so the agent's own resume picker still lists it.
 
 #### Conversations
@@ -4070,7 +4084,7 @@ store keeps one, and **Resume** at the row's right end (off on the current
 one). It loads with skeleton rows and says "No saved conversations in this
 sandbox yet." when there are none, or "Couldn't read the agent's saved
 conversations. Try again." when its store could not be read (`SessionList.readable`
-false). A conversation the agent has open and not saved yet is the first row
+false), or `SessionList.why` where more is known. A conversation the agent has open and not saved yet is the first row
 ("New conversation", *Current*, "Saved after your first message", no
 Resume), and while the sheet is open its list follows the agent, as the
 panel's does. Resume closes the sheet and reopens the
@@ -4123,7 +4137,8 @@ then `unlinkat` on the last folder), because the guest shares `state/` and
 could swap a folder for a link between the check and the remove. On
 Windows each folder and the file are checked with `symlink_metadata` and
 the file is removed by path: a folder swapped for a junction in between
-would still be followed (the guest's file share can't create one). The
+would still be followed (the guest's file share can't create one). A
+conversation in the home volume is deleted by the sandbox itself, only a file that it listed. The
 delete looks for every file of the id, past the listing's caps (a Codex id
 with more than one rollout). The conversation a running pane has open
 (`Connected` or loading; `SessionList.current`) is refused (`Conflict`), and
@@ -4143,7 +4158,7 @@ is the pane's list again.
 The newest 10 show, then **Show all** / **Show fewer**. Empty with no agent
 running: "No saved conversations yet."; an agent pane that can't open a saved conversation:
 "This agent can't open a saved conversation."; a store or read that failed:
-"Couldn't read the conversations." with **Try again**.
+"Couldn't read the conversations." (or `SessionList.why`) with **Try again**.
 
 ##### When a conversation shows in Sessions
 
@@ -4162,7 +4177,7 @@ write to the list, with the Workspace in view.
 | `/clear` or `/resume` in the agent | no change until the agent writes to the other conversation (usually your next message) | the one left, then the one written | as a message |
 | Switched from the panel or the sheet | the same list | the chosen one | at once |
 | Agent restarted (Restart, Reconnect, Recreate) | the same list | the one it continues, else the *New conversation* row | when its terminal opens again |
-| Sandbox stopped, agent exited | the saved conversations, or "No saved conversations yet." | none | at once |
+| Sandbox stopped, agent exited | the saved conversations, or "No saved conversations yet."; with the conversations in the home volume, that the sandbox has to run | none | at once |
 | Agent that can't list (Aider, Crush in a folder pane) | "This agent can't open a saved conversation." (a shell or headless pane has no section) | none | |
 
 Which conversation is open is decided in Rust
@@ -4209,6 +4224,10 @@ the error shows at the third in a row, or at once on Refresh. The rows, Show
 all, an open Delete dialog and the focused button stay. The list is also
 read on **Refresh**, when the pane starts or stops, and when the pane
 switches conversation (the window event `nsb-pane-conversation-changed`).
+
+No write to a home volume reaches the host. A second thread asks each running sandbox that has its conversations there every
+5 s for the names, sizes and times of its store's files, and sends the same event when they differ. So its list follows
+after up to 5 s. A conversation there has no known creation time.
 
 **What a read costs** (`sessions::ListCache`, one per pane, shared by the
 panel and the sheet, dropped with the pane): only files whose inode, size,

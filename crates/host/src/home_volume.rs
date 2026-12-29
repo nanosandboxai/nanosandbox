@@ -321,8 +321,18 @@ pub fn attach(
     }
     let sandboxes = sandbox_dir.parent().unwrap_or(sandbox_dir);
     let home = plan(&config.sandbox, config.home_volume, volumes, sandboxes)?;
-    let mount = home.as_ref().map(|h| h.mount(volumes));
-    config.sandbox.mounts.extend(mount);
+    if let Some(home) = &home {
+        let mut mount = home.mount(volumes);
+        // Only here: a sandbox from before has its conversations in its own folder,
+        // where these would hide them.
+        if crate::agent::has_agent(config) {
+            // As the deploy plan takes it.
+            let agent = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
+            let folders = sandbox::deploy::home_conversations(agent);
+            mount.on_top = folders.iter().map(|f| f.to_string()).collect();
+        }
+        config.sandbox.mounts.push(mount);
+    }
     Ok(home)
 }
 
@@ -632,14 +642,46 @@ mod tests {
         // The claim of the first start is still held.
         assert!(attach(&mut again, &dir, &h.volumes).unwrap().is_none());
         assert_eq!(again.sandbox.mounts.len(), 1);
+        assert!(again.sandbox.mounts[0]
+            .on_top
+            .contains(&".claude/projects".into()));
         assert_eq!(
             again.sandbox.mounts[0].host_path,
             c.sandbox.mounts[0].host_path
         );
+        // One whose conversations are in its own folder keeps them there.
+        let mut before = c.clone();
+        before.sandbox.mounts[0].on_top.clear();
+        record(&before);
+        let mut again = new();
+        assert!(attach(&mut again, &dir, &h.volumes).unwrap().is_none());
+        assert!(again.sandbox.mounts[0].on_top.is_empty());
+        assert!(!crate::conversations::in_home(&dir));
         record(&new());
         let mut old = new();
         assert!(attach(&mut old, &dir, &h.volumes).unwrap().is_none());
         assert!(old.sandbox.mounts.is_empty());
+    }
+
+    /// Only folders of the table are put over the agent's own, whichever home it gets.
+    #[test]
+    fn the_home_has_the_conversations_of_the_agent() {
+        let h = host();
+        let on_top = |agent, user: Option<&str>| {
+            let mut c = sandbox::AgentSandboxConfig {
+                sandbox: config(&h.project),
+                agent_type: agent,
+                ..Default::default()
+            };
+            c.sandbox.user = user.map(str::to_string);
+            attach(&mut c, &h.sandboxes.join("new"), &h.volumes).unwrap();
+            c.sandbox.mounts.remove(0).on_top
+        };
+        for agent in sandbox::AgentType::ALL {
+            let want = sandbox::deploy::home_conversations(*agent);
+            assert_eq!(on_top(Some(*agent), None), want, "{agent}");
+        }
+        assert!(on_top(None, Some("developer")).is_empty());
     }
 
     #[test]

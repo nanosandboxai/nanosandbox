@@ -595,6 +595,14 @@ pub(crate) fn spawn_create(
                 clock: &now_ms,
             };
             let name = prepared.name.clone();
+            // The home volume can have the conversations of the project's other sandboxes.
+            // A new one starts with its own; they are in its list.
+            if !nanosb_client::sandbox_dir(&name)
+                .join("config.json")
+                .exists()
+            {
+                app.state::<super::pty::PtyPanes>().request_fresh(id);
+            }
             match run_create(&env, id, prepared, exe, &crate::home_volume::create) {
                 Ok(()) => {
                     done(&app, &name, true);

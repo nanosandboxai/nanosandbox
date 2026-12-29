@@ -23,7 +23,7 @@ function session(id: string, title: string, agoMin: number, messages: number | n
 const SESSIONS = [session("s-new", "Parser refactor", 3, 24), session("s-mid", "Fix the flaky upload test", 120, 9), session("s-old", "Untitled", 3000, null)];
 
 function list(p: Partial<SessionList> = {}): SessionList {
-  return { sessions: SESSIONS, current: "s-new", unsaved: false, partial: false, supported: true, readable: true, can_delete: true, in_use: [], ...p };
+  return { sessions: SESSIONS, current: "s-new", unsaved: false, partial: false, supported: true, readable: true, why: null, can_delete: true, in_use: [], ...p };
 }
 
 type Calls = [string, Record<string, unknown>][];
@@ -245,6 +245,11 @@ describe("nsb-sandbox-sessions", () => {
     state.list = list();
     q(el, ".problem nsb-button")!.click();
     await vi.waitFor(() => expect(rows(el)).toHaveLength(3));
+    el.remove();
+    const why = "The conversations are in the project's home volume. Start the sandbox to see them.";
+    stub({ list: list({ sessions: [], current: null, readable: false, why }) });
+    el = await mount();
+    expect(q(el, ".problem .note")?.textContent).toBe(why);
   });
 
   it("an_unsaved_conversation_is_the_first_row_until_it_is_saved", async () => {

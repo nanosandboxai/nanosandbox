@@ -1184,13 +1184,13 @@ class StubBackend {
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, unsaved: false, partial: false, supported: false, readable: true, can_delete: false, in_use: [] };
+    if (!canContinue(p)) return { sessions: [], current: null, unsaved: false, partial: false, supported: false, readable: true, why: null, can_delete: false, in_use: [] };
     const gone = this.deleted.get(id) ?? new Set<string>();
     const sessions = [...(this.savedNow.get(id) ?? []), ...(window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()))].filter((s) => !gone.has(s.id));
     const running = p.status.kind === "Connected" || p.status.kind === "Loading";
     const open = this.opensNew.has(id) ? undefined : (this.current.get(id) ?? sessions[0]?.id);
     const current = running && sessions.some((s) => s.id === open) ? (open ?? null) : null;
-    return { sessions, current, unsaved: running && current === null, partial: false, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: running ? this.inUse(id, sessions) : [] };
+    return { sessions, current, unsaved: running && current === null, partial: false, supported: true, readable: true, why: null, can_delete: canDeleteSessions(p.agent), in_use: running ? this.inUse(id, sessions) : [] };
   }
 
   /** What a running pane's agent wrote since it opened, and the conversation the pane is about to open. */

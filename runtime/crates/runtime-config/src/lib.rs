@@ -772,6 +772,13 @@ pub struct Mount {
     /// The same for a disk that is no shared volume (`MountSpec.required`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+
+    /// Folders of the shared volume, from its root, that stay in sight where another
+    /// mount of the sandbox covers them: they are mounted over it once more. So of an
+    /// agent's folder on the host, the conversations can be in the home volume and the
+    /// sign-in not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_top: Vec<String>,
 }
 
 /// The file beside the disk of a shared volume that the VM writing to it locks
@@ -828,6 +835,7 @@ impl Mount {
             gid: None,
             volume: None,
             required: false,
+            on_top: Vec::new(),
         }
     }
 
