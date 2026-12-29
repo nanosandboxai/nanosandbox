@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Sat, 12 Dec 2026 12:00:00 +0100
+Subject: [PATCH] init: report the exit code when the root is a block device
+
+krun-init reports the workload's exit code to the VMM with ioctl 0x7602
+on "/", and only when "/" is virtio-fs. With a block root
+(KRUN_BLOCK_ROOT_DEVICE) init moves the block filesystem over "/"
+before the workload runs, so the check fails, no code is reported and
+the VMM always exits 0.
+
+Open the virtio-fs root before the pivot and keep the descriptor for
+init's lifetime; set_exit_code uses it when present. The VMM's exit code
+slot is shared by all virtio-fs devices, so the ioctl on the old root is
+enough. Without a block root nothing changes.
+---
+ init/init-binary/src/exec.rs | 38 +++++++++++++++++++++++++++++++-----
+ init/init-binary/src/fs.rs   |  5 +++++
+ 2 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/init/init-binary/src/exec.rs b/init/init-binary/src/exec.rs
+index f16ce42..f62352b 100644
+--- a/init/init-binary/src/exec.rs
++++ b/init/init-binary/src/exec.rs
+@@ -63,15 +63,43 @@ pub fn setup_redirects() {
+     }
+ }
+ 
++/// Descriptor on the initial virtio-fs root, opened before a block root
++/// device is pivoted over it.
+ #[cfg(target_os = "linux")]
+-pub fn set_exit_code(code: i32) {
+-    let Ok(fs) = statfs::statfs(Path::new("/")) else {
+-        return;
+-    };
++static EXIT_CODE_FD: std::sync::OnceLock<std::os::fd::OwnedFd> = std::sync::OnceLock::new();
++
++#[cfg(target_os = "linux")]
++fn open_virtiofs_root() -> Option<std::os::fd::OwnedFd> {
++    let fs = statfs::statfs(Path::new("/")).ok()?;
+     if fs.filesystem_type() != FsType(VIRTIOFS_MAGIC as _) {
++        return None;
++    }
++    fcntl::open(
++        Path::new("/"),
++        OFlag::O_RDONLY | OFlag::O_CLOEXEC,
++        Mode::empty(),
++    )
++    .ok()
++}
++
++/// Remember the current root, if it is virtio-fs, as the target of the exit
++/// code ioctl. Called before the block root device replaces "/": afterwards
++/// "/" is the block device's filesystem and the VMM would never learn the
++/// workload's exit code.
++#[cfg(target_os = "linux")]
++pub fn keep_exit_code_fd() {
++    if let Some(fd) = open_virtiofs_root() {
++        let _ = EXIT_CODE_FD.set(fd);
++    }
++}
++
++#[cfg(target_os = "linux")]
++pub fn set_exit_code(code: i32) {
++    if let Some(fd) = EXIT_CODE_FD.get() {
++        unsafe { libc::ioctl(fd.as_raw_fd(), KRUN_EXIT_CODE_IOCTL as _, code) };
+         return;
+     }
+-    if let Ok(fd) = fcntl::open(Path::new("/"), OFlag::O_RDONLY, Mode::empty()) {
++    if let Some(fd) = open_virtiofs_root() {
+         unsafe { libc::ioctl(fd.as_raw_fd(), KRUN_EXIT_CODE_IOCTL as _, code) };
+     }
+ }
+diff --git a/init/init-binary/src/fs.rs b/init/init-binary/src/fs.rs
+index 3aea260..24d8c28 100644
+--- a/init/init-binary/src/fs.rs
++++ b/init/init-binary/src/fs.rs
+@@ -157,6 +157,11 @@ pub fn mount_block_root_device() -> anyhow::Result<()> {
+ 
+     fs::create_dir_all("/newroot").context("create /newroot")?;
+ 
++    // Keep the virtio-fs root reachable: once /newroot is moved over "/",
++    // the exit code ioctl can no longer go through "/" (see
++    // exec::set_exit_code). The descriptor stays open for init's lifetime.
++    crate::exec::keep_exit_code_fd();
++
+     let fstype = env::var("KRUN_BLOCK_ROOT_FSTYPE").ok();
+     let options = env::var("KRUN_BLOCK_ROOT_OPTIONS").ok();
+ 
+-- 
+2.50.1 (Apple Git-155)
+

@@ -15,9 +15,15 @@ name: E2E Tests
 on:
   push:
     branches: [main, feature/**]
-  pull_request:
+  pull_request: # not for drafts (docs/ci.md)
     branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
+
+# As in ci.yml: a new commit replaces its pull request's older run.
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,10 +37,11 @@ jobs:
   # ==========================================================================
   build-kernels:
     name: Build kernel bundle (aarch64)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -86,12 +93,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.101.0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -104,7 +111,7 @@ jobs:
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
 
       - name: Download kernel bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: kernel-bundles
           path: .
@@ -172,6 +179,7 @@ jobs:
   # ==========================================================================
   e2e-linux:
     name: Live microVM boot (Linux/KVM)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     # GitHub-hosted runners have no /dev/kvm; keep this job non-blocking until
     # a KVM-capable runner is available.
@@ -179,7 +187,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -206,9 +214,11 @@ jobs:
           export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
           ( cd runtime/deps/libkrunfw && make )
-          sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ 2>/dev/null || \
-            cp runtime/deps/libkrunfw/libkrunfw.so.5.* "$HOME/.nanosandbox/libs/" 2>/dev/null || true
-          sudo ldconfig 2>/dev/null || true
+          # Where the runtime loads it from; no sudo on a self-hosted runner.
+          mkdir -p "$HOME/.nanosandbox/libs" "$HOME/.nanosandbox/bin"
+          # (`make` names it by its full version.)
+          fw="$(find runtime/deps/libkrunfw -maxdepth 1 -name 'libkrunfw.so.5.*' | sort -V | tail -1)"
+          install -m 755 "$fw" "$HOME/.nanosandbox/libs/libkrunfw.so.5"
           ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
 
       - name: Build nanosb

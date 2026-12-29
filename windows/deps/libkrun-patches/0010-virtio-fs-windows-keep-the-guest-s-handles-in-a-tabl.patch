@@ -1,0 +1,921 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:10:00 +0100
+Subject: [PATCH] virtio/fs/windows: keep the guest's handles in a table
+
+Give the guest numbers of a table for its open files and folders, and check
+each request against the entry. The numbers are not used again. An entry holds
+the host's handle, the inode it was opened for, what the handle may do, and,
+for a folder, its listing. A request with a number that is not in the table, or
+for another inode, kind or access, gets EBADF. A release removes the entry; the
+host's handle is closed when the last request that uses it is done.
+
+setupmapping comes without a handle (all ones) and opens the inode itself.
+The access of a handle is asked once, when it is opened, not for each write.
+
+Tests: windows::passthrough, the handle-* shares.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 625 +++++++++++-------
+ 1 file changed, 403 insertions(+), 222 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 84d5b5d..c7d3a51 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -45,9 +45,9 @@ use windows_sys::Win32::Foundation::{
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_END_OF_FILE_INFO,
+-    FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileEndOfFileInfo,
+-    GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, GetVolumePathNameW,
++    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
++    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo,
++    FileEndOfFileInfo, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, GetVolumePathNameW,
+     SetFileInformationByHandle,
+ };
+ use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+@@ -283,6 +283,48 @@ impl InodeData {
+     }
+ }
+ 
++// SAFETY: a Windows handle may be used and closed on any thread.
++unsafe impl Send for HandleGuard {}
++unsafe impl Sync for HandleGuard {}
++
++/// What a handle number given to the guest stands for.
++struct Opened {
++    inode: Inode,
++    kind: OpenedKind,
++}
++
++enum OpenedKind {
++    /// With the access rights the host granted.
++    File { handle: HandleGuard, access: u32 },
++    /// The listing, once the guest has asked for it. The host's directory is not kept
++    /// open, which would keep Windows programs from removing or renaming it.
++    Dir(Mutex<Option<Vec<CachedDirEntry>>>),
++}
++
++impl Opened {
++    fn file(inode: Inode, handle: HandleGuard) -> Self {
++        // If the query fails, let the request itself find out what the handle may do.
++        let access = handle_access(handle.as_raw()).unwrap_or(u32::MAX);
++        Self {
++            inode,
++            kind: OpenedKind::File { handle, access },
++        }
++    }
++
++    /// The host's handle of a file, if it grants any of `access`.
++    fn file_for(&self, access: u32) -> io::Result<HANDLE> {
++        match &self.kind {
++            OpenedKind::File {
++                handle,
++                access: has,
++            } if has & access != 0 => Ok(handle.as_raw()),
++            _ => Err(ebadf()),
++        }
++    }
++}
++
++const ANY_ACCESS: u32 = u32::MAX;
++
+ struct CachedDirEntry {
+     ino: u64,
+     name: Vec<u8>,
+@@ -706,8 +748,10 @@ fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
+     }
+ }
+ 
+-fn as_file_handle(handle: Handle) -> Option<HANDLE> {
+-    (handle != 0 && (handle & (1 << 63)) == 0).then_some(handle as HANDLE)
++/// `handle` as a `File` that does not close it.
++fn borrow_file(handle: HANDLE) -> ManuallyDrop<File> {
++    // SAFETY: the caller keeps the handle open meanwhile, and the `File` is not dropped.
++    ManuallyDrop::new(unsafe { File::from_raw_handle(handle as RawHandle) })
+ }
+ 
+ /// The access rights granted to `handle`.
+@@ -717,19 +761,6 @@ fn handle_access(handle: HANDLE) -> Option<u32> {
+         .then_some(access_info.AccessFlags)
+ }
+ 
+-pub fn is_handle_read_only(handle: u64) -> bool {
+-    // Ignore directory entries
+-    let Some(raw_handle) = as_file_handle(handle) else {
+-        return true;
+-    };
+-
+-    // If the handle lacks both standard WRITE and APPEND permissions, it was opened Read-Only.
+-    // If the kernel query fails for some reason, assume it's writable to let standard error
+-    // handling catch any violations later.
+-    handle_access(raw_handle)
+-        .is_some_and(|access| access & (FILE_WRITE_DATA | FILE_APPEND_DATA) == 0)
+-}
+-
+ fn build_stat64(
+     ctx: &Context,
+     semantics: PermissionSemantics,
+@@ -1720,7 +1751,9 @@ pub struct PassthroughFs {
+ 
+     next_handle: AtomicU64,
+ 
+-    dir_caches: RwLock<BTreeMap<Handle, Mutex<Vec<CachedDirEntry>>>>,
++    /// What the guest has open. It gets numbers of this table, which are not used again,
++    /// and never the host's handles.
++    handles: RwLock<BTreeMap<Handle, Arc<Opened>>>,
+ 
+     /// Handle to the root directory, kept open for FILE_OPEN_BY_FILE_ID.
+     root_handle: RwLock<HANDLE>,
+@@ -1741,8 +1774,8 @@ pub struct PassthroughFs {
+     announce_submounts: AtomicBool,
+     cfg: Config,
+ 
+-    /// Guest file handles currently open, per inode.
+-    open_files: Mutex<BTreeMap<Inode, Vec<Handle>>>,
++    /// The files the guest has open, per inode.
++    open_files: Mutex<BTreeMap<Inode, Vec<Arc<Opened>>>>,
+ }
+ 
+ // Windows HANDLEs (*mut c_void) are thread-safe to move and share across OS threads.
+@@ -1769,7 +1802,7 @@ impl PassthroughFs {
+             inodes: RwLock::new(MultikeyBTreeMap::new()),
+             inode_alloc,
+             next_handle: AtomicU64::new(1),
+-            dir_caches: RwLock::new(BTreeMap::new()),
++            handles: RwLock::new(BTreeMap::new()),
+             root_handle: RwLock::new(root_handle),
+             root_volume_serial,
+             root_owner: RwLock::new((uid.unwrap_or(0), gid.unwrap_or(0))),
+@@ -2405,8 +2438,9 @@ impl PassthroughFs {
+         let data = self.inode_data(inode)?;
+         let path = data.get_path();
+ 
+-        let (raw_h, _guard) = match handle.and_then(as_file_handle) {
+-            Some(h) => (h as HANDLE, None),
++        let opened = handle.map(|h| self.opened(inode, h)).transpose()?;
++        let (raw_h, _guard) = match &opened {
++            Some(opened) => (opened.file_for(ANY_ACCESS)?, None),
+             None if let Some(guard) = self.dup_open_file(inode, FILE_READ_ATTRIBUTES) => {
+                 (guard.as_raw(), Some(guard))
+             }
+@@ -2449,25 +2483,6 @@ impl PassthroughFs {
+         Ok((stat, self.cfg.attr_timeout))
+     }
+ 
+-    // To avoid global lookup maps we reuse Win32 HANDLE for file descriptors and
+-    // a sequential incremental integer token for directories.
+-    //
+-    // 1. REGULAR FILES: The FUSE Handle ID returned to the guest is simply the
+-    //    raw user-space pointer address of the active Win32 HANDLE itself (h as u64).
+-    //
+-    // 2. DIRECTORIES: Directories are read entirely into a RAM vector cache (`dir_caches`)
+-    //    immediately upon `opendir`, and their physical Win32 handles are dropped to
+-    //    prevent Windows host-side Directory Locking violations. They are tracked via a
+-    //    fake, sequential incremental integer token.
+-    //
+-    // On 64-bit Windows architectures, user-space memory pointers are strictly partitioned
+-    // by the OS kernel into the lower half of the virtual address space (ranging from
+-    // 0x00000000'00000000 to 0x00007FFF'FFFFFFFF). This guarantees that bit 63 (the highest bit)
+-    // of a real file HANDLE pointer is always 0.
+-    //
+-    // By manually bitwise-OR tagging directory integer tokens with the highest bit set to 1
+-    // (`| (1 << 63)`), we force directory handle tokens into a completely separate value space
+-    // (0x80000000'00000000+). This allows to avoid collisions between files and directories
+     fn do_open(
+         &self,
+         ctx: &Context,
+@@ -2489,15 +2504,16 @@ impl PassthroughFs {
+             return Err(estale());
+         }
+ 
+-        // Virtual addresses
+-        // If it's a directory, generate a handle ID for the cache map
+         if is_dir {
+-            let handle_id = self.next_handle.fetch_add(1, Ordering::Relaxed) | (1 << 63);
++            let handle = self.give_handle(Arc::new(Opened {
++                inode,
++                kind: OpenedKind::Dir(Mutex::new(None)),
++            }));
+             let mut opts = OpenOptions::empty();
+             if let CachePolicy::Always = self.cfg.cache_policy {
+                 opts |= OpenOptions::CACHE_DIR;
+             }
+-            return Ok((Some(handle_id), opts));
++            return Ok((Some(handle), opts));
+         }
+ 
+         let data = self.inode_data(inode)?;
+@@ -2545,43 +2561,50 @@ impl PassthroughFs {
+             _ => {}
+         }
+ 
+-        mem::forget(guard);
++        let opened = Arc::new(Opened::file(inode, guard));
+         // Also one that replaced the file of the inode, which the guest takes it for.
+-        self.register_open_file(inode, h as u64);
+-        Ok((Some(h as u64), opts))
++        self.register_open_file(&opened);
++        Ok((Some(self.give_handle(opened)), opts))
+     }
+ 
+-    fn do_release(&self, inode: Inode, handle: Handle) -> io::Result<()> {
+-        // Check if it's a tagged directory handle or a raw file handle
+-        if handle & (1 << 63) != 0 {
+-            self.dir_caches.write().unwrap().remove(&handle);
+-        } else {
+-            self.unregister_open_file(inode, handle);
+-            let h = handle as HANDLE;
+-            if h != INVALID_HANDLE_VALUE && !h.is_null() {
+-                unsafe { CloseHandle(h) };
++    /// The number the guest gets for `opened`. None is zero.
++    fn give_handle(&self, opened: Arc<Opened>) -> Handle {
++        let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
++        self.handles.write().unwrap().insert(handle, opened);
++        handle
++    }
++
++    /// What `handle` stands for, which must be something of `inode`.
++    fn opened(&self, inode: Inode, handle: Handle) -> io::Result<Arc<Opened>> {
++        let handles = self.handles.read().unwrap();
++        let opened = handles.get(&handle).filter(|opened| opened.inode == inode);
++        opened.cloned().ok_or_else(ebadf)
++    }
++
++    /// The host's handle is closed with the last request that still uses it.
++    fn do_release(&self, inode: Inode, handle: Handle, is_dir: bool) -> io::Result<()> {
++        let opened = self.opened(inode, handle)?;
++        if matches!(opened.kind, OpenedKind::Dir(_)) != is_dir {
++            return Err(ebadf());
++        }
++        self.handles.write().unwrap().remove(&handle);
++        let mut open_files = self.open_files.lock().unwrap();
++        if let Some(files) = open_files.get_mut(&inode) {
++            files.retain(|file| !Arc::ptr_eq(file, &opened));
++            if files.is_empty() {
++                open_files.remove(&inode);
+             }
+         }
+         Ok(())
+     }
+ 
+-    fn register_open_file(&self, inode: Inode, handle: Handle) {
++    fn register_open_file(&self, opened: &Arc<Opened>) {
+         self.open_files
+             .lock()
+             .unwrap()
+-            .entry(inode)
++            .entry(opened.inode)
+             .or_default()
+-            .push(handle);
+-    }
+-
+-    fn unregister_open_file(&self, inode: Inode, handle: Handle) {
+-        let mut open_files = self.open_files.lock().unwrap();
+-        if let Some(handles) = open_files.get_mut(&inode) {
+-            handles.retain(|&h| h != handle);
+-            if handles.is_empty() {
+-                open_files.remove(&inode);
+-            }
+-        }
++            .push(Arc::clone(opened));
+     }
+ 
+     /// Duplicate a guest file handle of `inode` that grants `desired_access`.
+@@ -2599,38 +2622,19 @@ impl PassthroughFs {
+         let handle = open_files
+             .get(&inode)?
+             .iter()
+-            .map(|&h| h as HANDLE)
+-            .find(|&h| handle_access(h).is_some_and(|a| a & desired_access == desired_access))?;
++            .find_map(|opened| match &opened.kind {
++                OpenedKind::File { handle, access }
++                    if access & desired_access == desired_access =>
++                {
++                    Some(handle.as_raw())
++                }
++                _ => None,
++            })?;
+         duplicate_handle(handle).ok().map(HandleGuard)
+     }
+ 
+-    /// Open a fresh file handle via `open_by_id` (falling back to
+-    /// path-based open).  The caller owns the returned `File`; the
+-    /// underlying handle is closed on drop.
+-    fn reopen_inode(&self, inode: Inode, handle: Handle, desired_access: u32) -> io::Result<File> {
+-        // If the handle is a valid persistent raw file handle (not zero, and no directory tag bit)
+-        if let Some(raw_handle) = as_file_handle(handle) {
+-            return duplicate_handle(raw_handle)
+-                .map(|dup_h| unsafe { File::from_raw_handle(dup_h as RawHandle) })
+-                .map_err(win_err_to_linux);
+-        }
+-
+-        let data = self.inode_data(inode)?;
+-        let flags = OpenFlags {
+-            desired_access,
+-            create_disposition: FILE_OPEN,
+-            create_options: FILE_SYNCHRONOUS_IO_NONALERT,
+-        };
+-        let h = self.open_inode(&data, &flags)?;
+-        Ok(unsafe { File::from_raw_handle(h as RawHandle) })
+-    }
+-
+-    fn fill_dir_cache(&self, inode: Inode, handle: Handle) -> io::Result<()> {
+-        // Fast path: cache already populated
+-        if self.dir_caches.read().unwrap().contains_key(&handle) {
+-            return Ok(());
+-        }
+-
++    /// The entries of the directory `inode` as they are now.
++    fn read_directory(&self, inode: Inode) -> io::Result<Vec<CachedDirEntry>> {
+         let inode_data = self.inode_data(inode)?;
+ 
+         let dir_flags = OpenFlags {
+@@ -2727,11 +2731,27 @@ impl PassthroughFs {
+             }
+         }
+ 
+-        self.dir_caches
+-            .write()
+-            .unwrap()
+-            .insert(handle, Mutex::new(entries));
+-        Ok(())
++        Ok(entries)
++    }
++
++    /// Call `visit` with the listing of `handle`. All replies to one opendir come from the
++    /// same one, which the first of them reads.
++    fn with_listing(
++        &self,
++        inode: Inode,
++        handle: Handle,
++        visit: impl FnOnce(&[CachedDirEntry]) -> io::Result<()>,
++    ) -> io::Result<()> {
++        let opened = self.opened(inode, handle)?;
++        let OpenedKind::Dir(listing) = &opened.kind else {
++            return Err(ebadf());
++        };
++        let mut listing = listing.lock().unwrap();
++        let entries = match &mut *listing {
++            Some(entries) => entries,
++            unread => unread.insert(self.read_directory(inode)?),
++        };
++        visit(entries)
+     }
+ }
+ 
+@@ -2809,7 +2829,7 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     fn destroy(&self) {
+-        self.dir_caches.write().unwrap().clear();
++        self.handles.write().unwrap().clear();
+         self.open_files.lock().unwrap().clear();
+         self.inodes.write().unwrap().clear();
+         let h = std::mem::replace(
+@@ -2927,7 +2947,7 @@ impl FileSystem for PassthroughFs {
+         _flags: u32,
+         handle: Handle,
+     ) -> io::Result<()> {
+-        self.do_release(inode, handle)
++        self.do_release(inode, handle, true)
+     }
+ 
+     fn mkdir(
+@@ -3045,35 +3065,32 @@ impl FileSystem for PassthroughFs {
+     where
+         F: FnMut(DirEntry) -> io::Result<usize>,
+     {
+-        self.fill_dir_cache(inode, handle)?;
+-        let caches = self.dir_caches.read().unwrap();
+-        let entries = caches.get(&handle).ok_or_else(ebadf)?;
+-        let entries = entries.lock().unwrap();
+-
+-        for (i, de) in entries.iter().enumerate().skip(offset as usize) {
+-            let entry = DirEntry {
+-                ino: de.ino,
+-                offset: (i + 1) as u64,
+-                type_: de.type_,
+-                name: &de.name,
+-            };
+-            match add_entry(entry) {
+-                Ok(size) => {
+-                    if size == 0 {
++        self.with_listing(inode, handle, |entries| {
++            for (i, de) in entries.iter().enumerate().skip(offset as usize) {
++                let entry = DirEntry {
++                    ino: de.ino,
++                    offset: (i + 1) as u64,
++                    type_: de.type_,
++                    name: &de.name,
++                };
++                match add_entry(entry) {
++                    Ok(size) => {
++                        if size == 0 {
++                            break;
++                        }
++                    }
++                    Err(e) => {
++                        warn!(
++                            "virtio-fs: error adding entry {}: {:?}",
++                            String::from_utf8_lossy(&de.name),
++                            e
++                        );
+                         break;
+                     }
+                 }
+-                Err(e) => {
+-                    warn!(
+-                        "virtio-fs: error adding entry {}: {:?}",
+-                        String::from_utf8_lossy(&de.name),
+-                        e
+-                    );
+-                    break;
+-                }
+             }
+-        }
+-        Ok(())
++            Ok(())
++        })
+     }
+ 
+     fn readdirplus<F>(
+@@ -3088,43 +3105,40 @@ impl FileSystem for PassthroughFs {
+     where
+         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
+     {
+-        self.fill_dir_cache(inode, handle)?;
+-        let caches = self.dir_caches.read().unwrap();
+-        let entries = caches.get(&handle).ok_or_else(ebadf)?;
+-        let entries = entries.lock().unwrap();
+-
+-        for (i, de) in entries.iter().enumerate().skip(offset as usize) {
+-            let name_cstr = match std::ffi::CString::new(de.name.clone()) {
+-                Ok(c) => c,
+-                Err(_) => continue,
+-            };
+-            let entry = match self.do_lookup(&ctx, inode, &name_cstr) {
+-                Ok(e) => e,
+-                Err(_) => continue,
+-            };
++        self.with_listing(inode, handle, |entries| {
++            for (i, de) in entries.iter().enumerate().skip(offset as usize) {
++                let name_cstr = match std::ffi::CString::new(de.name.clone()) {
++                    Ok(c) => c,
++                    Err(_) => continue,
++                };
++                let entry = match self.do_lookup(&ctx, inode, &name_cstr) {
++                    Ok(e) => e,
++                    Err(_) => continue,
++                };
+ 
+-            let (child, attributes) = (entry.inode, version(&entry.attr));
+-            let written = add_entry(
+-                DirEntry {
+-                    ino: entry.inode,
+-                    offset: (i + 1) as u64,
+-                    type_: de.type_,
+-                    name: &de.name,
+-                },
+-                entry,
+-            );
+-            if !matches!(written, Ok(1..)) {
+-                // The guest gets this entry with its next request, if at all, and never knew
+-                // of this reference. It has none to the directory itself and its parent.
+-                if !is_dots(&name_cstr) {
+-                    self.forget(ctx, child, 1);
++                let (child, attributes) = (entry.inode, version(&entry.attr));
++                let written = add_entry(
++                    DirEntry {
++                        ino: entry.inode,
++                        offset: (i + 1) as u64,
++                        type_: de.type_,
++                        name: &de.name,
++                    },
++                    entry,
++                );
++                if !matches!(written, Ok(1..)) {
++                    // The guest gets this entry with its next request, if at all, and never knew
++                    // of this reference. It has none to the directory itself and its parent.
++                    if !is_dots(&name_cstr) {
++                        self.forget(ctx, child, 1);
++                    }
++                    written?;
++                    break;
+                 }
+-                written?;
+-                break;
++                self.tell_attributes(&ctx, inode, &name_cstr, child, attributes);
+             }
+-            self.tell_attributes(&ctx, inode, &name_cstr, child, attributes);
+-        }
+-        Ok(())
++            Ok(())
++        })
+     }
+ 
+     fn getattr(
+@@ -3150,6 +3164,7 @@ impl FileSystem for PassthroughFs {
+         valid: SetattrValid,
+     ) -> io::Result<(stat64, Duration)> {
+         let data = self.inode_data(inode)?;
++        let opened = handle.map(|h| self.opened(inode, h)).transpose()?;
+         // Not the file that has kept its ID under another name: the guest means the one of
+         // the name, unless it has this one open.
+         if handle.is_none() && !self.is_open(inode) {
+@@ -3302,8 +3317,8 @@ impl FileSystem for PassthroughFs {
+ 
+         // Every field is applied on a single handle whose metadata is queried
+         // once and patched into the reply.
+-        let (h, owned_handle) = match handle.and_then(as_file_handle) {
+-            Some(h) => (h, None),
++        let (h, owned_handle) = match &opened {
++            Some(opened) => (opened.file_for(ANY_ACCESS)?, None),
+             None => {
+                 let mut desired_access = FILE_READ_ATTRIBUTES;
+                 if mode_writable.is_some() || atime.is_some() || mtime.is_some() {
+@@ -3751,7 +3766,7 @@ impl FileSystem for PassthroughFs {
+         _flock_release: bool,
+         _lock_owner: Option<u64>,
+     ) -> io::Result<()> {
+-        self.do_release(inode, handle)
++        self.do_release(inode, handle, false)
+     }
+ 
+     fn create(
+@@ -3841,7 +3856,6 @@ impl FileSystem for PassthroughFs {
+             entry
+         };
+         cleanup.keep();
+-        mem::forget(guard);
+         self.tell(&ctx, parent, name, &entry);
+ 
+         let mut opts = OpenOptions::empty();
+@@ -3851,8 +3865,9 @@ impl FileSystem for PassthroughFs {
+             _ => {}
+         }
+ 
+-        self.register_open_file(entry.inode, h as u64);
+-        Ok((entry, Some(h as u64), opts))
++        let opened = Arc::new(Opened::file(entry.inode, guard));
++        self.register_open_file(&opened);
++        Ok((entry, Some(self.give_handle(opened)), opts))
+     }
+ 
+     fn read<W: io::Write + ZeroCopyWriter>(
+@@ -3868,22 +3883,9 @@ impl FileSystem for PassthroughFs {
+     ) -> io::Result<usize> {
+         debug!("read: {inode:?}");
+ 
+-        // Borrowed, not owned: release() closes the guest handle.
+-        let borrowed_file = as_file_handle(handle)
+-            .map(|raw_h| ManuallyDrop::new(unsafe { File::from_raw_handle(raw_h as _) }));
+-
+-        let opened_file;
+-        let file_ref: &File = match &borrowed_file {
+-            Some(file) => file,
+-            None => {
+-                opened_file = self
+-                    .reopen_inode(inode, handle, GENERIC_READ)
+-                    .map_err(win_err_to_linux)?;
+-                &opened_file
+-            }
+-        };
+-
+-        w.write_from(file_ref, size as usize, offset)
++        let opened = self.opened(inode, handle)?;
++        let file = borrow_file(opened.file_for(FILE_READ_DATA)?);
++        w.write_from(&file, size as usize, offset)
+     }
+ 
+     fn write<R: io::Read + ZeroCopyReader>(
+@@ -3900,13 +3902,9 @@ impl FileSystem for PassthroughFs {
+         flags: u32,
+     ) -> io::Result<usize> {
+         // POSIX Compliance: Writing to a Read-Only FD should return EBADF
+-        let raw_h = match as_file_handle(handle) {
+-            Some(raw_h) if !is_handle_read_only(handle) => raw_h,
+-            _ => return Err(ebadf()),
+-        };
++        let opened = self.opened(inode, handle)?;
++        let file = borrow_file(opened.file_for(FILE_WRITE_DATA | FILE_APPEND_DATA)?);
+ 
+-        // Borrowed, not owned: release() closes the guest handle.
+-        let file = ManuallyDrop::new(unsafe { File::from_raw_handle(raw_h as _) });
+         let result = if flags & LINUX_O_APPEND as u32 != 0
+             && !delayed_write
+             && !self.writeback.load(Ordering::Relaxed)
+@@ -3922,7 +3920,11 @@ impl FileSystem for PassthroughFs {
+ 
+         if let Ok(written) = &result {
+             // Where the guest's kernel has the end now, also for an append.
+-            self.guest_wrote(inode, raw_h, offset.saturating_add(*written as u64));
++            self.guest_wrote(
++                inode,
++                file.as_raw_handle(),
++                offset.saturating_add(*written as u64),
++            );
+         }
+ 
+         if result.is_ok() && kill_priv {
+@@ -3958,15 +3960,13 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     fn fsync(&self, _ctx: Context, inode: Inode, datasync: bool, handle: Handle) -> io::Result<()> {
+-        if is_handle_read_only(handle) {
++        let opened = self.opened(inode, handle)?;
++        let file = borrow_file(opened.file_for(ANY_ACCESS)?);
++        if opened.file_for(FILE_WRITE_DATA | FILE_APPEND_DATA).is_err() {
+             // A read-only handle has no pending write buffers, so fsync is a no-op!
+             return Ok(());
+         }
+ 
+-        let file = self
+-            .reopen_inode(inode, handle, GENERIC_READ | GENERIC_WRITE)
+-            .map_err(win_err_to_linux)?;
+-
+         // Respect the datasync flag just like Linux fdatasync vs fsync
+         if datasync {
+             file.sync_data().map_err(win_err_to_linux)
+@@ -3977,12 +3977,16 @@ impl FileSystem for PassthroughFs {
+ 
+     fn fsyncdir(
+         &self,
+-        ctx: Context,
++        _ctx: Context,
+         inode: Inode,
+-        datasync: bool,
++        _datasync: bool,
+         handle: Handle,
+     ) -> io::Result<()> {
+-        self.fsync(ctx, inode, datasync, handle)
++        match self.opened(inode, handle)?.kind {
++            // Nothing is written through a directory's handle.
++            OpenedKind::Dir(_) => Ok(()),
++            OpenedKind::File { .. } => Err(ebadf()),
++        }
+     }
+ 
+     fn access(&self, ctx: Context, inode: Inode, mask: u32) -> io::Result<()> {
+@@ -4198,13 +4202,8 @@ impl FileSystem for PassthroughFs {
+         length: u64,
+     ) -> io::Result<()> {
+         // EBADF - fd is not a valid file descriptor, or is not opened for writing.
+-        if is_handle_read_only(handle) {
+-            return Err(ebadf());
+-        }
+-
+-        let file = self
+-            .reopen_inode(inode, handle, GENERIC_READ | GENERIC_WRITE)
+-            .map_err(win_err_to_linux)?;
++        let opened = self.opened(inode, handle)?;
++        let file = borrow_file(opened.file_for(FILE_WRITE_DATA | FILE_APPEND_DATA)?);
+ 
+         // EFBIG - offset+size exceeds the maximum file size.
+         let target = offset
+@@ -4226,6 +4225,8 @@ impl FileSystem for PassthroughFs {
+         offset: u64,
+         whence: u32,
+     ) -> io::Result<u64> {
++        let opened = self.opened(inode, handle)?;
++        let file = borrow_file(opened.file_for(ANY_ACCESS)?);
+         // All I/O uses explicit offsets (pread/pwrite), so there is no
+         // persistent file-position cursor. SEEK_SET and SEEK_CUR are
+         // pure arithmetic; SEEK_END needs the current file length.
+@@ -4234,18 +4235,12 @@ impl FileSystem for PassthroughFs {
+             1 => Ok(offset), // SEEK_CUR (cursor always at 0)
+             2 => {
+                 // SEEK_END
+-                let file = self
+-                    .reopen_inode(inode, handle, FILE_READ_ATTRIBUTES)
+-                    .map_err(win_err_to_linux)?;
+                 let len = file.metadata().map_err(win_err_to_linux)?.len();
+                 Ok((len as i64 + offset as i64) as u64)
+             }
+             3 => Ok(offset), // SEEK_DATA
+             4 => {
+                 // SEEK_HOLE — return EOF
+-                let file = self
+-                    .reopen_inode(inode, handle, FILE_READ_ATTRIBUTES)
+-                    .map_err(win_err_to_linux)?;
+                 let len = file.metadata().map_err(win_err_to_linux)?.len();
+                 Ok(len)
+             }
+@@ -4265,7 +4260,6 @@ impl FileSystem for PassthroughFs {
+         host_shm_base: u64,
+         shm_size: u64,
+     ) -> io::Result<()> {
+-        use std::os::windows::io::AsRawHandle;
+         use std::ptr;
+         use windows_sys::Win32::System::Memory::{
+             CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFileEx, PAGE_READONLY,
+@@ -4300,10 +4294,25 @@ impl FileSystem for PassthroughFs {
+         let addr = host_shm_base + moffset;
+         debug!("setupmapping: ino {inode:?} addr={addr:x} len={len}");
+ 
+-        let file = self
+-            .reopen_inode(inode, handle, GENERIC_READ)
+-            .map_err(win_err_to_linux)?;
+-        let handle_raw = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
++        // The guest's kernel maps an inode, not one of the files it has open.
++        const NO_HANDLE: Handle = u64::MAX;
++        let (opened, reopened);
++        let handle_raw = if handle == NO_HANDLE {
++            let flags = OpenFlags {
++                desired_access: if is_write {
++                    GENERIC_READ | GENERIC_WRITE
++                } else {
++                    GENERIC_READ
++                },
++                create_disposition: FILE_OPEN,
++                create_options: FILE_SYNCHRONOUS_IO_NONALERT,
++            };
++            reopened = self.open_same(&*self.inode_data(inode)?, &flags)?;
++            reopened.as_raw()
++        } else {
++            opened = self.opened(inode, handle)?;
++            opened.file_for(FILE_READ_DATA)?
++        };
+ 
+         // 1. Create a file mapping object from the open file handle
+         let mapping_handle =
+@@ -5751,6 +5760,178 @@ mod tests {
+         assert!(sent_back(&fs, listed[1].1, libc::O_RDONLY));
+     }
+ 
++    /// What a read puts into the guest's buffers.
++    struct ReadData(Vec<u8>);
++
++    impl Write for ReadData {
++        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++            self.0.write(buf)
++        }
++
++        fn flush(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    impl ZeroCopyWriter for ReadData {
++        fn write_from(&mut self, file: &File, count: usize, off: u64) -> io::Result<usize> {
++            let mut buf = vec![0; count];
++            let read = file.seek_read(&mut buf, off)?;
++            self.0.extend(&buf[..read]);
++            Ok(read)
++        }
++    }
++
++    fn read_by(fs: &PassthroughFs, inode: Inode, handle: Handle) -> io::Result<Vec<u8>> {
++        let mut data = ReadData(Vec::new());
++        fs.read(CTX, inode, handle, &mut data, 4096, 0, None, 0)?;
++        Ok(data.0)
++    }
++
++    /// The error of every request that names a handle, for `inode` and `handle`.
++    fn requests_by_handle(fs: &PassthroughFs, inode: Inode, handle: Handle) -> Vec<i32> {
++        let mut times: stat64 = unsafe { mem::zeroed() };
++        times.st_mtime = 1_000_000_000;
++        let mut empty: stat64 = unsafe { mem::zeroed() };
++        empty.st_size = 0;
++        vec![
++            errno(read_by(fs, inode, handle)),
++            errno(append(fs, inode, handle, b"x", false)),
++            errno(fs.getattr(CTX, inode, Some(handle))),
++            errno(fs.setattr(CTX, inode, times, Some(handle), SetattrValid::MTIME)),
++            errno(fs.setattr(CTX, inode, empty, Some(handle), SetattrValid::SIZE)),
++            errno(fs.fsync(CTX, inode, false, handle)),
++            errno(fs.fallocate(CTX, inode, handle, 0, 0, 1 << 20)),
++            errno(fs.lseek(CTX, inode, handle, 0, 2)),
++            errno(fs.setupmapping(CTX, inode, handle, 0, 4096, 0, 0, 0, 1 << 20)),
++            errno(fs.release(CTX, inode, 0, handle, false, false, None)),
++            errno(fs.fsyncdir(CTX, inode, false, handle)),
++            errno(fs.readdir(CTX, inode, handle, 4096, 0, |_| Ok(1))),
++            errno(fs.readdirplus(CTX, inode, handle, 4096, 0, |_, _| Ok(1))),
++            errno(fs.releasedir(CTX, inode, 0, handle)),
++        ]
++    }
++
++    const EBADF: i32 = 9;
++
++    #[test]
++    fn only_a_handle_the_guest_was_given_is_one() {
++        let share = Share::new("handle-given");
++        let fs = share.served();
++        let file = inside(&fs);
++        let given = open(&fs, file, libc::O_RDWR).unwrap();
++        for handle in [0, 4, 0x1234, given + 1, given | 1 << 63, u64::MAX - 1] {
++            assert_eq!(
++                requests_by_handle(&fs, file, handle),
++                [EBADF; 14],
++                "{handle:#x}"
++            );
++        }
++        assert_eq!(read_by(&fs, file, given).unwrap(), b"shared");
++    }
++
++    #[test]
++    fn a_handle_belongs_to_the_inode_it_was_opened_for() {
++        let share = Share::new("handle-inode");
++        let fs = share.served();
++        fs::write(share.root.join("f"), b"other").unwrap();
++        let (file, other) = (inside(&fs), found(&fs, fuse::ROOT_ID, c"f"));
++        let handle = open(&fs, file, libc::O_RDWR).unwrap();
++        assert_eq!(requests_by_handle(&fs, other, handle), [EBADF; 14]);
++        assert_eq!(read_by(&fs, file, handle).unwrap(), b"shared");
++    }
++
++    #[test]
++    fn a_handle_is_good_for_what_it_was_opened_for() {
++        let share = Share::new("handle-kind");
++        let fs = share.served();
++        let file = inside(&fs);
++        let dir = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++        let of_dir = requests_by_handle(&fs, fuse::ROOT_ID, dir);
++        assert_eq!(of_dir[..10], [EBADF; 10]);
++        assert_eq!(of_dir[10..], [0; 4]);
++
++        let read_only = open(&fs, file, libc::O_RDONLY).unwrap();
++        let by = |handle| {
++            [
++                errno(read_by(&fs, file, handle)),
++                errno(append(&fs, file, handle, b"!", false)),
++                errno(fs.fallocate(CTX, file, handle, 0, 0, 1)),
++                errno(fs.fsync(CTX, file, false, handle)),
++                errno(fs.fsyncdir(CTX, file, false, handle)),
++                errno(fs.readdir(CTX, file, handle, 4096, 0, |_| Ok(1))),
++                errno(fs.releasedir(CTX, file, 0, handle)),
++            ]
++        };
++        assert_eq!(by(read_only), [0, EBADF, EBADF, 0, EBADF, EBADF, EBADF]);
++        let write_only = open(&fs, file, libc::O_WRONLY).unwrap();
++        assert_eq!(by(write_only), [EBADF, 0, 0, 0, EBADF, EBADF, EBADF]);
++    }
++
++    #[test]
++    fn a_released_handle_is_gone_and_its_number_not_used_again() {
++        let share = Share::new("handle-release");
++        let fs = share.served();
++        let file = inside(&fs);
++        let mut seen = Vec::new();
++        for _ in 0..3 {
++            let handle = open(&fs, file, libc::O_RDWR).unwrap();
++            assert!(handle != 0 && !seen.contains(&handle));
++            seen.push(handle);
++            // A request under way still has the file.
++            let opened = fs.opened(file, handle).unwrap();
++            fs.release(CTX, file, 0, handle, false, false, None)
++                .unwrap();
++            assert_eq!(requests_by_handle(&fs, file, handle), [EBADF; 14]);
++            let host = borrow_file(opened.file_for(ANY_ACCESS).unwrap());
++            assert_eq!(host.metadata().unwrap().len(), 6);
++        }
++        // With the last request the host's file is closed, so nothing keeps its name.
++        let path = share.root.join("sub").join("inside.txt");
++        assert!(fs.dup_open_file(file, FILE_READ_ATTRIBUTES).is_none());
++        fs::remove_file(&path).unwrap();
++        fs::write(&path, b"").unwrap();
++    }
++
++    #[test]
++    fn a_file_the_guest_has_open_is_found_by_its_inode() {
++        let share = Share::new("handle-dup");
++        let fs = share.served();
++        let file = inside(&fs);
++        let handle = open(&fs, file, libc::O_RDONLY).unwrap();
++        assert!(fs.dup_open_file(file, FILE_READ_ATTRIBUTES).is_some());
++        assert!(fs.dup_open_file(file, FILE_WRITE_DATA).is_none());
++        let writable = open(&fs, file, libc::O_WRONLY).unwrap();
++        assert!(fs.dup_open_file(file, FILE_WRITE_DATA).is_some());
++        for handle in [handle, writable] {
++            fs.release(CTX, file, 0, handle, false, false, None)
++                .unwrap();
++        }
++        assert!(fs.dup_open_file(file, FILE_READ_ATTRIBUTES).is_none());
++        assert!(fs.open_files.lock().unwrap().is_empty());
++    }
++
++    #[test]
++    fn all_replies_to_one_opendir_come_from_the_same_listing() {
++        let share = Share::new("handle-listing");
++        let fs = share.served();
++        let names = |handle, offset| {
++            let mut names = Vec::new();
++            fs.readdir(CTX, fuse::ROOT_ID, handle, 4096, offset, |entry| {
++                names.push(String::from_utf8_lossy(entry.name).into_owned());
++                Ok(1)
++            })
++            .unwrap();
++            names
++        };
++        let first = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++        assert_eq!(names(first, 0), [".", "..", "sub"]);
++        fs::write(share.root.join("zz"), b"").unwrap();
++        assert_eq!(names(first, 2), ["sub"]);
++        let second = fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++        assert_eq!(names(second, 0), [".", "..", "sub", "zz"]);
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

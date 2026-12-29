@@ -1,7 +1,8 @@
 name: "Checks: desktop"
 
 # The desktop group; runs after the runtime group.
-# Called by ci.yml (docs/ci.md); runs on GitHub's runners only.
+# Called by ci.yml (docs/ci.md); runs on GitHub's runners, but for the macOS
+# installer job, which runs on the project's Mac mini.
 
 on:
   workflow_call:
@@ -18,7 +19,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
@@ -32,7 +33,7 @@ jobs:
             libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
+        uses: dtolnay/rust-toolchain@1.101.0
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -41,7 +42,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-desktop-core-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-desktop-core-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-core-cargo-
 
       # nanosb-desktop links no libkrun (scripts/check-no-ffi.sh). HOME points
@@ -75,7 +76,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -130,7 +131,7 @@ jobs:
             libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
+        uses: dtolnay/rust-toolchain@1.101.0
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -139,7 +140,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-release-cargo-
 
       - name: Desktop release binary size (<= 25 MB, Linux x86_64)
@@ -157,9 +158,6 @@ jobs:
     name: Desktop app on Windows (core tests, frontend, NSIS installer)
     runs-on: windows-latest
     timeout-minutes: 75
-    env:
-      # Same toolchain as windows-host (the Windows backend crates need 1.100).
-      RUSTUP_TOOLCHAIN: "1.100.1"
     defaults:
       run:
         # Git Bash (`bash -eo pipefail`): the same scripts as the Linux and
@@ -167,10 +165,10 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
 
@@ -181,7 +179,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-cargo-
 
       - name: Set up Node
@@ -290,25 +288,59 @@ jobs:
           pwsh -NoProfile -File test/test_desktop_installer.ps1 -Setup $setup
           if ($LASTEXITCODE -ne 0) { throw "test_desktop_installer.ps1 failed (exit $LASTEXITCODE)" }
 
-  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`):
-  # the Linux path runs on both runners, the .dmg path (hdiutil, codesign,
-  # quarantine) only on macOS. No network, no sudo.
+  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`): the
+  # Linux path runs in both jobs, the .dmg path (hdiutil, codesign, quarantine)
+  # only on macOS. No network, no sudo.
   desktop-installer:
-    name: Desktop installer scripts (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # The job takes under a minute; the rest is room for a wait in GitHub's
-    # macOS runner queue, which the limit counts too.
-    timeout-minutes: 30
+    name: Desktop installer scripts (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Desktop installer tests
         run: bash test/test_desktop_installer.sh
 
       - name: Desktop update manifest tests
         run: python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
+  desktop-installer-macos:
+    name: Desktop installer scripts (macOS)
+    # The project's own Mac (docs/ci.md, "Which code the Mac mini runs"), but
+    # GitHub's for code from outside: a fork's pull request, and Dependabot's.
+    # The repository variable MACOS_CHECKS_ON_GITHUB=true sends it there always,
+    # for as long as that Mac is down.
+    runs-on: >-
+      ${{ (vars.MACOS_CHECKS_ON_GITHUB == 'true'
+           || github.event_name == 'pull_request'
+           && (github.event.pull_request.head.repo.full_name != github.repository
+               || github.event.pull_request.user.login == 'dependabot[bot]'))
+          && 'macos-latest'
+          || fromJSON('["self-hosted", "macOS", "ARM64", "nanosb-mac"]') }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+          min-free-gb: ${{ runner.environment == 'github-hosted' && '1' || vars.MACOS_MIN_FREE_GB || '30' }}
+
+      # TMPDIR: what a killed run leaves is in the folder the clean-up empties.
+      - name: Desktop installer tests
+        run: TMPDIR="$RUNNER_TEMP" bash test/test_desktop_installer.sh
+
+      - name: Desktop update manifest tests
+        run: TMPDIR="$RUNNER_TEMP" python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end

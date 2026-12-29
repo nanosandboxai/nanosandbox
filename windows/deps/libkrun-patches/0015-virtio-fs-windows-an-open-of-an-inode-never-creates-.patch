@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:15:00 +0100
+Subject: [PATCH] virtio/fs/windows: an open of an inode never creates a file
+
+The flags of such an open can hold O_CREAT and O_EXCL, which mean nothing for a
+file that the guest has looked up. Always open what exists.
+
+Tests: windows::passthrough, an_open_of_an_inode_makes_no_file.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 20 ++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 201835c..60a7148 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -2094,9 +2094,10 @@ impl PassthroughFs {
+     /// none by ID. The path may lead to another entry by now, so what was opened must have
+     /// the same ID.
+     fn open_same(&self, data: &InodeData, flags: &OpenFlags) -> io::Result<HandleGuard> {
+-        // To see which entry it is.
++        // It is an entry that exists, and the ID tells which one.
+         let flags = &OpenFlags {
+             desired_access: flags.desired_access | FILE_READ_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
+             ..*flags
+         };
+         let by_id = (data.volume_serial == self.root_volume_serial)
+@@ -6582,6 +6583,23 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn an_open_of_an_inode_makes_no_file() {
++        let share = Share::new("open-only");
++        let fs = share.served();
++        let path = share.root.join("f");
++        for flags in [LINUX_O_CREAT, LINUX_O_CREAT | LINUX_O_EXCL] {
++            fs::write(&path, b"text").unwrap();
++            let file = found(&fs, fuse::ROOT_ID, c"f");
++            assert!(!sent_back(&fs, file, flags));
++            fs::remove_file(&path).unwrap();
++            for _ in 0..2 {
++                assert_eq!(errno(fs.open(CTX, file, false, flags as u32)), ENOENT);
++            }
++            assert!(!path.exists());
++        }
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]
