@@ -1169,9 +1169,11 @@ impl Workspace {
         let Some(clone) = clone else {
             return;
         };
-        sandbox::clone_worker::stop_saving(&clone);
+        // Asked again until it ended: a Kill first waits for its sandbox to stop, and
+        // the save that comes then has not heard what was asked before.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while self.lock().saving.contains(&id) && std::time::Instant::now() < until {
+            sandbox::clone_worker::stop_saving(&clone);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
