@@ -1218,3 +1218,69 @@ print('listings', sum(r for r, _ in got), 'wrong', [w for _, w in got if w])
     let want: String = (0..FILES).map(|n| text(n, rounds) + "\n").collect();
     assert!(last == want, "not the last content of every file");
 }
+
+/// Large files in a share, both ways: 500 MB with every byte the same, read by several
+/// programs at once, and what stands behind 4 GiB.
+#[test]
+#[ignore = "boots a microVM; writes 1.5 GB"]
+fn large_files_go_both_ways() {
+    let (_d, sb, p) = start_with("large", "python:3.13-alpine", 4);
+    // No two of its blocks are the same.
+    let make = "import hashlib,sys\n\
+        h=hashlib.sha256()\n\
+        with open(sys.argv[1],'wb') as f:\n\
+        \x20for n in range(500):\n\
+        \x20 b=hashlib.shake_128(b'%s-%d'%(sys.argv[2].encode(),n)).digest(1<<20); f.write(b); h.update(b)\n\
+        print(h.hexdigest())";
+    std::fs::write(p.join("make.py"), make).unwrap();
+    let host = |args: &[&str]| {
+        let out = Command::new(args[0]).args(&args[1..]).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let out = String::from_utf8(out.stdout).unwrap();
+        out.split_whitespace().next().unwrap().to_string()
+    };
+    let at = |f: &str| p.join(f).to_string_lossy().into_owned();
+    let sha = if cfg!(target_os = "macos") {
+        ["shasum", "-a", "256"].as_slice()
+    } else {
+        ["sha256sum"].as_slice()
+    };
+    let host_sha = |f: &str| host(&[sha, &[&at(f)]].concat());
+
+    let t = Instant::now();
+    let made = sh(&sb, "python3 /p/make.py /p/guest guest")
+        .trim()
+        .to_string();
+    assert_eq!(host_sha("guest"), made, "from the guest to the host");
+    let made = host(&["python3", &at("make.py"), &at("host"), "host"]);
+    let read = sh(
+        &sb,
+        "for i in 1 2 3; do sha256sum /p/host & done; wait; cp /p/host /p/copy; sha256sum /p/copy",
+    );
+    let read: Vec<_> = read.lines().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(read, [made.as_str(); 4], "from the host to the guest");
+    assert_eq!(host_sha("copy"), made, "copied by the guest");
+
+    // (Sparse: it takes no room.)
+    let far = sh(
+        &sb,
+        "cd /p; printf end | dd of=far bs=1 seek=5368709120 conv=notrunc 2>/dev/null; stat -c %s far",
+    );
+    assert_eq!(far.trim(), "5368709123");
+    use std::os::unix::fs::FileExt;
+    let far = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(p.join("far"))
+        .unwrap();
+    let mut end = [0; 3];
+    far.read_exact_at(&mut end, 5 << 30).unwrap();
+    assert_eq!(&end, b"end");
+    far.write_all_at(b"host", 6 << 30).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(
+        sh(&sb, "tail -c 4 /p/far; stat -c ' %s' /p/far").trim(),
+        "host 6442450948"
+    );
+    println!("RESULT large files: {:?}", t.elapsed());
+}
