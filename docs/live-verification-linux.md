@@ -26,7 +26,7 @@ runtime/scripts/ci/install-deps-apt.sh                       # toolchain + libs
 LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
 ( cd runtime/deps/libkrunfw && make )
 sudo cp runtime/deps/libkrunfw/libkrunfw.so.5.* /usr/local/lib/ && sudo ldconfig
-( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib" cargo build --release -p nanosb-cli
 ```
 

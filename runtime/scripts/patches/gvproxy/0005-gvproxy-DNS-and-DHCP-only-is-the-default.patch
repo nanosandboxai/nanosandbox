@@ -1,0 +1,65 @@
+From b68744597f35b7972bca224fbb2a2612129096cb Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Sun, 27 Dec 2026 12:00:00 +0100
+Subject: [PATCH] gvproxy: DNS and DHCP only is the default
+
+Every gvproxy of a node runs with -no-gateway-api, whatever started it.
+---
+ cmd/gvproxy/config.go        | 2 +-
+ cmd/gvproxy/config_test.go   | 4 ++++
+ cmd/gvproxy/outbound_test.go | 4 ++--
+ 3 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
+index 9b2b239..1af6838 100644
+--- a/cmd/gvproxy/config.go
++++ b/cmd/gvproxy/config.go
+@@ -147,7 +147,7 @@ func GvproxyArgParse(flagSet *flag.FlagSet, args *GvproxyArgs, argv []string) (*
+ 	flagSet.Var(&args.outboundDeny, "outbound-deny", "Never let the guest reach this CIDR prefix (repeatable; wins over -outbound-allow)")
+ 	flagSet.BoolVar(&args.outboundDenyHost, "outbound-deny-host", false, "Never let the guest reach an address of the host's own interfaces, as they are when it connects")
+ 	flagSet.BoolVar(&args.noUpstreamDNS, "no-upstream-dns", false, "Answer DNS only from the configured zones; refuse other names")
+-	flagSet.BoolVar(&args.noGatewayAPI, "no-gateway-api", false, "Offer the guest only DNS and DHCP at the gateway address")
++	flagSet.BoolVar(&args.noGatewayAPI, "no-gateway-api", true, "Offer the guest only DNS and DHCP at the gateway address")
+ 	if err := flagSet.Parse(argv); err != nil {
+ 		return nil, err
+ 	}
+diff --git a/cmd/gvproxy/config_test.go b/cmd/gvproxy/config_test.go
+index c1cbac7..9da6975 100644
+--- a/cmd/gvproxy/config_test.go
++++ b/cmd/gvproxy/config_test.go
+@@ -66,6 +66,10 @@ func TestConfigInit(t *testing.T) {
+ 		}
+ 		cnf.Stack.DNSSearchDomains = nil
+ 
++		// On in every configuration; the expected ones below don't repeat it
++		assert.True(t, cnf.Stack.NoGatewayAPI, v.CaseName)
++		cnf.Stack.NoGatewayAPI = false
++
+ 		result, errMarshal := yaml.Marshal(cnf)
+ 		require.NoErrorf(t, errMarshal, "%s: unmarshallable config", v.CaseName)
+ 
+diff --git a/cmd/gvproxy/outbound_test.go b/cmd/gvproxy/outbound_test.go
+index 25654da..0c257de 100644
+--- a/cmd/gvproxy/outbound_test.go
++++ b/cmd/gvproxy/outbound_test.go
+@@ -29,7 +29,7 @@ func TestOutboundFlagsReachTheStack(t *testing.T) {
+ 
+ func TestNoGatewayAPIFlagReachesTheStack(t *testing.T) {
+ 	t.Parallel()
+-	for _, argv := range [][]string{nil, {"-no-gateway-api"}} {
++	for _, argv := range [][]string{nil, {"-no-gateway-api"}, {"-no-gateway-api=false"}} {
+ 		var cnf GvproxyConfig
+ 		var args GvproxyArgs
+ 		flagSet := flag.NewFlagSet("gvproxy", flag.ContinueOnError)
+@@ -37,7 +37,7 @@ func TestNoGatewayAPIFlagReachesTheStack(t *testing.T) {
+ 		require.NoError(t, err)
+ 		_, err = GvproxyConfigure(&cnf, &args, "testing")
+ 		require.NoError(t, err)
+-		assert.Equal(t, len(argv) == 1, cnf.Stack.NoGatewayAPI)
++		assert.Equal(t, len(argv) == 0 || argv[0] == "-no-gateway-api", cnf.Stack.NoGatewayAPI)
+ 	}
+ }
+ 
+-- 
+2.50.1 (Apple Git-155)
+

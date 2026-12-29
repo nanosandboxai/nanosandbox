@@ -1,0 +1,400 @@
+Subject: [PATCH] gvproxy: DNS and DHCP as the only services at the gateway
+
+With stack.noGatewayAPI (and -no-gateway-api) the gateway offers the guest DNS
+and DHCP. Other packets for the gateway's address are refused.
+
+The test speaks to a virtual network packet by packet, as a guest does. It
+also covers what each protocol's handler does with the outbound policy.
+
+Without the flag there is no change in behaviour.
+
+The same change as deps/gvproxy-patches of nanosanbox-win (Windows, base
+v0.9.1), on the commit that runtime/deps/gvproxy pins.
+---
+ cmd/gvproxy/config.go              |   5 +
+ cmd/gvproxy/main.go                |  18 +--
+ cmd/gvproxy/outbound_test.go       |  14 +++
+ pkg/types/configuration.go         |   4 +
+ pkg/virtualnetwork/gateway_test.go | 235 +++++++++++++++++++++++++++++++++++++
+ pkg/virtualnetwork/services.go     |  19 ++-
+ 6 files changed, 285 insertions(+), 10 deletions(-)
+
+diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
+index 6f0eacb8..88edf544 100644
+--- a/cmd/gvproxy/config.go
++++ b/cmd/gvproxy/config.go
+@@ -50,6 +50,7 @@ type GvproxyArgs struct {
+ 	outboundAllow      arrayFlags
+ 	outboundDeny       arrayFlags
+ 	noUpstreamDNS      bool
++	noGatewayAPI       bool
+ }
+ 
+ type GvproxyConfig struct {
+@@ -144,6 +145,7 @@ func GvproxyArgParse(flagSet *flag.FlagSet, args *GvproxyArgs, argv []string) (*
+ 	flagSet.Var(&args.outboundAllow, "outbound-allow", "Only let the guest reach this CIDR prefix (repeatable; default: everything)")
+ 	flagSet.Var(&args.outboundDeny, "outbound-deny", "Never let the guest reach this CIDR prefix (repeatable; wins over -outbound-allow)")
+ 	flagSet.BoolVar(&args.noUpstreamDNS, "no-upstream-dns", false, "Answer DNS only from the configured zones; refuse other names")
++	flagSet.BoolVar(&args.noGatewayAPI, "no-gateway-api", false, "Offer the guest only DNS and DHCP at the gateway address")
+ 	if err := flagSet.Parse(argv); err != nil {
+ 		return nil, err
+ 	}
+@@ -317,6 +319,9 @@ func GvproxyConfigure(config *GvproxyConfig, args *GvproxyArgs, version string)
+ 	if args.noUpstreamDNS {
+ 		config.Stack.Outbound.NoUpstreamDNS = true
+ 	}
++	if args.noGatewayAPI {
++		config.Stack.NoGatewayAPI = true
++	}
+ 
+ 	// Make sure the qemu socket provided is valid syntax
+ 	if config.Interfaces.Qemu != "" {
+diff --git a/cmd/gvproxy/main.go b/cmd/gvproxy/main.go
+index 2588f028..2ade5be5 100644
+--- a/cmd/gvproxy/main.go
++++ b/cmd/gvproxy/main.go
+@@ -157,15 +157,17 @@ func run(ctx context.Context, g *errgroup.Group, config *GvproxyConfig) error {
+ 		httpServe(ctx, g, ln, vn.ServicesMux())
+ 	}
+ 
+-	ln, err := vn.Listen("tcp", fmt.Sprintf("%s:80", config.Stack.GatewayIP))
+-	if err != nil {
+-		return err
++	if !config.Stack.NoGatewayAPI {
++		ln, err := vn.Listen("tcp", fmt.Sprintf("%s:80", config.Stack.GatewayIP))
++		if err != nil {
++			return err
++		}
++		mux := http.NewServeMux()
++		mux.Handle("/services/forwarder/all", vn.Mux())
++		mux.Handle("/services/forwarder/expose", vn.Mux())
++		mux.Handle("/services/forwarder/unexpose", vn.Mux())
++		httpServe(ctx, g, ln, mux)
+ 	}
+-	mux := http.NewServeMux()
+-	mux.Handle("/services/forwarder/all", vn.Mux())
+-	mux.Handle("/services/forwarder/expose", vn.Mux())
+-	mux.Handle("/services/forwarder/unexpose", vn.Mux())
+-	httpServe(ctx, g, ln, mux)
+ 
+ 	if InDebugMode() {
+ 		g.Go(func() error {
+diff --git a/cmd/gvproxy/outbound_test.go b/cmd/gvproxy/outbound_test.go
+index 92b027ad..fcfdf436 100644
+--- a/cmd/gvproxy/outbound_test.go
++++ b/cmd/gvproxy/outbound_test.go
+@@ -26,6 +26,20 @@ func TestOutboundFlagsReachTheStack(t *testing.T) {
+ 	assert.True(t, cnf.Stack.Outbound.NoUpstreamDNS)
+ }
+ 
++func TestNoGatewayAPIFlagReachesTheStack(t *testing.T) {
++	t.Parallel()
++	for _, argv := range [][]string{nil, {"-no-gateway-api"}} {
++		var cnf GvproxyConfig
++		var args GvproxyArgs
++		flagSet := flag.NewFlagSet("gvproxy", flag.ContinueOnError)
++		_, err := GvproxyArgParse(flagSet, &args, argv)
++		require.NoError(t, err)
++		_, err = GvproxyConfigure(&cnf, &args, "testing")
++		require.NoError(t, err)
++		assert.Equal(t, len(argv) == 1, cnf.Stack.NoGatewayAPI)
++	}
++}
++
+ func TestNoOutboundFlagsLeaveEverythingAllowed(t *testing.T) {
+ 	t.Parallel()
+ 	var cnf GvproxyConfig
+diff --git a/pkg/types/configuration.go b/pkg/types/configuration.go
+index b2c2acbb..17e16be5 100644
+--- a/pkg/types/configuration.go
++++ b/pkg/types/configuration.go
+@@ -62,6 +62,10 @@ type Configuration struct {
+ 
+ 	// Outbound limits where the guest's outbound traffic may go.
+ 	Outbound OutboundPolicy `yaml:"outbound,omitempty"`
++
++	// NoGatewayAPI leaves DNS and DHCP as the only services at the gateway's
++	// address.
++	NoGatewayAPI bool `yaml:"noGatewayAPI,omitempty"`
+ }
+ 
+ type Protocol string
+diff --git a/pkg/virtualnetwork/gateway_test.go b/pkg/virtualnetwork/gateway_test.go
+new file mode 100644
+index 00000000..9fa788aa
+--- /dev/null
++++ b/pkg/virtualnetwork/gateway_test.go
+@@ -0,0 +1,235 @@
++package virtualnetwork
++
++import (
++	"context"
++	"encoding/binary"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/containers/gvisor-tap-vsock/pkg/types"
++	"github.com/google/gopacket"
++	"github.com/google/gopacket/layers"
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++const (
++	gatewayIP = "192.168.127.1"
++	hostIP    = "192.168.127.254" // 127.0.0.1 of the host
++	guestIP   = "192.168.127.2"
++)
++
++var (
++	gatewayMAC, _ = net.ParseMAC("5a:94:ef:e4:0c:dd")
++	guestMAC, _   = net.ParseMAC("5a:94:ef:e4:0c:ee")
++)
++
++// guest is a virtual machine that speaks to a VirtualNetwork packet by packet.
++type guest struct {
++	t       *testing.T
++	conn    net.Conn
++	port    layers.TCPPort
++	packets chan gopacket.Packet
++}
++
++func newGuest(t *testing.T, outbound types.OutboundPolicy, noGatewayAPI bool) *guest {
++	vn, err := New(&types.Configuration{
++		MTU:               1500,
++		Subnet:            "192.168.127.0/24",
++		GatewayIP:         gatewayIP,
++		GatewayMacAddress: gatewayMAC.String(),
++		GatewayVirtualIPs: []string{hostIP},
++		NAT:               map[string]string{hostIP: "127.0.0.1"},
++		DNS:               []types.Zone{{Name: "sandbox.internal.", DefaultIP: net.ParseIP("10.1.2.3")}},
++		Outbound:          outbound,
++		NoGatewayAPI:      noGatewayAPI,
++		Protocol:          types.QemuProtocol,
++	})
++	require.NoError(t, err)
++	ours, theirs := net.Pipe()
++	ctx, cancel := context.WithCancel(context.Background())
++	go func() { _ = vn.AcceptQemu(ctx, theirs) }()
++	t.Cleanup(func() {
++		cancel()
++		_ = ours.Close()
++	})
++	g := &guest{t: t, conn: ours, port: 40000, packets: make(chan gopacket.Packet, 64)}
++	go g.receive()
++	return g
++}
++
++// receive passes on what the gateway sends, and answers its ARP requests.
++func (g *guest) receive() {
++	defer close(g.packets)
++	for {
++		size := make([]byte, 4)
++		if _, err := io.ReadFull(g.conn, size); err != nil {
++			return
++		}
++		frame := make([]byte, binary.BigEndian.Uint32(size))
++		if _, err := io.ReadFull(g.conn, frame); err != nil {
++			return
++		}
++		p := gopacket.NewPacket(frame, layers.LayerTypeEthernet, gopacket.Default)
++		arp, ok := p.Layer(layers.LayerTypeARP).(*layers.ARP)
++		if !ok {
++			g.packets <- p
++			continue
++		}
++		if arp.Operation != layers.ARPRequest || !net.IP(arp.DstProtAddress).Equal(net.ParseIP(guestIP)) {
++			continue
++		}
++		go g.send(layers.EthernetTypeARP, &layers.ARP{
++			AddrType: layers.LinkTypeEthernet, Protocol: layers.EthernetTypeIPv4,
++			HwAddressSize: 6, ProtAddressSize: 4, Operation: layers.ARPReply,
++			SourceHwAddress: guestMAC, SourceProtAddress: net.ParseIP(guestIP).To4(),
++			DstHwAddress: arp.SourceHwAddress, DstProtAddress: arp.SourceProtAddress,
++		})
++	}
++}
++
++func (g *guest) send(kind layers.EthernetType, content ...gopacket.SerializableLayer) {
++	eth := &layers.Ethernet{SrcMAC: guestMAC, DstMAC: gatewayMAC, EthernetType: kind}
++	buf := gopacket.NewSerializeBuffer()
++	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
++	if err := gopacket.SerializeLayers(buf, opts, append([]gopacket.SerializableLayer{eth}, content...)...); err != nil {
++		g.t.Error(err)
++		return
++	}
++	size := binary.BigEndian.AppendUint32(nil, uint32(len(buf.Bytes())))
++	_, _ = g.conn.Write(append(size, buf.Bytes()...))
++}
++
++func to(ip string, protocol layers.IPProtocol) *layers.IPv4 {
++	return &layers.IPv4{
++		Version: 4, TTL: 64, Protocol: protocol,
++		SrcIP: net.ParseIP(guestIP).To4(), DstIP: net.ParseIP(ip).To4(),
++	}
++}
++
++// answer waits for a packet of which is gives true; nil when none came.
++func (g *guest) answer(within time.Duration, is func(gopacket.Packet) bool) gopacket.Packet {
++	late := time.After(within)
++	for {
++		select {
++		case p, open := <-g.packets:
++			if !open {
++				return nil
++			}
++			if is(p) {
++				return p
++			}
++		case <-late:
++			return nil
++		}
++	}
++}
++
++// connects reports whether a TCP connection is accepted. One that is not must
++// be reset at once.
++func (g *guest) connects(ip string, port int) bool {
++	g.t.Helper()
++	g.port++
++	syn := &layers.TCP{SrcPort: g.port, DstPort: layers.TCPPort(port), Seq: 1, SYN: true, Window: 64000}
++	network := to(ip, layers.IPProtocolTCP)
++	require.NoError(g.t, syn.SetNetworkLayerForChecksum(network))
++	g.send(layers.EthernetTypeIPv4, network, syn)
++	p := g.answer(5*time.Second, func(p gopacket.Packet) bool {
++		tcp, ok := p.Layer(layers.LayerTypeTCP).(*layers.TCP)
++		return ok && tcp.DstPort == syn.SrcPort
++	})
++	require.NotNil(g.t, p, "no answer from %s:%d", ip, port)
++	tcp := p.Layer(layers.LayerTypeTCP).(*layers.TCP)
++	require.NotEqual(g.t, tcp.SYN, tcp.RST)
++	return tcp.SYN
++}
++
++// udp returns the answer to a datagram, nil when none came.
++func (g *guest) udp(ip string, port int, payload []byte) []byte {
++	g.t.Helper()
++	g.port++
++	datagram := &layers.UDP{SrcPort: layers.UDPPort(g.port), DstPort: layers.UDPPort(port)}
++	network := to(ip, layers.IPProtocolUDP)
++	require.NoError(g.t, datagram.SetNetworkLayerForChecksum(network))
++	g.send(layers.EthernetTypeIPv4, network, datagram, gopacket.Payload(payload))
++	p := g.answer(time.Second, func(p gopacket.Packet) bool {
++		udp, ok := p.Layer(layers.LayerTypeUDP).(*layers.UDP)
++		return ok && udp.DstPort == datagram.SrcPort
++	})
++	if p == nil {
++		return nil
++	}
++	return p.Layer(layers.LayerTypeUDP).(*layers.UDP).Payload
++}
++
++func (g *guest) pings(ip string) bool {
++	echo := &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(layers.ICMPv4TypeEchoRequest, 0), Id: 7, Seq: 1}
++	g.send(layers.EthernetTypeIPv4, to(ip, layers.IPProtocolICMPv4), echo, gopacket.Payload("ping"))
++	return g.answer(time.Second, func(p gopacket.Packet) bool {
++		icmp, ok := p.Layer(layers.LayerTypeICMPv4).(*layers.ICMPv4)
++		return ok && icmp.TypeCode.Type() == layers.ICMPv4TypeEchoReply
++	}) != nil
++}
++
++func (g *guest) resolves(name string) bool {
++	g.t.Helper()
++	query, err := new(dns.Msg).SetQuestion(name, dns.TypeA).Pack()
++	require.NoError(g.t, err)
++	reply := new(dns.Msg)
++	return reply.Unpack(g.udp(gatewayIP, 53, query)) == nil && len(reply.Answer) == 1
++}
++
++func TestTheGatewayOffersOnlyDNSAndDHCP(t *testing.T) {
++	g := newGuest(t, types.OutboundPolicy{}, true)
++	for _, port := range []int{22, 80, 443, 1024, 8080} {
++		require.False(t, g.connects(gatewayIP, port), "port %d", port)
++	}
++	require.True(t, g.connects(gatewayIP, 53))
++	require.True(t, g.resolves("db.sandbox.internal."))
++}
++
++// The handlers of the three protocols follow the policy.
++func TestOutboundPolicyOfEachProtocol(t *testing.T) {
++	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer tcp.Close()
++	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer udp.Close()
++	go func() {
++		buf := make([]byte, 64)
++		for {
++			n, from, err := udp.ReadFrom(buf)
++			if err != nil {
++				return
++			}
++			_, _ = udp.WriteTo(buf[:n], from)
++		}
++	}()
++	tcpPort, udpPort := tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port
++
++	open := newGuest(t, types.OutboundPolicy{}, true)
++	canPing := open.pings(hostIP)
++	if !canPing {
++		t.Log("this host lets no program ping: only TCP and UDP are compared")
++	}
++	for _, c := range []struct {
++		name   string
++		policy types.OutboundPolicy
++		passes bool
++	}{
++		{"none", types.OutboundPolicy{}, true},
++		{"allowed", types.OutboundPolicy{Allow: []string{"127.0.0.0/8"}}, true},
++		{"not allowed", types.OutboundPolicy{Allow: []string{"10.0.0.0/8"}}, false},
++		{"denied", types.OutboundPolicy{Deny: []string{"127.0.0.0/8"}}, false},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			g := newGuest(t, c.policy, true)
++			require.Equal(t, c.passes, g.connects(hostIP, tcpPort), "TCP")
++			require.Equal(t, c.passes, g.udp(hostIP, udpPort, []byte("hello")) != nil, "UDP")
++			require.Equal(t, c.passes && canPing, g.pings(hostIP), "ICMP")
++		})
++	}
++}
+diff --git a/pkg/virtualnetwork/services.go b/pkg/virtualnetwork/services.go
+index c18045ea..2a7c37fb 100644
+--- a/pkg/virtualnetwork/services.go
++++ b/pkg/virtualnetwork/services.go
+@@ -30,9 +30,9 @@ func addServices(configuration *types.Configuration, s *stack.Stack, ipPool *tap
+ 	}
+ 
+ 	tcpForwarder := forwarder.TCP(s, translation, &natLock, configuration.Ec2MetadataAccess, outbound)
+-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
++	s.SetTransportProtocolHandler(tcp.ProtocolNumber, beyondGateway(configuration, tcpForwarder.HandlePacket))
+ 	udpForwarder := forwarder.UDP(s, translation, &natLock, outbound)
+-	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
++	s.SetTransportProtocolHandler(udp.ProtocolNumber, beyondGateway(configuration, udpForwarder.HandlePacket))
+ 	icmpForwarder := forwarder.ICMP(s, translation, &natLock, outbound)
+ 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, icmpForwarder.HandlePacket)
+ 
+@@ -57,6 +57,21 @@ func addServices(configuration *types.Configuration, s *stack.Stack, ipPool *tap
+ 	return mux, nil
+ }
+ 
++type packetHandler = func(stack.TransportEndpointID, *stack.PacketBuffer) bool
++
++// beyondGateway is the forwarder handler for packets that no service of the
++// gateway takes. With NoGatewayAPI the stack refuses one for the gateway's own
++// address.
++func beyondGateway(configuration *types.Configuration, forward packetHandler) packetHandler {
++	if !configuration.NoGatewayAPI {
++		return forward
++	}
++	gateway := tcpip.AddrFrom4Slice(net.ParseIP(configuration.GatewayIP).To4())
++	return func(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
++		return id.LocalAddress != gateway && forward(id, pkt)
++	}
++}
++
+ func parseNATTable(configuration *types.Configuration) map[tcpip.Address]tcpip.Address {
+ 	translation := make(map[tcpip.Address]tcpip.Address)
+ 	for source, destination := range configuration.NAT {

@@ -32,6 +32,7 @@ crates/client/tests/upgrade_live.rs	runtime	macos,linux,windows	installs v0.3.0 
 crates/client/tests/docker_lifecycle_live.rs	runtime	macos,linux,windows	
 runtime/crates/runtime/tests/next_mode_test.rs	runtime	macos,linux	
 tests/clone_worker.rs	runtime	macos,linux	no VM; needs 6 GB of free disk
+crates/client/tests/network_scope_live.rs	runtime	macos,linux	needs a gvproxy of runtime/scripts/build-gvproxy.sh and the internet
 crates/client/tests/windows_disk_live.rs	runtime	windows	
 crates/client/tests/windows_mounts_live.rs	runtime	windows	
 crates/client/tests/windows_network_live.rs	runtime	windows	

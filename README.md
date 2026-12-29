@@ -536,6 +536,7 @@ config and recreates it once.
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
+| `NANOSB_OUTBOUND_DENY` | macOS and Linux: more destinations that no sandbox may reach, in every `network.scope`: CIDR prefixes separated by commas (`203.0.113.0/24,192.0.2.7/32`). A wrong value fails the start, and so does a gvproxy without outbound limits |
 | `NANOSB_LOG` | Log level for the file log |
 | `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks. For a sandbox whose spec has `pull_policy` `missing` or `never` it has no effect |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
@@ -659,7 +660,7 @@ sandboxes:
     network:
       enabled: true
       mode: tsi             # tsi (default) | bridge
-      scope: any            # any (default) | public | private | group | none
+      scope: any            # any (default) | public | private | group | none (docs/network-scope.md)
       ports: ["8080:80"]
       dns: ["1.1.1.1"]
     docker:

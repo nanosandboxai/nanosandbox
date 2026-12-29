@@ -159,9 +159,7 @@ jobs:
         run: bash runtime/scripts/build-libkrun.sh
 
       - name: Build gvproxy
-        run: |
-          cd runtime/deps/gvproxy
-          GOWORK=off CGO_ENABLED=0 go build -o "$NANOSB_RUNTIME_DIR/bin/gvproxy" ./cmd/gvproxy
+        run: runtime/scripts/build-gvproxy.sh "$NANOSB_RUNTIME_DIR/bin/gvproxy"
 
       - name: Build nanosb CLI (release)
         run: cargo build --release -p nanosb-cli
@@ -193,6 +191,12 @@ jobs:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
           NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
         run: TMPDIR="$E2E_TMP" cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
+
+      - name: Network scopes
+        env:
+          NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
+          NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
+        run: TMPDIR="$E2E_TMP" cargo test -p nanosb-client --test network_scope_live -- --ignored --nocapture
 
       # Only this job's own, by path (docs/ci.md).
       - name: End VMs that a failed test left
@@ -257,7 +261,7 @@ jobs:
           # (`make` names it by its full version.)
           fw="$(find runtime/deps/libkrunfw -maxdepth 1 -name 'libkrunfw.so.5.*' | sort -V | tail -1)"
           install -m 755 "$fw" "$HOME/.nanosandbox/libs/libkrunfw.so.5"
-          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+          runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 
       - name: Build nanosb
         if: steps.kvm.outputs.available == 'true'
