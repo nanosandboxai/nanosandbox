@@ -108,6 +108,11 @@
 - `fb19f561` — a guest that resets its rng device before the VMM's loop has seen that it
   was activated, as a shutdown can, no longer aborts the VM.
 
+- `d2a20ba1` — upstream `v1.19.8` merged (see the next section)
+- `546d0ebc`, `bcfe8bf0` — vsock: a request for credit is not overtaken by a newer credit
+  update, also not while it waits for a buffer of the guest. A command with much input and
+  output hung on Linux
+
 ## What upstream solves of ours, and what not (v1.19.8, 2026-12-29)
 
 All 74 commits of the fork were compared with v1.19.8, with the 7 commits after it on
@@ -165,7 +170,7 @@ the VM's exit code, and our sign that the workload ran, through the ioctls of th
 (`3ef518a0`).
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`fb19f561`, the tip of `nanosandbox` on 2026-12-28; it contains `78c8c5b7`)
+(`bcfe8bf0` since 2026-12-29: `fb19f561`, upstream's `v1.19.8` and two fixes)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 

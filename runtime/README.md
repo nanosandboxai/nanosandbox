@@ -225,7 +225,7 @@ libkrun is consumed as a prebuilt static library from the nanosandbox fork. Buil
 ```
 
 This clones [nanosandboxai/libkrun](https://github.com/nanosandboxai/libkrun)
-branch `nanosandbox` (base upstream v1.19.5) at a pinned SHA, builds it as
+branch `nanosandbox` (base upstream v1.19.8) at a pinned SHA, builds it as
 `libkrun.a`, and places it in `~/.nanosandbox/lib/`. The fork carries the
 nanosandbox customizations (next-mode init, macOS virtiofs hardening) as commits.
 
