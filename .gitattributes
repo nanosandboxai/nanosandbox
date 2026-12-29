@@ -1,0 +1,3 @@
+# Run in a Linux guest or container, also from a Windows checkout
+# (core.autocrlf): windows/deps/build-libkrunfw.ps1.
+runtime/scripts/ci/*netfilter*  text eol=lf

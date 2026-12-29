@@ -3912,11 +3912,11 @@ dependencies = [
 
 [[package]]
 name = "nanosb-win-net"
-version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "uds_windows",
  "windows-sys 0.61.2",
@@ -3924,25 +3924,26 @@ dependencies = [
 
 [[package]]
 name = "nanosb-win-setup"
-version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nanosb-win-vmm"
-version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=f0187c2c2e60602181f11236129deaa09fbbb2dc#f0187c2c2e60602181f11236129deaa09fbbb2dc"
+version = "0.4.0"
 dependencies = [
  "krun-init-blob",
  "libkrun-via-libc",
+ "nanosb-win-net",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "uds_windows",
  "windows-sys 0.61.2",

@@ -462,5 +462,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File verify.ps1 -Part uninstall
 
 Each part writes `<root>\transcript-<part>.txt` (commands, output excerpts,
 one `RESULT [id] PASS|FAIL` line per check) and `<root>\summary-<part>.txt`.
-From the Mac, the project's VM is driven with `scripts/vm/vm-exec.sh --as user`
-in the nanosanbox-win repository.
+From the Mac, the project's VM is driven with
+`windows/scripts/vm/vm-exec.sh --as user`.

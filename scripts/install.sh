@@ -130,9 +130,10 @@ download_verified() {  # <tag> <asset> <file>
     [[ "$got" == "$want" ]] || refuse "Checksum mismatch for $2 (expected ${want}, got ${got}); refusing to install it."
 }
 
-# Resolve "latest" to the newest stable product release. SDK releases share
-# this repository but are not product installers, so ignore `sdk-*` tags.
-# Fall back to the newest non-SDK prerelease when no stable release exists.
+# Resolve "latest" to the newest stable product release: a tag of `v` and a
+# digit. Other releases share this repository (`sdk-v*`, `windows-deps-v*`,
+# `desktop-stable`). Fall back to the newest product prerelease when no stable
+# release exists.
 resolve_latest_tag() {
     local tag
     tag="$(
@@ -144,8 +145,8 @@ resolve_latest_tag() {
             | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
             || true
     )"
-    # An SDK release marked as latest is not a product release: fall back.
-    if [[ -n "$tag" && "$tag" != sdk-* ]]; then
+    # Another release marked as latest is not a product release: fall back.
+    if [[ "$tag" =~ ^v[0-9] ]]; then
         printf '%s\n' "$tag"
         return 0
     fi
@@ -156,7 +157,7 @@ resolve_latest_tag() {
         2>/dev/null \
         | grep '"tag_name":' \
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
-        | grep -v '^sdk-' \
+        | grep -E '^v[0-9]' \
         | head -n 1
 }
 

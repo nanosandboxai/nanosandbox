@@ -110,7 +110,8 @@ remove_binary() {
 # Step 2: Remove runtime dependencies (libkrunfw + gvproxy)
 # =============================================================================
 
-# Resolve "latest" to the most recent release tag, including prereleases.
+# Resolve "latest" to the most recent product release (a tag of `v` and a
+# digit), including prereleases.
 # Required because GitHub's /releases/latest/ redirect only matches stable
 # (non-prerelease) releases — if the repo has only prereleases, the /latest/
 # URL returns 404.
@@ -122,7 +123,7 @@ resolve_deps_version() {
         2>/dev/null \
         | grep '"tag_name":' \
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
-        | grep -v '^sdk-' \
+        | grep -E '^v[0-9]' \
         | head -n 1)"
     printf '%s' "$resolved"
 }

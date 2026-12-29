@@ -1,0 +1,2276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:22:00 +0100
+Subject: [PATCH] virtio/fs/windows: what Windows adds behind a mount point
+ takes its owner
+
+A live mount is a junction in a share of the sandbox that the guest gives to
+its user. The owner is stored on the junction. A file that Windows adds behind
+it later has none stored, and took the share's owner, root, so the user could
+not change it. It takes the owner stored on its nearest mount point now.
+
+- The nearest mount point is the one an inode was found behind when it was
+  made, so nothing is searched, and a folder in the place of a removed mount
+  point is not behind it.
+- A mount point without a stored owner, also inside another one, keeps the
+  rule as before, and so does what is behind it.
+- What the guest moves to a place behind another mount point keeps the owner
+  it was shown with, as on Linux: before the rename, an owner it had from its
+  place is stored on it, and on a folder also the owner that what is in it
+  without one of its own is shown with ($KRUNBELOW). What is in the folder
+  takes that one from then on, at any depth and also what the guest never
+  looked up, with nothing written on it. If the owner cannot be stored, the
+  rename is not done and fails with that error; if the host rename fails after
+  it, $KRUNBELOW is put back as it was. A folder that goes back to where it is
+  shown with that owner anyway gives none any more. A set-id bit that is not
+  shown stays so. Nothing is stored for a rename to another volume, which
+  Windows answers with EXDEV. Also for a folder known under another path, and
+  only where the nearest mount point changes. A chown, and a write that drops
+  privileges, wait for the owner a rename stores, and the other way round.
+  $KRUNBELOW is read for a folder that has a stored uid, again when the
+  folder's ChangeTime has moved, and taken only where a rename has not set it
+  meanwhile; a failure to read it is not kept, and only exactly 8 bytes count.
+  If putting it back after a failed rename fails, it is read from the host
+  again. What was read of the folder's owner before a store is dropped, and
+  after a rename set the mark it is read itself. After a failed rename memory
+  says what the host has. A rename reads the folders' marks as a lookup does,
+  again when a folder's ChangeTime moved, and not within one folder; a mark
+  that cannot be read there counts as none.
+  The stored owner read by name with the attributes is kept as a lookup's
+  read is, so a folder's ChangeTime is known after a getattr too.
+- FAT gives the ID of an entry it removed to the next one it makes, also
+  behind a live mount: an entry whose ID an inode of another type has gets an
+  inode of its own, so a folder made there is a folder to the guest.
+- No folder is announced as a submount any more. One on another volume than
+  its folder is behind a mount point, and so is all of that volume: the guest
+  mounted each such folder of a FAT32 live mount once it went into it, and
+  could not remove it ("Resource busy").
+- The inode that had a reused ID stays the guest's, found by its own number:
+  a request on it gets ENOENT or ESTALE, and its FORGET clears it.
+- A setattr that could not read the stored owner, of a nameless open file or
+  because the read failed, and wrote none, keeps nothing of it. This backend
+  no longer asks the guest for SUBMOUNTS (the shared server still offers it). What a folder gives remembers whether it was read
+  settled, read unsettled, or set by a rename.
+  A hard link behind another mount point keeps the owner as a rename does,
+  with the destination folder's mark read first. The owner is opened for
+  writing only when there is something to write.
+- A change replies with the volume's ChangeTime, not the clock's.
+- What the guest moves to a place reached through a junction is opened by its
+  path from then on, which follows the junction; nothing is searched when it
+  already was.
+- An inode the guest moves by another path than the one it is known under is at
+  its new place afterwards, with what is below it.
+- The owner of a mount point is taken from what was read or written, by
+  ChangeTime: a read only when it is newer, a stored change also in the same
+  tick, and only after the change was stored.
+
+Tests: windows::passthrough, the owner-mount, owner-nested,
+owner-replaced-mount, owner-mount-order, owner-mount-rename,
+owner-mount-failed, owner-two-ways, owner-mount-inner, owner-mount-dead,
+owner-mount-exchange, owner-mount-within, owner-mount-alias,
+owner-mount-deep, owner-mount-refused, owner-mount-chown,
+owner-mount-volume, owner-mount-meanwhile, owner-mount-set-id,
+owner-mount-undone, owner-mount-back, owner-mount-transient,
+owner-mount-remarked, owner-mount-undo-fails, owner-mount-link,
+owner-mount-settled, owner-plain-rename, owner-mount-link-in,
+owner-mount-into-marked, owner-mount-kept-before, owner-mount-settled-point,
+owner-plain-rename-settled, id-given-again, setattr-unread and owner-mount-touch shares; the moved-folder and owner tests run a second time
+with their tree older than a second (`_aged`).
+---
+ src/devices/src/virtio/fs/multikey.rs         |   14 +-
+ .../src/virtio/fs/windows/passthrough.rs      | 1919 ++++++++++++++++-
+ 2 files changed, 1876 insertions(+), 57 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/multikey.rs b/src/devices/src/virtio/fs/multikey.rs
+index e78c06a..45f706d 100644
+--- a/src/devices/src/virtio/fs/multikey.rs
++++ b/src/devices/src/virtio/fs/multikey.rs
+@@ -6,9 +6,9 @@ use std::borrow::Borrow;
+ use std::collections::BTreeMap;
+ 
+ /// A BTreeMap that supports 2 types of keys per value. All the usual restrictions and warnings for
+-/// `std::collections::BTreeMap` also apply to this struct. Additionally, there is a 1:1
+-/// relationship between the 2 key types. In other words, for each `K1` in the map, there is exactly
+-/// one `K2` in the map and vice versa.
++/// `std::collections::BTreeMap` also apply to this struct. Each `K2` leads to one value, and each
++/// value has one `K2`. A value's `K2` may lead to another value since `insert_over` or `rekey` gave
++/// it to that one: the value is then found by its `K1` only.
+ #[derive(Default)]
+ pub struct MultikeyBTreeMap<K1, K2, V>
+ where
+@@ -90,6 +90,14 @@ where
+             })
+     }
+ 
++    /// Insert `v` with main key `k1`, and make `k2` lead to it. A value that `k2` led to before
++    /// stays, found by its own main key only.
++    #[cfg(windows)]
++    pub fn insert_over(&mut self, k1: K1, k2: K2, v: V) {
++        self.alt.insert(k2.clone(), k1.clone());
++        self.main.insert(k1, (k2, v));
++    }
++
+     /// Remove a key from the map, returning the value associated with that key if it was previously
+     /// in the map.
+     ///
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index b8a88ab..ef93037 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
+ use std::ptr;
+ use std::slice;
+ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+-use std::sync::{Arc, Mutex, RwLock};
++use std::sync::{Arc, Mutex, RwLock, Weak};
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+ use libc::S_IFREG;
+@@ -85,6 +85,9 @@ const KRUN_XATTR_EA: &[u8] = b"$KRUNXATTR";
+ // The raw `vfs_cap_data` of `security.capability`, kept apart so dropping it
+ // needs no read.
+ const KRUN_CAP_EA: &[u8] = b"$KRUNCAP";
++// On a folder that the guest moved to where another mount point is nearest: the uid and gid
++// (u32 LE each) that what is in it with no owner of its own is shown with.
++const KRUN_BELOW_EA: &[u8] = b"$KRUNBELOW";
+ const SECURITY_CAPABILITY: &[u8] = b"security.capability";
+ 
+ // A FILE_FULL_EA_INFORMATION header, then the NUL-terminated name and the value.
+@@ -309,6 +312,22 @@ struct InodeAltKey {
+     volume_serial: u64,
+ }
+ 
++/// The owner stored on a mount point, with the ChangeTime it was read at.
++type MountOwner = (i64, (Option<u32>, Option<u32>));
++
++/// How what a moved folder gives was learnt: read at the folder's ChangeTime, read while it
++/// was not settled, or set by a rename (then the mark is read itself at the next lookup).
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Seen {
++    At(i64),
++    Unsettled,
++    Rename,
++}
++
++/// What a moved folder gives to what is in it with no owner of its own, and how that was
++/// learnt.
++type Gives = (Seen, Option<(u32, u32)>);
++
+ struct InodeData {
+     inode: Inode,
+     parent_inode: Inode,
+@@ -321,6 +340,18 @@ struct InodeData {
+     told_type: AtomicU32,
+     // Children of a junction or volume mount point may live on another volume.
+     is_mount_point: bool,
++    // The nearest mount point above it, or folder with `owner_below`: as it was when the
++    // inode was made, and after a rename where the guest moved it.
++    mount_above: Mutex<Option<Weak<InodeData>>>,
++    // For a mount point: the owner stored on it, which what is behind it takes, with the
++    // ChangeTime it was read at.
++    mount_owner: Mutex<Option<MountOwner>>,
++    // For a folder that the guest moved to where another mount point is nearest: the owner
++    // that what is in it with none of its own takes, as stored on it (`$KRUNBELOW`), with the
++    // folder's ChangeTime it was read at, if known. `None` until it is read.
++    owner_below: Mutex<Option<Gives>>,
++    // Serializes reading and writing its stored owner and mode.
++    owner_lock: Mutex<()>,
+     // Whether the way here has no such one, as found by the last lookup. Then nothing is
+     // followed on that way, and the entry can be looked for by its ID when the host has moved
+     // it.
+@@ -373,6 +404,18 @@ impl InodeData {
+         value
+     }
+ 
++    /// Keep `value`, known to be the stored owner and mode at ChangeTime `change_time`, as
++    /// `override_stat` keeps what it reads.
++    fn keep_stat(&self, change_time: i64, value: OverrideStat) {
++        #[cfg(test)]
++        let settled = tests::ALWAYS_SETTLED.get();
++        #[cfg(not(test))]
++        let settled = false;
++        if settled || filetime_now() - change_time >= SETTLED_CHANGE_TIME {
++            *self.override_stat.lock().unwrap() = Some((change_time, value));
++        }
++    }
++
+     fn get_path(&self) -> Arc<PathBuf> {
+         Arc::clone(&self.path.read().unwrap())
+     }
+@@ -1713,6 +1756,101 @@ fn write_new_metadata(
+     }
+ }
+ 
++/// The owner that the nearest mount point above `data`, or moved folder, gives, if it gives
++/// one. A mount point itself keeps its own rule.
++fn mount_owner_above(data: &InodeData) -> Option<(u32, u32)> {
++    if data.is_mount_point {
++        return None;
++    }
++    let point = data.mount_above.lock().unwrap().as_ref()?.upgrade()?;
++    point_owner(&point)
++}
++
++/// The owner that `point` gives to what is behind it with none of its own: a mount point's
++/// as stored on it, a moved folder's as it was moved with.
++fn point_owner(point: &InodeData) -> Option<(u32, u32)> {
++    if !point.is_mount_point {
++        return gives(point);
++    }
++    match *point.mount_owner.lock().unwrap() {
++        Some((_, (uid, gid))) if uid.is_some() || gid.is_some() => {
++            Some((uid.unwrap_or(0), gid.unwrap_or(0)))
++        }
++        _ => None,
++    }
++}
++
++/// What a rename does to the `$KRUNBELOW` of a folder: stored before the host rename, taken
++/// into memory after it.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Below {
++    Same,
++    Marked((u32, u32)),
++    Cleared((u32, u32)),
++}
++
++/// The serial of the volume of what is open as `handle`, as entries record it.
++fn volume_serial_of(handle: HANDLE) -> io::Result<u64> {
++    #[cfg(test)]
++    if tests::OTHER_VOLUME.get() {
++        return get_volume_serial_by_handle(handle).map(|serial| !serial);
++    }
++    get_volume_serial_by_handle(handle)
++}
++
++/// Whether what is found in `data` takes its owner from it, where it has none of its own: a
++/// mount point, or a folder that the guest moved with `owner_below`.
++fn is_point(data: &InodeData) -> bool {
++    data.is_mount_point || gives(data).is_some()
++}
++
++/// The owner that the moved folder `data` gives, as last read or set.
++fn gives(data: &InodeData) -> Option<(u32, u32)> {
++    data.owner_below
++        .lock()
++        .unwrap()
++        .and_then(|(_, owner)| owner)
++}
++
++fn owner_below_value((uid, gid): (u32, u32)) -> Vec<u8> {
++    [uid.to_le_bytes(), gid.to_le_bytes()].concat()
++}
++
++/// Exactly 8 bytes: anything else is not one of ours.
++fn parse_owner_below(value: &[u8]) -> Option<(u32, u32)> {
++    let value: &[u8; 8] = value.try_into().ok()?;
++    let uid = u32::from_le_bytes(value[..4].try_into().ok()?);
++    let gid = u32::from_le_bytes(value[4..].try_into().ok()?);
++    Some((uid, gid))
++}
++
++/// The owner of the mount point `data` as of ChangeTime `at`: as read, or as `written` by a
++/// change. Replies come in any order, and ChangeTime moves by ticks: a read takes the place
++/// of a later one only, a write also of one of the same time.
++fn mount_owner_seen(data: &InodeData, at: i64, stored: OverrideStat, written: bool) {
++    let mut owner = data.mount_owner.lock().unwrap();
++    if owner.is_none_or(|(known, _)| known < at || written && known == at) {
++        *owner = Some((at, (stored.0, stored.1)));
++    }
++}
++
++/// Whether both are the same mount point, or none.
++fn same_mount_point(a: &Option<Weak<InodeData>>, b: &Option<Weak<InodeData>>) -> bool {
++    match (a, b) {
++        (None, None) => true,
++        (Some(a), Some(b)) => Weak::ptr_eq(a, b),
++        _ => false,
++    }
++}
++
++/// The nearest mount point, or moved folder, for what is found in `parent`.
++fn nearest_mount_point(parent: &Arc<InodeData>) -> Option<Weak<InodeData>> {
++    match is_point(parent) {
++        true => Some(Arc::downgrade(parent)),
++        false => parent.mount_above.lock().unwrap().clone(),
++    }
++}
++
+ /// Clear suid/sgid bits from mode.
+ /// sgid is cleared only if group executable bit is set.
+ fn clear_suid_sgid(mode: u32) -> u32 {
+@@ -2170,7 +2308,6 @@ pub struct PassthroughFs {
+     file_slots: &'static FileSlots,
+ 
+     writeback: AtomicBool,
+-    announce_submounts: AtomicBool,
+     cfg: Config,
+ 
+     /// The files the guest has open, per inode.
+@@ -2210,7 +2347,6 @@ impl PassthroughFs {
+             budget: &budget::VM,
+             file_slots: &FILE_SLOTS,
+             writeback: AtomicBool::new(false),
+-            announce_submounts: AtomicBool::new(false),
+             cfg,
+             open_files: Mutex::new(BTreeMap::new()),
+         })
+@@ -2837,6 +2973,290 @@ impl PassthroughFs {
+         self.check_room(moved.sum())
+     }
+ 
++    /// After a rename to `at` in `parent`, from a place whose nearest mount point was another
++    /// one: what moved is behind the mount point of where it is now. What the guest knows
++    /// below it and found by way of the old one is behind what moved now, a folder that gives
++    /// its own (`keep_shown_owner`), and so keeps what it was shown with. What was behind the
++    /// folder while it gave one, and it gives none any more, is behind the new place's. Nothing
++    /// is written here. What is behind a mount point that moved with it keeps that one.
++    /// `moved` is the inode that moved, also when the guest knows it under another path.
++    fn mount_point_after_rename(&self, at: &Path, parent: &Arc<InodeData>, moved: Option<Inode>) {
++        #[cfg(test)]
++        tests::OWNER_PASSES.set(tests::OWNER_PASSES.get() + 1);
++        let Some(moved) = moved.and_then(|inode| self.inode_data(inode).ok()) else {
++            return;
++        };
++        let outer = nearest_mount_point(parent);
++        let old = moved.mount_above.lock().unwrap().clone();
++        let itself = Some(Arc::downgrade(&moved));
++        let gives = is_point(&moved);
++        let inner = match gives {
++            true => itself.clone(),
++            false => outer.clone(),
++        };
++        for data in self.known_below(at, Some(moved.inode)) {
++            if data.inode == moved.inode {
++                *data.mount_above.lock().unwrap() = outer.clone();
++                continue;
++            }
++            let above = data.mount_above.lock().unwrap().clone();
++            if same_mount_point(&above, &old) || !gives && same_mount_point(&above, &itself) {
++                *data.mount_above.lock().unwrap() = inner.clone();
++            }
++        }
++    }
++
++    /// What the guest knows at `at` and below it, after a rename to there: by its path, and
++    /// for `moved`, the inode that moved, also by the folders it was found in.
++    fn known_below(&self, at: &Path, moved: Option<Inode>) -> Vec<Arc<InodeData>> {
++        let inodes = self.inodes.read().unwrap();
++        let under_moved = |data: &InodeData| {
++            let Some(moved) = moved else {
++                return false;
++            };
++            let mut inode = data.inode;
++            for _ in 0..256 {
++                if inode == moved {
++                    return true;
++                }
++                match inodes.get(&inode) {
++                    Some(data) if data.parent_inode != inode => inode = data.parent_inode,
++                    _ => return false,
++                }
++            }
++            false
++        };
++        let values = inodes.values();
++        let below = values.filter(|data| data.get_path().starts_with(at) || under_moved(data));
++        below.cloned().collect()
++    }
++
++    /// After a rename to `at`: the inode that moved may be known under another path, through
++    /// a junction, which the rename did not match. It and what is below it are at `at` now.
++    fn repath_moved(&self, at: &Path, moved: Option<Inode>) {
++        let Some(data) = moved.and_then(|inode| self.inode_data(inode).ok()) else {
++            return;
++        };
++        let old = data.get_path();
++        if *old != at {
++            self.update_paths_after_rename(&[(&old, at)]);
++        }
++    }
++
++    /// After a rename to `at` in `parent`: if the way there has a junction, what moved and
++    /// what the guest knows below it is opened by its path from now on, which follows it.
++    /// What moved may be so already, and then what was found through it is too.
++    fn by_id_after_rename(&self, at: &Path, parent: &InodeData, moved: Option<Inode>) {
++        if parent.is_by_id() && !parent.is_mount_point {
++            return;
++        }
++        let moved_data = moved.and_then(|inode| self.inode_data(inode).ok());
++        if moved_data.is_some_and(|data| !data.is_by_id()) {
++            return;
++        }
++        for data in self.known_below(at, moved) {
++            data.by_id.store(false, Ordering::Relaxed);
++        }
++    }
++
++    /// Before a rename or a link of `data` into the folder `to`, open as `to_dir`, where
++    /// another mount point is nearest: store the owner it is shown with, where it has none
++    /// stored, and on a folder also the owner that what is in it with none of its own is shown
++    /// with (`$KRUNBELOW`), as Linux keeps owners across a rename. One write, however much is
++    /// in the folder, also what the guest never looked up. A folder that gives one and goes
++    /// where that is what it would be shown anyway gives none any more. A set-id bit that is
++    /// not shown, as its owner is not stored, stays so. Nothing for another volume, where
++    /// Windows refuses (EXDEV) and `mv` copies instead. A volume without extended attributes
++    /// stores nothing; any other failure is the rename's, which is then not done. What it
++    /// means for the folder is taken into memory once the rename is done (`took_below`), and
++    /// undone if it fails (`undo_below`).
++    fn keep_shown_owner(
++        &self,
++        data: &InodeData,
++        to: &Arc<InodeData>,
++        to_dir: &HandleGuard,
++    ) -> io::Result<Below> {
++        if data.is_mount_point
++            || data.inode == fuse::ROOT_ID
++            || !matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete)
++        {
++            return Ok(Below::Same);
++        }
++        // Two volumes with the same serial, as a cloned disk has, count as one here, as they
++        // do for the inode table.
++        let serial = volume_serial_of(to_dir.as_raw()).map_err(win_err_to_linux)?;
++        if serial != data.volume_serial {
++            return Ok(Below::Same);
++        }
++        let folder = data.entry_type == EntryType::Directory;
++        if folder {
++            // Not knowing what the folder gives would overwrite it.
++            self.load_owner_below(data)?;
++        }
++        // Not while a chown of it is under way.
++        let _owner = data.owner_lock.lock().unwrap();
++        let handle = self.open_stored(data, FILE_READ_EA)?;
++        let stored = read_metadata_by_handle(handle.as_raw());
++        // A volume without extended attributes: there the share's owner is everyone's.
++        if stored.as_ref().is_err_and(eas_unsupported) {
++            return Ok(Below::Same);
++        }
++        let (uid, gid, mode) = stored.map_err(win_err_to_linux)?;
++        // It gives both.
++        let (Some(shown_uid), Some(shown_gid), _) = self.with_owner(data, (None, None, None))
++        else {
++            return Ok(Below::Same);
++        };
++        let hidden = mode.filter(|&mode| sets_id(mode)).map(|mode| {
++            let uid_bit = if uid.is_none() { S_ISUID } else { 0 };
++            let gid_bit = if gid.is_none() { S_ISGID } else { 0 };
++            mode & !(uid_bit | gid_bit)
++        });
++        let mut values = lx_metadata_values((
++            uid.is_none().then_some(shown_uid),
++            gid.is_none().then_some(shown_gid),
++            hidden.filter(|&hidden| Some(hidden) != mode),
++        ));
++        let below = match gives(data) {
++            _ if !folder => Below::Same,
++            None => Below::Marked((shown_uid, shown_gid)),
++            Some(owner) if owner == self.owner_in(to, data.volume_serial) => Below::Cleared(owner),
++            Some(_) => Below::Same,
++        };
++        match below {
++            Below::Marked(owner) => values.push((KRUN_BELOW_EA, owner_below_value(owner))),
++            Below::Cleared(_) => values.push((KRUN_BELOW_EA, Vec::new())),
++            Below::Same => {}
++        }
++        if values.is_empty() {
++            return Ok(Below::Same);
++        }
++        // Write access only where something is written.
++        let handle = self.open_stored(data, FILE_READ_EA | FILE_WRITE_EA)?;
++        #[cfg(test)]
++        tests::before_owner_write();
++        let written = set_eas(handle.as_raw(), &ea_pairs(&values));
++        // A volume without extended attributes: there the share's owner is everyone's.
++        if written.as_ref().is_err_and(eas_unsupported) {
++            return Ok(Below::Same);
++        }
++        written.map_err(win_err_to_linux)?;
++        // What was read of it before is not what it has now.
++        *data.override_stat.lock().unwrap() = None;
++        Ok(below)
++    }
++
++    /// The rename of `data` is done: what `keep_shown_owner` stored for the folder counts.
++    fn took_below(&self, data: Option<&Arc<InodeData>>, below: Below) {
++        let Some(data) = data else {
++            return;
++        };
++        match below {
++            Below::Marked(owner) => {
++                *data.owner_below.lock().unwrap() = Some((Seen::Rename, Some(owner)))
++            }
++            Below::Cleared(_) => *data.owner_below.lock().unwrap() = Some((Seen::Rename, None)),
++            Below::Same => {}
++        }
++    }
++
++    /// The rename of `data` failed: `$KRUNBELOW` is as it was before `keep_shown_owner`. The
++    /// owner it stored stays, which is the one shown. Memory then says what the host has: the
++    /// value put back, or, if that fails too, the one `keep_shown_owner` stored. Either is
++    /// read itself at the next lookup, not by a uid read before.
++    fn undo_below(&self, data: Option<&Arc<InodeData>>, below: Below) {
++        let Some(data) = data else {
++            return;
++        };
++        let (value, back, stays) = match below {
++            Below::Marked(owner) => (Vec::new(), None, Some(owner)),
++            Below::Cleared(owner) => (owner_below_value(owner), Some(owner), None),
++            Below::Same => return,
++        };
++        let _owner = data.owner_lock.lock().unwrap();
++        let undone = self
++            .open_stored(data, FILE_READ_EA | FILE_WRITE_EA)
++            .and_then(|handle| {
++                #[cfg(test)]
++                if tests::UNDO_FAULT.get() {
++                    return Err(io::Error::from_raw_os_error(libc::EIO));
++                }
++                set_eas(handle.as_raw(), &[(KRUN_BELOW_EA, &value)]).map_err(win_err_to_linux)
++            });
++        let host = match undone {
++            Err(e) => {
++                warn!(
++                    "Fs: a rename of {} failed, and its $KRUNBELOW stays: {e}",
++                    data.inode
++                );
++                stays
++            }
++            Ok(()) => {
++                *data.override_stat.lock().unwrap() = None;
++                back
++            }
++        };
++        *data.owner_below.lock().unwrap() = Some((Seen::Rename, host));
++    }
++
++    /// The owner that an entry with none of its own, not a mount point and on the volume
++    /// `volume_serial`, is shown with in the folder `folder`.
++    fn owner_in(&self, folder: &Arc<InodeData>, volume_serial: u64) -> (u32, u32) {
++        let point = nearest_mount_point(folder).and_then(|point| point.upgrade());
++        match point.as_deref().and_then(point_owner) {
++            Some(owner) => owner,
++            None if volume_serial == self.root_volume_serial => *self.root_owner.read().unwrap(),
++            None => (0, 0),
++        }
++    }
++
++    /// Read what the folder of `data` gives to what is in it with no owner of its own
++    /// (`owner_below`): once, and again when its ChangeTime, as its attributes were last read,
++    /// is another than the one it was read at, as another sandbox may have marked it. A
++    /// folder without a stored uid gives none, as `keep_shown_owner` stores one with the mark:
++    /// it is not opened, unless a rename set what it gives. Only an answer is kept: after a
++    /// failure it is read again next time. A value a rename set meanwhile stays.
++    fn load_owner_below(&self, data: &InodeData) -> io::Result<()> {
++        if data.is_mount_point
++            || data.inode == fuse::ROOT_ID
++            || data.entry_type != EntryType::Directory
++            || !matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete)
++        {
++            return Ok(());
++        }
++        let cached = *data.override_stat.lock().unwrap();
++        let at = cached.map(|(at, _)| at);
++        let seen = *data.owner_below.lock().unwrap();
++        if let Some((read_at, _)) = seen
++            && at.is_none_or(|at| read_at == Seen::At(at))
++        {
++            return Ok(());
++        }
++        // Set by a rename: whether it has a uid now is not what was read before it.
++        let has_uid = match (seen, cached) {
++            (Some((Seen::Rename, _)), _) => true,
++            (_, Some((_, stored))) => stored.0.is_some(),
++            (_, None) => self.read_stored(data)?.0.is_some(),
++        };
++        let value = match has_uid {
++            false => None,
++            true => {
++                let handle = self.open_stored(data, FILE_READ_EA)?;
++                let eas = query_eas(handle.as_raw(), &[KRUN_BELOW_EA]).map_err(win_err_to_linux)?;
++                let found = eas
++                    .iter()
++                    .find(|(name, _)| name.eq_ignore_ascii_case(KRUN_BELOW_EA));
++                found.and_then(|(_, value)| parse_owner_below(value))
++            }
++        };
++        #[cfg(test)]
++        tests::before_below_store();
++        let mut slot = data.owner_below.lock().unwrap();
++        if *slot == seen {
++            *slot = Some((at.map_or(Seen::Unsettled, Seen::At), value));
++        }
++        Ok(())
++    }
+     /// Point the cached paths a rename moved from `old` to `new` at their new
+     /// names. The guest keeps the inode it held before the rename, so without
+     /// this a path-based operation on the moved entry, or on a child of a moved
+@@ -2860,20 +3280,23 @@ impl PassthroughFs {
+ 
+     /// `stored` with the owner `data` is reported to have: a uid or gid the host has no
+     /// value for is the shared directory's, so an entry a host program adds or replaces
+-    /// belongs to whom the guest gave the share. A mount point the host made, and an entry
+-    /// on another volume behind one, does not take it and is root's.
++    /// belongs to whom the guest gave the share. Behind a mount point that the guest gave to
++    /// someone, as a live mount, it is the mount point's, and in a folder that the guest moved
++    /// from there, the one it was shown with then. A mount point the host made, and an entry
++    /// on another volume behind one, does not take the share's and is root's.
+     fn with_owner(&self, data: &InodeData, stored: OverrideStat) -> OverrideStat {
+         let (uid, gid, mode) = stored;
+         let (root_uid, root_gid) = *self.root_owner.read().unwrap();
+         if data.inode == fuse::ROOT_ID {
+             return (Some(root_uid), Some(root_gid), mode);
+         }
+-        let (default_uid, default_gid) =
+-            if data.volume_serial == self.root_volume_serial && !data.is_mount_point {
++        let (default_uid, default_gid) = match mount_owner_above(data) {
++            Some(owner) => owner,
++            None if data.volume_serial == self.root_volume_serial && !data.is_mount_point => {
+                 (root_uid, root_gid)
+-            } else {
+-                (0, 0)
+-            };
++            }
++            None => (0, 0),
++        };
+         (uid.or(Some(default_uid)), gid.or(Some(default_gid)), mode)
+     }
+ 
+@@ -2890,11 +3313,18 @@ impl PassthroughFs {
+         let override_stat = match self.cfg.semantics {
+             PermissionSemantics::LinuxComplete => {
+                 let stat = match stored {
+-                    Stored::Known(stat) => stat,
++                    Stored::Known(stat) => {
++                        data.keep_stat(info.ChangeTime, stat);
++                        stat
++                    }
+                     Stored::Unknown => {
+                         data.override_stat(info.ChangeTime, || self.read_stored(data))
+                     }
+                 };
++                if data.is_mount_point {
++                    let written = matches!(stored, Stored::Known(_));
++                    mount_owner_seen(data, info.ChangeTime, stat, written);
++                }
+                 Some(without_unowned_set_id(self.with_owner(data, stat), stat))
+             }
+             PermissionSemantics::LinuxSimplified
+@@ -2922,6 +3352,7 @@ impl PassthroughFs {
+             return;
+         }
+ 
++        let _owner = data.owner_lock.lock().unwrap();
+         let stored = match self.open_stored(data, FILE_READ_EA | FILE_WRITE_EA) {
+             Ok(stored) => stored,
+             Err(e) => {
+@@ -3080,6 +3511,8 @@ impl PassthroughFs {
+             volume_serial,
+         };
+ 
++        // A failure leaves it to the next lookup.
++        let _ = self.load_owner_below(parent_data);
+         let by_id = parent_data.is_by_id() && !parent_data.is_mount_point;
+         let name = child_path.file_name().and_then(OsStr::to_str);
+         let name = CString::new(name.unwrap_or_default()).map_err(|_| einval())?;
+@@ -3094,8 +3527,13 @@ impl PassthroughFs {
+                 io::Result::Ok(Arc::clone(existing))
+             };
+ 
++            // FAT gives the ID of an entry it removed to the next one it makes. One of
++            // another type is another file: it gets an inode of its own, and the old one, which
++            // has no entry any more, leaves the table.
++            let entry_type = type_of(file_info);
++            let same = |existing: &&Arc<InodeData>| existing.entry_type == entry_type;
+             let map = self.inodes.read().unwrap();
+-            if let Some(existing) = map.get_alt(&alt_key) {
++            if let Some(existing) = map.get_alt(&alt_key).filter(same) {
+                 handle_existing(existing)?
+             } else {
+                 drop(map);
+@@ -3104,11 +3542,19 @@ impl PassthroughFs {
+ 
+                 // To avoid a potential race when 2 threads tries to lookup for the same file
+                 // we check again the existance of the entry after acquiring the write lock
+-                if let Some(existing) = write_map.get_alt(&alt_key) {
++                if let Some(existing) = write_map.get_alt(&alt_key).filter(same) {
+                     handle_existing(existing)?
+                 } else {
+                     self.check_entry(None, parent, &name, child_path)?;
+                     let room = self.budget.count(inode_bytes(child_path));
++                    let mount_above = match write_map.get(&parent) {
++                        Some(above) => nearest_mount_point(above),
++                        // Forgotten meanwhile: what it was behind.
++                        None if !is_point(parent_data) => {
++                            parent_data.mount_above.lock().unwrap().clone()
++                        }
++                        None => None,
++                    };
+                     // Safe to create a new one now
+                     let inode = self.inode_alloc.next();
+                     let data = Arc::new(InodeData {
+@@ -3120,6 +3566,10 @@ impl PassthroughFs {
+                         is_mount_point: file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
+                             != 0
+                             && file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT,
++                        mount_above: Mutex::new(mount_above),
++                        mount_owner: Mutex::default(),
++                        owner_below: Mutex::default(),
++                        owner_lock: Mutex::new(()),
+                         by_id: AtomicBool::new(by_id),
+                         created: AtomicI64::new(file_info.CreationTime),
+                         told_type: AtomicU32::new(0),
+@@ -3132,7 +3582,9 @@ impl PassthroughFs {
+                         xattr_lock: Mutex::new(()),
+                         told: Told::default(),
+                     });
+-                    write_map.insert(inode, alt_key, Arc::clone(&data));
++                    // Not `insert`, which would take the inode of another type that has
++                    // the ID out of the table while the guest may still hold it.
++                    write_map.insert_over(inode, alt_key, Arc::clone(&data));
+                     data
+                 }
+             }
+@@ -3141,15 +3593,10 @@ impl PassthroughFs {
+ 
+         let st = self.attr_of(ctx, &data, file_info, handle, stored);
+ 
+-        let mut attr_flags = 0u32;
+-        if st.st_mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32
+-            && self.announce_submounts.load(Ordering::Relaxed)
+-        {
+-            // Different volume ⟹ submount
+-            if volume_serial != parent_data.volume_serial {
+-                attr_flags |= fuse::ATTR_SUBMOUNT;
+-            }
+-        }
++        // No folder is announced as a submount. One on another volume than its folder is
++        // behind a mount point, and so is all of that volume: the guest would mount each
++        // such folder it goes into, and could not remove it ("Resource busy").
++        let attr_flags = 0u32;
+ 
+         Ok(Entry {
+             inode,
+@@ -3564,6 +4011,10 @@ impl FileSystem for PassthroughFs {
+                 // openat() refuses a reparse point as the shared root.
+                 entry_type: EntryType::Directory,
+                 is_mount_point: false,
++                mount_above: Mutex::default(),
++                mount_owner: Mutex::default(),
++                owner_below: Mutex::default(),
++                owner_lock: Mutex::new(()),
+                 by_id: AtomicBool::new(true),
+                 created: AtomicI64::new(file_info.CreationTime),
+                 told_type: AtomicU32::new(0),
+@@ -3587,10 +4038,9 @@ impl FileSystem for PassthroughFs {
+             opts |= FsOptions::WRITEBACK_CACHE;
+             self.writeback.store(true, Ordering::Relaxed);
+         }
+-        if capable.contains(FsOptions::SUBMOUNTS) {
+-            opts |= FsOptions::SUBMOUNTS;
+-            self.announce_submounts.store(true, Ordering::Relaxed);
+-        }
++        // No SUBMOUNTS: no folder is announced as one (see `entry_from_info`). The shared
++        // server offers it for every backend, so the guest may still agree to it; it then
++        // mounts nothing on its own.
+ 
+         Ok(opts)
+     }
+@@ -3602,7 +4052,6 @@ impl FileSystem for PassthroughFs {
+         inodes.clear();
+         self.names.clear();
+         self.writeback.store(false, Ordering::Relaxed);
+-        self.announce_submounts.store(false, Ordering::Relaxed);
+         let h = std::mem::replace(
+             &mut *self.root_handle.write().unwrap(),
+             INVALID_HANDLE_VALUE,
+@@ -3958,6 +4407,8 @@ impl FileSystem for PassthroughFs {
+                 if valid.intersects(SetattrValid::MODE | SetattrValid::UID | SetattrValid::GID)
+                     || needs_suid_clear
+                 {
++                    // Not while a rename stores the owner it is shown with.
++                    let _owner = data.owner_lock.lock().unwrap();
+                     // Single read to inspect current state
+                     let stored = match self.open_stored(&data, FILE_READ_EA | FILE_WRITE_EA) {
+                         // Without a name there is no way to run the file again, so nothing
+@@ -3973,10 +4424,12 @@ impl FileSystem for PassthroughFs {
+                         }
+                         result => Some(result?),
+                     };
+-                    let (mut current_uid, mut current_gid, mut current_mode) = stored
++                    let read = stored
+                         .as_ref()
+-                        .and_then(|stored| read_metadata_by_handle(stored.as_raw()).ok())
+-                        .unwrap_or_default();
++                        .map(|stored| read_metadata_by_handle(stored.as_raw()));
++                    let read_back = matches!(read, Some(Ok(_)));
++                    let (mut current_uid, mut current_gid, mut current_mode) =
++                        read.and_then(Result::ok).unwrap_or_default();
+ 
+                     let mut override_changed = false;
+ 
+@@ -4052,7 +4505,12 @@ impl FileSystem for PassthroughFs {
+ 
+                     // The stored metadata now holds these values, so the reply can
+                     // skip reading it back.
+-                    known_override = Some((current_uid, current_gid, current_mode));
++                    // Only what it read or wrote: a nameless open file it could not open,
++                    // or stored metadata it could not read, tells nothing.
++                    known_override = stored
++                        .is_some()
++                        .then_some((current_uid, current_gid, current_mode))
++                        .filter(|_| read_back || override_changed);
+                 }
+             }
+         }
+@@ -4151,8 +4609,10 @@ impl FileSystem for PassthroughFs {
+             changed = true;
+         }
+ 
++        // The volume's: it may count in coarser ticks than the clock.
+         if changed {
+-            info.ChangeTime = now_ft as i64;
++            let now = get_file_info_by_handle(h);
++            info.ChangeTime = now.map_or(now_ft as i64, |now| now.ChangeTime);
+         }
+ 
+         // The guest goes by the size in the reply, and the server must know which one it
+@@ -4387,6 +4847,27 @@ impl FileSystem for PassthroughFs {
+         // it the size as well.
+         let moved = self.known_at(olddir, oldname);
+         let target = self.known_at(newdir, newname);
++        let moved_inode = moved.as_ref().map(|data| data.inode);
++        // What the folders give decides whether the move crosses a point: read here, again
++        // when a folder's ChangeTime moved, and not for a move within one folder. A failure
++        // counts as none, as for a lookup.
++        if !Arc::ptr_eq(&old_data, &new_data) {
++            for folder in [&old_data, &new_data] {
++                let _ = self.load_owner_below(folder);
++            }
++        }
++        // Only where the nearest mount point is another one does anything change below: for
++        // the folders, or for what moved, which may have been found by another way.
++        let crossed = |data: Option<&Arc<InodeData>>,
++                       from: &Arc<InodeData>,
++                       to: &Arc<InodeData>| {
++            let to = nearest_mount_point(to);
++            !same_mount_point(&nearest_mount_point(from), &to)
++                || data
++                    .is_some_and(|data| !same_mount_point(&data.mount_above.lock().unwrap(), &to))
++        };
++        let crossed_here = crossed(moved.as_ref(), &old_data, &new_data);
++        let crossed_back = exchange && crossed(target.as_ref(), &new_data, &old_data);
+         let renamed = |exchanged: bool| {
+             self.forget_name(newdir, newname);
+             self.forget_name(olddir, oldname);
+@@ -4410,30 +4891,69 @@ impl FileSystem for PassthroughFs {
+             }
+         };
+ 
+-        if exchange {
+-            // Windows cannot exchange two entries, so it takes three steps and a name that
+-            // nothing has.
+-            let unused = format!(
+-                ".krun-exchange-{}-{}",
+-                std::process::id(),
+-                self.next_handle.fetch_add(1, Ordering::Relaxed)
+-            );
+-            let unused = std::ffi::CString::new(unused).map_err(|_| einval())?;
+-            let aside = (&new_dir, unused.as_c_str());
+-            rename_entry(new, aside, false).map_err(win_err_to_linux)?;
+-            if let Err(e) = rename_entry(old, new, false) {
+-                let _ = rename_entry(aside, new, false);
+-                return Err(win_err_to_linux(e));
+-            }
+-            if let Err(e) = rename_entry(aside, old, false) {
+-                let _ = rename_entry(new, old, false);
+-                let _ = rename_entry(aside, new, false);
+-                return Err(win_err_to_linux(e));
++        // Before, so that a failure leaves everything as it was.
++        let below_here = match &moved {
++            Some(data) if crossed_here => self.keep_shown_owner(data, &new_data, &new_dir)?,
++            _ => Below::Same,
++        };
++        let below_back = match &target {
++            Some(data) if crossed_back => match self.keep_shown_owner(data, &old_data, &old_dir) {
++                Ok(below) => below,
++                Err(e) => {
++                    self.undo_below(moved.as_ref(), below_here);
++                    return Err(e);
++                }
++            },
++            _ => Below::Same,
++        };
++        let done = (|| {
++            if exchange {
++                // Windows cannot exchange two entries, so it takes three steps and a name that
++                // nothing has.
++                let unused = format!(
++                    ".krun-exchange-{}-{}",
++                    std::process::id(),
++                    self.next_handle.fetch_add(1, Ordering::Relaxed)
++                );
++                let unused = std::ffi::CString::new(unused).map_err(|_| einval())?;
++                let aside = (&new_dir, unused.as_c_str());
++                rename_entry(new, aside, false).map_err(win_err_to_linux)?;
++                if let Err(e) = rename_entry(old, new, false) {
++                    let _ = rename_entry(aside, new, false);
++                    return Err(win_err_to_linux(e));
++                }
++                if let Err(e) = rename_entry(aside, old, false) {
++                    let _ = rename_entry(new, old, false);
++                    let _ = rename_entry(aside, new, false);
++                    return Err(win_err_to_linux(e));
++                }
++            } else {
++                rename_entry(old, new, flags == 0).map_err(win_err_to_linux)?;
+             }
+-        } else {
+-            rename_entry(old, new, flags == 0).map_err(win_err_to_linux)?;
++            io::Result::Ok(())
++        })();
++        if let Err(e) = done {
++            self.undo_below(moved.as_ref(), below_here);
++            self.undo_below(target.as_ref(), below_back);
++            return Err(e);
+         }
++        self.took_below(moved.as_ref(), below_here);
++        self.took_below(target.as_ref(), below_back);
+         self.update_paths_after_rename(moves);
++        let other = target.as_ref().map(|data| data.inode);
++        // First where it is, then how it is opened: the owner is read there.
++        self.repath_moved(&new_path, moved_inode);
++        self.by_id_after_rename(&new_path, &new_data, moved_inode);
++        if exchange {
++            self.repath_moved(&old_path, other);
++            self.by_id_after_rename(&old_path, &old_data, other);
++        }
++        if crossed_here {
++            self.mount_point_after_rename(&new_path, &new_data, moved_inode);
++        }
++        if crossed_back {
++            self.mount_point_after_rename(&old_path, &old_data, other);
++        }
+         renamed(exchange);
+         Ok(())
+     }
+@@ -4465,6 +4985,14 @@ impl FileSystem for PassthroughFs {
+             create_disposition: FILE_OPEN,
+             create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+         };
++        // A name behind another mount point: the owner it is shown with is stored first, as for
++        // a rename, so that it is the same by either name. What the folder gives decides it.
++        let _ = self.load_owner_below(&parent_data);
++        let to = nearest_mount_point(&parent_data);
++        let elsewhere = !same_mount_point(&data.mount_above.lock().unwrap(), &to);
++        if elsewhere {
++            self.keep_shown_owner(&data, &parent_data, &dir)?;
++        }
+         let file = self.open_same(&data, &flags)?;
+         let mut cleanup = CreatedEntry::pending(&dir, newname);
+         // The metadata belongs to the file, so the new link has it. An existing name is an
+@@ -5161,6 +5689,18 @@ mod tests {
+     use super::super::super::read_only::PassthroughFsRo;
+     use super::*;
+ 
++    pub(super) fn before_owner_write() {
++        if let Some(pause) = BEFORE_OWNER_WRITE.take() {
++            pause();
++        }
++    }
++
++    pub(super) fn before_below_store() {
++        if let Some(meanwhile) = BEFORE_BELOW_STORE.take() {
++            meanwhile();
++        }
++    }
++
+     /// How extended attributes fail, with the Win32 error code.
+     #[derive(Clone, Copy)]
+     pub(super) enum EaFault {
+@@ -5193,6 +5733,20 @@ mod tests {
+     thread_local! {
+         /// The fault this thread's calls meet.
+         pub(super) static EA_FAULT: Cell<EaFault> = const { Cell::new(EaFault::None) };
++        /// How often owners were moved along after a rename.
++        pub(super) static OWNER_PASSES: Cell<u32> = const { Cell::new(0) };
++        /// Whether what a reply tells of the stored owner is kept whatever its ChangeTime.
++        pub(super) static ALWAYS_SETTLED: Cell<bool> = const { Cell::new(false) };
++        /// Whether the destination of a rename is on another volume, to the server.
++        pub(super) static OTHER_VOLUME: Cell<bool> = const { Cell::new(false) };
++        /// Whether putting back the `$KRUNBELOW` of a failed rename fails.
++        pub(super) static UNDO_FAULT: Cell<bool> = const { Cell::new(false) };
++        /// Run once, before what a folder gives is kept in memory at a lookup.
++        pub(super) static BEFORE_BELOW_STORE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++            const { std::cell::RefCell::new(None) };
++        /// Run once, between reading and writing the owner a rename keeps.
++        pub(super) static BEFORE_OWNER_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++            const { std::cell::RefCell::new(None) };
+     }
+ 
+     const CTX: Context = Context {
+@@ -8465,6 +9019,1263 @@ mod tests {
+         });
+     }
+ 
++    /// A live mount: the guest gives the mount point to its user, and what Windows adds
++    /// behind it later is the user's too.
++    #[test]
++    fn what_windows_adds_behind_a_mount_point_takes_its_owner() {
++        what_windows_adds_behind_a_mount_point_takes_its_owner_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn what_windows_adds_behind_a_mount_point_takes_its_owner_aged() {
++        what_windows_adds_behind_a_mount_point_takes_its_owner_in(true);
++    }
++
++    fn what_windows_adds_behind_a_mount_point_takes_its_owner_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("sub")).unwrap();
++        fs::write(beside.join("before"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = fs.lookup(CTX, top, c"m1").unwrap();
++        assert_eq!(owner(&m1.attr), (0, 0));
++        let m1 = m1.inode;
++        // Not yet given to anyone: the share's owner, as before.
++        assert_eq!(owner_of(&fs, m1, c"before"), (0, 0));
++        assert_eq!(
++            chown(&fs, m1, Some(1000), Some(1001)).unwrap(),
++            (1000, 1001)
++        );
++        fs::write(beside.join("added"), b"from windows").unwrap();
++        fs::write(beside.join("sub").join("deep"), b"").unwrap();
++        fs::write(beside.join("own"), b"").unwrap();
++        write_lx_metadata(&beside.join("own"), (Some(5), Some(6), None)).unwrap();
++        let sub = fs.lookup(CTX, m1, c"sub").unwrap().inode;
++        for (parent, name) in [(m1, c"added"), (sub, c"deep")] {
++            assert_eq!(owner_of(&fs, parent, name), (1000, 1001), "{name:?}");
++        }
++        assert_eq!(owner_of(&fs, m1, c"own"), (5, 6));
++        // The share itself and what is beside the mount point keep theirs.
++        fs::write(share.root.join("beside.txt"), b"").unwrap();
++        assert_eq!(owner_of(&fs, top, c"beside.txt"), (0, 0));
++        // Another server, as after a restart: the mount point is looked up on the way.
++        let again = share.served();
++        let m1 = again.lookup(CTX, top, c"m1").unwrap();
++        assert_eq!(owner(&m1.attr), (1000, 1001));
++        assert_eq!(owner_of(&again, m1.inode, c"added"), (1000, 1001));
++    }
++
++    /// A mount point inside one that was given away, given to no one: it and what is behind it
++    /// keep the rule as before. Given an owner, what is behind it takes that one.
++    #[test]
++    fn a_mount_point_in_another_keeps_its_own_rule() {
++        a_mount_point_in_another_keeps_its_own_rule_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_mount_point_in_another_keeps_its_own_rule_aged() {
++        a_mount_point_in_another_keeps_its_own_rule_in(true);
++    }
++
++    fn a_mount_point_in_another_keeps_its_own_rule_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-nested", aged));
++        let (outer, inner) = (share.base.join("outer"), share.base.join("inner"));
++        fs::create_dir_all(&outer).unwrap();
++        fs::create_dir_all(&inner).unwrap();
++        fs::write(inner.join("added"), b"").unwrap();
++        junction(&share.root.join("m1"), &outer);
++        junction(&outer.join("m2"), &inner);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let m2 = fs.lookup(CTX, m1, c"m2").unwrap();
++        assert_eq!(owner(&m2.attr), (0, 0));
++        // Behind it on the same volume: the share's owner, as before 0022.
++        assert_eq!(owner_of(&fs, m2.inode, c"added"), (0, 0));
++        chown(&fs, m2.inode, Some(7), Some(8)).unwrap();
++        assert_eq!(owner_of(&fs, m2.inode, c"added"), (7, 8));
++    }
++
++    /// The mount point is removed while the guest still holds it, and a plain folder takes its
++    /// name: what Windows adds there is not the old mount point's.
++    #[test]
++    fn a_folder_in_the_place_of_a_mount_point_is_not_one() {
++        a_folder_in_the_place_of_a_mount_point_is_not_one_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_folder_in_the_place_of_a_mount_point_is_not_one_aged() {
++        a_folder_in_the_place_of_a_mount_point_is_not_one_in(true);
++    }
++
++    fn a_folder_in_the_place_of_a_mount_point_is_not_one_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-replaced-mount", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        let path = share.root.join("m1");
++        junction(&path, &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let old = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, old, Some(1000), Some(1001)).unwrap();
++        fs::remove_dir(&path).unwrap();
++        fs::create_dir(&path).unwrap();
++        fs::write(path.join("x"), b"").unwrap();
++        let new = found(&fs, fuse::ROOT_ID, c"m1");
++        assert_ne!(new, old);
++        assert_eq!(owner_of(&fs, new, c"x"), (0, 0));
++        // Still known to the guest, it has no say over the new folder.
++        assert!(fs.inode_data(old).is_ok());
++    }
++
++    /// Replies may come in any order: an owner read before a chown does not undo it.
++    #[test]
++    fn an_older_owner_of_a_mount_point_does_not_win() {
++        let share = Share::new("owner-mount-order");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("added"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let data = fs.inode_data(m1).unwrap();
++        let (at, _) = data.mount_owner.lock().unwrap().unwrap();
++        mount_owner_seen(&data, at - 1, (None, None, None), false);
++        assert_eq!(owner_of(&fs, m1, c"added"), (1000, 1001));
++        // In the same tick: a read does not undo a change; a change wins.
++        mount_owner_seen(&data, at, (None, None, None), false);
++        assert_eq!(owner_of(&fs, m1, c"added"), (1000, 1001));
++        mount_owner_seen(&data, at, (Some(3), Some(4), None), true);
++        assert_eq!(owner_of(&fs, m1, c"added"), (3, 4));
++        mount_owner_seen(&data, at + 1, (Some(5), Some(6), None), false);
++        assert_eq!(owner_of(&fs, m1, c"added"), (5, 6));
++    }
++
++    /// What the guest moves out of a live mount, or into one, keeps the owner it was shown
++    /// with, as on Linux: it is stored on it. What is in a moved folder and the guest never
++    /// looked up keeps it too.
++    #[test]
++    fn a_rename_across_a_mount_point_keeps_the_owner() {
++        a_rename_across_a_mount_point_keeps_the_owner_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_across_a_mount_point_keeps_the_owner_aged() {
++        a_rename_across_a_mount_point_keeps_the_owner_in(true);
++    }
++
++    fn a_rename_across_a_mount_point_keeps_the_owner_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-rename", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::write(beside.join("report.txt"), b"").unwrap();
++        fs::write(beside.join("dir").join("x"), b"").unwrap();
++        fs::write(beside.join("dir").join("unseen"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let shown = |fs: &PassthroughFs, inode| owner(&fs.getattr(CTX, inode, None).unwrap().0);
++        let file = found(&fs, m1, c"report.txt");
++        let dir = found(&fs, m1, c"dir");
++        let x = found(&fs, dir, c"x");
++        assert_eq!([shown(&fs, file), shown(&fs, x)], [(1000, 1001); 2]);
++        fs.rename(CTX, m1, c"report.txt", top, c"report.txt", 0)
++            .unwrap();
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        let moved = [file, dir, x].map(|inode| shown(&fs, inode));
++        assert_eq!(moved, [(1000, 1001); 3]);
++        assert_eq!(
++            stored_lx(&share.root.join("report.txt")).unwrap().0,
++            Some(1000)
++        );
++        // Served again, as after the guest forgot it.
++        let again = share.served();
++        assert_eq!(owner_of(&again, top, c"report.txt"), (1000, 1001));
++        let dir_again = found(&again, top, c"dir");
++        assert_eq!(owner_of(&again, dir_again, c"x"), (1000, 1001));
++        // Never looked up: the one it would have been shown.
++        assert_eq!(owner_of(&again, dir_again, c"unseen"), (1000, 1001));
++        // And back into the mount: still the one it has.
++        fs.rename(CTX, top, c"report.txt", m1, c"report.txt", 0)
++            .unwrap();
++        assert_eq!(shown(&fs, file), (1000, 1001));
++    }
++
++    /// A folder with a mount point in it moves out of a live mount: the inner one stays the
++    /// nearest for what is behind it.
++    #[test]
++    fn an_inner_mount_point_moves_with_its_folder() {
++        an_inner_mount_point_moves_with_its_folder_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn an_inner_mount_point_moves_with_its_folder_aged() {
++        an_inner_mount_point_moves_with_its_folder_in(true);
++    }
++
++    fn an_inner_mount_point_moves_with_its_folder_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-inner", aged));
++        let (outer, inner) = (share.base.join("outer"), share.base.join("inner"));
++        fs::create_dir_all(outer.join("dir")).unwrap();
++        fs::create_dir_all(&inner).unwrap();
++        fs::write(inner.join("behind"), b"").unwrap();
++        junction(&share.root.join("m1"), &outer);
++        junction(&outer.join("dir").join("m2"), &inner);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        let m2 = found(&fs, dir, c"m2");
++        chown(&fs, m2, Some(7), Some(8)).unwrap();
++        let behind = found(&fs, m2, c"behind");
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        assert_eq!(owner(&fs.getattr(CTX, behind, None).unwrap().0), (7, 8));
++        assert!(stored_lx(&inner.join("behind")).is_none_or(|lx| lx.0.is_none()));
++    }
++
++    /// The guest forgot the inner mount point while it still knows what is behind it, which
++    /// an honest kernel does not do: that entry keeps what it was shown with.
++    #[test]
++    fn an_entry_behind_a_forgotten_mount_point_keeps_what_it_was_shown() {
++        an_entry_behind_a_forgotten_mount_point_keeps_what_it_was_shown_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn an_entry_behind_a_forgotten_mount_point_keeps_what_it_was_shown_aged() {
++        an_entry_behind_a_forgotten_mount_point_keeps_what_it_was_shown_in(true);
++    }
++
++    fn an_entry_behind_a_forgotten_mount_point_keeps_what_it_was_shown_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-dead", aged));
++        let (outer, inner) = (share.base.join("outer"), share.base.join("inner"));
++        fs::create_dir_all(outer.join("dir")).unwrap();
++        fs::create_dir_all(&inner).unwrap();
++        fs::write(inner.join("behind"), b"").unwrap();
++        junction(&share.root.join("m1"), &outer);
++        junction(&outer.join("dir").join("m2"), &inner);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        let m2 = found(&fs, dir, c"m2");
++        let behind = found(&fs, m2, c"behind");
++        fs.forget(CTX, m2, 10);
++        assert!(fs.inode_data(m2).is_err());
++        let shown = || owner(&fs.getattr(CTX, behind, None).unwrap().0);
++        let before = shown();
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        assert_eq!(shown(), before);
++    }
++
++    /// An exchange across a mount point: each side keeps what it was shown with.
++    #[test]
++    fn an_exchange_across_a_mount_point_keeps_both_owners() {
++        an_exchange_across_a_mount_point_keeps_both_owners_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn an_exchange_across_a_mount_point_keeps_both_owners_aged() {
++        an_exchange_across_a_mount_point_keeps_both_owners_in(true);
++    }
++
++    fn an_exchange_across_a_mount_point_keeps_both_owners_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-exchange", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("in"), b"in").unwrap();
++        fs::write(share.root.join("out"), b"out").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let (inside, outside) = (found(&fs, m1, c"in"), found(&fs, top, c"out"));
++        fs.rename(CTX, m1, c"in", top, c"out", LINUX_RENAME_EXCHANGE as u32)
++            .unwrap();
++        let shown = |inode| owner(&fs.getattr(CTX, inode, None).unwrap().0);
++        assert_eq!([shown(inside), shown(outside)], [(1000, 1001), (0, 0)]);
++        let again = share.served();
++        assert_eq!(owner_of(&again, top, c"out"), (1000, 1001));
++        let m1 = found(&again, top, c"m1");
++        assert_eq!(owner_of(&again, m1, c"in"), (0, 0));
++    }
++
++    /// A rename where the nearest mount point stays the same changes nothing below.
++    #[test]
++    fn a_rename_within_a_mount_point_stores_nothing() {
++        a_rename_within_a_mount_point_stores_nothing_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_within_a_mount_point_stores_nothing_aged() {
++        a_rename_within_a_mount_point_stores_nothing_in(true);
++    }
++
++    fn a_rename_within_a_mount_point_stores_nothing_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-within", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("a")).unwrap();
++        fs::write(beside.join("a").join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let a = found(&fs, m1, c"a");
++        found(&fs, a, c"f");
++        let passes = OWNER_PASSES.get();
++        fs.rename(CTX, m1, c"a", m1, c"b", 0).unwrap();
++        assert_eq!(OWNER_PASSES.get(), passes);
++        assert!(stored_lx(&beside.join("b").join("f")).is_none_or(|lx| lx.0.is_none()));
++        // One out of it has the pass.
++        fs.rename(CTX, m1, c"b", fuse::ROOT_ID, c"b", 0).unwrap();
++        assert_eq!(OWNER_PASSES.get(), passes + 1);
++    }
++
++    /// A folder that the guest knows through a live mount and also under another path in the
++    /// share: moved by that path, it keeps the owner it is shown with.
++    #[test]
++    fn a_folder_known_under_two_paths_keeps_its_owner_when_moved() {
++        a_folder_known_under_two_paths_keeps_its_owner_when_moved_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_folder_known_under_two_paths_keeps_its_owner_when_moved_aged() {
++        a_folder_known_under_two_paths_keeps_its_owner_when_moved_in(true);
++    }
++
++    fn a_folder_known_under_two_paths_keeps_its_owner_when_moved_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-alias", aged));
++        let store = share.root.join("store");
++        fs::create_dir_all(store.join("pkg")).unwrap();
++        fs::create_dir_all(share.root.join("other")).unwrap();
++        fs::write(store.join("pkg").join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &store);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let pkg = found(&fs, m1, c"pkg");
++        let f = found(&fs, pkg, c"f");
++        let direct = found(&fs, top, c"store");
++        let other = found(&fs, top, c"other");
++        fs.rename(CTX, direct, c"pkg", other, c"pkg", 0).unwrap();
++        let shown = |inode| owner(&fs.getattr(CTX, inode, None).unwrap().0);
++        // What is in it first: by its path, which the move gave it, and not only by a name
++        // that goes by the folder's path.
++        assert_eq!([shown(f), shown(pkg)], [(1000, 1001); 2]);
++        let again = share.served();
++        let other = found(&again, top, c"other");
++        let pkg = found(&again, other, c"pkg");
++        assert_eq!(owner_of(&again, pkg, c"f"), (1000, 1001));
++    }
++
++    /// A folder moved out of a live mount: what is in it and the guest never looked up, at
++    /// any depth, keeps the owner it would have been shown, also after the guest forgot it all,
++    /// with nothing stored on it. A chown of the mount point later changes none of it.
++    #[test]
++    fn a_moved_folder_keeps_the_owner_of_what_was_never_looked_up() {
++        a_moved_folder_keeps_the_owner_of_what_was_never_looked_up_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_moved_folder_keeps_the_owner_of_what_was_never_looked_up_aged() {
++        a_moved_folder_keeps_the_owner_of_what_was_never_looked_up_in(true);
++    }
++
++    fn a_moved_folder_keeps_the_owner_of_what_was_never_looked_up_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-deep", aged));
++        let beside = share.base.join("beside");
++        let deep = Path::new("proj").join(".git").join("objects").join("ab");
++        fs::create_dir_all(beside.join(&deep)).unwrap();
++        fs::write(beside.join(&deep).join("obj"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        found(&fs, m1, c"proj");
++        fs.rename(CTX, m1, c"proj", top, c"proj", 0).unwrap();
++        chown(&fs, m1, Some(5), Some(6)).unwrap();
++        let walk = |fs: &PassthroughFs| {
++            let mut parent = found(fs, top, c"proj");
++            let mut owners = vec![owner(&fs.getattr(CTX, parent, None).unwrap().0)];
++            for name in [c".git", c"objects", c"ab", c"obj"] {
++                owners.push(owner_of(fs, parent, name));
++                parent = found(fs, parent, name);
++            }
++            owners
++        };
++        assert_eq!(walk(&fs), [(1000, 1001); 5]);
++        let again = share.served();
++        assert_eq!(walk(&again), [(1000, 1001); 5]);
++        let obj = stored_lx(&share.root.join(&deep).join("obj"));
++        assert!(obj.is_none_or(|lx| lx.0.is_none()));
++    }
++
++    /// A rename across a mount point whose owner cannot be kept is not done: the error is the
++    /// rename's, and the entry stays where it was, with the owner it had.
++    #[test]
++    fn a_rename_that_cannot_keep_the_owner_is_not_done() {
++        a_rename_that_cannot_keep_the_owner_is_not_done_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_that_cannot_keep_the_owner_is_not_done_aged() {
++        a_rename_that_cannot_keep_the_owner_is_not_done_in(true);
++    }
++
++    fn a_rename_that_cannot_keep_the_owner_is_not_done_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-refused", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let f = found(&fs, m1, c"f");
++        EA_FAULT.set(EaFault::Write(ERROR_ACCESS_DENIED));
++        let moved = fs.rename(CTX, m1, c"f", top, c"f", 0);
++        EA_FAULT.set(EaFault::None);
++        let denied = win_err_to_linux(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
++        assert_eq!(moved.unwrap_err().raw_os_error(), denied.raw_os_error());
++        assert!(beside.join("f").exists() && !share.root.join("f").exists());
++        assert_eq!(owner(&fs.getattr(CTX, f, None).unwrap().0), (1000, 1001));
++    }
++
++    /// A chown of what moves, while the rename stores the owner it keeps, is not undone by it.
++    #[test]
++    fn a_chown_while_a_rename_keeps_the_owner_counts() {
++        a_chown_while_a_rename_keeps_the_owner_counts_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_chown_while_a_rename_keeps_the_owner_counts_aged() {
++        a_chown_while_a_rename_keeps_the_owner_counts_in(true);
++    }
++
++    fn a_chown_while_a_rename_keeps_the_owner_counts_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-chown", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let f = found(&fs, m1, c"f");
++        // By the open file: the name moves meanwhile.
++        let (handle, _) = fs.open(CTX, f, false, libc::O_RDWR as u32).unwrap();
++        let (tell, told) = std::sync::mpsc::channel();
++        BEFORE_OWNER_WRITE.set(Some(Box::new(move || {
++            tell.send(()).unwrap();
++            // Time for the chown to be done, if it can be.
++            std::thread::sleep(Duration::from_millis(300));
++        })));
++        let fs = &fs;
++        std::thread::scope(|scope| {
++            let chowned = scope.spawn(move || {
++                // Also when the rename stores nothing, as with a fault: then at once.
++                let _ = told.recv_timeout(Duration::from_secs(10));
++                let mut attr: stat64 = unsafe { mem::zeroed() };
++                (attr.st_uid, attr.st_gid) = (2000, 2001);
++                let valid = SetattrValid::UID | SetattrValid::GID;
++                fs.setattr(CTX, f, attr, handle, valid).map(|_| ())
++            });
++            fs.rename(CTX, m1, c"f", top, c"f", 0).unwrap();
++            chowned.join().unwrap().unwrap();
++        });
++        assert_eq!(owner(&fs.getattr(CTX, f, None).unwrap().0), (2000, 2001));
++        assert_eq!(stored_lx(&share.root.join("f")).unwrap().0, Some(2000));
++    }
++
++    /// A touch of a mount point, then a chown: the chown counts, whatever the clock's ticks.
++    #[test]
++    fn a_chown_after_a_touch_of_a_mount_point_counts() {
++        let share = Share::new("owner-mount-touch");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("added"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        for round in 0..20 {
++            let attr: stat64 = unsafe { mem::zeroed() };
++            fs.setattr(
++                CTX,
++                m1,
++                attr,
++                None,
++                SetattrValid::ATIME_NOW | SetattrValid::MTIME_NOW,
++            )
++            .unwrap();
++            chown(&fs, m1, Some(1000 + round), Some(1001)).unwrap();
++            assert_eq!(owner_of(&fs, m1, c"added"), (1000 + round, 1001), "{round}");
++        }
++    }
++
++    /// A change of a mount point that is not stored leaves the owner of what is behind it.
++    #[test]
++    fn a_failed_change_of_a_mount_point_leaves_its_owner() {
++        a_failed_change_of_a_mount_point_leaves_its_owner_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_failed_change_of_a_mount_point_leaves_its_owner_aged() {
++        a_failed_change_of_a_mount_point_leaves_its_owner_in(true);
++    }
++
++    fn a_failed_change_of_a_mount_point_leaves_its_owner_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-failed", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("added"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        // Without the type bits, as a guest may send them: the setuid path of setattr.
++        attr.st_mode = S_ISUID | 0o755;
++        attr.st_uid = 2000;
++        EA_FAULT.set(EaFault::Write(ERROR_ACCESS_DENIED));
++        let changed = fs.setattr(CTX, m1, attr, None, SetattrValid::MODE | SetattrValid::UID);
++        EA_FAULT.set(EaFault::None);
++        assert!(changed.is_err());
++        assert_eq!(owner_of(&fs, m1, c"added"), (1000, 1001));
++    }
++
++    /// A folder that the guest reaches through a live mount and also directly is one inode:
++    /// the way it was found first decides, and later lookups do not change it.
++    #[test]
++    fn a_folder_reached_two_ways_keeps_the_owner_of_the_first() {
++        a_folder_reached_two_ways_keeps_the_owner_of_the_first_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_folder_reached_two_ways_keeps_the_owner_of_the_first_aged() {
++        a_folder_reached_two_ways_keeps_the_owner_of_the_first_in(true);
++    }
++
++    fn a_folder_reached_two_ways_keeps_the_owner_of_the_first_in(aged: bool) {
++        for through_mount in [true, false] {
++            let share = Share::new(&aged_tag(&format!("owner-two-ways-{through_mount}"), aged));
++            let store = share.root.join("store");
++            fs::create_dir_all(store.join("pkg")).unwrap();
++            junction(&share.root.join("m1"), &store);
++            age_if(aged, &share.base);
++            let fs = share.served();
++            let top = fuse::ROOT_ID;
++            let m1 = found(&fs, top, c"m1");
++            chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++            let direct = found(&fs, top, c"store");
++            let ways = [(m1, through_mount), (direct, !through_mount)];
++            let first = if through_mount {
++                ways
++            } else {
++                [ways[1], ways[0]]
++            };
++            let pkg = found(&fs, first[0].0, c"pkg");
++            assert_eq!(found(&fs, first[1].0, c"pkg"), pkg);
++            fs::write(store.join("pkg").join("new"), b"").unwrap();
++            let want = if through_mount { (1000, 1001) } else { (0, 0) };
++            for _ in 0..2 {
++                for (parent, _) in first {
++                    assert_eq!(found(&fs, parent, c"pkg"), pkg);
++                    assert_eq!(owner_of(&fs, pkg, c"new"), want, "{through_mount}");
++                }
++            }
++        }
++    }
++
++    /// The `$KRUNBELOW` of `path`, if it has one.
++    fn stored_below(path: &Path) -> Option<Vec<u8>> {
++        let file = File::options()
++            .access_mode(FILE_READ_EA)
++            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | 0x0020_0000)
++            .open(path)
++            .unwrap();
++        let eas = query_eas(file.as_raw_handle() as HANDLE, &[KRUN_BELOW_EA]).unwrap();
++        let found = eas
++            .into_iter()
++            .find(|(name, _)| name.eq_ignore_ascii_case(KRUN_BELOW_EA));
++        // A name it does not have can come back with no value.
++        found
++            .map(|(_, value)| value)
++            .filter(|value| !value.is_empty())
++    }
++
++    /// A rename to another volume, which Windows answers itself (EXDEV, and `mv` copies):
++    /// nothing is kept before it, so nothing can fail there.
++    #[test]
++    fn a_rename_to_another_volume_keeps_nothing_before_it() {
++        a_rename_to_another_volume_keeps_nothing_before_it_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_to_another_volume_keeps_nothing_before_it_aged() {
++        a_rename_to_another_volume_keeps_nothing_before_it_in(true);
++    }
++
++    fn a_rename_to_another_volume_keeps_nothing_before_it_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-volume", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        found(&fs, m1, c"f");
++        OTHER_VOLUME.set(true);
++        EA_FAULT.set(EaFault::Write(ERROR_ACCESS_DENIED));
++        let moved = fs.rename(CTX, m1, c"f", top, c"f", 0);
++        EA_FAULT.set(EaFault::None);
++        OTHER_VOLUME.set(false);
++        // Here the volume is the same after all, so Windows does it.
++        moved.unwrap();
++        assert!(stored_lx(&share.root.join("f")).is_none_or(|lx| lx.0.is_none()));
++    }
++
++    /// A lookup in a folder reads what it gives while a rename makes it give one: the
++    /// rename's stays.
++    #[test]
++    fn what_a_rename_gives_a_folder_stays_over_a_lookup_meanwhile() {
++        what_a_rename_gives_a_folder_stays_over_a_lookup_meanwhile_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn what_a_rename_gives_a_folder_stays_over_a_lookup_meanwhile_aged() {
++        what_a_rename_gives_a_folder_stays_over_a_lookup_meanwhile_in(true);
++    }
++
++    fn what_a_rename_gives_a_folder_stays_over_a_lookup_meanwhile_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-meanwhile", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::write(beside.join("dir").join("x"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let m1 = found(&fs, fuse::ROOT_ID, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        let data = fs.inode_data(dir).unwrap();
++        BEFORE_BELOW_STORE.set(Some(Box::new(move || {
++            *data.owner_below.lock().unwrap() = Some((Seen::Rename, Some((7, 8))));
++        })));
++        assert_eq!(owner_of(&fs, dir, c"x"), (7, 8));
++    }
++
++    /// A host file with a set-id bit and no stored owner shows no set-id bit; moved across a
++    /// mount point, it still shows none.
++    #[test]
++    fn a_rename_keeps_a_hidden_set_id_bit_hidden() {
++        a_rename_keeps_a_hidden_set_id_bit_hidden_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_keeps_a_hidden_set_id_bit_hidden_aged() {
++        a_rename_keeps_a_hidden_set_id_bit_hidden_in(true);
++    }
++
++    fn a_rename_keeps_a_hidden_set_id_bit_hidden_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-set-id", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("tool"), b"").unwrap();
++        write_lx_metadata(&beside.join("tool"), (None, None, Some(0o104755))).unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let tool = found(&fs, m1, c"tool");
++        let mode = || fs.getattr(CTX, tool, None).unwrap().0.st_mode & 0o7777;
++        assert_eq!(mode(), 0o755);
++        fs.rename(CTX, m1, c"tool", top, c"tool", 0).unwrap();
++        assert_eq!(mode(), 0o755);
++        assert_eq!(owner(&fs.getattr(CTX, tool, None).unwrap().0), (1000, 1001));
++        let again = share.served();
++        let tool = found(&again, top, c"tool");
++        assert_eq!(
++            again.getattr(CTX, tool, None).unwrap().0.st_mode & 0o7777,
++            0o755
++        );
++    }
++
++    /// A rename that Windows refuses after the owner was kept leaves the folder as it was: it
++    /// gives no owner, and what is in it follows the mount point.
++    #[test]
++    fn a_rename_that_fails_leaves_the_folder_as_it_was() {
++        a_rename_that_fails_leaves_the_folder_as_it_was_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_that_fails_leaves_the_folder_as_it_was_aged() {
++        a_rename_that_fails_leaves_the_folder_as_it_was_in(true);
++    }
++
++    fn a_rename_that_fails_leaves_the_folder_as_it_was_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-undone", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::create_dir_all(share.root.join("dir")).unwrap();
++        fs::write(share.root.join("dir").join("in the way"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        assert!(fs.rename(CTX, m1, c"dir", top, c"dir", 0).is_err());
++        assert_eq!(stored_below(&beside.join("dir")), None);
++        assert!(!is_point(&fs.inode_data(dir).unwrap()));
++        chown(&fs, m1, Some(5), Some(6)).unwrap();
++        fs::write(beside.join("dir").join("added"), b"").unwrap();
++        assert_eq!(owner_of(&fs, dir, c"added"), (5, 6));
++    }
++
++    /// A folder moved out of a live mount and back: it gives no owner of its own any more,
++    /// so what is in it follows the mount point again, as before the moves.
++    #[test]
++    fn a_folder_moved_back_follows_its_mount_point_again() {
++        a_folder_moved_back_follows_its_mount_point_again_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_folder_moved_back_follows_its_mount_point_again_aged() {
++        a_folder_moved_back_follows_its_mount_point_again_in(true);
++    }
++
++    fn a_folder_moved_back_follows_its_mount_point_again_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-back", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::write(beside.join("dir").join("x"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        let x = found(&fs, dir, c"x");
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        assert!(stored_below(&share.root.join("dir")).is_some());
++        fs.rename(CTX, top, c"dir", m1, c"dir", 0).unwrap();
++        assert_eq!(stored_below(&beside.join("dir")), None);
++        chown(&fs, m1, Some(5), Some(6)).unwrap();
++        fs::write(beside.join("dir").join("added"), b"").unwrap();
++        assert_eq!(owner_of(&fs, dir, c"added"), (5, 6));
++        assert_eq!(owner(&fs.getattr(CTX, x, None).unwrap().0), (5, 6));
++        let again = share.served();
++        let m1 = found(&again, top, c"m1");
++        let dir = found(&again, m1, c"dir");
++        assert_eq!(owner_of(&again, dir, c"added"), (5, 6));
++    }
++
++    /// Only exactly 8 bytes are a `$KRUNBELOW`.
++    #[test]
++    fn only_eight_bytes_are_an_owner_below() {
++        assert_eq!(parse_owner_below(&owner_below_value((1, 2))), Some((1, 2)));
++        assert_eq!(parse_owner_below(&[1, 0, 0, 0, 2, 0, 0]), None);
++        assert_eq!(parse_owner_below(&[1, 0, 0, 0, 2, 0, 0, 0, 0]), None);
++    }
++
++    /// A folder moved out of a live mount by an earlier run: a lookup in it that cannot read
++    /// what it gives leaves that to the next lookup, which reads it.
++    #[test]
++    fn a_failed_read_of_what_a_folder_gives_is_read_again() {
++        a_failed_read_of_what_a_folder_gives_is_read_again_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_failed_read_of_what_a_folder_gives_is_read_again_aged() {
++        a_failed_read_of_what_a_folder_gives_is_read_again_in(true);
++    }
++
++    fn a_failed_read_of_what_a_folder_gives_is_read_again_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-transient", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        found(&fs, m1, c"dir");
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        fs::write(share.root.join("dir").join("x"), b"").unwrap();
++        fs::write(share.root.join("dir").join("y"), b"").unwrap();
++        let again = share.served();
++        let dir = found(&again, top, c"dir");
++        EA_FAULT.set(EaFault::Read(ERROR_ACCESS_DENIED));
++        let _ = again.lookup(CTX, dir, c"x");
++        EA_FAULT.set(EaFault::None);
++        assert!(
++            again
++                .inode_data(dir)
++                .unwrap()
++                .owner_below
++                .lock()
++                .unwrap()
++                .is_none()
++        );
++        assert_eq!(owner_of(&again, dir, c"y"), (1000, 1001));
++    }
++
++    /// Another sandbox marks a folder this one has read already: once the folder's ChangeTime
++    /// has moved, what is found in it takes the mark.
++    #[test]
++    fn a_mark_made_meanwhile_is_read_when_the_folder_changed() {
++        let share = Share::new("owner-mount-remarked");
++        let dir = share.root.join("dir");
++        fs::create_dir_all(&dir).unwrap();
++        fs::write(dir.join("a"), b"").unwrap();
++        fs::write(dir.join("b"), b"").unwrap();
++        std::thread::sleep(Duration::from_millis(1100));
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let inode = found(&fs, top, c"dir");
++        assert_eq!(owner_of(&fs, inode, c"a"), (0, 0));
++        write_lx_metadata(&dir, (Some(7), Some(8), None)).unwrap();
++        write_eas(&dir, &[(KRUN_BELOW_EA, &owner_below_value((7, 8)))]).unwrap();
++        std::thread::sleep(Duration::from_millis(1100));
++        fs.getattr(CTX, inode, None).unwrap();
++        assert_eq!(owner_of(&fs, inode, c"b"), (7, 8));
++    }
++
++    /// A rename that Windows refuses, and putting the mark back fails too: what the folder
++    /// gives is read from the host again, so memory and disk agree.
++    #[test]
++    fn a_failed_undo_reads_the_folder_again() {
++        a_failed_undo_reads_the_folder_again_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_failed_undo_reads_the_folder_again_aged() {
++        a_failed_undo_reads_the_folder_again_in(true);
++    }
++
++    fn a_failed_undo_reads_the_folder_again_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-undo-fails", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::create_dir_all(share.root.join("dir")).unwrap();
++        fs::write(share.root.join("dir").join("in the way"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let dir = found(&fs, m1, c"dir");
++        UNDO_FAULT.set(true);
++        let moved = fs.rename(CTX, m1, c"dir", top, c"dir", 0);
++        UNDO_FAULT.set(false);
++        assert!(moved.is_err());
++        // As on the host: the mark that stayed.
++        let slot = *fs.inode_data(dir).unwrap().owner_below.lock().unwrap();
++        assert_eq!(slot, Some((Seen::Rename, Some((1000, 1001)))));
++        // The mark is still on the host, and what is found in the folder goes by it.
++        assert!(stored_below(&beside.join("dir")).is_some());
++        chown(&fs, m1, Some(5), Some(6)).unwrap();
++        fs::write(beside.join("dir").join("added"), b"").unwrap();
++        assert_eq!(owner_of(&fs, dir, c"added"), (1000, 1001));
++    }
++
++    /// A hard link out of a live mount keeps the owner the file is shown with, as a rename
++    /// does: after a restart it is the same by either name.
++    #[test]
++    fn a_link_across_a_mount_point_keeps_the_owner() {
++        a_link_across_a_mount_point_keeps_the_owner_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_link_across_a_mount_point_keeps_the_owner_aged() {
++        a_link_across_a_mount_point_keeps_the_owner_in(true);
++    }
++
++    fn a_link_across_a_mount_point_keeps_the_owner_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-link", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let f = found(&fs, m1, c"f");
++        fs.link(CTX, f, top, c"g").unwrap();
++        let again = share.served();
++        assert_eq!(owner_of(&again, top, c"g"), (1000, 1001));
++    }
++
++    /// Make what is at `path`, and everything below it but behind a junction, a second old to
++    /// the server: its ChangeTime an hour back, so what is read of it is kept.
++    fn age_tree(path: &Path) {
++        let hour_ago = filetime_now() - 3600 * 10_000_000;
++        let kind = fs::symlink_metadata(path).unwrap().file_type();
++        // A junction itself, not what it leads to.
++        if kind.is_symlink() {
++            set_change_time(path, hour_ago);
++            return;
++        }
++        if kind.is_dir() {
++            for entry in fs::read_dir(path).unwrap() {
++                age_tree(&entry.unwrap().path());
++            }
++        }
++        set_change_time(path, hour_ago);
++    }
++
++    /// A share of its own for the aged run: both runs go at once.
++    fn aged_tag(tag: &str, aged: bool) -> String {
++        match aged {
++            true => format!("{tag}-aged"),
++            false => tag.to_string(),
++        }
++    }
++
++    /// `age_tree` when `aged`.
++    fn age_if(aged: bool, path: &Path) {
++        if aged {
++            age_tree(path);
++        }
++    }
++
++    /// I-4: a folder made on Windows, older than a second and looked up before it is moved out
++    /// of a live mount: right after the move, what is in it shows the owner it was moved
++    /// with, and a second move keeps that one.
++    #[test]
++    fn a_folder_read_before_its_move_keeps_its_owner_after_it() {
++        let share = Share::new("owner-mount-settled");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("proj")).unwrap();
++        fs::write(beside.join("proj").join("a"), b"").unwrap();
++        fs::write(beside.join("proj").join("b"), b"").unwrap();
++        fs::create_dir_all(share.root.join("work")).unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_tree(&share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let proj = found(&fs, m1, c"proj");
++        fs.getattr(CTX, proj, None).unwrap();
++        fs.rename(CTX, m1, c"proj", top, c"proj", 0).unwrap();
++        assert_eq!(owner_of(&fs, proj, c"a"), (1000, 1001));
++        // Into another live mount with another owner: still the one it was moved with.
++        fs.rename(CTX, top, c"proj", m1, c"proj", 0).unwrap();
++        chown(&fs, m1, Some(5), Some(6)).unwrap();
++        fs.rename(CTX, m1, c"proj", top, c"proj", 0).unwrap();
++        assert_eq!(owner_of(&fs, proj, c"b"), (5, 6));
++        let again = share.served();
++        let proj = found(&again, top, c"proj");
++        assert_eq!(owner_of(&again, proj, c"a"), (5, 6));
++    }
++
++    /// M-9: a rename that crosses no mount point is done where the folders' marks cannot be
++    /// read: within one folder nothing is read, between two such a mark counts as none.
++    #[test]
++    fn a_rename_that_crosses_nothing_is_done_where_marks_cannot_be_read() {
++        a_rename_that_crosses_nothing_is_done_where_marks_cannot_be_read_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_rename_that_crosses_nothing_is_done_where_marks_cannot_be_read_aged() {
++        a_rename_that_crosses_nothing_is_done_where_marks_cannot_be_read_in(true);
++    }
++
++    fn a_rename_that_crosses_nothing_is_done_where_marks_cannot_be_read_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-plain-rename", aged));
++        fs::create_dir_all(share.root.join("d")).unwrap();
++        fs::create_dir_all(share.root.join("e")).unwrap();
++        fs::write(share.root.join("d").join("a"), b"").unwrap();
++        fs::write(share.root.join("d").join("x"), b"").unwrap();
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let d = found(&fs, top, c"d");
++        let e = found(&fs, top, c"e");
++        chown(&fs, d, Some(1000), Some(1001)).unwrap();
++        chown(&fs, e, Some(1000), Some(1001)).unwrap();
++        EA_FAULT.set(EaFault::Read(ERROR_ACCESS_DENIED));
++        let _ = fs.lookup(CTX, d, c"a");
++        let _ = fs.lookup(CTX, d, c"x");
++        let within = fs.rename(CTX, d, c"a", d, c"b", 0);
++        let between = fs.rename(CTX, d, c"x", e, c"x", 0);
++        EA_FAULT.set(EaFault::None);
++        within.unwrap();
++        between.unwrap();
++        assert!(share.root.join("d").join("b").exists() && share.root.join("e").join("x").exists());
++    }
++
++    /// M-10: a link into a moved folder that nothing has been looked up in yet: the folder's
++    /// mark counts, so the file keeps the owner it is shown with by either name.
++    #[test]
++    fn a_link_into_a_moved_folder_not_read_yet_keeps_the_owner() {
++        a_link_into_a_moved_folder_not_read_yet_keeps_the_owner_in(false);
++    }
++
++    /// The same with the tree older than a second, so that what is read of it is kept.
++    #[test]
++    fn a_link_into_a_moved_folder_not_read_yet_keeps_the_owner_aged() {
++        a_link_into_a_moved_folder_not_read_yet_keeps_the_owner_in(true);
++    }
++
++    fn a_link_into_a_moved_folder_not_read_yet_keeps_the_owner_in(aged: bool) {
++        let share = Share::new(&aged_tag("owner-mount-link-in", aged));
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("dir")).unwrap();
++        fs::write(share.root.join("f"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        age_if(aged, &share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        found(&fs, m1, c"dir");
++        fs.rename(CTX, m1, c"dir", top, c"dir", 0).unwrap();
++        let again = share.served();
++        let dir = found(&again, top, c"dir");
++        let f = found(&again, top, c"f");
++        assert_eq!(owner(&again.getattr(CTX, f, None).unwrap().0), (0, 0));
++        again.link(CTX, f, dir, c"g").unwrap();
++        assert_eq!(stored_lx(&share.root.join("f")).unwrap().0, Some(0));
++        let third = share.served();
++        let dir = found(&third, top, c"dir");
++        assert_eq!(owner_of(&third, dir, c"g"), (0, 0));
++    }
++
++    /// M-12: another sandbox marks a folder this one has read already, and the guest moves a
++    /// file into it before looking anything up there: the rename reads the folder again, as
++    /// its ChangeTime moved, and keeps the owner the file is shown with.
++    #[test]
++    fn a_rename_into_a_folder_marked_meanwhile_keeps_the_owner() {
++        let share = Share::new("owner-mount-into-marked");
++        let dir = share.root.join("dir");
++        fs::create_dir_all(&dir).unwrap();
++        fs::write(dir.join("a"), b"").unwrap();
++        fs::write(share.root.join("x"), b"").unwrap();
++        age_tree(&share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let inode = found(&fs, top, c"dir");
++        assert_eq!(owner_of(&fs, inode, c"a"), (0, 0));
++        write_lx_metadata(&dir, (Some(7), Some(8), None)).unwrap();
++        write_eas(&dir, &[(KRUN_BELOW_EA, &owner_below_value((7, 8)))]).unwrap();
++        std::thread::sleep(Duration::from_millis(1100));
++        fs.getattr(CTX, inode, None).unwrap();
++        found(&fs, top, c"x");
++        fs.rename(CTX, top, c"x", inode, c"x", 0).unwrap();
++        assert_eq!(stored_lx(&dir.join("x")).unwrap().0, Some(0));
++        let again = share.served();
++        let inode = found(&again, top, c"dir");
++        assert_eq!(owner_of(&again, inode, c"x"), (0, 0));
++    }
++
++    /// M-14, I-4's second part: after a rename set what a folder gives, a lookup in it reads
++    /// the mark itself, even when what is kept of the folder's owner is from before the move.
++    #[test]
++    fn a_mark_a_rename_set_is_read_whatever_was_kept_of_the_owner() {
++        let share = Share::new("owner-mount-kept-before");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("proj")).unwrap();
++        fs::write(beside.join("proj").join("a"), b"").unwrap();
++        junction(&share.root.join("m1"), &beside);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let m1 = found(&fs, top, c"m1");
++        chown(&fs, m1, Some(1000), Some(1001)).unwrap();
++        let proj = found(&fs, m1, c"proj");
++        fs.rename(CTX, m1, c"proj", top, c"proj", 0).unwrap();
++        // As if read, settled, before the move: no uid.
++        let data = fs.inode_data(proj).unwrap();
++        *data.override_stat.lock().unwrap() = Some((1, (None, None, None)));
++        assert_eq!(owner_of(&fs, proj, c"a"), (1000, 1001));
++    }
++
++    /// A mount point whose owner the host stored, older than a second and read while settled:
++    /// what Windows adds behind it takes that owner, and a chown of it counts at once.
++    #[test]
++    fn a_settled_mount_point_gives_its_owner_and_a_chown_counts() {
++        let share = Share::new("owner-mount-settled-point");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(&beside).unwrap();
++        fs::write(beside.join("before"), b"").unwrap();
++        let m1 = share.root.join("m1");
++        junction(&m1, &beside);
++        write_lx_metadata(&m1, (Some(1000), Some(1001), None)).unwrap();
++        age_tree(&share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let point = found(&fs, top, c"m1");
++        fs.getattr(CTX, point, None).unwrap();
++        assert_eq!(owner_of(&fs, point, c"before"), (1000, 1001));
++        fs::write(beside.join("added"), b"").unwrap();
++        assert_eq!(owner_of(&fs, point, c"added"), (1000, 1001));
++        chown(&fs, point, Some(5), Some(6)).unwrap();
++        fs::write(beside.join("later"), b"").unwrap();
++        assert_eq!(owner_of(&fs, point, c"later"), (5, 6));
++    }
++
++    /// M-9 with folders whose owner the host stored, older than a second and read before:
++    /// renames that cross nothing are done where the marks cannot be read.
++    #[test]
++    fn a_rename_between_settled_folders_is_done_where_marks_cannot_be_read() {
++        let share = Share::new("owner-plain-rename-settled");
++        for name in ["d", "e"] {
++            let folder = share.root.join(name);
++            fs::create_dir_all(&folder).unwrap();
++            write_lx_metadata(&folder, (Some(1000), Some(1001), None)).unwrap();
++        }
++        fs::write(share.root.join("d").join("a"), b"").unwrap();
++        fs::write(share.root.join("d").join("x"), b"").unwrap();
++        age_tree(&share.base);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let (d, e) = (found(&fs, top, c"d"), found(&fs, top, c"e"));
++        fs.getattr(CTX, d, None).unwrap();
++        fs.getattr(CTX, e, None).unwrap();
++        found(&fs, d, c"a");
++        found(&fs, d, c"x");
++        EA_FAULT.set(EaFault::Read(ERROR_ACCESS_DENIED));
++        let within = fs.rename(CTX, d, c"a", d, c"b", 0);
++        let between = fs.rename(CTX, d, c"x", e, c"x", 0);
++        EA_FAULT.set(EaFault::None);
++        within.unwrap();
++        between.unwrap();
++        assert!(share.root.join("d").join("b").exists() && share.root.join("e").join("x").exists());
++    }
++
++    /// A FAT volume gives the ID of a file it removed to the next entry it makes. A folder
++    /// made with the ID of a removed file is a folder to the guest, and something can be
++    /// made in it. Simulated: a file and a folder that the host made with one ID are told
++    /// apart by their type.
++    #[test]
++    fn an_id_given_again_to_a_folder_is_a_new_inode() {
++        let share = Share::new("id-given-again");
++        fs::write(share.root.join("gone"), b"").unwrap();
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let file = found(&fs, top, c"gone");
++        let data = fs.inode_data(file).unwrap();
++        fs::remove_file(share.root.join("gone")).unwrap();
++        fs::create_dir(share.root.join("made")).unwrap();
++        let made = fs.lookup(CTX, top, c"made").unwrap();
++        let folder = fs.inode_data(made.inode).unwrap();
++        // As FAT does: the folder has the removed file's ID.
++        let info = get_file_info_by_name(&share.root.join("made"))
++            .unwrap()
++            .unwrap();
++        let key = InodeAltKey {
++            file_index: info.FileId as u64,
++            volume_serial: folder.volume_serial,
++        };
++        {
++            let mut inodes = fs.inodes.write().unwrap();
++            inodes.remove(&made.inode);
++            inodes.insert(file, key, data.clone());
++        }
++        let again = fs.lookup(CTX, top, c"made").unwrap();
++        assert_ne!(again.inode, file);
++        assert_eq!(
++            again.attr.st_mode & libc::S_IFMT as u32,
++            libc::S_IFDIR as u32
++        );
++        fs.mkdir(CTX, again.inode, c"sub", 0o755, 0, Extensions::default())
++            .unwrap();
++        // The old inode is still the guest's: gone, as its file is, and forgotten in the end.
++        let old = fs
++            .getattr(CTX, file, None)
++            .err()
++            .and_then(|e| e.raw_os_error());
++        assert!([Some(ENOENT), Some(LINUX_ESTALE)].contains(&old), "{old:?}");
++        fs.forget(CTX, file, 1);
++        assert!(fs.inode_data(file).is_err());
++    }
++
++    /// R-2: a setattr that could not read the stored owner, and writes none, keeps nothing of
++    /// it: the owner is read again, not taken as the share's.
++    #[test]
++    fn a_setattr_that_cannot_read_the_owner_keeps_none() {
++        let share = Share::new("setattr-unread");
++        let path = share.root.join("sub").join("inside.txt");
++        write_lx_metadata(&path, (Some(5), Some(6), None)).unwrap();
++        age_tree(&share.base);
++        let fs = share.served();
++        let file = inside(&fs);
++        let (handle, _) = fs.open(CTX, file, false, libc::O_RDWR as u32).unwrap();
++        *fs.inode_data(file).unwrap().override_stat.lock().unwrap() = None;
++        EA_FAULT.set(EaFault::Read(ERROR_ACCESS_DENIED));
++        // As where the change leaves the ChangeTime as it was, settled.
++        ALWAYS_SETTLED.set(true);
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        attr.st_size = b"shared".len() as i64;
++        let done = fs.setattr(CTX, file, attr, handle, SetattrValid::SIZE);
++        ALWAYS_SETTLED.set(false);
++        EA_FAULT.set(EaFault::None);
++        done.unwrap();
++        let kept = *fs.inode_data(file).unwrap().override_stat.lock().unwrap();
++        assert!(
++            kept.is_none_or(|(_, stored)| stored.0 == Some(5)),
++            "{kept:?}"
++        );
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

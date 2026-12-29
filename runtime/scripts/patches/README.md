@@ -113,7 +113,7 @@
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
-## The Windows patches (`nanosanbox-win`, `deps/libkrun-patches`)
+## The Windows patches (`windows/deps/libkrun-patches`)
 
 Windows builds `krun.dll` from upstream libkrun 2.0 (`f6f5811a`) plus patches
 0001–0027, not from this fork. Checked on 2026-12-25 (0025: 2026-12-27, 0026 and 0027: 2026-12-28) against the fork
@@ -132,7 +132,8 @@ The two never meet in one build. When one side changes, look at the other:
 | Create of a name that already exists | `e506c631`, Linux only | none | **OPEN**: `create` in `windows/passthrough.rs` and in the fork's `macos/passthrough.rs` still opens (and truncates) the existing file without the guest's permission check; macOS also gives it to the caller |
 | `stat` of a file the host replaced | `d1188046`, `f3f66ed4`, Linux only | not compared | `getattr` in `windows/passthrough.rs` was not looked at for this |
 | A host program that reads slowly | `a9441569`..`dfc987c6` | 0025 | own code on both sides: what the host does not take yet waits; 0025 is upstream `4c2a67c4` |
-| An init that starts before its console's ports | `3c96d268` | none | **OPEN**: not looked at on Windows, where output may be lost, too |
+| An init that starts before its console's ports | `3c96d268` | 0026 | the same rule, ported to 2.0: the init waits for the ports libkrun names in `KRUN_CONSOLE_PORTS` |
+| A guest that resets its rng device early | `fb19f561` | 0027 | the same rule, ported to 2.0 |
 | The sign that the workload's program ran | `22e30922` | none | not needed: the guest agent writes it into a share (`NANOSB_WORKLOAD_RAN_FILE`) |
 
 0001–0006 are also in the fork's `main`, squashed into `be45d4cc`. No build

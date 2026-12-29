@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:18:00 +0100
+Subject: [PATCH] virtio/fs/windows: rename and link in the open folders
+
+Rename and link take the folders as open handles, as the other requests do, so
+the names are looked for in the folders that the guest knows.
+
+- Making a Windows symlink takes a path; its folder is kept in place meanwhile.
+- An exchange puts one entry aside under a name of its own and replaces
+  nothing.
+- A link that the guest cannot be told of is removed again.
+- Unknown flags, and an exchange that must not replace, are EINVAL.
+- A rename to another volume, through a mount point, is EXDEV also when it must
+  not replace.
+
+Tests: windows::passthrough, the rename-* and link-handle shares.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 355 ++++++++++++++----
+ 1 file changed, 284 insertions(+), 71 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 7b74b70..c04ce6a 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -11,8 +11,8 @@ use std::fs::{self, File};
+ use std::io;
+ use std::mem::{self, ManuallyDrop};
+ use std::os::windows::ffi::{OsStrExt, OsStringExt};
+-use std::os::windows::fs::FileExt;
+-use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
++use std::os::windows::fs::{FileExt, OpenOptionsExt};
++use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, RawHandle};
+ use std::path::{Path, PathBuf};
+ use std::ptr;
+ use std::slice;
+@@ -25,18 +25,21 @@ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+ use windows_sys::Wdk::Storage::FileSystem::{
+     FILE_ACCESS_INFORMATION, FILE_ALL_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE,
+     FILE_DISPOSITION_INFORMATION, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
+-    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
+-    FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
++    FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
++    FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
++    FILE_RENAME_REPLACE_IF_EXISTS, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
+     FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation, FileAllInformation,
+     FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
+-    FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+-    LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+-    NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile,
+-    NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
++    FileLinkInformation, FileRenameInformation, FileRenameInformationEx, FileStatInformation,
++    FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK, LX_FILE_METADATA_HAS_GID,
++    LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile, NtQueryDirectoryFile,
++    NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile, NtSetEaFile,
++    NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
+ };
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+-    ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
++    ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME,
++    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND,
+     ERROR_REPARSE_POINT_ENCOUNTERED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+     NTSTATUS, OBJ_DONT_REPARSE, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
+     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+@@ -46,11 +49,12 @@ use windows_sys::Win32::Foundation::{
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_END_OF_FILE_INFO,
+-    FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
+-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+-    FILE_WRITE_EA, FileBasicInfo, FileEndOfFileInfo, FileIdInfo, GetDiskFreeSpaceExW,
+-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+-    GetVolumePathNameW, SetFileInformationByHandle, VOLUME_NAME_NT,
++    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
++    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
++    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo,
++    FileEndOfFileInfo, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
++    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNameW,
++    SetFileInformationByHandle, VOLUME_NAME_NT,
+ };
+ use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+ use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+@@ -1706,6 +1710,77 @@ fn open_named(name: &ObjectName, flags: &OpenFlags) -> io::Result<(HANDLE, bool)
+     }
+ }
+ 
++/// Give the entry open as `handle` the name `name` in the directory open as `dir`: another
++/// one with `FileLinkInformation`, a new one otherwise.
++fn set_name(
++    handle: HANDLE,
++    dir: HANDLE,
++    name: &CStr,
++    flags: u32,
++    class: FILE_INFORMATION_CLASS,
++) -> io::Result<()> {
++    // The structure for a link has the same fields.
++    const NAME: usize = mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
++    let name = ObjectName::in_dir(dir, name)?.name;
++    let name = &name[..name.len() - 1];
++    // Windows wants the whole structure, also for a name that is shorter than its padding.
++    let len = (NAME + mem::size_of_val(name)).max(mem::size_of::<FILE_RENAME_INFORMATION>());
++    let mut buffer = vec![0u64; len.div_ceil(8)];
++    let info: *mut FILE_RENAME_INFORMATION = buffer.as_mut_ptr().cast();
++    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
++    // SAFETY: the buffer is aligned, and large enough for the structure and the name.
++    let status = unsafe {
++        (*info).Anonymous.Flags = flags;
++        (*info).RootDirectory = dir;
++        (*info).FileNameLength = mem::size_of_val(name) as u32;
++        let to = info.cast::<u8>().add(NAME).cast::<u16>();
++        ptr::copy_nonoverlapping(name.as_ptr(), to, name.len());
++        NtSetInformationFile(handle, &mut iosb, info.cast(), len as u32, class)
++    };
++    match status {
++        status if status >= 0 => Ok(()),
++        status => Err(nt_status_to_io_error(status)),
++    }
++}
++
++/// Rename the entry `old` of the directory open as `old_dir`.
++fn rename_entry(
++    (old_dir, old): (&HandleGuard, &CStr),
++    (new_dir, new): (&HandleGuard, &CStr),
++    replace: bool,
++) -> io::Result<()> {
++    let flags = OpenFlags {
++        desired_access: DELETE | FILE_READ_ATTRIBUTES,
++        create_disposition: FILE_OPEN,
++        create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
++    };
++    let entry = HandleGuard(open_relative(old_dir.as_raw(), old, &flags)?);
++    let set_name = |flags, class| set_name(entry.as_raw(), new_dir.as_raw(), new, flags, class);
++    let replace = if replace {
++        FILE_RENAME_REPLACE_IF_EXISTS
++    } else {
++        0
++    };
++    match set_name(
++        replace | FILE_RENAME_POSIX_SEMANTICS,
++        FileRenameInformationEx,
++    ) {
++        // The file system does not know the newer call.
++        Err(e)
++            if [
++                ERROR_INVALID_FUNCTION,
++                ERROR_NOT_SUPPORTED,
++                ERROR_INVALID_PARAMETER,
++            ]
++            .map(|code| Some(code as i32))
++            .contains(&e.raw_os_error()) =>
++        {
++            set_name(replace, FileRenameInformation)
++        }
++        result => result,
++    }
++}
++
+ /// Open an existing file by its NTFS file index, using a volume-relative handle
+ /// as the root directory
+ fn open_by_id(root_handle: HANDLE, file_index: u64, flags: &OpenFlags) -> io::Result<HANDLE> {
+@@ -2430,14 +2505,28 @@ impl PassthroughFs {
+         Ok((data, dir))
+     }
+ 
+-    /// Where the entry `name` of the directory `parent` is, for the calls that take only a
+-    /// path. The path of `parent` must still lead to it.
+-    fn path_in(&self, parent: Inode, name: &CStr) -> io::Result<PathBuf> {
+-        let data = self.inode_data(parent)?;
+-        if data.entry_type != EntryType::Directory {
+-            return Err(wrong_type(data.entry_type, EntryType::Directory));
++    /// Keep the folder of `data`, and so those above it, from being renamed as long as the
++    /// handle is open, for a call that takes only a path. The path leads to the folder. If
++    /// that cannot be had, the error is the one for which a link is made without a path.
++    fn hold_folder(&self, data: &InodeData) -> io::Result<HandleGuard> {
++        let other_way = || io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD_CODE);
++        // Without FILE_SHARE_DELETE.
++        let folder = File::options()
++            .access_mode(FILE_LIST_DIRECTORY)
++            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
++            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
++            .open(&*data.get_path())
++            .map_err(|_| other_way())?;
++        let folder = HandleGuard(folder.into_raw_handle());
++        let expected = self
++            .open_dir(data, FILE_READ_ATTRIBUTES)
++            .map_err(|_| other_way())?;
++        let id = |handle: &HandleGuard| get_file_info_by_handle(handle.as_raw());
++        if id(&folder)?.FileId == id(&expected)?.FileId {
++            Ok(folder)
++        } else {
++            Err(other_way())
+         }
+-        child_path(self.path_of(&data)?.as_path(), name)
+     }
+ 
+     /// Open, or create as `flags` say, the regular file `name` in the directory open as
+@@ -3924,12 +4013,13 @@ impl FileSystem for PassthroughFs {
+ 
+         let nt_result = if check_symlink_target(linkname).is_ok() {
+             let target = cstr_to_path(linkname);
+-            let link_path = self.path_in(parent, name)?;
+-            // Windows requires knowing if a symlink target is a file or a directory.
+-            // FUSE doesn't provide this distinction upfront, so we try file first,
+-            // and safely fall back to directory if it fails.
+-            std::os::windows::fs::symlink_file(&target, &link_path)
+-                .or_else(|_| std::os::windows::fs::symlink_dir(&target, &link_path))
++            self.hold_folder(&parent_data).and_then(|_held| {
++                // Windows requires knowing if a symlink target is a file or a directory.
++                // FUSE doesn't provide this distinction upfront, so we try file first,
++                // and safely fall back to directory if it fails.
++                std::os::windows::fs::symlink_file(&target, &new_path)
++                    .or_else(|_| std::os::windows::fs::symlink_dir(&target, &new_path))
++            })
+         } else {
+             Err(io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD_CODE))
+         };
+@@ -4065,8 +4155,16 @@ impl FileSystem for PassthroughFs {
+         newname: &CStr,
+         flags: u32,
+     ) -> io::Result<()> {
+-        let old_path = self.path_in(olddir, oldname)?;
+-        let new_path = self.path_in(newdir, newname)?;
++        let flags = flags as i32;
++        let exchange = flags == LINUX_RENAME_EXCHANGE;
++        if !exchange && flags != 0 && flags != LINUX_RENAME_NOREPLACE {
++            return Err(einval());
++        }
++        let (old_data, old_dir) = self.parent_dir(olddir)?;
++        let (new_data, new_dir) = self.parent_dir(newdir)?;
++        let old_path = child_path(old_data.get_path().as_path(), oldname)?;
++        let new_path = child_path(new_data.get_path().as_path(), newname)?;
++        let (old, new) = ((&old_dir, oldname), (&new_dir, newname));
+ 
+         // The names go along with what the guest renames: not a lookup, which would tell
+         // it the size as well.
+@@ -4083,42 +4181,32 @@ impl FileSystem for PassthroughFs {
+             }
+         };
+ 
+-        // RENAME_EXCHANGE (Swap two files)
+-        if (flags as i32 & LINUX_RENAME_EXCHANGE) != 0 {
+-            // Atomic exchange is not natively supported by the base Win32 API without TxF;
+-            // emulate via a temporary file exchange sequence.
+-            let tmp = new_path.with_extension(".__exchange_tmp__");
+-            fs::rename(&new_path, &tmp).map_err(win_err_to_linux)?;
+-            if let Err(e) = fs::rename(&old_path, &new_path) {
+-                let _ = fs::rename(&tmp, &new_path); // Rollback
++        if exchange {
++            // Windows cannot exchange two entries, so it takes three steps and a name that
++            // nothing has.
++            let unused = format!(
++                ".krun-exchange-{}-{}",
++                std::process::id(),
++                self.next_handle.fetch_add(1, Ordering::Relaxed)
++            );
++            let unused = std::ffi::CString::new(unused).map_err(|_| einval())?;
++            let aside = (&new_dir, unused.as_c_str());
++            rename_entry(new, aside, false).map_err(win_err_to_linux)?;
++            if let Err(e) = rename_entry(old, new, false) {
++                let _ = rename_entry(aside, new, false);
+                 return Err(win_err_to_linux(e));
+             }
+-            fs::rename(&tmp, &old_path).map_err(win_err_to_linux)?;
+-            self.update_paths_after_rename(&[(&old_path, &new_path), (&new_path, &old_path)]);
+-            renamed(true);
+-            return Ok(());
+-        }
+-
+-        // RENAME_NOREPLACE (Strictly do not overwrite)
+-        if (flags as i32 & LINUX_RENAME_NOREPLACE) != 0 {
+-            use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+-
+-            let old_wide = path_to_wide(&old_path);
+-            let new_wide = path_to_wide(&new_path);
+-
+-            // MoveFileW inherently fails atomically if the target exists
+-            let res = unsafe { MoveFileW(old_wide.as_ptr(), new_wide.as_ptr()) };
+-            if res == 0 {
+-                return Err(win_err_to_linux(io::Error::last_os_error()));
++            if let Err(e) = rename_entry(aside, old, false) {
++                let _ = rename_entry(new, old, false);
++                let _ = rename_entry(aside, new, false);
++                return Err(win_err_to_linux(e));
+             }
++            self.update_paths_after_rename(&[(&old_path, &new_path), (&new_path, &old_path)]);
++        } else {
++            rename_entry(old, new, flags == 0).map_err(win_err_to_linux)?;
+             self.update_paths_after_rename(&[(&old_path, &new_path)]);
+-            renamed(false);
+-            return Ok(());
+         }
+-
+-        fs::rename(&old_path, &new_path).map_err(win_err_to_linux)?;
+-        self.update_paths_after_rename(&[(&old_path, &new_path)]);
+-        renamed(false);
++        renamed(exchange);
+         Ok(())
+     }
+ 
+@@ -4132,7 +4220,7 @@ impl FileSystem for PassthroughFs {
+         let data = self.inode_data(inode)?;
+         // A link is made by name, so this is no request for an open file.
+         self.check_change(&ctx, inode, true, true)?;
+-        let existing = match self.path_of(&data) {
++        match self.path_of(&data) {
+             Err(e)
+                 if e.raw_os_error() == enoent().raw_os_error()
+                     && self.answer(&ctx, inode, true, Kind::Other) == Answer::SendBack =>
+@@ -4141,14 +4229,23 @@ impl FileSystem for PassthroughFs {
+             }
+             result => result?,
+         };
+-        let new_path = self.path_in(newparent, newname)?;
+-
+-        // Note: fs::hard_link wraps CreateHardLinkW. If the target already exists,
+-        // it fails with an error that win_err_to_linux perfectly maps to EEXIST.
+-        // Because NTFS shares MFT records for hard links, the existing metadata
+-        // is natively shared with the new link!
+-        fs::hard_link(&*existing, &new_path).map_err(win_err_to_linux)?;
+-        let entry = self.do_lookup(&ctx, newparent, newname)?;
++        let (parent_data, dir) = self.parent_dir(newparent)?;
++        child_path(parent_data.get_path().as_path(), newname)?;
++        let flags = OpenFlags {
++            desired_access: FILE_WRITE_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
++            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
++        };
++        let file = self.open_same(&data, &flags)?;
++        let mut cleanup = CreatedEntry::pending(&dir, newname);
++        // The metadata belongs to the file, so the new link has it. An existing name is an
++        // error (EEXIST).
++        set_name(file.as_raw(), dir.as_raw(), newname, 0, FileLinkInformation)
++            .map_err(win_err_to_linux)?;
++        // If the guest cannot be told of it, the name is taken away again.
++        cleanup.mark_created();
++        let entry = self.lookup_in(&ctx, newparent, &parent_data, &dir, newname)?;
++        cleanup.keep();
+         self.tell(&ctx, newparent, newname, &entry);
+         Ok(entry)
+     }
+@@ -6555,9 +6652,11 @@ mod tests {
+         for name in ["made", "dir", "node", "link"] {
+             assert!(fs::symlink_metadata(moved.join(name)).is_ok(), "{name}");
+         }
+-        // These take a path, which no longer leads to the folder.
+         assert_eq!(errno(fs.rename(CTX, sub, c"only", top, c"x", 0)), ENOENT);
+-        assert_eq!(errno(fs.rename(CTX, sub, c"made", sub, c"x", 0)), ENOENT);
++        fs.rename(CTX, sub, c"made", sub, c"x", 0).unwrap();
++        assert!(moved.join("x").exists());
++        fs.rename(CTX, sub, c"x", sub, c"made", 0).unwrap();
++        // A link is made by the name of the file.
+         assert_eq!(errno(fs.link(CTX, file, sub, c"x")), ENOENT);
+         let mode = |mode| {
+             let mut attr: stat64 = unsafe { mem::zeroed() };
+@@ -7493,6 +7592,120 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_rename_replaces_or_not_as_it_is_told() {
++        let share = Share::new("rename-flags");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let sub = found(&fs, top, c"sub");
++        let write = |name: &str| fs::write(share.root.join(name), name).unwrap();
++        let read = |name: &str| fs::read_to_string(share.root.join(name)).unwrap();
++        for name in ["a", "b", "c"] {
++            write(name);
++        }
++        let kept = |flags: i32| errno(fs.rename(CTX, top, c"a", top, c"b", flags as u32));
++        assert_eq!(kept(LINUX_RENAME_NOREPLACE), 17); // EEXIST
++        assert_eq!(kept(LINUX_RENAME_NOREPLACE | LINUX_RENAME_EXCHANGE), 22);
++        assert_eq!(kept(4), 22);
++        assert_eq!(kept(1 << 8), 22);
++        assert_eq!((read("a"), read("b")), ("a".into(), "b".into()));
++        assert_eq!(kept(LINUX_RENAME_EXCHANGE), 0);
++        assert_eq!((read("a"), read("b")), ("b".into(), "a".into()));
++        assert_eq!(kept(0), 0);
++        assert_eq!(read("b"), "b");
++        assert!(!share.root.join("a").exists());
++
++        // To another folder, and in another case.
++        fs.rename(CTX, top, c"b", sub, c"b", LINUX_RENAME_NOREPLACE as u32)
++            .unwrap();
++        assert_eq!(read("sub/b"), "b");
++        fs.rename(CTX, sub, c"b", sub, c"B", 0).unwrap();
++        assert!(host_names(&share.root.join("sub")).contains(&"B".to_owned()));
++        // An empty folder gives way to another one, one with entries does not.
++        for (name, entry) in [("empty", None), ("new", Some("f")), ("full", Some("f"))] {
++            fs::create_dir(share.root.join(name)).unwrap();
++            if let Some(entry) = entry {
++                fs::write(share.root.join(name).join(entry), name).unwrap();
++            }
++        }
++        assert_eq!(errno(fs.rename(CTX, top, c"new", top, c"empty", 0)), 0);
++        assert_eq!(read("empty/f"), "new");
++        assert_ne!(errno(fs.rename(CTX, top, c"empty", top, c"full", 0)), 0);
++        assert_eq!(read("full/f"), "full");
++    }
++
++    /// Two names that differ in what follows the last dot, and a file with the name that an
++    /// exchange once used.
++    #[test]
++    fn an_exchange_leaves_other_files_alone() {
++        let share = Share::new("rename-exchange");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        for name in ["f.a", "f.b", "f.__exchange_tmp__", "g"] {
++            fs::write(share.root.join(name), name).unwrap();
++        }
++        let before = host_names(&share.root).len();
++        let exchange = LINUX_RENAME_EXCHANGE as u32;
++        fs.rename(CTX, top, c"g", top, c"f.a", exchange).unwrap();
++        fs.rename(CTX, top, c"f.a", top, c"f.b", exchange).unwrap();
++        for (name, text) in [
++            ("g", "f.a"),
++            ("f.a", "f.b"),
++            ("f.b", "g"),
++            ("f.__exchange_tmp__", "f.__exchange_tmp__"),
++        ] {
++            let found = fs::read_to_string(share.root.join(name)).unwrap();
++            assert_eq!(found, text, "{name}");
++        }
++        assert_eq!(
++            errno(fs.rename(CTX, top, c"g", top, c"none", exchange)),
++            ENOENT
++        );
++        assert_eq!(host_names(&share.root).len(), before);
++    }
++
++    #[test]
++    fn short_names_can_be_given() {
++        let share = Share::new("rename-short");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        fs::write(share.root.join("long name"), b"text").unwrap();
++        fs::create_dir(share.root.join("long folder")).unwrap();
++        for flags in [0, LINUX_RENAME_NOREPLACE as u32] {
++            for [file, folder] in [[c"a", c"b"], [c"ab", c"cd"], [c"abc", c"\u{1f980}"]] {
++                for (old, new) in [(c"long name", file), (c"long folder", folder)] {
++                    fs.rename(CTX, top, old, top, new, flags).unwrap();
++                    found(&fs, top, new);
++                    fs.rename(CTX, top, new, top, old, flags).unwrap();
++                }
++            }
++        }
++        let file = found(&fs, top, c"long name");
++        for name in [c"x", c"xy", c"xyz"] {
++            assert_eq!(fs.link(CTX, file, top, name).unwrap().inode, file);
++        }
++        fs.rename(CTX, top, c"x", top, c"y", 0).unwrap();
++        let exchange = LINUX_RENAME_EXCHANGE as u32;
++        fs.rename(CTX, top, c"long folder", top, c"y", exchange)
++            .unwrap();
++        assert!(share.root.join("y").is_dir());
++    }
++
++    #[test]
++    fn a_link_is_another_name_of_the_file() {
++        let share = Share::new("link-handle");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let sub = found(&fs, top, c"sub");
++        let file = inside(&fs);
++        let entry = fs.link(CTX, file, top, c"other").unwrap();
++        assert_eq!((entry.inode, entry.attr.st_nlink), (file, 2));
++        assert_eq!(fs::read(share.root.join("other")).unwrap(), b"shared");
++        assert_eq!(errno(fs.link(CTX, file, sub, c"inside.txt")), 17);
++        assert_eq!(errno(fs.link(CTX, file, file, c"x")), LINUX_ENOTDIR);
++        assert_ne!(errno(fs.link(CTX, sub, top, c"dir")), 0);
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

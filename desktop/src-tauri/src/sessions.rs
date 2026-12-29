@@ -174,6 +174,9 @@ struct Query<'a> {
     /// Only whether there is one: stop at the first, and stop reading a
     /// file at its first prompt.
     any: bool,
+    /// Codex: only what the user had in its TUI, as its own `resume --last`
+    /// takes; not what `codex exec` or a sub-agent wrote.
+    interactive: bool,
     /// Only this conversation.
     id: Option<&'a str>,
     /// No cap: every file and every match (a delete looks for every copy).
@@ -202,6 +205,7 @@ impl Query<'_> {
 
 const FULL: Query<'static> = Query {
     any: false,
+    interactive: false,
     id: None,
     every: false,
     budget: LIST_BUDGET,
@@ -443,6 +447,21 @@ pub fn any_session(
         ..UNBOUNDED
     };
     Ok(!read(agent, sandbox_dir, clone_dir, q)?.is_empty())
+}
+
+/// The conversation the user last had with `agent` in the working folder, if
+/// there is one ([`Query::interactive`]).
+pub fn newest_interactive(
+    agent: &str,
+    sandbox_dir: &Path,
+    clone_dir: Option<&Path>,
+) -> Result<Option<AgentSession>, Unreadable> {
+    let q = Query {
+        any: true,
+        interactive: true,
+        ..UNBOUNDED
+    };
+    Ok(read(agent, sandbox_dir, clone_dir, q)?.into_iter().next())
 }
 
 fn read(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>, q: Query<'_>) -> Read {
@@ -1084,6 +1103,11 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
         if meta.get("type").and_then(Value::as_str) != Some("session_meta")
             || field("cwd") != Some(cwd)
         {
+            return Parsed::Skip;
+        }
+        // (Older rollouts name no source. A sub-agent's is an object.)
+        let source = payload.and_then(|p| p.get("source"));
+        if q.interactive && source.is_some_and(|s| !matches!(s.as_str(), Some("cli" | "vscode"))) {
             return Parsed::Skip;
         }
         let Some(id) = field("id").map(str::to_string) else {

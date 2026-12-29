@@ -1,0 +1,163 @@
+Pull requests from when the Windows backend was a repository of its own, exported 2026-12-28.
+Its code is in windows/, its documents in docs/windows/. Numbers and links (#12) are of that repository.
+
+==============================================================================
+#36 Windows backend: test infra, WHP spike, dependency builds, ext4 writer (W0, W1, W3, W5)
+merged, by jvaca92Code, 2026-12-12, merged 2026-12-16 as dabfaf1ddea6 from feat/w0-w1-test-infra-spike
+
+Everything for the Windows backend so far, in one PR (user request).
+
+## What's in it
+- **W0 — test infrastructure**: Azure Windows 11 VM scripts (`scripts/vm/`), run commands as normal user / admin / SYSTEM, copy code without pushing.
+- **W1 — WHP spike** (`spike/`, throwaway): libkrun 2.0 on Windows Hypervisor Platform; full device matrix 1–8 PASS as normal user. Patches `deps/libkrun-patches/0001–0003`.
+- **W3 — dependency builds** (`deps/`), reproducible, verified on the VM as normal user:
+  - `build-libkrun.ps1` → `krun.dll` `4d26daf5…` (WIN-18)
+  - `build-libkrunfw.ps1` + `libkrunfw/build-dll.sh` → production `-windows` kernel `libkrunfw.dll` `7f14a1be…`, built in a WHP guest, no Linux host, no admin (WIN-19)
+  - `build-gvproxy.ps1` → `gvproxy.exe` `a75c63ab…` (WIN-20)
+  - `package-deps.ps1` + `.github/workflows/release-deps.yml` → `deps-windows-amd64.zip` on `deps-v*` tags (WIN-21)
+  - Cargo workspace scaffold (4 crates) + `windows-latest` CI (WIN-17)
+- **W5 — `nanosb-ext4`** (WIN-26/27/28): user-space ext4 image writer + OCI layer merge (gzip/zstd, whiteouts, opaque dirs, hard links), `oci2ext4` CLI. 18 tests; alpine and node:22-slim match an independent reference extraction file-for-file; Windows-built images are e2fsck-clean (10/10) and boot as the guest root disk.
+
+## CI
+- `CI`: fmt, clippy `-D warnings`, tests on `windows-latest`; `ext4-fsck` runs only `e2fsck` (Ubuntu as a tool host) on the images the Windows job built.
+- `Release Windows dependencies`: run it manually (`workflow_dispatch`) to build without publishing; a `deps-v*` tag publishes.
+
+Linux runners are used only as build/tool hosts for Windows artifacts (user decision 2026-12-12); no macOS/Linux product code lives here.
+
+## Not done in this PR
+W6 (VM + network crates), and the nanosandbox-side epics (W4, W7–W10).
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#37 Windows backend: VMM, networking, installer and dependency builds
+merged, by jvaca92Code, 2026-12-23, merged 2026-12-23 as 04d895e3f58a from feat/w0-w1-test-infra-spike
+
+
+Brings `main` up to the Windows backend that nanosandbox 0.4.0 builds against. `main` holds an earlier squash of this line (#36); this PR adds what came after it, and its history is kept.
+
+- **VMM (`nanosb-win-vmm`):**
+  - one VM per boot subprocess, which returns once the VM is ready;
+  - read-only shares need only read access;
+  - case-sensitive share folders on a clean Windows;
+  - disks with an image format (raw, qcow2, vmdk);
+  - plainer boot errors, and millisecond timestamps in `vm.log`.
+- **Networking (`nanosb-win-net`):**
+  - the gvproxy sidecar, which enforces the sandbox's network scope;
+  - DNS zones through gvproxy's API;
+  - API replies end at their Content-Length.
+- **Install (`nanosb-win-setup`, `install.ps1`, winget):**
+  - a per-user install and uninstall, including a one-line install that downloads the release;
+  - homes with non-ASCII characters;
+  - the user PATH restored exactly on uninstall.
+- **Dependency builds:**
+  - reproducible `krun.dll`, `libkrunfw.dll` (with the Docker netfilter overlay and its marker) and `gvproxy.exe`;
+  - a static C runtime, so binaries start on a clean Windows;
+  - patches kept byte-exact on Windows checkouts.
+- **Moved out:** `nanosb-ext4` and its e2fsck job, now in nanosandbox `crates/ext4`.
+- **Docs:** the PR text for the libkrun fork's Windows branch; LLVM on PATH for VM cargo runs.
+
+Tested on the Windows 11 test VM as the normal user. The nanosandbox desktop and CLI pin `nanosb-win-vmm`, `nanosb-win-net` and `nanosb-win-setup` from this line.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#38 deps: libkrun file-sharing patches 0007–0024, FAT32 and exFAT shares
+merged, by jvaca92Code, 2026-12-23, merged 2026-12-23 as 1a790774ff54 from fix/virtiofs-windows
+
+The virtio-fs server that `krun.dll` uses for a sandbox's shared folders, carried as patches on upstream libkrun `f6f5811` (`deps/libkrun-patches`). One commit per patch; `deps/README.md` describes each patch and the limits that remain.
+
+- **Owners:** files without a stored owner get the share's owner; files keep their owner when moved within a share, also into and out of a live mount.
+- **Files the host changes:** a file a Windows program saved, replaced or moved is looked up again. Guest appends go to the host's end of the file (a backport of upstream `6046d5c6`).
+- **Requests:** the server checks each request it takes:
+  - handles go through a table;
+  - names are looked up in the open folder;
+  - name and path lengths, ranges and errors are checked;
+  - only entries inside the share are served;
+  - malformed requests get an error;
+  - the memory a VM's file servers use is limited to the VM's memory.
+- **Volumes:** FAT32 and exFAT shares work. `chmod` and `chown` succeed and change nothing, and nodes the volume can't store are refused. A share there is no longer made case-sensitive, which FAT refuses; that fix is in `nanosb-win-vmm`. A ReFS Dev Drive behaves like NTFS.
+- **Mounts:** a file or folder mounted again inside the sandbox (`docker run -v`) follows its path after Windows replaces it.
+
+Tested on the Windows 11 test VM as the normal user:
+- libkrun `virtio::fs` 281 of 281 and `nanosb-win-vmm` `share` 8 of 8;
+- each check also run with its code changed back: 84 of 86 caught it; the two others are the cases `deps/README.md` names;
+- git in a folder moved out of a live mount;
+- NTFS, FAT32, exFAT and ReFS shares, and live mounts on FAT32 and on a second NTFS volume.
+
+Open: the `krun.dll` hash in `deps/README.md` is still that of a build with patches 0001–0006. A build with 0001–0024 and the pinned LLVM 23.1.7 hasn't been recorded yet; two builds with LLVM 19.1.7 were identical.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#39 fix(net): say why gvproxy ended while it started
+merged, by jvaca92Code, 2026-12-26, merged 2026-12-26 as 8a43c83dd888 from fix/gvproxy-exit-reason
+
+When gvproxy ends while it starts, the caller now learns why. Before, every such failure read "gvproxy did not create … within 15 s (exited: true)".
+
+- New `Error::Exited { code, last_line, log }`: the exit code and the last line of gvproxy's log. A log that cannot be read no longer hides the exit code.
+- `Error::StartTimeout` also carries the log's last line, because the caller may remove the folder (and the log) before anyone reads it.
+
+Found on the self-hosted Windows runner: with a long `NANOSB_HOME`, the socket path went over Windows' limit and gvproxy ended with "qemu listen error". The path itself is fixed in nanosandboxai/nanosandbox#438.
+
+## Verified
+- Crate tests on macOS: 28 passed. The 3 live tests skip without gvproxy.
+- Still open: a real Windows machine. It is tested from `main` through nanosandboxai/nanosandbox#438.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#40 feat(vmm): a share says whether its folders are made case-sensitive
+merged, by jvaca92Code, 2026-12-27, merged 2026-12-27 as 7ccf3c76d2d8 from fix/keep-case-of-user-folders
+
+A writable share is made case-sensitive only when its caller asks for it.
+
+Until now every writable share was, so a user's own project folder was changed by the first start, for good: Windows programs that spell a name in another case no longer found it, and a folder open in an editor could stop the start.
+
+- New field `Share::case_sensitive`, off by default: the folder stays as it is, as on macOS.
+- Folders that belong to nanosandbox (its clones, sandbox state, volumes) still ask for it.
+- What an interrupted earlier start moved aside is still moved back.
+
+`krun.dll` and its patches are unchanged. Needed by nanosandbox's `nanosb apply`, which works in the user's project folder by default from 0.4.0.
+
+The live tests `a_writable_share_leaves_the_directory_as_it_is` and `a_share_made_case_sensitive_keeps_names_apart` are new. A folder that was never made case-sensitive costs one look at a start, whatever its size, and a problem with leftovers of an interrupted earlier start is a notice, not a failed start.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#41 fix(libkrun): no output of the guest is lost to a slow reader
+merged, by jvaca92Code, 2026-12-27, merged 2026-12-27 as bf320197bd21 from fix/vsock-large-output
+
+When the program that reads a sandbox's output is slow, libkrun on Windows drops part of it: a full host socket answers `WSAEWOULDBLOCK` or takes only a part of the packet, and the rest is gone. Large output can lose bytes, and a frame that lost some never ends, so reading a file of 1 MB or more through an SDK hangs.
+
+## What changes
+
+- **`deps/libkrun-patches/0025-…`**: upstream's fix (containers/libkrun `4c2a67c4`, 16 December) on our pin `f6f5811a`, with its author and origin. Data the host does not take yet waits and is written when the socket is writable; the guest gets credit only for what was taken. One line is adapted, named in the patch header.
+- **Live test** `vsock_bridge_round_trip_with_the_exec_agent`: a client that reads nothing for 2 s, a second client that must be answered meanwhile, and then about 2 MB compared byte for byte.
+- `deps/README.md` lists the patch.
+
+## Tested
+
+- All 25 patches apply in order, and krun-devices type-checks for Windows.
+- On a real Windows 11 machine, with the `krun.dll` of this pull request's `release-deps` run 52177493138 and nanosandbox `9d6e5d87`: the live tests of all seven SDKs pass, reading and streaming files of 1 MB and more included; without the patch those cases hang or end with an error in every SDK. `kill_durability_live`, `cli_state_live` and `conformance_live` pass too ([run 52179728659](https://github.com/nanosandboxai/nanosandbox/actions/runs/52179728659)).
+- Not run: `vsock_bridge_round_trip_with_the_exec_agent`, this crate's own live test. It only type-checks so far.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+==============================================================================
+#42 fix(libkrun): no output is lost on a busy host, and no abort at an early end
+merged, by jvaca92Code, 2026-12-28, merged 2026-12-28 as 19b76a4eabde from fix/console-ports
+
+Two fixes in the libkrun patches for Windows.
+
+- **0026, the first output of a guest is there on a busy host.** The host adds the console and its ports while the guest boots. When the init was faster, everything the workload said was lost. The VMM now says how many ports there are, and the init waits for them.
+- **0027, a guest that ends early does not abort the VM process.** The guest can reset the rng device before the event loop has seen its activation; `krun.dll` aborted then.
+
+`krun.dll` and `krun-init` belong together: ship both from the same build.
+
+**Tests**
+- Forced on Windows 11 with a console that comes one second late: 8 of 8 starts lost their output before, 0 of 8 with the fix.
+- 14 live suites of nanosandbox are green on Windows 11 with the build of this branch (deps build 52242102021).
+- The abort was forced in a VM on macOS, 3 of 3 before and 0 of 3 after. It has not been forced on Windows.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
