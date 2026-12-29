@@ -1,7 +1,7 @@
 # Windows: WHP Spike and Platform Seam Implementation Plan
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../../README.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

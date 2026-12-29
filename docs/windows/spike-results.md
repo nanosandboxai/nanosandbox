@@ -1,7 +1,7 @@
 # W1 WHP spike results
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Spike for WIN-5 … WIN-9 (plan: `docs/superpowers/plans/2026-12-10-windows-spike-and-platform-seam.md`,
@@ -15,11 +15,11 @@ and hashes: [`spike/README.md`](../../windows/spike/README.md). Run date: 2026-1
 
 | | |
 |---|---|
-| Host | Azure `Standard_D4s_v6` (nested virtualization), VM `nanosb-dev-win11-1` |
+| Host | the maintainers' Windows test machine, a VM (`Standard_D4s_v6`, nested virtualization) |
 | OS | Windows 11 Pro 25H2, build 10.0.26200.10251 |
 | CPU / RAM | Intel Xeon Platinum 8573C, 4 logical processors, 16 GB |
 | WHP | `HypervisorPlatform` optional feature: Enabled |
-| Run context | every guest run: `--as user` → `CONTEXT=nanosbwin11\nanosbadmin Medium Mandatory` (UAC-limited token, Administrators deny-only, no privileges). Builds ran as SYSTEM. |
+| Run context | every guest run: `--as user` → `CONTEXT=<machine>\<test user> Medium Mandatory` (UAC-limited token, Administrators deny-only, no privileges). Builds ran as SYSTEM. |
 | libkrun | `main` @ `f6f5811a91bb44015a4c46b02e529f06e55dc166` (2026-12-11), unpatched |
 | Kernel | libkrunfw v6.0.0 (Linux 7.3.6, ABI 6, TSIv4), **Linux x86_64 config** wrapped in `libkrunfw.dll` (see WIN-6) |
 | Guest | Alpine 3.25.0 minirootfs on an ext4 raw image (64 MiB) + exec-agent |
@@ -68,7 +68,7 @@ CI on every release is W3 work (WIN-17–21), not a spike item.
 **PASS**, as the normal user (Medium integrity, no admin).
 
 ```
-CONTEXT=nanosbwin11\nanosbadmin Medium Mandatory
+CONTEXT=<machine>\<test user> Medium Mandatory
 [host] vmm built after 1473 ms
 Linux localhost 7.3.6 #1 SMP PREEMPT_DYNAMIC Wed Nov 25 03:57:23 PM CET 2026 x86_64 Linux
 2

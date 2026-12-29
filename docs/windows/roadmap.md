@@ -1,7 +1,7 @@
 # Windows parity roadmap
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Status: draft for review (2026-12-11)
@@ -42,7 +42,7 @@ Crates in this repo:
 
 Also here: `deps/` (pinned builds of libkrun 2.0, the libkrunfw kernel DLL,
 `gvproxy.exe`, published as `deps-windows-amd64.zip`), `install/`
-(`install.ps1`, winget manifest), `spike/`, `scripts/vm/`, `.claude/skills/`.
+(`install.ps1`, winget manifest), `spike/`, `.claude/skills/`.
 
 ## 3. Epics
 
@@ -116,7 +116,7 @@ Parity is reached when WIN-47, WIN-62 and WIN-68 pass.
   required devices pass on libkrun `main` @ `f6f5811` as a non-admin user; see
   `docs/spike-results.md` for the follow-ups (Rust toolchain bump, `-windows`
   kernel DLL, pause clock resync). W11 stays parked.
-- Tests on the Azure VM run as SYSTEM unless WIN-1 is done; identity and
+- Tests on the test machine run as SYSTEM unless WIN-1 is done; identity and
   integrity-level paths are untested until then.
 - No CI runner can do nested virtualization on GitHub-hosted Windows; WIN-3
   provides the VM-backed job.

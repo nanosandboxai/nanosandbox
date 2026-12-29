@@ -66,7 +66,7 @@ found by hand, late.
   maintainer"). Jobs must leave nothing behind.
 - The Mac's runner user has no `sudo` and cannot write to Homebrew.
 - Windows live tests must run as a normal user, not SYSTEM or an elevated
-  admin (`windows-vm-testing` skill).
+  admin.
 - Reusable workflows change check names. `main` has no branch protection and
   no rulesets today, so no required check breaks.
 

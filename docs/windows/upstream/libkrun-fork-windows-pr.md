@@ -1,7 +1,7 @@
 # PR: libkrun fork — Windows (WHP) fixes on libkrun 2.0
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../README.md).
 
 - Repository: `nanosandboxai/libkrun`

@@ -50,9 +50,8 @@ runs on pushes to `main` and by hand) and
 `release-windows.yml` (path-filtered pull requests) keep triggers of their
 own. `windows-deps.yml` builds the native Windows dependencies (`krun.dll`,
 `libkrunfw.dll`, `gvproxy.exe`) on pull requests that touch `windows/deps/`, and
-publishes them on a `windows-deps-v*` tag. `windows-vm.yml` runs tests on the
-Azure Windows 11 VM, by hand and, once the variable `WINDOWS_VM_ENABLED` is
-`true`, nightly; never for a pull request.
+publishes them on a `windows-deps-v*` tag. What needs a microVM on Windows is
+tested by hand on the maintainers' Windows test machine, never for a pull request.
 
 | Job in `ci.yml` | Workflow | What it checks |
 |---|---|---|

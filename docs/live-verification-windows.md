@@ -19,10 +19,10 @@ command, the expected result, the captured output and the verdict.
 
 | Fact | Value |
 |---|---|
-| Machine | the project's Azure test VM (`Standard_D4s_v6`, 4 vCPU, 16 GiB, nested virtualization) |
+| Machine | the maintainers' Windows test machine, a VM (`Standard_D4s_v6`, 4 vCPU, 16 GiB, nested virtualization) |
 | OS | Microsoft Windows 11 Pro, build 26200 |
 | Windows Hypervisor Platform | enabled (`nanosb-win-setup check`: `hypervisor_platform: pass`) |
-| Security context | `nanosbwin11\nanosbadmin`, **Medium** integrity (UAC-limited token, Administrators deny-only); every result below comes from this context |
+| Security context | `<machine>\<test user>`, **Medium** integrity (UAC-limited token, Administrators deny-only); every result below comes from this context |
 
 The VM is not a factory-fresh Windows install: it also carries the project's
 development toolchains (Rust, MSVC Build Tools, Git, the SDK example kit in
@@ -45,7 +45,7 @@ install**:
   the evidence:
 
 ```
-whoami: nanosbwin11\nanosbadmin  integrity: Medium Mandatory
+whoami: <machine>\<test user>  integrity: Medium Mandatory
 OS: Microsoft Windows 11 Pro build 26200
 NANOSB_* env: NANOSB_HOME=C:\nsb-verify-20261213\home
 PATH: C:\nsb-verify-20261213\home\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\Git\cmd
@@ -462,5 +462,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File verify.ps1 -Part uninstall
 
 Each part writes `<root>\transcript-<part>.txt` (commands, output excerpts,
 one `RESULT [id] PASS|FAIL` line per check) and `<root>\summary-<part>.txt`.
-From the Mac, the project's VM is driven with
-`windows/scripts/vm/vm-exec.sh --as user`.
+The maintainers ran them on their Windows test machine, as the normal user.

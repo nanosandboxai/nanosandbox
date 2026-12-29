@@ -31,8 +31,8 @@ All downloads come from the official upstream locations.
 
 ## WIN-5: building libkrun `main` for `x86_64-pc-windows-msvc`
 
-On the VM (VS 2022 Build Tools environment from `vcvars64.bat`, as
-`windows/scripts/vm/vm-exec.sh` sets up), as SYSTEM:
+On the maintainers' Windows test machine (VS 2022 Build Tools environment from
+`vcvars64.bat`), as SYSTEM:
 
 ```bat
 :: one-time (spike/vm/01-setup.ps1): LLVM to C:\llvm, musl target, clone + checkout
@@ -108,7 +108,7 @@ overlay and lets `krun-init` pivot to `/dev/vda` (ext4) — the
 `set_root_disk_remount` path from upstream's `test_root_disk_remount`.
 
 Images were built on the Mac in Docker (`alpine:3.22` + `e2fsprogs`), then
-copied to the VM with `windows/scripts/vm/vm-put.sh`:
+copied to the test machine:
 
 ```sh
 tar xzf alpine-minirootfs-3.25.0-x86_64.tar.gz -C /r
@@ -128,7 +128,7 @@ busybox has no `mke2fs`, so building the image inside a guest was not an option.
 ```bat
 :: build (as SYSTEM): shim DLL + boot.exe -> C:\dev\spike\bin
 call C:\dev\spike\build.cmd
-:: run (as the normal user: windows/scripts/vm/vm-exec.sh --as user)
+:: run (as the normal user)
 C:\dev\spike\bin\boot.exe run --vcpus 2 --ram 1024 -- "uname -a; nproc; echo SPIKE_OK"
 cmd /c C:\dev\spike\full-matrix.cmd     :: checks 1-8, production kernel (bin-prod)
 :: individual items: win70.cmd (TSI stress), win71.cmd (virtio-fs), win72.cmd (pause)
@@ -149,7 +149,6 @@ opens the root disk read-write.
 
 ## Getting files onto the VM
 
-`windows/scripts/vm/vm-put.sh` (added for this spike) sends files through
-run-command, gzip + base64, in chunks of ~2.5 MB of base64 per call (2.9 MB
-tested), with a SHA-256 check. The 64 MiB root image (4.1 MB gzipped) took
+A script sends files with remote commands, gzip + base64, in chunks of ~2.5 MB
+of base64 per call (2.9 MB tested), with a SHA-256 check. The 64 MiB root image (4.1 MB gzipped) took
 two calls.

@@ -1,7 +1,7 @@
 # Epics and issues of the Windows backend
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Roadmap: [roadmap.md](roadmap.md). Issues for the product repo are in
@@ -12,15 +12,14 @@ plus the epic label (`epic:W0` …). "Done when" is the acceptance test.
 
 ## W0 — Windows test infrastructure
 
-Everything else is tested through this. VM: `nanosb-dev-win11-1` in
-`rg-softbake-nanosandbox-dev` (subscription Bakeries).
+Everything else is tested through this, on the maintainers' Windows test machine.
 
 | ID | Title | Done when | P |
 |---|---|---|---|
-| WIN-1 | Run tests as a normal user, not SYSTEM | A script registers two S4U scheduled tasks for `nanosbadmin` (limited = medium integrity, highest = elevated); `vm-cargo.sh --as user\|admin\|system` runs cargo in that context and returns exit code and log; `whoami /groups` output proves the integrity level of each | P1 |
-| WIN-2 | VM lifecycle scripts | `vm-up.sh`, `vm-down.sh`, `vm-status.sh`, `vm-ps.sh <file.ps1>` exist and are used by the skill; `vm-up.sh` waits until run-command answers | P1 |
+| WIN-1 | Run tests as a normal user, not SYSTEM | A script registers two scheduled tasks for the test user (limited = medium integrity, highest = elevated); a script runs cargo in that context (user, admin or SYSTEM) and returns exit code and log; `whoami /groups` output proves the integrity level of each | P1 |
+| WIN-2 | VM lifecycle scripts | Scripts to start, stop, query and run PowerShell on the machine exist and are used by the skill; the start waits until the machine answers | P1 |
 | WIN-3 | VM-backed CI job for WHP tests | A workflow (manual + nightly) starts the VM, syncs a ref, runs the WHP end-to-end suite as user, uploads logs, deallocates the VM even on failure | P2 |
-| WIN-4 | Testing skills kept current | `.claude/skills/windows-vm-testing` and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone | P1 |
+| WIN-4 | Testing skills kept current | The skills for testing and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone | P1 |
 
 ## W1 — WHP spike (go/no-go gate)
 
