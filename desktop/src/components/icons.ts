@@ -22,6 +22,10 @@ export const ICONS = {
   file: svg`<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>`,
   folder: svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`,
   down: svg`<path d="m5 9 7 7 7-7"/>`,
+  plus: svg`<path d="M12 5v14M5 12h14"/>`,
+  search: svg`<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>`,
+  /** The account button at the menu's foot. */
+  user: svg`<circle cx="12" cy="8.500" r="3.500"/><path d="M5 20a7 7 0 0 1 14 0"/>`,
   /** The menu's last button: widen or shrink it. */
   rail: svg`<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>`,
   keyboard: svg`<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>`
@@ -107,7 +111,13 @@ export const BAR_ICONS = {
   // Sandbox panel Sessions (sketch 3f, 3k): switch the pane to a conversation, delete one.
   attach: svg`<path d="M9.5 2.8h2.7a1 1 0 0 1 1 1v8.4a1 1 0 0 1-1 1H9.5"/><path d="M2.8 8h7.4M7.4 5.2 10.2 8l-2.8 2.8"/>`,
   trash: svg`<path d="M2.8 4.3h10.4M6.3 4.3V2.8h3.4v1.5M4.3 4.3l.6 8.2a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.2M6.8 6.8v4M9.2 6.8v4"/>`,
-  eyeOff: svg`<path d="M2 2l12 12M6.6 6.6a2 2 0 0 0 2.8 2.8M4.3 4.6C2.6 5.8 1.5 8 1.5 8s2.5 4.5 6.5 4.5c1.3 0 2.5-.4 3.4-1M7 3.6l1-.1c4 0 6.5 4.5 6.5 4.5s-.5 1-1.5 2.1"/>`
+  eyeOff: svg`<path d="M2 2l12 12M6.6 6.6a2 2 0 0 0 2.8 2.8M4.3 4.6C2.6 5.8 1.5 8 1.5 8s2.5 4.5 6.5 4.5c1.3 0 2.5-.4 3.4-1M7 3.6l1-.1c4 0 6.5 4.5 6.5 4.5s-.5 1-1.5 2.1"/>`,
+  // The account menu and the Settings sections.
+  sliders: svg`<path d="M2.700 4.700h6M12.700 4.700h.6M2.700 11.300h.6M7.300 11.300h6"/><circle cx="10.700" cy="4.700" r="2"/><circle cx="5.300" cy="11.300" r="2"/>`,
+  keyboard: svg`<rect x="1.700" y="4" width="12.600" height="8" rx="1.300"/><path d="M4.300 6.700h.01M6.700 6.700h.01M9 6.700h.01M11.700 6.700h.01M5.300 9.300h5.300"/>`,
+  key: svg`<circle cx="5.300" cy="10" r="2.700"/><path d="m7.300 8 6-6M11.300 4l2 2"/>`,
+  disk: svg`<ellipse cx="8" cy="4" rx="5.300" ry="2"/><path d="M2.700 4v8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2V4M2.700 8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2"/>`,
+  box: svg`<path d="M14 5.300 8 2 2 5.300v5.400L8 14l6-3.300z"/><path d="m2 5.300 6 3.400 6-3.400M8 8.700V14"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;

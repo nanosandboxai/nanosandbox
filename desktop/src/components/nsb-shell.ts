@@ -10,8 +10,11 @@ import {
   onSandboxes,
   paneAttach,
   projectBranches,
+  projectAdd,
   projectCurrent,
+  projectForget,
   projectSelect,
+  projectsList,
   recentProjects,
   runtimeFiles,
   runtimeInfo,
@@ -44,9 +47,11 @@ import {
   setCurrentCanRepair,
   setCurrentRuntimeState
 } from "../runtime-state";
+import { PROJECTS_SOURCE, projectName } from "../projects";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { appActions, type GoToView, type PaletteAction } from "../palette";
@@ -55,7 +60,7 @@ import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
-import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
+import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-titlebar";
@@ -80,7 +85,7 @@ import { appQuit, discardsRun, installQuitGuard, reportUnsaved, setUnsavedAsker 
 import { renderUnsavedDialog, type UnsavedAnswer } from "./unsaved-dialog";
 import type { RecentProject } from "./nsb-first-run";
 
-export { projectName } from "./nsb-project-switch";
+export { projectName };
 
 /**
  * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
@@ -89,7 +94,7 @@ export { projectName } from "./nsb-project-switch";
 export const GO_TO_VIEWS: readonly GoToView[] = [
   { key: "workspace", title: "Workspace" },
   { key: "sandboxes", title: "Sandboxes" },
-  ...[...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
+  ...[PROJECTS_ITEM, ...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
 ];
 
 /** How many recent projects the empty Workspace lists (sketch screen 6). */
@@ -114,7 +119,7 @@ function isView(key: string): key is ViewKey {
   return GO_TO_VIEWS.some((v) => v.key === key);
 }
 
-/** App window: the 42 px bar (own window controls, search, bell), and under it the floating menu beside the view. */
+/** App window: the 34 px strip (own window controls), and under it the floating menu beside the view. */
 export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
@@ -131,6 +136,8 @@ export class NsbShell extends LitElement {
     recentEntries: { attribute: false },
     focusProject: { state: true },
     project: { attribute: false },
+    projects: { state: true },
+    projectsError: { state: true },
     sheet: { attribute: false },
     palette: { attribute: false },
     importPath: { attribute: false },
@@ -170,6 +177,10 @@ export class NsbShell extends LitElement {
   importPath: string | null = null;
   /** The focused pane's project path (New sandbox's fallback project). */
   focusProject: string | null = null;
+  /** The known projects (menu and Projects page), or null before they are read. */
+  projects: ProjectEntry[] | null = null;
+  /** Why the projects could not be read. */
+  projectsError: string | null = null;
   /** The title line's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
@@ -224,7 +235,7 @@ export class NsbShell extends LitElement {
     :host {
       position: relative;
       display: grid;
-      grid-template-rows: 42px auto minmax(0, 1fr);
+      grid-template-rows: 34px auto minmax(0, 1fr);
       height: 100vh;
       background: var(--bg-app);
       color: var(--text);
@@ -252,7 +263,7 @@ export class NsbShell extends LitElement {
     }
     .scrim {
       position: absolute;
-      inset: 42px 0 0 0;
+      inset: 34px 0 0 0;
       z-index: 30;
       display: flex;
       justify-content: center;
@@ -266,7 +277,7 @@ export class NsbShell extends LitElement {
     /* The startup screen: in place of the body and status bar (the toolbar's window controls stay). */
     nsb-startup.startup {
       position: absolute;
-      inset: 42px 0 0 0;
+      inset: 34px 0 0 0;
       z-index: 20;
     }
   `;
@@ -413,6 +424,7 @@ export class NsbShell extends LitElement {
 
   /** (Re)read `recent.json`. */
   async loadRecent(): Promise<void> {
+    void this.loadProjects();
     try {
       this.recentEntries = await recentProjects();
     } catch (err) {
@@ -459,10 +471,42 @@ export class NsbShell extends LitElement {
   private async openFolder(): Promise<void> {
     try {
       const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
-      if (typeof picked === "string") await this.selectProject(picked);
+      if (typeof picked !== "string") return;
+      this.projects = await projectAdd(picked);
+      await this.selectProject(picked);
     } catch (err) {
       notifyError("Could not open the folder", err, { source: "shell" });
     }
+  }
+
+  /** A project's name in the menu or on its page: the Workspace with its panes. */
+  private async openProject(path: string): Promise<void> {
+    await this.selectProject(path);
+    if (this.project?.path === path) this.view = "workspace";
+  }
+
+  /** Read the known projects. */
+  async loadProjects(): Promise<void> {
+    try {
+      this.projects = await projectsList();
+      this.projectsError = null;
+    } catch (err) {
+      this.projectsError = errorText(err);
+    }
+  }
+
+  /** Take a project off the list; its folder stays. */
+  private async forgetProject(path: string): Promise<void> {
+    const name = projectName(path);
+    try {
+      this.projects = await projectForget(path);
+    } catch (err) {
+      notifyError(`Could not remove ${name} from the list`, err, { source: PROJECTS_SOURCE });
+      return;
+    }
+    notify({ tone: "success", title: `${name} removed from the list`, detail: "Its folder stays on this computer.", source: PROJECTS_SOURCE });
+    void this.loadRecent();
+    void this.loadProject();
   }
 
   // ── New sandbox sheet & palette ──────────────────────────────────────────
@@ -880,7 +924,6 @@ export class NsbShell extends LitElement {
     return html`
       <nsb-titlebar
         data-tauri-drag-region
-        @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
       ></nsb-titlebar>
       ${this.renderBanner()}
       <div
@@ -888,15 +931,21 @@ export class NsbShell extends LitElement {
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
+        @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
+        @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
         @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
       >
         <nsb-rail
           .active=${this.view}
           .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
           .sandboxes=${this.sandboxes}
+          .projects=${this.projects ?? []}
+          .project=${this.project?.path ?? null}
           @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
           @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
           @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
+          @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
+          @nsb-open-section=${(e: CustomEvent<SettingsSection>) => void this.openSettingsSection(e.detail)}
           @nsb-menu-slim=${(e: CustomEvent<boolean>) => (this.slim = e.detail)}
         >
           <nsb-statusbar
@@ -933,6 +982,8 @@ export class NsbShell extends LitElement {
           ${renderPage(this.view, {
             capabilities: this.bootstrap?.runtime.capabilities ?? [],
             sandboxes: this.sandboxes,
+            projects: this.projects,
+            projectsError: this.projectsError,
             metrics: this.metrics,
             onVisibleNames: (names) => this.subscribeMetrics(names),
             onOpenTerminal: (name) => void this.openTerminal(name),

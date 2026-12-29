@@ -7,8 +7,10 @@ use std::path::Path;
 use nanosb_host::gitcmd::{At, UserRepo};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
 use ts_rs::TS;
 
+use super::projects_cmd::{add_project, forget, list_projects, now_ms, ProjectStores};
 use super::sandboxes::blocking;
 use super::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
@@ -141,6 +143,93 @@ pub async fn project_select(
             persister.touch();
         }
         Ok(path.as_deref().map(pill))
+    })
+    .await
+}
+
+/// One row of the Projects page and the menu's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ProjectEntry {
+    pub path: String,
+    /// The last path segment.
+    pub name: String,
+    /// The folder's current branch; `None` when it is not a git repo (or is
+    /// past the first [`MAX_PILLS`] projects, whose branches are not read).
+    pub branch: Option<String>,
+    /// The folder is still there.
+    pub exists: bool,
+    /// Unix epoch ms (0 = unknown).
+    #[ts(type = "number")]
+    pub last_used_ms: u64,
+}
+
+/// The projects `/projects` lists, as the Projects page shows them.
+pub fn entries(stores: &ProjectStores) -> Vec<ProjectEntry> {
+    list_projects(stores)
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let dir = Path::new(&p.path);
+            let exists = dir.is_absolute() && dir.is_dir();
+            ProjectEntry {
+                branch: (exists && i < MAX_PILLS)
+                    .then(|| current_branch_of_project(dir))
+                    .flatten(),
+                name: project_name(&p.path),
+                exists,
+                last_used_ms: p.last_used_ms,
+                path: p.path,
+            }
+        })
+        .collect()
+}
+
+/// The known projects (the CLI's and the app's), most recent first.
+#[tauri::command]
+pub async fn projects_list() -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(|| Ok(entries(&ProjectStores::default_paths()))).await
+}
+
+/// Add the folder `path` to the known projects.
+#[tauri::command]
+pub async fn project_add(path: String) -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(move || {
+        check_project(&path)?;
+        let stores = ProjectStores::default_paths();
+        add_project(&stores, Path::new(&path), now_ms())?;
+        Ok(entries(&stores))
+    })
+    .await
+}
+
+/// Take `path` off the known projects (its folder stays as it is), and stop
+/// showing only it when it is the selected one.
+#[tauri::command]
+pub async fn project_forget(app: AppHandle, path: String) -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(move || {
+        let stores = ProjectStores::default_paths();
+        forget(&stores, &path)?;
+        let ws = app.state::<Workspace>();
+        if ws.selected_project().as_deref() == Some(path.as_str()) {
+            ws.select_project(None);
+            if let Some(persister) = app.try_state::<Persister>() {
+                persister.touch();
+            }
+        }
+        Ok(entries(&stores))
+    })
+    .await
+}
+
+/// Show a known project's folder in Finder / the file manager.
+#[tauri::command]
+pub async fn project_reveal(app: AppHandle, path: String) -> Result<(), ApiError> {
+    blocking(move || {
+        check_project(&path)?;
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| ApiError::internal(format!("cannot show {path}: {e}")))
     })
     .await
 }
@@ -279,5 +368,63 @@ mod tests {
         );
         assert_eq!(project_name("/a/b/"), "b");
         assert_eq!(project_name("/"), "/");
+    }
+
+    /// Added folders are listed once with their branch, a folder that is gone
+    /// says so, and a forgotten one leaves the list but stays on the disk.
+    #[test]
+    fn projects_are_added_listed_and_forgotten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root =
+            nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap()).to_path_buf();
+        let stores = ProjectStores {
+            registry: root.join("projects.json"),
+            recent: root.join("recent.json"),
+        };
+        let (app, gone) = (root.join("app"), root.join("gone"));
+        std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(&gone).unwrap();
+        git(&app, &["init", "-q", "-b", "main"]);
+        git(
+            &app,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        add_project(&stores, &gone, 1).unwrap();
+        add_project(&stores, &app, 2).unwrap();
+        add_project(&stores, &app, 3).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let got = entries(&stores);
+        assert_eq!(got.len(), 2);
+        let of = |name: &str| got.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(
+            (of("app").branch.as_deref(), of("app").exists),
+            (Some("main"), true)
+        );
+        assert_eq!(
+            (of("gone").branch.as_deref(), of("gone").exists),
+            (None, false)
+        );
+
+        forget(&stores, &of("app").path).unwrap();
+        assert_eq!(
+            entries(&stores)
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["gone"]
+        );
+        assert!(app.is_dir());
+        forget(&stores, &of("gone").path).unwrap();
+        assert!(entries(&stores).is_empty());
     }
 }

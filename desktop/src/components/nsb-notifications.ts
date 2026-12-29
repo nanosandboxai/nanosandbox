@@ -14,7 +14,8 @@ export function bellOrder(items: readonly Notice[]): Notice[] {
 }
 
 /**
- * The toolbar's bell: a badge dot while a notice is unread, and a popover of
+ * The bell at the menu's foot: a badge dot while a notice is unread, and a
+ * popover, above it, of
  * this session's notifications as action cards (notifications-variants.html,
  * option B): every `notify()` (the toaster shows them too) and the core's
  * background notices (startup cleanup, reconcile results, …). A card has its
@@ -60,7 +61,7 @@ export class NsbNotifications extends LitElement {
         display: inline-flex;
         flex: none;
       }
-      /* In the thin top strip: small and quiet, no box of its own. */
+      /* Beside the account button: small and quiet, no box of its own. */
       .bell {
         position: relative;
         width: 32px;
@@ -79,16 +80,23 @@ export class NsbNotifications extends LitElement {
         height: 7px;
         border-radius: 50%;
         background: var(--accent);
-        box-shadow: 0 0 0 2px var(--bg-app);
+        box-shadow: 0 0 0 2px var(--bg-surface);
+      }
+      /* Fixed, so that the menu's panel does not cut it off (placed in place()). */
+      .backdrop {
+        z-index: 45;
       }
       .menu {
-        right: 0;
+        position: fixed;
+        top: auto;
+        z-index: 46;
         width: 380px;
-        max-height: 460px;
+        max-height: min(460px, calc(100vh - 100px));
         padding: 0;
         display: flex;
         flex-direction: column;
         overflow: hidden;
+        outline: 0;
       }
       .head {
         flex: none;
@@ -380,7 +388,18 @@ export class NsbNotifications extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has("open") && this.open) this.renderRoot.querySelector<HTMLElement>(".menu")?.focus();
+    if (!changed.has("open") || !this.open) return;
+    this.place();
+    this.renderRoot.querySelector<HTMLElement>(".menu")?.focus();
+  }
+
+  /** Put the popover above the bell, inside the window. */
+  private place(): void {
+    const menu = this.renderRoot.querySelector<HTMLElement>(".menu");
+    if (!menu) return;
+    const bell = this.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(bell.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.bottom = `${window.innerHeight - bell.top + 6}px`;
   }
 
   render() {

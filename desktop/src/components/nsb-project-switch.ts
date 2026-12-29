@@ -4,15 +4,13 @@ import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectPills, toApiError } from "../ipc/client";
+import { projectName } from "../projects";
 import { barIcon, barIconStyles } from "./icons";
 import { projectDetail, sandboxCounts, type ProjectMenuItem } from "./nsb-project-menu";
 import { toolbarStyles } from "./toolbar.styles";
 import "./nsb-project-menu";
 
-/** Last path segment of a project path (`~/code/app` → `app`). */
-export function projectName(path: string): string {
-  return path.replace(/\/+$/, "").split("/").pop() || path;
-}
+export { projectName };
 
 /** The menu's projects: the selected one first if `recent.json` lacks it, then recent. */
 export function switcherProjects(pill: ProjectPill | null, recent: readonly RecentProject[]): string[] {

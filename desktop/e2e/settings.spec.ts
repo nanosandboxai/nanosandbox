@@ -7,15 +7,15 @@ async function openSettings(page: Page, section: string): Promise<ReturnType<Pag
   await page.addInitScript((s: string) => window.localStorage.setItem("nsb.settings.section", s), section);
   await openScreen(page, "settings");
   const view = page.locator("nsb-settings");
-  await expect(view.getByRole("radiogroup", { name: "Settings sections" })).toBeVisible();
+  await expect(view.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
   return view;
 }
 
 test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   const view = await openSettings(page, "defaults");
   await expect(view.getByRole("heading", { name: "Sandboxes" })).toBeVisible();
-  await view.getByRole("radio", { name: "Runtime" }).click();
-  await expect(view.getByRole("radio", { name: "Runtime" })).toHaveAttribute("aria-checked", "true");
+  await view.getByRole("button", { name: "Runtime & storage" }).click();
+  await expect(view.getByRole("button", { name: "Runtime & storage" })).toHaveAttribute("aria-current", "page");
   const runtime = view.getByRole("region", { name: "Runtime" });
   await expect(runtime).toContainText("Started by the app (its own runtime)");
   await expect(runtime).toContainText("/Users/me/.nanosandbox/desktop/helper.sock");
@@ -28,14 +28,14 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   await find.fill("scroll");
   await expect(view.getByRole("heading", { name: "Terminal & appearance" })).toBeVisible();
   await expect(view.locator("mark").first()).toHaveText("Scroll");
-  const sections = view.getByRole("radiogroup", { name: "Settings sections" }).getByRole("radio");
+  const sections = view.locator("nsb-nav-item");
   await expect(sections).toHaveCount(1);
   await find.fill("shortcut");
-  await expect(view.getByRole("radio", { name: "Shortcuts" })).toHaveAttribute("aria-checked", "true");
+  await expect(view.getByRole("button", { name: "Keyboard shortcuts" })).toHaveAttribute("aria-current", "page");
   await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
   await find.press("Escape");
   await expect(sections).toHaveCount(6);
-  await view.getByRole("radio", { name: "Terminal" }).click();
+  await view.getByRole("button", { name: "Terminal & appearance" }).click();
   await view.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
@@ -250,12 +250,12 @@ for (const theme of ["dark", "light"]) {
     // appearance: theme, layout, font size, scrollback, cursor).
     const sections: [string, number][] = [
       ["Sandboxes", 10],
-      ["Runtime", 0],
-      ["Terminal", 5]
+      ["Runtime & storage", 0],
+      ["Terminal & appearance", 5]
     ];
     for (const [section, controls] of sections) {
-      await view.getByRole("radio", { name: section }).click();
-      await expect(view.getByRole("radio", { name: section })).toHaveAttribute("aria-checked", "true");
+      await view.getByRole("button", { name: section }).click();
+      await expect(view.getByRole("button", { name: section })).toHaveAttribute("aria-current", "page");
       await expect(view.locator("nsb-card").first()).toBeVisible();
       // Retries until the catalog-driven rows (Default model) have rendered.
       await expect(view.locator("nsb-card").locator("nsb-text-field, nsb-select, nsb-slider, nsb-segmented")).toHaveCount(controls);

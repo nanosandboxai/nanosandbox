@@ -13,7 +13,7 @@
         "center": true,
         "decorations": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 14, "y": 15 },
+        "trafficLightPosition": { "x": 14, "y": 11 },
         "hiddenTitle": true,
         "shadow": true,
         "theme": "Dark",

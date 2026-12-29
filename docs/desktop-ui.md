@@ -21,8 +21,9 @@ elsewhere at build time.
   Buttons are pills, fields and lists have a medium radius.
 - **Colour**: coral is for the one main action, the current item and focus.
   States are green, amber and red, always with a word.
-- **Layout**: a thin top strip (window controls, search, bell), the menu as a
-  floating panel at the left, then the page: title line, filters, content.
+- **Layout**: a thin top strip (window controls only), the menu as a floating
+  panel at the left (search, pages, projects, library; the account button and
+  the bell at its foot), then the page: title line, filters, content.
   Details open in a panel over the page's right side; a form is a dialog or a
   sheet.
 - **Tables** have their bulk actions on the title line and pages at the foot

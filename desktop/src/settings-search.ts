@@ -7,18 +7,16 @@ export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "sh
 export interface SectionInfo {
   key: SettingsSection;
   title: string;
-  /** What the title line's switch says. */
-  short: string;
 }
 
-/** The sections, in the order the switch shows them. */
+/** The sections, in the order the list shows them. */
 export const SECTIONS: readonly SectionInfo[] = [
-  { key: "defaults", title: "Sandboxes", short: "Sandboxes" },
-  { key: "keys", title: "Provider keys", short: "Provider keys" },
-  { key: "storage", title: "Runtime & storage", short: "Runtime" },
-  { key: "terminal", title: "Terminal & appearance", short: "Terminal" },
-  { key: "shortcuts", title: "Keyboard shortcuts", short: "Shortcuts" },
-  { key: "about", title: "About", short: "About" }
+  { key: "defaults", title: "Sandboxes" },
+  { key: "keys", title: "Provider keys" },
+  { key: "storage", title: "Runtime & storage" },
+  { key: "terminal", title: "Terminal & appearance" },
+  { key: "shortcuts", title: "Keyboard shortcuts" },
+  { key: "about", title: "About" }
 ];
 
 export function isSection(value: string): value is SettingsSection {

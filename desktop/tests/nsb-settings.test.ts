@@ -149,8 +149,8 @@ const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<NsbCar
 const rowText = (r: NsbRow) => [r.label, ...[...r.children].filter((c) => c.slot === "").map((c) => text(c))].join(" ").trim();
 /** A card's rows as "label value" strings. */
 const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll<NsbRow>("nsb-row") ?? [])].map(rowText);
-const sections = (el: El) => el.shadowRoot?.querySelector("nsb-segmented") ?? null;
-const navItems = (el: El) => (sections(el)?.options ?? []).map((o) => o.label);
+const sections = (el: El) => el.shadowRoot?.querySelector("nsb-nav-list") ?? null;
+const navItems = (el: El) => [...(sections(el)?.querySelectorAll("nsb-nav-item") ?? [])].map(text);
 /** The page head (`nsb-section`) title. */
 const heading = (el: El) => page(el).shadowRoot?.querySelector("nsb-section")?.heading;
 /** Fire a kit control's typed `change`, as the control does when the user settles a value. */
@@ -178,13 +178,14 @@ describe("settings search", () => {
 });
 
 describe("nsb-settings", () => {
-  it("shows_the_title_line_with_the_section_switch", async () => {
+  it("lists_the_sections_beside_the_chosen_one", async () => {
     backend();
     const el = await mount();
     expect(text(el.shadowRoot?.querySelector(".pagehead h2"))).toBe("Settings");
     const list = sections(el);
-    expect([list?.label, list?.value, list?.hasAttribute("fit")]).toEqual(["Settings sections", "defaults", true]);
-    expect(navItems(el)).toEqual(["Sandboxes", "Provider keys", "Runtime", "Terminal", "Shortcuts", "About"]);
+    expect([list?.label, list?.value]).toEqual(["Settings sections", "defaults"]);
+    expect([...(list?.querySelectorAll("nsb-nav-item") ?? [])].filter((i) => i.current).map(text)).toEqual(["Sandboxes"]);
+    expect(navItems(el)).toEqual(["Sandboxes", "Provider keys", "Runtime & storage", "Terminal & appearance", "Keyboard shortcuts", "About"]);
     expect(heading(el)).toBe("Sandboxes");
   });
 
@@ -262,7 +263,7 @@ describe("nsb-settings", () => {
     type("socket");
     await vi.waitFor(() => expect(el.section).toBe("storage"));
     await settle(el);
-    expect(navItems(el)).toEqual(["Runtime"]);
+    expect(navItems(el)).toEqual(["Runtime & storage"]);
     await settle(page(el));
     const mark = page(el).shadowRoot?.querySelector('nsb-row.hit [slot="label"] mark');
     expect(text(mark)).toBe("socket");
@@ -280,11 +281,11 @@ describe("nsb-settings", () => {
     expect(text(heading?.querySelector("mark"))).toBe("Clean");
     type("nothing-matches");
     await settle(el);
-    expect(text(el.shadowRoot?.querySelector('.pagehead [role="status"]'))).toContain("No setting matches");
+    expect(text(el.shadowRoot?.querySelector('.places [role="status"]'))).toContain("No setting matches");
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
     await settle(el);
     expect(el.query).toBe("");
-    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.short));
+    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
   });
 
   it("runtime_and_storage_show_the_helper_and_paths", async () => {

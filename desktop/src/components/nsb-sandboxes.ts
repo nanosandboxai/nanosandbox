@@ -331,13 +331,13 @@ export class NsbSandboxes extends LitElement {
     /* The drawer lies over the page: a floating card at the window's right side. */
     .veil {
       position: fixed;
-      inset: 42px 0 0 0;
+      inset: 34px 0 0 0;
       z-index: 19;
       background: var(--scrim);
     }
     .over {
       position: fixed;
-      inset: 42px 14px 14px auto;
+      inset: 34px 14px 14px auto;
       z-index: 20;
       width: var(--drawer-w, 480px);
       display: grid;
@@ -370,7 +370,7 @@ export class NsbSandboxes extends LitElement {
     }
     .scrim.import {
       position: fixed;
-      inset: 42px 0 0 0;
+      inset: 34px 0 0 0;
       display: flex;
       justify-content: center;
       align-items: flex-start;

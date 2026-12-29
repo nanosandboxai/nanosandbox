@@ -1,15 +1,23 @@
 import { LitElement, css, html, nothing, type SVGTemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/menu";
+import type { MenuEntry } from "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/text-field";
-import type { ValueDetail } from "@nanosandbox/ui/text-field";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
+import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
+import { NO_PROJECT, menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
+import { paletteShortcut } from "../keymap";
+import type { SettingsSection } from "../settings-search";
 import { boxSizing } from "../styles/shared";
-import { ICONS } from "./icons";
+import { projectRows } from "../projects";
+import { ICONS, kitIcon } from "./icons";
+import "./nsb-notifications";
 
 export type ViewKey =
   | "workspace"
   | "sandboxes"
+  | "projects"
   | "images"
   | "volumes"
   | "secrets"
@@ -37,6 +45,8 @@ export const RAIL_ITEMS: readonly RailItem[] = [
   { key: "volumes", title: "Volumes", icon: ICONS.disk }
 ];
 
+export const PROJECTS_ITEM: RailItem = { key: "projects", title: "Projects", icon: ICONS.folder };
+
 export const SETTINGS_ITEM: RailItem = { key: "settings", title: "Settings", icon: ICONS.sliders };
 
 /** The first items stand on their own; the others are the Library. */
@@ -46,16 +56,20 @@ const TOP = 2;
  * The menu: a floating panel beside the page. Slim (64 px, icons with
  * tooltips; the default, so the terminal keeps its width) or wide (248 px:
  * a search, the pages, the projects with their sandboxes, the Library). The
- * last button switches between the two, and the choice is kept. The host's
- * memory and the runtime (slot `foot`) sit above Settings. Fires
- * `nsb-navigate` (detail: ViewKey), `nsb-open-sandbox` / `nsb-open-pane`
- * (detail: the sandbox's name) and `nsb-menu-slim` (detail: slim or not).
+ * last button switches between the two, and the choice is kept. At the foot,
+ * under the host's memory and the runtime (slot `foot`): the account button
+ * (its menu has Settings), the notifications and that last button. Fires
+ * `nsb-navigate` (detail: ViewKey), `nsb-open-section` (detail: a Settings
+ * section), `nsb-open-palette` (detail: ""), `nsb-open-sandbox` / `nsb-open-pane`
+ * (detail: the sandbox's name), `nsb-open-project` (detail: its path),
+ * `nsb-open-folder`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
  */
 export class NsbRail extends LitElement {
   static properties = {
     active: {},
     badge: { type: Number },
     sandboxes: { attribute: false },
+    projects: { attribute: false },
     project: { attribute: false },
     slim: { type: Boolean, reflect: true },
     query: { state: true },
@@ -67,6 +81,8 @@ export class NsbRail extends LitElement {
   badge: number | null = null;
   /** Every sandbox (the projects' lists). */
   sandboxes: SandboxRow[] = [];
+  /** The known projects, most recent first. */
+  projects: ProjectEntry[] = [];
   /** The selected project's path, or null for all. */
   project: string | null = null;
   slim = savedSlim();
@@ -178,6 +194,84 @@ export class NsbRail extends LitElement {
       gap: 8px;
       font-size: var(--fs-sm);
     }
+    /* A line with more than one button: its name, and its actions at the right end. */
+    .line {
+      display: flex;
+      align-items: center;
+      border-radius: var(--radius-md);
+    }
+    .line:hover {
+      background: rgba(var(--text-rgb), 0.05);
+    }
+    .line.on {
+      background: var(--wash);
+      box-shadow: inset 3px 0 0 var(--accent);
+      color: var(--text);
+    }
+    /* The Workspace shows only this project. */
+    .pj.shown .project {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .line button:hover {
+      background: transparent;
+    }
+    .line.on button:not(:hover) {
+      color: inherit;
+    }
+    .line .act {
+      flex: none;
+      width: 26px;
+      min-height: 32px;
+      padding: 0;
+      justify-content: center;
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+    }
+    .line .act:last-child {
+      margin-right: 6px;
+    }
+    .line .act svg {
+      width: 15px;
+      height: 15px;
+    }
+    .line .act svg.tw {
+      width: 13px;
+      height: 13px;
+    }
+    .line.pj {
+      margin-left: 12px;
+    }
+    .pj .act {
+      min-height: 32px;
+    }
+    .pj .project {
+      margin: 0;
+      flex: 1;
+      padding-left: 4px;
+    }
+    /* A project's action takes its count's place on hover. */
+    .pj .add {
+      display: none;
+    }
+    .pj:is(:hover, :focus-within) .add {
+      display: flex;
+    }
+    .pj:is(:hover, :focus-within) .add ~ .count,
+    .pj:is(:hover, :focus-within) .count {
+      display: none;
+    }
+    .pj .count {
+      padding-right: 13px;
+    }
+    .all {
+      width: auto;
+      margin-left: 12px;
+      min-height: 30px;
+      padding-left: 30px;
+      color: var(--text-muted);
+      font-size: var(--fs-sm);
+    }
     .sandbox {
       width: auto;
       margin-left: 32px;
@@ -218,6 +312,13 @@ export class NsbRail extends LitElement {
       display: flex;
       align-items: center;
       gap: 4px;
+    }
+    .who nsb-menu {
+      flex: 1;
+      min-width: 0;
+    }
+    .who nsb-notifications {
+      flex: none;
     }
     .who .widen {
       flex: none;
@@ -271,6 +372,9 @@ export class NsbRail extends LitElement {
     }
     :host([slim]) .who {
       flex-direction: column;
+    }
+    :host([slim]) .who nsb-menu {
+      width: 100%;
     }
     .rule {
       height: 1px;
@@ -345,27 +449,49 @@ export class NsbRail extends LitElement {
     </button>`;
   }
 
+  /** The Projects line: its page, Add project and the fold. */
+  private renderProjectsHead() {
+    const open = this.open("projects");
+    const on = this.active === "projects";
+    return html`<div class="line${on ? " on" : ""}">
+      <button title="Projects" aria-current=${on ? "page" : "false"} @click=${() => this.select("projects")}>${this.icon(ICONS.folder)}<span>Projects</span></button>
+      <button class="act" title="Add project" aria-label="Add project" @click=${() => this.fire("nsb-open-folder", null)}>${this.icon(ICONS.plus)}</button>
+      <button class="act" title=${open ? "Fold projects" : "Unfold projects"} aria-label="Project list" aria-expanded=${open} @click=${() => this.fold("projects")}>${this.icon(ICONS.down, "tw")}</button>
+    </div>`;
+  }
+
   private renderProject(p: MenuProject) {
     const open = this.open(p.path);
-    return html`<button
-        class="project${p.path === this.project ? " on" : ""}"
-        title=${p.path}
-        aria-expanded=${open}
-        @click=${() => this.fold(p.path)}
-      >
-        ${this.icon(ICONS.down, "tw")}<span>${p.name}</span><span class="count">${p.sandboxes.length}</span>
-      </button>
-      ${open
-        ? p.sandboxes.map(
+    const named = p.path !== "";
+    return html`<div class="line pj${named && p.path === this.project && this.active === "workspace" ? " shown" : ""}">
+        <button class="act" title=${open ? "Fold" : "Unfold"} aria-label="Sandboxes of ${p.name}" aria-expanded=${open} @click=${() => this.fold(p.path)}>${this.icon(ICONS.down, "tw")}</button>
+        <button class="project" title=${named ? p.path : NO_PROJECT} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}><span>${p.name}</span></button>
+        ${named
+          ? html`<button class="act add" title="New sandbox in ${p.name}" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${this.icon(ICONS.plus)}</button>`
+          : nothing}
+        <span class="count">${p.sandboxes.length}</span>
+      </div>
+      ${!open
+        ? nothing
+        : p.sandboxes.map(
             (s) => html`<button class="sandbox" title=${`${s.name} · ${s.word}`} @click=${() => this.fire(s.up ? "nsb-open-pane" : "nsb-open-sandbox", s.name)}>
               <span class="dot ${s.tone}"></span><span>${s.name}</span>
             </button>`
-          )
-        : nothing}`;
+          )}`;
+  }
+
+  /** The projects under their line, and the way to those left out. */
+  private renderProjects(projects: readonly MenuProject[]) {
+    if (!this.open("projects")) return nothing;
+    if (projects.length === 0) return this.query ? nothing : html`<p class="none">No projects yet</p>`;
+    const total = projectRows(this.projects, this.sandboxes).length;
+    const more = !this.query && total > projects.filter((p) => p.path !== "").length;
+    return html`${projects.map((p) => this.renderProject(p))}
+    ${more ? html`<button class="all" @click=${() => this.select("projects")}><span>Show all ${total}</span></button>` : nothing}`;
   }
 
   private renderWide() {
-    const projects = menuProjects(this.sandboxes, this.query);
+    const projects = menuProjects(this.sandboxes, this.query, this.projects, this.project);
     const library = RAIL_ITEMS.slice(TOP).filter((i) => this.found(i.title));
     return html`
       <!-- free text: a filter matches any typed text -->
@@ -378,17 +504,11 @@ export class NsbRail extends LitElement {
       ></nsb-text-field>
       <nav aria-label="Main">
         ${RAIL_ITEMS.slice(0, TOP).map((i) => this.renderItem(i))}
-        ${this.query && projects.length === 0 ? nothing : this.renderGroup("projects", "Projects", ICONS.folder)}
-        ${!this.open("projects")
-          ? nothing
-          : projects.length > 0
-            ? projects.map((p) => this.renderProject(p))
-            : this.query
-              ? nothing
-              : html`<p class="none">No sandboxes yet</p>`}
+        ${this.query && projects.length === 0 && !this.found(PROJECTS_ITEM.title) ? nothing : this.renderProjectsHead()}
+        ${this.renderProjects(projects)}
         ${library.length === 0 ? nothing : this.renderGroup("library", "Library", ICONS.book)}
         ${this.open("library") ? library.map((i) => this.renderItem(i, "shelf")) : nothing}
-        ${this.query && projects.length === 0 && !RAIL_ITEMS.some((i) => this.found(i.title))
+        ${this.query && projects.length === 0 && ![...RAIL_ITEMS, PROJECTS_ITEM].some((i) => this.found(i.title))
           ? html`<p class="none">Nothing found</p>`
           : nothing}
       </nav>
@@ -397,7 +517,9 @@ export class NsbRail extends LitElement {
 
   private renderSlim() {
     return html`<nav aria-label="Main">
+      <button title="Search" aria-label="Search" @click=${() => void this.search()}>${this.icon(ICONS.search)}<span>Search</span></button>
       ${RAIL_ITEMS.slice(0, TOP).map((i) => this.renderItem(i))}
+      ${this.renderItem(PROJECTS_ITEM)}
       <span class="rule" aria-hidden="true"></span>
       ${RAIL_ITEMS.slice(TOP).map((i) => this.renderItem(i))}
     </nav>`;
@@ -410,25 +532,44 @@ export class NsbRail extends LitElement {
       <div class="foot">
         <slot name="foot"></slot>
         <div class="who">
-          ${this.renderSettings()}
+          ${this.renderAccount()}
+          <nsb-notifications></nsb-notifications>
           <button class="widen" title=${size} aria-label=${size} @click=${() => this.widen(!this.slim)}>${this.icon(ICONS.rail)}</button>
         </div>
       </div>
     `;
   }
 
-  /** Settings stays in place whatever the search says. */
-  private renderSettings() {
+  /** The slim menu's search: widen the menu for it (not kept) and focus the field. */
+  private async search(): Promise<void> {
+    this.slim = false;
+    this.fire<boolean>("nsb-menu-slim", false);
+    await this.updateComplete;
+    this.renderRoot.querySelector<NsbTextField>("nsb-text-field")?.focus();
+  }
+
+  private accountMenu(): MenuEntry[] {
+    return [
+      { value: "settings", label: "Settings", icon: kitIcon("sliders") },
+      { value: "shortcuts", label: "Keyboard shortcuts", icon: kitIcon("keyboard") },
+      { value: "palette", label: "Command palette", icon: kitIcon("term"), shortcut: paletteShortcut() },
+      { separator: true },
+      { value: "about", label: "About Nanosandbox", icon: kitIcon("info") }
+    ];
+  }
+
+  private onAccount(value: string): void {
+    if (value === "settings") this.select("settings");
+    else if (value === "palette") this.fire("nsb-open-palette", "");
+    else if (value === "shortcuts" || value === "about") this.fire<SettingsSection>("nsb-open-section", value);
+  }
+
+  /** The account button stays in place whatever the search says. */
+  private renderAccount() {
     const on = this.active === "settings";
-    return html`<button
-      class=${on ? "on" : ""}
-      title=${SETTINGS_ITEM.title}
-      aria-label=${SETTINGS_ITEM.title}
-      aria-current=${on ? "page" : "false"}
-      @click=${() => this.select("settings")}
-    >
-      ${this.icon(SETTINGS_ITEM.icon)}<span>${SETTINGS_ITEM.title}</span>
-    </button>`;
+    return html`<nsb-menu label="Account" .items=${this.accountMenu()} @select=${(e: CustomEvent<ValueDetail>) => this.onAccount(e.detail.value)}>
+      <button slot="trigger" class=${on ? "on" : ""} title="Account and settings" aria-label="Account and settings">${this.icon(ICONS.user)}<span>Account</span></button>
+    </nsb-menu>`;
   }
 }
 

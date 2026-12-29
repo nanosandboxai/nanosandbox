@@ -4,6 +4,7 @@
 import { STUB_ENV_FILE } from "./stub-settings";
 import { emit } from "@tauri-apps/api/event";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
+import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
 import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
 import type { UploadProgress } from "../../src/ipc/bindings/UploadProgress";
@@ -33,6 +34,12 @@ declare global {
   }
 }
 
+/** A folder on the Projects page, last used `hours` ago. */
+function project(path: string, hours: number, exists = true): ProjectEntry {
+  const { name, branch } = pill(path);
+  return { path, name, branch: exists ? branch : null, exists, last_used_ms: Date.now() - hours * 3_600_000 };
+}
+
 /** Window commands are recorded, never acted on. */
 const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
 
@@ -40,12 +47,15 @@ const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximiz
 export class PagesStub {
   private selected: string | null;
   private nextUpload = 1;
+  private projects: ProjectEntry[];
 
   constructor(
-    project: string | null,
+    selected: string | null,
     private readonly bootstrap: AppBootstrap
   ) {
-    this.selected = project;
+    this.selected = selected;
+    const code = "~/devdone-labs";
+    this.projects = [project(`${code}/nanosandbox`, 1), project(`${code}/webshop`, 5), project(`${code}/docs-site`, 26), project(`${code}/old-demo`, 1400, false)];
   }
 
   private settings(): SettingsSnapshot {
@@ -90,6 +100,19 @@ export class PagesStub {
       case "project_select":
         this.selected = typeof args.path === "string" ? args.path : null;
         return this.selected === null ? null : pill(this.selected);
+      case "projects_list":
+        return this.projects;
+      case "project_add": {
+        const path = String(args.path);
+        this.projects = [project(path, 0), ...this.projects.filter((p) => p.path !== path)];
+        return this.projects;
+      }
+      case "project_forget":
+        this.projects = this.projects.filter((p) => p.path !== args.path);
+        if (this.selected === args.path) this.selected = null;
+        return this.projects;
+      case "project_reveal":
+        return null;
       case "plugin:dialog|open": {
         const options = (args.options ?? {}) as { directory?: boolean; title?: string; filters?: { extensions: string[] }[] };
         if (options.filters?.some((f) => f.extensions.includes("yml"))) return STUB_MANIFEST;

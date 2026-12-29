@@ -24,9 +24,8 @@ test("window_controls_and_double_click_drive_the_window", async ({ page }) => {
   // Hovering the group colours the dots (close: #ff5f57).
   await controls.hover();
   await expect(controls.getByRole("button", { name: "Close window" })).toHaveCSS("background-color", "rgb(255, 95, 87)");
-  // A double-click on empty bar space zooms (the system's setting); one on the search box does not.
+  // A double-click on empty bar space zooms (the system's setting).
   await page.locator("nsb-titlebar .drag").first().dblclick();
-  await page.locator("nsb-titlebar .search").dblclick();
   await expect.poll(async () => (await windowCalls(page)).filter((c) => c === "window_zoom:bar").length).toBe(1);
 });
 
@@ -54,6 +53,11 @@ test("bell_opens_the_notifications", async ({ page }) => {
   await openScreen(page, "ws");
   const bell = page.locator("nsb-notifications");
   await bell.getByRole("button", { name: "Notifications" }).click();
+  // Above the bell, inside the window, and not cut off by the menu's panel.
+  const box = (await bell.getByRole("dialog").boundingBox())!;
+  const at = (await bell.getByRole("button", { name: "Notifications" }).first().boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(at.y);
+  expect(box.width).toBeGreaterThan(300);
   await expect(bell.getByRole("dialog", { name: "Notifications" })).toContainText("No notifications yet.");
   await page.keyboard.press("Escape");
   await expect(bell.getByRole("dialog")).toBeHidden();

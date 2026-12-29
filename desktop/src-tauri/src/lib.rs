@@ -397,6 +397,10 @@ pub fn run() {
             commands::project::project_current,
             commands::project::project_select,
             commands::project::project_pills,
+            commands::project::projects_list,
+            commands::project::project_add,
+            commands::project::project_forget,
+            commands::project::project_reveal,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

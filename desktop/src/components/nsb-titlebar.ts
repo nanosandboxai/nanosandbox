@@ -1,17 +1,14 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html } from "lit";
 import { boxSizing } from "../styles/shared";
-import { isWindows, paletteShortcut } from "../keymap";
+import { isWindows } from "../keymap";
 import { DRAG_REGION, onDragRegion, windowAction } from "../window";
-import { barIcon, barIconStyles } from "./icons";
-import "./nsb-notifications";
 import "./nsb-window-controls";
 
 /**
- * The 42 px bar at the window's top: our window controls (on Windows the
- * caption buttons, at the right end), the search in the middle (it opens the
- * palette) and the notifications bell. Empty space drags the window; a
- * double-click there toggles maximised. The project and New sandbox are in
- * the pages' title lines. Fires `nsb-open-palette`.
+ * The 34 px strip at the window's top: our window controls (on Windows the
+ * caption buttons, at the right end). The rest of it drags the window; a
+ * double-click there toggles maximised. The search and the notifications are
+ * in the menu, the project and New sandbox in the pages' title lines.
  */
 export class NsbTitlebar extends LitElement {
   static properties = {
@@ -23,15 +20,12 @@ export class NsbTitlebar extends LitElement {
 
   static styles = css`
     ${boxSizing}
-    ${barIconStyles}
     :host {
-      display: grid;
-      /* Equal sides, so that the search stays in the window's middle. */
-      grid-template-columns: minmax(max-content, 1fr) minmax(0, 430px) minmax(max-content, 1fr);
+      display: flex;
       align-items: center;
       gap: 10px;
       padding: 0 14px 0 10px;
-      height: 42px;
+      height: 34px;
       background: var(--bg-app);
       color: var(--text);
       font: var(--fs-md)/1.45 var(--sans);
@@ -45,54 +39,10 @@ export class NsbTitlebar extends LitElement {
     :host([win]) {
       padding-right: 0;
     }
-    .side {
-      display: flex;
-      align-items: center;
-      align-self: stretch;
-      gap: 10px;
-      min-width: 0;
-    }
-    /* Above an open menu's backdrop: the window stays closable. */
-    nsb-window-controls {
-      position: relative;
-      z-index: 2;
-    }
     .drag {
       flex: 1;
       align-self: stretch;
       min-width: 0;
-    }
-    .search {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      min-width: 0;
-      height: 30px;
-      padding: 0 11px;
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      background: var(--bg-surface);
-      color: var(--text-muted);
-      font: var(--fs-sm)/1.45 var(--sans);
-      text-align: left;
-      white-space: nowrap;
-      overflow: hidden;
-      cursor: text;
-    }
-    .search:hover {
-      border-color: var(--border-strong);
-    }
-    .search:focus-visible {
-      border-color: var(--accent);
-      outline: 0;
-    }
-    .search .ph {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .search .kbd {
-      margin-left: auto;
-      font: var(--fs-micro) var(--mono);
     }
   `;
 
@@ -118,26 +68,10 @@ export class NsbTitlebar extends LitElement {
     this.setAttribute(DRAG_REGION, "");
   }
 
-  private fire<T>(name: string, detail: T): void {
-    this.dispatchEvent(new CustomEvent<T>(name, { detail, bubbles: true, composed: true }));
-  }
-
   render() {
-    const win = this.win;
-    return html`
-      <div class="side">
-        ${win ? nothing : html`<nsb-window-controls></nsb-window-controls>`}
-        <span class="drag" data-tauri-drag-region></span>
-      </div>
-      <button class="search" title="Command palette (${paletteShortcut()})" @click=${() => this.fire("nsb-open-palette", "")}>
-        ${barIcon("search")}<span class="ph">Search sandboxes, files and commands</span><span class="kbd">${paletteShortcut()}</span>
-      </button>
-      <div class="side">
-        <span class="drag" data-tauri-drag-region></span>
-        <nsb-notifications></nsb-notifications>
-        ${win ? html`<nsb-window-controls .win=${true}></nsb-window-controls>` : nothing}
-      </div>
-    `;
+    const controls = this.win ? html`<nsb-window-controls .win=${true}></nsb-window-controls>` : html`<nsb-window-controls></nsb-window-controls>`;
+    const drag = html`<span class="drag" data-tauri-drag-region></span>`;
+    return this.win ? html`${drag}${controls}` : html`${controls}${drag}`;
   }
 }
 

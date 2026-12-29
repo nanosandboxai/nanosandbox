@@ -56,6 +56,7 @@ import type { ImageRow } from "./bindings/ImageRow";
 import type { HomeChoice } from "./bindings/HomeChoice";
 import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
+import type { ProjectEntry } from "./bindings/ProjectEntry";
 import type { ProjectPill } from "./bindings/ProjectPill";
 import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
@@ -725,6 +726,26 @@ export function projectCurrent(): Promise<ProjectPill | null> {
 /** The project menu's rows: each path's name and current branch (null when not git). */
 export function projectPills(paths: string[]): Promise<ProjectPill[]> {
   return call<ProjectPill[]>("project_pills", { paths });
+}
+
+/** The known projects (the CLI's and the app's), most recent first. */
+export function projectsList(): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("projects_list");
+}
+
+/** Add a folder to the known projects; returns the new list. */
+export function projectAdd(path: string): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("project_add", { path });
+}
+
+/** Take a project off the list (its folder stays); returns the new list. */
+export function projectForget(path: string): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("project_forget", { path });
+}
+
+/** Show a project's folder in Finder / the file manager. */
+export function projectReveal(path: string): Promise<void> {
+  return call<void>("project_reveal", { path });
 }
 
 /** Select a project (null = all projects); returns its pill. */

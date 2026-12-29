@@ -91,7 +91,7 @@ pub fn ago(now_ms: u64, then_ms: u64) -> String {
     }
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -207,6 +207,20 @@ fn plain(path: &str) -> String {
         .into_owned()
 }
 
+/// Register `path` (like the TUI) and list it as recent; the key it is
+/// stored under.
+pub fn add_project(stores: &ProjectStores, path: &Path, now: u64) -> Result<String, ApiError> {
+    let mut registry = ProjectRegistry::load_at(stores.registry.clone());
+    let key = plain(&registry.register(path));
+    registry.save().map_err(|e| {
+        ApiError::internal(format!("cannot save {}: {e}", stores.registry.display()))
+    })?;
+    crate::recent::record(&stores.recent, &key, now).map_err(|e| {
+        ApiError::internal(format!("cannot update {}: {e}", stores.recent.display()))
+    })?;
+    Ok(key)
+}
+
 /// `/project <n|path>`: register the project (like the TUI), list it as
 /// recent and select it in the title bar.
 pub fn switch_project(
@@ -216,14 +230,7 @@ pub fn switch_project(
     now: u64,
 ) -> Result<CommandOutcome, ApiError> {
     let path = resolve_project(stores, t)?;
-    let mut registry = ProjectRegistry::load_at(stores.registry.clone());
-    let key = plain(&registry.register(&path));
-    registry.save().map_err(|e| {
-        ApiError::internal(format!("cannot save {}: {e}", stores.registry.display()))
-    })?;
-    crate::recent::record(&stores.recent, &key, now).map_err(|e| {
-        ApiError::internal(format!("cannot update {}: {e}", stores.recent.display()))
-    })?;
+    let key = add_project(stores, &path, now)?;
     super::project::check_project(&key)?;
     ws.select_project(Some(key.clone()));
     Ok(CommandOutcome::ProjectsChanged {

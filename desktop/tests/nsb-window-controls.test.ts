@@ -112,7 +112,7 @@ describe("nsb-window-controls", () => {
     press(space, 1);
     const twice = press(space, 2);
     // Controls never maximise (nor drag).
-    press(root?.querySelector("button"), 2);
+    press(root?.querySelector("nsb-window-controls"), 2);
     await settle();
     document.removeEventListener("mousedown", spy);
     expect(windowCalls).toEqual(["zoom:bar"]);

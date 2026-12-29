@@ -7,15 +7,26 @@ import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings, settingsReadOnly } from "../settings";
-import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/nav-list";
 import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
+import { ICONS, type IconName } from "./icons";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
 import "./nsb-settings-terminal";
 import "./nsb-settings-shortcuts";
 import "./nsb-settings-about";
+
+/** Each section's icon in the list. */
+const SECTION_ICONS: Record<SettingsSection, IconName> = {
+  defaults: "box",
+  keys: "key",
+  storage: "disk",
+  terminal: "terminal",
+  shortcuts: "keyboard",
+  about: "info"
+};
 
 const SECTION_KEY = "nsb.settings.section";
 
@@ -39,10 +50,10 @@ function rememberSection(section: SettingsSection): void {
 }
 
 /**
- * Settings page: the title line with "Find a setting" (narrows the switch,
- * jumps to the first matching setting and highlights it) and the switch
- * between the sections at its right end, then one section at a time below
- * it. Every choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
+ * Settings page: the title line, and under it the sections' list on the left
+ * with "Find a setting" above it (narrows the list, jumps to the first
+ * matching setting and highlights it), and the chosen section beside it.
+ * Every choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
  */
 export class NsbSettings extends LitElement {
   static properties = {
@@ -77,10 +88,40 @@ export class NsbSettings extends LitElement {
       align-self: stretch;
       justify-self: stretch;
     }
+    .columns {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 216px minmax(0, 1fr);
+      gap: 20px;
+      min-height: 0;
+    }
+    .places {
+      overflow: hidden auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+    }
     .find {
-      width: 200px;
+      flex: none;
+      --nsb-control-width: 100%;
+      width: 100%;
+    }
+    /* The kit list's own padding: outside, so that it starts where the field does. */
+    nsb-nav-list {
+      width: calc(100% + 20px);
+      margin: -14px -10px;
+      background: transparent;
+    }
+    nsb-nav-item svg {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     .none {
+      padding: 0 11px;
       color: var(--text-muted);
       font-size: var(--fs-sm);
     }
@@ -140,38 +181,36 @@ export class NsbSettings extends LitElement {
     target?.scrollIntoView({ block: "nearest" });
   }
 
-  private renderHead() {
+  private renderPlaces() {
     const shown = visibleSections(this.query);
-    return html`<div class="pagehead">
-      <h2>Settings</h2>
-      <div class="r">
-        <!-- free text: "Find a setting" matches any typed text -->
-        <nsb-text-field
-          class="find"
-          type="search"
-          label="Find a setting"
-          placeholder="Find a setting"
-          .value=${this.query}
-          @input=${(e: CustomEvent<ValueDetail>) => void this.find(e.detail.value)}
-          @keydown=${(e: KeyboardEvent) => {
-            if (e.key === "Escape" && this.query !== "") {
-              e.stopPropagation();
-              void this.find("");
-            }
-          }}
-        ></nsb-text-field>
-        ${shown.length === 0
-          ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>`
-          : html`<nsb-segmented
-              fit
-              label="Settings sections"
-              .options=${shown.map((s) => ({ value: s.key, label: s.short }))}
-              .value=${this.section}
-              @change=${(e: CustomEvent<ValueDetail>) => {
-                if (isSection(e.detail.value)) this.select(e.detail.value);
-              }}
-            ></nsb-segmented>`}
-      </div>
+    return html`<div class="places">
+      <!-- free text: "Find a setting" matches any typed text -->
+      <nsb-text-field
+        class="find"
+        type="search"
+        label="Find a setting"
+        placeholder="Find a setting"
+        .value=${this.query}
+        @input=${(e: CustomEvent<ValueDetail>) => void this.find(e.detail.value)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape" && this.query !== "") {
+            e.stopPropagation();
+            void this.find("");
+          }
+        }}
+      ></nsb-text-field>
+      ${shown.length === 0
+        ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>`
+        : html`<nsb-nav-list
+            label="Settings sections"
+            .value=${this.section}
+            @change=${(e: CustomEvent<ValueDetail>) => {
+              if (isSection(e.detail.value)) this.select(e.detail.value);
+            }}
+            >${shown.map(
+              (s) => html`<nsb-nav-item value=${s.key}><svg slot="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[SECTION_ICONS[s.key]]}</svg>${s.title}</nsb-nav-item>`
+            )}</nsb-nav-list
+          >`}
     </div>`;
   }
 
@@ -195,10 +234,13 @@ export class NsbSettings extends LitElement {
 
   render() {
     const title = SECTIONS.find((s) => s.key === this.section)?.title ?? "";
-    return html`${this.renderHead()}
+    return html`<div class="pagehead"><h2>Settings</h2></div>
+      <div class="columns">
+      ${this.renderPlaces()}
       <div class="content" aria-label=${title}>
         ${settingsReadOnly() ? html`<div class="notice" role="alert">Settings were saved by a newer Nanosandbox — changes can't be saved here.</div>` : nothing}
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}${this.renderSection()}
+      </div>
       </div>`;
   }
 }
