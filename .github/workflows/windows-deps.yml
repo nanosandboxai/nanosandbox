@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build in alpine (pins from windows/deps/libkrunfw/pins.env)
         shell: bash
         run: |
@@ -70,7 +70,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: LLVM 23.1.7 (pinned, SHA-256 checked)
         shell: pwsh
         run: |
@@ -103,8 +103,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: windows/in
       - name: Assemble zip, checksums and release notes

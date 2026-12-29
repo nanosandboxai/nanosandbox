@@ -45,7 +45,7 @@ jobs:
       AS: ${{ inputs.as || 'user' }}
       CARGO_ARGS: ${{ inputs.cargo_args || 'test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-win-vmm -p nanosb-win-net -p nanosb-win-setup' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.REF }}
           fetch-depth: 0
