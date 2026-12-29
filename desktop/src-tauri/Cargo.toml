@@ -78,9 +78,9 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # The machine checks `nanosb doctor` runs on Windows (Windows 11, x64,
 # firmware virtualization, Windows Hypervisor Platform, a WHP partition),
-# run before the app starts a helper (`preflight.rs`). Same pin as the
-# runtime's; it loads WinHvPlatform.dll at run time and links no libkrun.
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
+# run before the app starts a helper (`preflight.rs`). It loads
+# WinHvPlatform.dll at run time and links no libkrun.
+nanosb-win-setup = { path = "../../windows/crates/nanosb-win-setup" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hide AppKit's standard window buttons (our own controls replace them while

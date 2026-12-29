@@ -1,7 +1,8 @@
 name: CI
 
 # Build and test checks on GitHub's runners for every commit of every pull
-# request, every push to main, and by hand (docs/ci.md). Four groups: the
+# request that is ready for review, every push to main, and by hand
+# (docs/ci.md). A draft runs nothing. Four groups: the
 # runtime runs first, and the TUI, desktop and SDK groups need it.
 # e2e.yml, linux-kvm.yml and release-windows.yml still have triggers of
 # their own until the live layer replaces them (docs/ci.md).
@@ -10,7 +11,10 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft runs no job; "Ready for review" starts them all. Back to draft
+  # cancels what runs (concurrency below).
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 permissions:
@@ -30,11 +34,12 @@ env:
 jobs:
   docs:
     name: Docs accuracy gate
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run docs gate on real docs
         run: bash scripts/check-docs.sh
@@ -55,14 +60,15 @@ jobs:
 
   models:
     name: Models registry gate
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -80,14 +86,15 @@ jobs:
 
   agent-image-deps:
     name: Agent image dependency gate
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -113,14 +120,16 @@ jobs:
 
   version-drift:
     name: version drift
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: scripts/set-sdk-version.sh --check
 
   runtime:
     name: Runtime
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/checks-runtime.yml
 
   tui:
@@ -143,7 +152,9 @@ jobs:
   # group failed.
   ci-ok:
     name: All checks
-    if: always()
+    # Also after a failed, skipped or timed-out job, which it reports. Not in a
+    # run that was cancelled: it would wait for a runner and hold up the next run.
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     needs: [docs, models, agent-image-deps, version-drift, runtime, tui, desktop, sdk]
     runs-on: ubuntu-latest
     timeout-minutes: 5
