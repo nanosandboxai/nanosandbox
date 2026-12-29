@@ -566,22 +566,29 @@ The Windows assets are built by
 [`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml),
 which `release.yml` calls on a `v*` tag; pull requests touching the Windows
 packaging run the same build plus an install test on a clean `windows-latest`
-runner without publishing. Its inputs are pinned:
+runner without publishing. One input is pinned:
 
-- **nanosanbox-win commit**: the `rev` of `nanosb-win-vmm`, `nanosb-win-net`
-  and `nanosb-ext4` in `runtime/crates/runtime/Cargo.toml`. The release builds
-  `nanosb-win-setup.exe` and takes `install.ps1` / `uninstall.ps1` from that
-  same commit.
 - **`deps-windows-amd64.zip`** (`krun.dll`, `libkrunfw.dll` with the Docker
-  netfilter overlay and its marker, `gvproxy.exe`, `krun-init`): built from
-  pinned sources by nanosanbox-win's `release-deps.yml`. Until nanosanbox-win
-  publishes a `deps-v*` release, the workflow takes the `deps-windows-amd64`
-  artifact of release-deps run `WIN_DEPS_RUN_ID` (built from the same commit)
-  and checks it against `WIN_DEPS_SHA256`. When a `deps-v*` release exists,
-  set `WIN_DEPS_RELEASE` to its tag and `WIN_DEPS_SHA256` to its
-  `deps-windows-amd64.zip.sha256`. The pinned run's artifact expires on
-  **2027-03-16**; before then a maintainer must tag a `deps-v*` release in
-  nanosanbox-win (publishing it is a user decision) and switch this pin to
-  it, or the Windows release build fails.
+  netfilter overlay and its marker, `gvproxy.exe`, `krun-init`): built from the
+  pinned sources in `windows/deps/` by
+  [`windows-deps.yml`](../.github/workflows/windows-deps.yml). The workflow takes
+  the zip of the `windows-deps-v*` release named in `WIN_DEPS_RELEASE` and checks
+  it against `WIN_DEPS_SHA256`.
 
-Move the commit and the deps pin together.
+Everything else, `nanosb-win-setup.exe` and `install.ps1` / `uninstall.ps1`
+included, is built from the commit that is released. A change in `windows/deps/`
+needs a new deps release (a maintainer pushes the tag) and a new pin.
+
+## Building an older version
+
+Commits before the Windows code moved into `windows/` (0.4.0-rc1 to rc5 among
+them) name a separate repository in `Cargo.lock`, which Cargo reads on every
+system. GitHub keeps its commits here too, with pull request #436, so git can
+fetch them from this repository:
+
+```bash
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=url.https://github.com/nanosandboxai/nanosandbox.insteadOf \
+GIT_CONFIG_VALUE_0=https://github.com/nanosandboxai/nanosanbox-win \
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -p nanosb-cli
+```

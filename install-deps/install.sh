@@ -131,14 +131,14 @@ resolve_version() {
     # Try /releases/latest (stable + flagged-as-latest)
     resp="$(curl -fsSL -H "$hdr" "${api}/releases/latest" 2>&1)" || resp=""
     tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n1)"
-    # An SDK release marked as latest is not a product release.
-    case "$tag" in sdk-*) tag="" ;; esac
+    # Only a tag of `v` and a digit is a product release.
+    case "$tag" in v[0-9]*) ;; *) tag="" ;; esac
 
     # Fall back to the newest product release in /releases (prerelease-only
-    # repos). SDK releases (`sdk-v*`) have no runtime assets: skip them.
+    # repos). The others (`sdk-v*`, `windows-deps-v*`) have none of our assets.
     if [ -z "$tag" ]; then
         resp="$(curl -fsSL -H "$hdr" "${api}/releases?per_page=30" 2>&1)" || resp=""
-        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | grep -v '^sdk-' | head -n1)"
+        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | grep -E '^v[0-9]' | head -n1)"
     fi
 
     if [ -z "$tag" ]; then

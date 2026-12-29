@@ -1,0 +1,1675 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:21:00 +0100
+Subject: [PATCH] virtio/fs/windows: a VM's file servers use at most as much
+ memory as the VM
+
+One budget for all shares of a VM: as much as its RAM, 512 MB at least.
+
+- What the guest knows (inodes with their paths, names), has open, and lists
+  takes its room there. Without room a request is ENOMEM, once with a line in
+  the log.
+- Room is looked for before something is made or renamed on the host.
+- A listing in use is kept until its folder is closed. One without room for its
+  entries still has all their names.
+- What the guest knows needs no more room, unless its path gets longer. The shared directory stays known
+  whatever the guest forgets, and all is given back at the end.
+
+A VM has at most 65,536 files open in all shares together (ENFILE): Windows
+keeps something for each of them, too, and has no limit for a process. Folders
+do not count, as they are not open on the host.
+
+budget.rs and stale.rs are those of the fork nanosandboxai/libkrun for Linux and
+macOS.
+
+Tests: windows::passthrough, the room-* and root-kept shares, and budget.rs.
+---
+ src/devices/src/virtio/fs/budget.rs           | 133 +++
+ src/devices/src/virtio/fs/mod.rs              |   9 +
+ src/devices/src/virtio/fs/multikey.rs         |   5 +
+ src/devices/src/virtio/fs/stale.rs            | 141 +++-
+ .../src/virtio/fs/windows/passthrough.rs      | 760 ++++++++++++++++--
+ src/libkrun/src/vmm/builder.rs                |   4 +
+ 6 files changed, 941 insertions(+), 111 deletions(-)
+ create mode 100644 src/devices/src/virtio/fs/budget.rs
+
+diff --git a/src/devices/src/virtio/fs/budget.rs b/src/devices/src/virtio/fs/budget.rs
+new file mode 100644
+index 0000000..a5efbe8
+--- /dev/null
++++ b/src/devices/src/virtio/fs/budget.rs
+@@ -0,0 +1,133 @@
++//! How much memory the file servers of a VM may use for what the guest knows.
++//!
++//! The guest decides when it forgets a file, and the server has to remember it as long. A
++//! guest's kernel needs about 1.1 KiB for a file it knows, the server about 0.8 KiB with a
++//! short name, more with long names and hard links. So a guest that knows very many files
++//! usually runs out of memory before the server does; a share with many long names can
++//! reach the limit first. It has one budget for all shares, as a process has one VM.
++
++use std::io;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++/// Also for a VM with less memory than that.
++const AT_LEAST: usize = 512 << 20;
++
++// What an inode, one of its names and an open file cost beside their own data: in maps and
++// for the allocator. Measured with 10,000 files.
++pub(super) const INODE: usize = 236;
++const NAME: usize = 290;
++pub(super) const HANDLE: usize = 232;
++
++/// What a name costs, here and in `Told`.
++pub(super) fn name(len: usize) -> usize {
++    NAME + 2 * len
++}
++
++#[derive(Debug)]
++pub(super) struct Budget {
++    used: AtomicUsize,
++    limit: AtomicUsize,
++    said: AtomicBool,
++}
++
++pub(super) static VM: Budget = Budget::new();
++
++impl Budget {
++    pub(super) const fn new() -> Self {
++        Budget {
++            used: AtomicUsize::new(0),
++            limit: AtomicUsize::new(AT_LEAST),
++            said: AtomicBool::new(false),
++        }
++    }
++
++    /// The VM has this much memory.
++    pub(super) fn for_memory(&self, bytes: u64) {
++        let limit = usize::try_from(bytes).unwrap_or(usize::MAX);
++        self.limit.store(limit.max(AT_LEAST), Ordering::Relaxed);
++    }
++
++    /// Room for something that takes `bytes`, for as long as the result lives.
++    pub(super) fn take(&'static self, bytes: usize) -> io::Result<Charge> {
++        self.check(bytes)?;
++        Ok(self.count(bytes))
++    }
++
++    /// Whether `take` would find room.
++    pub(super) fn check(&self, bytes: usize) -> io::Result<()> {
++        let limit = self.limit.load(Ordering::Relaxed);
++        if self.used.load(Ordering::Relaxed).saturating_add(bytes) > limit {
++            if !self.said.swap(true, Ordering::Relaxed) {
++                warn!("Fs: the guest keeps more files than fit in {limit} bytes; no more for now");
++            }
++            return Err(io::Error::from_raw_os_error(libc::ENOMEM));
++        }
++        Ok(())
++    }
++
++    /// For what takes the place of something that has its room.
++    pub(super) fn count(&'static self, bytes: usize) -> Charge {
++        self.used.fetch_add(bytes, Ordering::Relaxed);
++        Charge {
++            bytes,
++            budget: self,
++        }
++    }
++}
++
++/// Gives the room back when it is dropped.
++#[derive(Debug)]
++pub(super) struct Charge {
++    bytes: usize,
++    budget: &'static Budget,
++}
++
++impl Drop for Charge {
++    fn drop(&mut self) {
++        self.budget.used.fetch_sub(self.bytes, Ordering::Relaxed);
++    }
++}
++
++#[cfg(test)]
++impl Budget {
++    pub(super) fn with_limit(limit: usize) -> &'static Self {
++        let budget = Budget::new();
++        budget.limit.store(limit, Ordering::Relaxed);
++        Box::leak(Box::new(budget))
++    }
++
++    pub(super) fn used(&self) -> usize {
++        self.used.load(Ordering::Relaxed)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn what_is_dropped_makes_room() {
++        let b = Budget::with_limit(100);
++        let first = b.take(60).unwrap();
++        assert_eq!(b.take(41).unwrap_err().raw_os_error(), Some(libc::ENOMEM));
++        let second = b.take(40).unwrap();
++        assert_eq!(b.used(), 100);
++        drop(first);
++        let third = b.count(200);
++        assert!(b.take(1).is_err() && b.take(usize::MAX).is_err());
++        drop((second, third));
++        assert_eq!(b.used(), 0);
++        assert!(b.take(100).is_ok());
++    }
++
++    #[test]
++    fn it_is_the_memory_of_the_vm() {
++        let b = Budget::with_limit(0);
++        let limit = |bytes| {
++            b.for_memory(bytes);
++            b.limit.load(Ordering::Relaxed)
++        };
++        assert_eq!(limit(256 << 20), 512 << 20);
++        assert_eq!(limit(4 << 30), 4 << 30);
++    }
++}
+diff --git a/src/devices/src/virtio/fs/mod.rs b/src/devices/src/virtio/fs/mod.rs
+index 4744b8b..d6d6818 100644
+--- a/src/devices/src/virtio/fs/mod.rs
++++ b/src/devices/src/virtio/fs/mod.rs
+@@ -1,5 +1,7 @@
+ mod augment_fs;
+ #[cfg(target_os = "windows")]
++mod budget;
++#[cfg(target_os = "windows")]
+ mod clock;
+ mod device;
+ #[allow(dead_code)]
+@@ -40,6 +42,13 @@ use super::descriptor_utils;
+ 
+ pub use self::defs::uapi::VIRTIO_ID_FS as TYPE_FS;
+ pub use self::device::Fs;
++/// The file servers of this VM may use as much memory as it has. To be set before the
++/// devices are activated.
++#[cfg(target_os = "windows")]
++pub fn set_vm_memory(bytes: u64) {
++    budget::VM.for_memory(bytes);
++}
++
+ pub use self::filesystem::ExportTable;
+ 
+ /// Guest file-data caching policy for a host-backed virtio-fs filesystem.
+diff --git a/src/devices/src/virtio/fs/multikey.rs b/src/devices/src/virtio/fs/multikey.rs
+index 465a76c..e78c06a 100644
+--- a/src/devices/src/virtio/fs/multikey.rs
++++ b/src/devices/src/virtio/fs/multikey.rs
+@@ -111,6 +111,11 @@ where
+         self.main.values().map(|(_, value)| value)
+     }
+ 
++    /// Returns the number of values.
++    pub fn len(&self) -> usize {
++        self.main.len()
++    }
++
+     /// Clears the map, removing all values.
+     pub fn clear(&mut self) {
+         self.alt.clear();
+diff --git a/src/devices/src/virtio/fs/stale.rs b/src/devices/src/virtio/fs/stale.rs
+index 6082f06..86de942 100644
+--- a/src/devices/src/virtio/fs/stale.rs
++++ b/src/devices/src/virtio/fs/stale.rs
+@@ -1,8 +1,10 @@
+ use std::collections::HashMap;
+ use std::ffi::{CStr, CString};
++use std::io;
+ use std::sync::Mutex;
+ use std::time::{Duration, Instant};
+ 
++use super::budget::{self, Budget, Charge};
+ use super::clock;
+ 
+ /// How long after an ESTALE the guest's kernel can still come back with the retry. It does
+@@ -27,11 +29,13 @@ const MAX_SENT_BACK: usize = 1024;
+ /// lookup prove nothing: the guest may still go by a name that leads elsewhere by now.
+ ///
+ /// An open is the last request of its system call, so it uses the note up, whatever it
+-/// finds. Other requests can be followed by more of the same call, so they leave the note
+-/// alone, and it runs out.
++/// finds, and so does a change that finds its file. Other requests can be followed by
++/// more of the same call, so they leave the note alone, and it runs out.
+ ///
+ /// The note of a thread that was killed stays until then. If another gets its number and
+ /// has just looked the inode up, one check of its open is left out.
++/// Notes also outlive an unmount: no inode gets the number of another, and after a new
++/// mount they run out.
+ #[derive(Debug, Default)]
+ pub(super) struct SentBack(Mutex<HashMap<u32, Note>>);
+ 
+@@ -42,6 +46,9 @@ struct Note {
+     inode: Option<u64>,
+     /// The inode, or the folder of the name, and the folders above it.
+     path: Vec<u64>,
++    /// The retry was a change, and it was served though nothing had improved. The next
++    /// change is another call: `chmod a b` can be two names of one file.
++    served: bool,
+ }
+ 
+ /// A request of the guest.
+@@ -60,6 +67,11 @@ pub(super) enum Kind {
+     Open,
+     /// A name that is not in the folder `inode`.
+     Lookup,
++    /// A change of an inode, as chmod or truncate. `more`: the same call can have more
++    /// requests after it.
++    Change {
++        more: bool,
++    },
+     /// Anything else for an inode.
+     Other,
+ }
+@@ -76,6 +88,16 @@ pub(super) enum Answer {
+ }
+ 
+ impl SentBack {
++    /// The call of the guest thread `pid` was a success.
++    pub(super) fn done(&self, pid: u32) {
++        self.0.lock().unwrap().remove(&pid);
++    }
++
++    #[cfg(test)]
++    pub(super) fn forget_all(&self) {
++        self.0.lock().unwrap().clear();
++    }
++
+     /// How to answer `request` when what the guest knows is `stale`. If the guest comes
+     /// back and it still is, it has no name to look up, or means that very file: a mount
+     /// point, a file it deleted while it was open, a working directory the host moved.
+@@ -99,19 +121,30 @@ impl SentBack {
+         let pid = request.pid;
+         let mut notes = self.0.lock().unwrap();
+         let recent = |n: &Note| now.saturating_duration_since(n.at) < RETRY_WITHIN;
+-        let open = request.kind == Kind::Open;
++        let change = matches!(request.kind, Kind::Change { .. });
++        let last = match request.kind {
++            Kind::Open => true,
++            Kind::Change { more } => !stale && !more,
++            Kind::Lookup | Kind::Other => false,
++        };
+         let retry = notes.get(&pid).is_some_and(|n| {
+             let again = request.looked_up.is_some_and(|at| at >= n.at);
+-            let same = match open {
+-                true => n.inode == Some(request.inode),
+-                false => n.path.contains(&request.inode),
++            let same = match request.kind {
++                Kind::Open => n.inode == Some(request.inode),
++                Kind::Change { .. } => n.inode == Some(request.inode) && !n.served,
++                Kind::Lookup | Kind::Other => n.path.contains(&request.inode),
+             };
+-            recent(n) && (again || same)
++            recent(n) && (again && !(n.served && change) || same)
+         });
+-        if open {
++        if last {
+             notes.remove(&pid);
+         }
+         if retry {
++            // What it finds now, such as no file at all, still belongs to this call.
++            let mark = change && request.kind != (Kind::Change { more: true });
++            if let Some(note) = notes.get_mut(&pid).filter(|_| mark) {
++                note.served = true;
++            }
+             return Answer::ServeRetry;
+         }
+         // Thread 0 is the guest's kernel itself, or a thread it has no number for: many
+@@ -130,6 +163,7 @@ impl SentBack {
+             at: now,
+             inode: (request.kind != Kind::Lookup).then_some(request.inode),
+             path: path(),
++            served: false,
+         };
+         notes.insert(pid, note);
+         Answer::SendBack
+@@ -152,6 +186,7 @@ struct Name {
+     parent: u64,
+     name: CString,
+     at: Instant,
++    _room: Charge,
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -277,7 +312,7 @@ impl Told {
+ 
+     /// The guest looked `name` up in `parent`, and it led here. Returns the names that are
+     /// dropped for it.
+-    fn found_by(&self, parent: u64, name: &CStr) -> Vec<(u64, CString)> {
++    fn found_by(&self, parent: u64, name: &CStr, room: Charge) -> Vec<(u64, CString)> {
+         let mut state = self.0.lock().unwrap();
+         // The others only while they matter to `names()`; one that is alone stays, so that
+         // `Names` knows it for as long as the guest may have it.
+@@ -298,6 +333,7 @@ impl Told {
+             parent,
+             name: name.to_owned(),
+             at: clock::now(),
++            _room: room,
+         });
+         dropped
+     }
+@@ -373,14 +409,37 @@ impl State {
+ }
+ 
+ /// Where each name led the guest, for all inodes: the counterpart of the names in `Told`.
+-#[derive(Debug, Default)]
+-pub(super) struct Names(Mutex<HashMap<(u64, CString), u64>>);
++#[derive(Debug)]
++pub(super) struct Names {
++    all: Mutex<HashMap<(u64, CString), u64>>,
++    budget: &'static Budget,
++}
+ 
+ impl Names {
++    pub(super) fn new(budget: &'static Budget) -> Self {
++        Names {
++            all: Mutex::default(),
++            budget,
++        }
++    }
++
++    /// Room for `name` in `parent`, which leads to `inode` if the guest knows that already.
++    pub(super) fn room(&self, parent: u64, name: &CStr, inode: Option<u64>) -> io::Result<Charge> {
++        let bytes = budget::name(name.to_bytes().len());
++        match inode.is_some() && self.get(parent, name) == inode {
++            true => Ok(self.budget.count(bytes)),
++            false => self.budget.take(bytes),
++        }
++    }
++
++    pub(super) fn clear(&self) {
++        self.all.lock().unwrap().clear();
++    }
++
+     /// The guest looked `name` up in `parent`, and it led to `inode`.
+-    pub(super) fn found(&self, parent: u64, name: &CStr, inode: u64, told: &Told) {
+-        let mut names = self.0.lock().unwrap();
+-        for dropped in told.found_by(parent, name) {
++    pub(super) fn found(&self, parent: u64, name: &CStr, inode: u64, told: &Told, room: Charge) {
++        let mut names = self.all.lock().unwrap();
++        for dropped in told.found_by(parent, name, room) {
+             remove_if(&mut names, dropped, inode);
+         }
+         names.insert((parent, name.to_owned()), inode);
+@@ -388,20 +447,20 @@ impl Names {
+ 
+     /// The name does not lead to `inode` any more, and the guest knows.
+     pub(super) fn forget(&self, parent: u64, name: &CStr, inode: u64, told: &Told) {
+-        let mut names = self.0.lock().unwrap();
++        let mut names = self.all.lock().unwrap();
+         told.forget_name(parent, name);
+         remove_if(&mut names, (parent, name.to_owned()), inode);
+     }
+ 
+     /// The inode that the name led to last, if the guest had it.
+     pub(super) fn get(&self, parent: u64, name: &CStr) -> Option<u64> {
+-        let names = self.0.lock().unwrap();
++        let names = self.all.lock().unwrap();
+         names.get(&(parent, name.to_owned())).copied()
+     }
+ 
+     /// The guest has forgotten the whole inode.
+     pub(super) fn forget_inode(&self, inode: u64, told: &Told) {
+-        let mut names = self.0.lock().unwrap();
++        let mut names = self.all.lock().unwrap();
+         for n in std::mem::take(&mut told.0.lock().unwrap().names) {
+             remove_if(&mut names, (n.parent, n.name), inode);
+         }
+@@ -505,6 +564,42 @@ mod tests {
+         assert_eq!(ask(2, None, Open, 12), SendBack);
+     }
+ 
++    #[test]
++    fn a_change_uses_the_note_up_once_it_finds_its_file() {
++        let sent = SentBack::default();
++        let start = Instant::now();
++        let before = Some(start - MS);
++        let ask = |inode, at, stale, kind, n| {
++            let request = Request {
++                kind,
++                ..request(1, inode, at)
++            };
++            answer(&sent, request, stale, start + n * MS)
++        };
++        use Kind::Other;
++        const CHANGE: Kind = Kind::Change { more: false };
++        // Two names of inode 3, both replaced: 4 and 5 now. Each call is sent back once.
++        assert_eq!(ask(3, before, true, CHANGE, 0), SendBack);
++        assert_eq!(ask(4, Some(start + MS), false, CHANGE, 2), ServeRetry);
++        assert_eq!(ask(3, before, true, CHANGE, 3), SendBack);
++        assert_eq!(ask(5, Some(start + 4 * MS), false, CHANGE, 5), ServeRetry);
++        // Without a name to look up it is served, and what it finds then is no new call.
++        assert_eq!(ask(3, before, true, CHANGE, 6), SendBack);
++        assert_eq!(ask(3, before, true, CHANGE, 7), ServeRetry);
++        assert_eq!(ask(3, before, true, Other, 8), ServeRetry);
++        // Once: `chmod a b`, of which `a` is still this file and `b` another one by now.
++        assert_eq!(ask(3, before, true, CHANGE, 8), SendBack);
++        assert_eq!(ask(3, Some(start + 8 * MS), true, CHANGE, 8), ServeRetry);
++        assert_eq!(ask(3, Some(start + 8 * MS), true, CHANGE, 8), SendBack);
++        // chown of a file with capabilities: they are removed first, in the same call.
++        let first = Kind::Change { more: true };
++        assert_eq!(ask(3, before, true, first, 8), ServeRetry);
++        assert_eq!(ask(3, before, true, CHANGE, 8), ServeRetry);
++        assert_eq!(ask(3, before, true, first, 8), SendBack);
++        // A note for a file in it does not let a change of the folder through.
++        assert_eq!(ask(2, before, true, CHANGE, 9), SendBack);
++    }
++
+     #[test]
+     fn each_thread_is_sent_back_for_itself_and_for_a_moment() {
+         let sent = SentBack::default();
+@@ -688,10 +783,10 @@ mod tests {
+ 
+     #[test]
+     fn names_are_kept_while_the_guest_may_use_them() {
+-        let (all, s) = (Names::default(), Told::default());
++        let (all, s) = (Names::new(&budget::VM), Told::default());
+         let (f, g) = (c"f", c"g");
+         for (parent, name) in [(1, f), (1, g), (1, f), (2, f)] {
+-            all.found(parent, name, 9, &s);
++            all.found(parent, name, 9, &s, budget::VM.count(1));
+         }
+         let minute = Duration::from_secs(60);
+         let names = vec![(1, g.to_owned()), (1, f.to_owned()), (2, f.to_owned())];
+@@ -705,16 +800,16 @@ mod tests {
+         assert_eq!(all.get(1, g), Some(9));
+         s.0.lock().unwrap().names[0].at -= KEEP_OTHER_NAMES;
+         for i in 10..110 {
+-            all.found(i, f, 9, &s);
++            all.found(i, f, 9, &s, budget::VM.count(1));
+         }
+         assert_eq!(s.names(minute).len(), MAX_NAMES);
+-        assert_eq!(all.0.lock().unwrap().len(), MAX_NAMES);
++        assert_eq!(all.all.lock().unwrap().len(), MAX_NAMES);
+         assert_eq!((all.get(1, g), all.get(109, f)), (None, Some(9)));
+         // A name that leads to another file now stays that one's.
+         let other = Told::default();
+-        all.found(109, f, 10, &other);
++        all.found(109, f, 10, &other, budget::VM.count(1));
+         all.forget_inode(9, &s);
+-        assert_eq!(all.0.lock().unwrap().len(), 1);
++        assert_eq!(all.all.lock().unwrap().len(), 1);
+         assert_eq!(all.get(109, f), Some(10));
+     }
+ }
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index f8a1a13..b8a88ab 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -6,7 +6,7 @@ use super::super::inode_alloc::InodeAllocator;
+ pub use super::super::{CachePolicy, PermissionSemantics};
+ use core::ffi::c_void;
+ use std::collections::BTreeMap;
+-use std::ffi::{CStr, OsString};
++use std::ffi::{CStr, CString, OsStr, OsString};
+ use std::fs::File;
+ use std::io;
+ use std::mem::{self, ManuallyDrop};
+@@ -16,7 +16,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, RawHandle}
+ use std::path::{Path, PathBuf};
+ use std::ptr;
+ use std::slice;
+-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex, RwLock};
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+@@ -71,6 +71,7 @@ use super::super::super::linux_errno::{
+     LINUX_EFBIG, LINUX_EILSEQ, LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR,
+     LINUX_ESTALE, linux_errno_raw, linux_error,
+ };
++use super::super::budget::{self, Budget, Charge};
+ use super::super::filesystem::*;
+ use super::super::fuse;
+ use super::super::multikey::MultikeyBTreeMap;
+@@ -325,7 +326,9 @@ struct InodeData {
+     // it.
+     by_id: AtomicBool,
+     path: RwLock<Arc<PathBuf>>,
+-    wide_path: RwLock<Arc<Vec<u16>>>,
++    // The room that it takes, with this path.
++    room: Mutex<Charge>,
++    budget: &'static Budget,
+     refcount: AtomicU64,
+     // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
+     // guest's kill-priv flag on every later write costs no host I/O. Only this server
+@@ -374,14 +377,11 @@ impl InodeData {
+         Arc::clone(&self.path.read().unwrap())
+     }
+ 
+-    fn get_wide_path(&self) -> Arc<Vec<u16>> {
+-        Arc::clone(&self.wide_path.read().unwrap())
+-    }
+-
+     fn update_path_if_changed(&self, new_path: &Path) {
+-        if **self.path.read().unwrap() != *new_path {
+-            *self.path.write().unwrap() = Arc::new(new_path.to_path_buf());
+-            *self.wide_path.write().unwrap() = Arc::new(path_to_wide(new_path));
++        let mut path = self.path.write().unwrap();
++        if **path != *new_path {
++            *self.room.lock().unwrap() = self.budget.count(inode_bytes(new_path));
++            *path = Arc::new(new_path.to_path_buf());
+         }
+     }
+ }
+@@ -393,8 +393,7 @@ unsafe impl Sync for HandleGuard {}
+ /// The kind of a change of an inode, as chmod or truncate. `more`: the same call can have more
+ /// requests after it.
+ fn change(more: bool) -> Kind {
+-    let _ = more;
+-    Kind::Other
++    Kind::Change { more }
+ }
+ 
+ /// Whether the guest takes a file with this type in its mode for a regular file, a folder or
+@@ -407,6 +406,7 @@ fn is_known(file_type: u32) -> bool {
+ struct Opened {
+     inode: Inode,
+     kind: OpenedKind,
++    _room: HandleRoom,
+ }
+ 
+ enum OpenedKind {
+@@ -414,16 +414,17 @@ enum OpenedKind {
+     File { handle: HandleGuard, access: u32 },
+     /// The listing, once the guest has asked for it. The host's directory is not kept
+     /// open, which would keep Windows programs from removing or renaming it.
+-    Dir(Mutex<Option<Vec<CachedDirEntry>>>),
++    Dir(Mutex<Option<Listing>>),
+ }
+ 
+ impl Opened {
+-    fn file(inode: Inode, handle: HandleGuard) -> Self {
++    fn file(inode: Inode, handle: HandleGuard, room: HandleRoom) -> Self {
+         // If the query fails, let the request itself find out what the handle may do.
+         let access = handle_access(handle.as_raw()).unwrap_or(u32::MAX);
+         Self {
+             inode,
+             kind: OpenedKind::File { handle, access },
++            _room: room,
+         }
+     }
+ 
+@@ -441,10 +442,110 @@ impl Opened {
+ 
+ const ANY_ACCESS: u32 = u32::MAX;
+ 
+-struct CachedDirEntry {
++/// How many files the guest of a VM may have open in all shares together (ENFILE). Windows
++/// keeps more for each of them than the server does, and has no limit for a process.
++const MAX_OPEN_FILES: usize = 65_536;
++
++struct FileSlots {
++    used: AtomicUsize,
++    limit: usize,
++    said: AtomicBool,
++}
++
++static FILE_SLOTS: FileSlots = FileSlots::new(MAX_OPEN_FILES);
++
++impl FileSlots {
++    const fn new(limit: usize) -> Self {
++        Self {
++            used: AtomicUsize::new(0),
++            limit,
++            said: AtomicBool::new(false),
++        }
++    }
++
++    fn take(&'static self) -> io::Result<FileSlot> {
++        let slot = FileSlot(self);
++        if self.used.fetch_add(1, Ordering::Relaxed) < self.limit {
++            return Ok(slot);
++        }
++        if !self.said.swap(true, Ordering::Relaxed) {
++            warn!(
++                "Fs: the guest has {} files open; no more for now",
++                self.limit
++            );
++        }
++        Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ENFILE)))
++    }
++}
++
++/// Given back when it is dropped.
++struct FileSlot(&'static FileSlots);
++
++impl Drop for FileSlot {
++    fn drop(&mut self) {
++        self.0.used.fetch_sub(1, Ordering::Relaxed);
++    }
++}
++
++/// What an open file or folder takes. A folder is not open on the host.
++struct HandleRoom {
++    _memory: Charge,
++    _file: Option<FileSlot>,
++}
++
++/// What a file or folder that the guest knows takes, besides its names.
++fn inode_bytes(path: &Path) -> usize {
++    mem::size_of::<InodeData>() + budget::INODE + path.as_os_str().len()
++}
++
++/// The reply for an entry of a listing that is there, and nothing more is said of it.
++fn no_entry() -> Entry {
++    Entry {
++        inode: 0,
++        generation: 0,
++        attr: unsafe { mem::zeroed() },
++        attr_flags: 0,
++        attr_timeout: Duration::ZERO,
++        entry_timeout: Duration::ZERO,
++    }
++}
++
++/// The entries of a folder as they were when its listing began.
++#[derive(Default)]
++struct Listing {
++    names: Vec<u8>,
++    entries: Vec<ListedEntry>,
++    room: Option<Charge>,
++}
++
++struct ListedEntry {
+     ino: u64,
+-    name: Vec<u8>,
+     type_: u32,
++    /// Where its name ends in `names`.
++    end: usize,
++}
++
++impl Listing {
++    fn push(&mut self, ino: u64, type_: u32, name: &[u8]) {
++        self.names.extend_from_slice(name);
++        let end = self.names.len();
++        self.entries.push(ListedEntry { ino, type_, end });
++    }
++
++    /// The entries from the `offset`-th on, each with its number and name.
++    fn from(&self, offset: u64) -> impl Iterator<Item = (usize, &ListedEntry, &[u8])> {
++        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
++        self.entries.iter().enumerate().skip(offset).map(|(i, e)| {
++            let start = i
++                .checked_sub(1)
++                .map_or(0, |before| self.entries[before].end);
++            (i, e, &self.names[start..e.end])
++        })
++    }
++
++    fn size(&self) -> usize {
++        self.names.capacity() + self.entries.capacity() * mem::size_of::<ListedEntry>()
++    }
+ }
+ 
+ /// Options that configure the behavior of the file system.
+@@ -2065,6 +2166,8 @@ pub struct PassthroughFs {
+     sent_back: SentBack,
+     /// Where the names led that the guest was told.
+     names: Names,
++    budget: &'static Budget,
++    file_slots: &'static FileSlots,
+ 
+     writeback: AtomicBool,
+     announce_submounts: AtomicBool,
+@@ -2103,7 +2206,9 @@ impl PassthroughFs {
+             root_volume_serial,
+             root_owner: RwLock::new((uid.unwrap_or(0), gid.unwrap_or(0))),
+             sent_back: SentBack::default(),
+-            names: Names::default(),
++            names: Names::new(&budget::VM),
++            budget: &budget::VM,
++            file_slots: &FILE_SLOTS,
+             writeback: AtomicBool::new(false),
+             announce_submounts: AtomicBool::new(false),
+             cfg,
+@@ -2142,7 +2247,9 @@ impl PassthroughFs {
+     ) {
+         if let Some(data) = self.inodes.read().unwrap().get(&inode) {
+             if !is_dots(name) {
+-                self.names.found(parent, name, inode, &data.told);
++                let room = self.names.room(parent, name, Some(inode));
++                let room = room.unwrap_or_else(|_| self.name_room(name));
++                self.names.found(parent, name, inode, &data.told, room);
+             }
+             self.told(ctx, data, version);
+         }
+@@ -2212,6 +2319,10 @@ impl PassthroughFs {
+         inode: Inode,
+         count: u64,
+     ) {
++        // The guest has the shared directory as long as it has the share.
++        if inode == fuse::ROOT_ID {
++            return;
++        }
+         let data = inodes.get(&inode).cloned();
+         forget_one(inodes, inode, count);
+         if let Some(data) = data.filter(|_| inodes.get(&inode).is_none()) {
+@@ -2328,16 +2439,16 @@ impl PassthroughFs {
+             Ok(handle) => return Ok(handle),
+             Err(e) => e,
+         };
+-        let error = if error.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data)
+-        {
+-            // Once more, by that one. If it cannot be opened either, that is the answer.
+-            match self.open_at_path(data, flags)? {
+-                Ok(handle) => return Ok(handle),
+-                Err(e) => e,
+-            }
+-        } else {
+-            error
+-        };
++        let error =
++            if error.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data)? {
++                // Once more, by that one. If it cannot be opened either, that is the answer.
++                match self.open_at_path(data, flags)? {
++                    Ok(handle) => return Ok(handle),
++                    Err(e) => e,
++                }
++            } else {
++                error
++            };
+         if !data.is_by_id() {
+             return Err(error);
+         }
+@@ -2376,7 +2487,7 @@ impl PassthroughFs {
+ 
+     /// Whether another name that the guest has for the entry leads to it. Its path is that one
+     /// from then on: the host, or the guest itself, removed the one it had.
+-    fn has_other_name(&self, data: &InodeData) -> bool {
++    fn has_other_name(&self, data: &InodeData) -> io::Result<bool> {
+         // Whatever their age.
+         let names = data.told.names(Duration::from_secs(u32::MAX.into()));
+         let path = data.get_path();
+@@ -2394,14 +2505,16 @@ impl PassthroughFs {
+                     info.FileId as u64 == data.file_index && volume_serial == data.volume_serial
+                 });
+             if same {
++                let more = inode_bytes(&other).saturating_sub(inode_bytes(&path));
++                self.check_room(more)?;
+                 // One way may have a junction, and the other none.
+                 let by_id = folder.is_by_id() && !folder.is_mount_point;
+                 data.by_id.store(by_id, Ordering::Relaxed);
+                 data.update_path_if_changed(&other);
+-                return true;
++                return Ok(true);
+             }
+         }
+-        false
++        Ok(false)
+     }
+ 
+     /// Before a request that changes a file by its inode, or gives it another name: do the
+@@ -2640,7 +2753,9 @@ impl PassthroughFs {
+     /// The path of `data`, unless its file is gone: missing, or another one has the path.
+     fn path_of(&self, data: &InodeData) -> io::Result<Arc<PathBuf>> {
+         match self.current_path_of(data) {
+-            Err(e) if e.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data) => {
++            Err(e)
++                if e.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data)? =>
++            {
+                 self.current_path_of(data)
+             }
+             result => result,
+@@ -2672,6 +2787,56 @@ impl PassthroughFs {
+         }
+     }
+ 
++    /// Room for a name that the guest is told, after `check_entry`.
++    fn name_room(&self, name: &CStr) -> Charge {
++        self.budget.count(budget::name(name.to_bytes().len()))
++    }
++
++    /// Whether there is room for `name` in `parent`, at `path`: a file or folder that is new to
++    /// the guest, or another name or a longer path of `known`.
++    fn check_entry(
++        &self,
++        known: Option<&InodeData>,
++        parent: Inode,
++        name: &CStr,
++        path: &Path,
++    ) -> io::Result<()> {
++        let mut more = match known {
++            Some(data) => inode_bytes(path).saturating_sub(inode_bytes(&data.get_path())),
++            None => inode_bytes(path),
++        };
++        if known.is_none_or(|data| self.names.get(parent, name) != Some(data.inode)) {
++            more += budget::name(name.to_bytes().len());
++        }
++        self.check_room(more)
++    }
++
++    fn check_room(&self, more: usize) -> io::Result<()> {
++        // What needs none is served also at the limit.
++        if more == 0 {
++            return Ok(());
++        }
++        self.budget.check(more)
++    }
++
++    /// Whether the paths of all inodes still fit after these renames.
++    fn check_paths_after_rename(&self, moves: &[(&Path, &Path)]) -> io::Result<()> {
++        let len = |path: &Path| path.as_os_str().len();
++        let more = |(old, new): &(&Path, &Path)| len(new).saturating_sub(len(old));
++        let most = moves.iter().map(more).max().unwrap_or(0);
++        let inodes = self.inodes.read().unwrap();
++        // Also if all of them were below; the usual case.
++        if most == 0 || self.budget.check(inodes.len() * most).is_ok() {
++            return Ok(());
++        }
++        let moved = inodes.values().map(|data| {
++            let path = data.get_path();
++            let moved = moves.iter().find(|(old, _)| path.starts_with(old));
++            moved.map_or(0, more)
++        });
++        self.check_room(moved.sum())
++    }
++
+     /// Point the cached paths a rename moved from `old` to `new` at their new
+     /// names. The guest keeps the inode it held before the rename, so without
+     /// this a path-based operation on the moved entry, or on a child of a moved
+@@ -2916,19 +3081,22 @@ impl PassthroughFs {
+         };
+ 
+         let by_id = parent_data.is_by_id() && !parent_data.is_mount_point;
++        let name = child_path.file_name().and_then(OsStr::to_str);
++        let name = CString::new(name.unwrap_or_default()).map_err(|_| einval())?;
+         let data = {
+             let handle_existing = |existing: &Arc<InodeData>| {
++                self.check_entry(Some(existing.as_ref()), parent, &name, child_path)?;
+                 existing.refcount.fetch_add(1, Ordering::Acquire);
+                 existing.update_path_if_changed(child_path);
+                 let created = file_info.CreationTime;
+                 existing.created.store(created, Ordering::Relaxed);
+                 existing.by_id.store(by_id, Ordering::Relaxed);
+-                Arc::clone(existing)
++                io::Result::Ok(Arc::clone(existing))
+             };
+ 
+             let map = self.inodes.read().unwrap();
+             if let Some(existing) = map.get_alt(&alt_key) {
+-                handle_existing(existing)
++                handle_existing(existing)?
+             } else {
+                 drop(map);
+ 
+@@ -2937,8 +3105,10 @@ impl PassthroughFs {
+                 // To avoid a potential race when 2 threads tries to lookup for the same file
+                 // we check again the existance of the entry after acquiring the write lock
+                 if let Some(existing) = write_map.get_alt(&alt_key) {
+-                    handle_existing(existing)
++                    handle_existing(existing)?
+                 } else {
++                    self.check_entry(None, parent, &name, child_path)?;
++                    let room = self.budget.count(inode_bytes(child_path));
+                     // Safe to create a new one now
+                     let inode = self.inode_alloc.next();
+                     let data = Arc::new(InodeData {
+@@ -2954,7 +3124,8 @@ impl PassthroughFs {
+                         created: AtomicI64::new(file_info.CreationTime),
+                         told_type: AtomicU32::new(0),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
+-                        wide_path: RwLock::new(Arc::new(path_to_wide(child_path))),
++                        room: Mutex::new(room),
++                        budget: self.budget,
+                         refcount: AtomicU64::new(1),
+                         privs_dropped: AtomicBool::new(false),
+                         override_stat: Mutex::new(None),
+@@ -3009,7 +3180,7 @@ impl PassthroughFs {
+         match self.current_attr(ctx, inode, handle) {
+             Err(e)
+                 if e.raw_os_error() == enoent().raw_os_error()
+-                    && self.has_other_name(&*self.inode_data(inode)?) =>
++                    && self.has_other_name(&*self.inode_data(inode)?)? =>
+             {
+                 self.current_attr(ctx, inode, handle)
+             }
+@@ -3079,6 +3250,7 @@ impl PassthroughFs {
+         linux_flags: u32,
+         is_dir: bool,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
++        let room = self.handle_room(!is_dir)?;
+         let wb = self.writeback.load(Ordering::Relaxed);
+         let oflags = parse_linux_open_flags(linux_flags as i32, wb);
+         let found = self.inode_data(inode)?.entry_type;
+@@ -3107,6 +3279,7 @@ impl PassthroughFs {
+             let handle = self.give_handle(Arc::new(Opened {
+                 inode,
+                 kind: OpenedKind::Dir(Mutex::new(None)),
++                _room: room,
+             }));
+             let mut opts = OpenOptions::empty();
+             if let CachePolicy::Always = self.cfg.cache_policy {
+@@ -3160,7 +3333,7 @@ impl PassthroughFs {
+             _ => {}
+         }
+ 
+-        let opened = Arc::new(Opened::file(inode, guard));
++        let opened = Arc::new(Opened::file(inode, guard, room));
+         // Also one that replaced the file of the inode, which the guest takes it for.
+         self.register_open_file(&opened);
+         Ok((Some(self.give_handle(opened)), opts))
+@@ -3232,26 +3405,25 @@ impl PassthroughFs {
+         duplicate_handle(handle).ok().map(HandleGuard)
+     }
+ 
++    /// Room for a file or folder that the guest opens.
++    fn handle_room(&self, is_file: bool) -> io::Result<HandleRoom> {
++        Ok(HandleRoom {
++            _file: is_file.then(|| self.file_slots.take()).transpose()?,
++            _memory: self
++                .budget
++                .take(mem::size_of::<Opened>() + budget::HANDLE)?,
++        })
++    }
++
+     /// The entries of the directory `inode` as they are now.
+-    fn read_directory(&self, inode: Inode) -> io::Result<Vec<CachedDirEntry>> {
++    fn read_directory(&self, inode: Inode) -> io::Result<Listing> {
+         let inode_data = self.inode_data(inode)?;
+ 
+         let dir_g = self.open_dir(&inode_data, GENERIC_READ)?;
+ 
+-        let mut entries = Vec::new();
+-
+-        entries.push(CachedDirEntry {
+-            ino: inode,
+-            name: b".".to_vec(),
+-            type_: DT_DIR,
+-        });
+-
+-        let parent_ino = inode_data.parent_inode;
+-        entries.push(CachedDirEntry {
+-            ino: parent_ino,
+-            name: b"..".to_vec(),
+-            type_: DT_DIR,
+-        });
++        let mut listing = Listing::default();
++        listing.push(inode, DT_DIR, b".");
++        listing.push(inode_data.parent_inode, DT_DIR, b"..");
+ 
+         let mut buf = vec![0u8; 64 * 1024];
+         let mut first = true;
+@@ -3303,11 +3475,7 @@ impl PassthroughFs {
+                         EntryType::File => DT_REG,
+                     };
+ 
+-                    entries.push(CachedDirEntry {
+-                        ino: entry.FileId as u64,
+-                        name: name_bytes,
+-                        type_: d_type,
+-                    });
++                    listing.push(entry.FileId as u64, d_type, &name_bytes);
+                 }
+ 
+                 if entry.NextEntryOffset == 0 {
+@@ -3315,9 +3483,14 @@ impl PassthroughFs {
+                 }
+                 offset += entry.NextEntryOffset as usize;
+             }
++            // The room it had goes first.
++            listing.room = None;
++            listing.room = Some(self.budget.take(listing.size())?);
+         }
+ 
+-        Ok(entries)
++        listing.names.shrink_to_fit();
++        listing.entries.shrink_to_fit();
++        Ok(listing)
+     }
+ 
+     /// Call `visit` with the listing of `handle`. All replies to one opendir come from the
+@@ -3326,18 +3499,21 @@ impl PassthroughFs {
+         &self,
+         inode: Inode,
+         handle: Handle,
+-        visit: impl FnOnce(&[CachedDirEntry]) -> io::Result<()>,
++        visit: impl FnOnce(&Listing) -> io::Result<()>,
+     ) -> io::Result<()> {
+         let opened = self.opened(inode, handle)?;
+         let OpenedKind::Dir(listing) = &opened.kind else {
+             return Err(ebadf());
+         };
+         let mut listing = listing.lock().unwrap();
+-        let entries = match &mut *listing {
+-            Some(entries) => entries,
+-            unread => unread.insert(self.read_directory(inode)?),
++        let listing = match &mut *listing {
++            Some(listing) => listing,
++            unread => {
++                let new = self.read_directory(inode)?;
++                unread.insert(new)
++            }
+         };
+-        visit(entries)
++        visit(listing)
+     }
+ }
+ 
+@@ -3392,7 +3568,8 @@ impl FileSystem for PassthroughFs {
+                 created: AtomicI64::new(file_info.CreationTime),
+                 told_type: AtomicU32::new(0),
+                 path: RwLock::new(Arc::new(root_path.clone())),
+-                wide_path: RwLock::new(Arc::new(path_to_wide(&root_path))),
++                room: Mutex::new(self.budget.count(inode_bytes(&root_path))),
++                budget: self.budget,
+                 refcount: AtomicU64::new(2),
+                 privs_dropped: AtomicBool::new(false),
+                 override_stat: Mutex::new(None),
+@@ -3421,7 +3598,11 @@ impl FileSystem for PassthroughFs {
+     fn destroy(&self) {
+         self.handles.write().unwrap().clear();
+         self.open_files.lock().unwrap().clear();
+-        self.inodes.write().unwrap().clear();
++        let mut inodes = self.inodes.write().unwrap();
++        inodes.clear();
++        self.names.clear();
++        self.writeback.store(false, Ordering::Relaxed);
++        self.announce_submounts.store(false, Ordering::Relaxed);
+         let h = std::mem::replace(
+             &mut *self.root_handle.write().unwrap(),
+             INVALID_HANDLE_VALUE,
+@@ -3433,7 +3614,7 @@ impl FileSystem for PassthroughFs {
+ 
+     fn statfs(&self, _ctx: Context, inode: Inode) -> io::Result<bindings::statvfs64> {
+         let data = self.inode_data(inode)?;
+-        let wide_path = data.get_wide_path();
++        let wide_path = path_to_wide(&data.get_path());
+ 
+         // Dynamically size the buffer based on the input path.
+         // Add +1 to safely handle cases like "C:" expanding to "C:\"
+@@ -3559,6 +3740,7 @@ impl FileSystem for PassthroughFs {
+ 
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let child_path = child_path(parent_data.get_path().as_path(), name)?;
++        self.check_entry(None, parent, name, &child_path)?;
+         let mut cleanup = CreatedEntry::pending(&parent_g, name);
+ 
+         let child_g = HandleGuard(
+@@ -3637,13 +3819,13 @@ impl FileSystem for PassthroughFs {
+     where
+         F: FnMut(DirEntry) -> io::Result<usize>,
+     {
+-        self.with_listing(inode, handle, |entries| {
+-            for (i, de) in entries.iter().enumerate().skip(offset as usize) {
++        self.with_listing(inode, handle, |listing| {
++            for (i, de, name) in listing.from(offset) {
+                 let entry = DirEntry {
+                     ino: de.ino,
+                     offset: (i + 1) as u64,
+                     type_: de.type_,
+-                    name: &de.name,
++                    name,
+                 };
+                 match add_entry(entry) {
+                     Ok(size) => {
+@@ -3654,7 +3836,7 @@ impl FileSystem for PassthroughFs {
+                     Err(e) => {
+                         warn!(
+                             "virtio-fs: error adding entry {}: {:?}",
+-                            String::from_utf8_lossy(&de.name),
++                            String::from_utf8_lossy(name),
+                             e
+                         );
+                         break;
+@@ -3679,37 +3861,40 @@ impl FileSystem for PassthroughFs {
+     {
+         self.opened(inode, handle)?;
+         let (parent_data, dir) = self.parent_dir(inode)?;
+-        self.with_listing(inode, handle, |entries| {
+-            for (i, de) in entries.iter().enumerate().skip(offset as usize) {
+-                let name_cstr = match std::ffi::CString::new(de.name.clone()) {
++        self.with_listing(inode, handle, |listing| {
++            for (i, de, name) in listing.from(offset) {
++                let name_cstr = match std::ffi::CString::new(name) {
+                     Ok(c) => c,
+                     Err(_) => continue,
+                 };
+-                let entry = match self.lookup_in(&ctx, inode, &parent_data, &dir, &name_cstr) {
+-                    Ok(e) => e,
+-                    Err(_) => continue,
+-                };
++                // Without room for it, or if it has just gone, the name alone: the guest looks it
++                // up if it needs it.
++                let entry = self
++                    .lookup_in(&ctx, inode, &parent_data, &dir, &name_cstr)
++                    .unwrap_or_else(|_| no_entry());
+ 
+                 let (child, attributes) = (entry.inode, version(&entry.attr));
+                 let written = add_entry(
+                     DirEntry {
+-                        ino: entry.inode,
++                        ino: if child == 0 { de.ino } else { child },
+                         offset: (i + 1) as u64,
+                         type_: de.type_,
+-                        name: &de.name,
++                        name,
+                     },
+                     entry,
+                 );
+                 if !matches!(written, Ok(1..)) {
+                     // The guest gets this entry with its next request, if at all, and never knew
+                     // of this reference. It has none to the directory itself and its parent.
+-                    if !is_dots(&name_cstr) {
++                    if child != 0 && !is_dots(&name_cstr) {
+                         self.forget(ctx, child, 1);
+                     }
+                     written?;
+                     break;
+                 }
+-                self.tell_attributes(&ctx, inode, &name_cstr, child, attributes);
++                if child != 0 {
++                    self.tell_attributes(&ctx, inode, &name_cstr, child, attributes);
++                }
+             }
+             Ok(())
+         })
+@@ -4034,6 +4219,7 @@ impl FileSystem for PassthroughFs {
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let parent_path = parent_data.get_path();
+         let new_path = child_path(parent_path.as_path(), name)?;
++        self.check_entry(None, parent, name, &new_path)?;
+         if linkname.to_bytes().is_empty() {
+             return Err(linux_error(io::Error::from_raw_os_error(libc::ENOENT)));
+         }
+@@ -4100,6 +4286,7 @@ impl FileSystem for PassthroughFs {
+ 
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let child_path = child_path(parent_data.get_path().as_path(), name)?;
++        self.check_entry(None, parent, name, &child_path)?;
+         let mut cleanup = CreatedEntry::pending(&parent_g, name);
+ 
+         // Open parent directory securely (matching Linux mknodat's dirfd behavior)
+@@ -4192,6 +4379,9 @@ impl FileSystem for PassthroughFs {
+         let old_path = child_path(old_data.get_path().as_path(), oldname)?;
+         let new_path = child_path(new_data.get_path().as_path(), newname)?;
+         let (old, new) = ((&old_dir, oldname), (&new_dir, newname));
++        let moves: [(&Path, &Path); 2] = [(&old_path, &new_path), (&new_path, &old_path)];
++        let moves = &moves[..if exchange { 2 } else { 1 }];
++        self.check_paths_after_rename(moves)?;
+ 
+         // The names go along with what the guest renames: not a lookup, which would tell
+         // it the size as well.
+@@ -4201,10 +4391,22 @@ impl FileSystem for PassthroughFs {
+             self.forget_name(newdir, newname);
+             self.forget_name(olddir, oldname);
+             if let Some(data) = target.as_ref().filter(|_| exchanged) {
+-                self.names.found(olddir, oldname, data.inode, &data.told);
++                self.names.found(
++                    olddir,
++                    oldname,
++                    data.inode,
++                    &data.told,
++                    self.name_room(oldname),
++                );
+             }
+             if let Some(data) = &moved {
+-                self.names.found(newdir, newname, data.inode, &data.told);
++                self.names.found(
++                    newdir,
++                    newname,
++                    data.inode,
++                    &data.told,
++                    self.name_room(newname),
++                );
+             }
+         };
+ 
+@@ -4228,11 +4430,10 @@ impl FileSystem for PassthroughFs {
+                 let _ = rename_entry(aside, new, false);
+                 return Err(win_err_to_linux(e));
+             }
+-            self.update_paths_after_rename(&[(&old_path, &new_path), (&new_path, &old_path)]);
+         } else {
+             rename_entry(old, new, flags == 0).map_err(win_err_to_linux)?;
+-            self.update_paths_after_rename(&[(&old_path, &new_path)]);
+         }
++        self.update_paths_after_rename(moves);
+         renamed(exchange);
+         Ok(())
+     }
+@@ -4257,7 +4458,8 @@ impl FileSystem for PassthroughFs {
+             result => result?,
+         };
+         let (parent_data, dir) = self.parent_dir(newparent)?;
+-        child_path(parent_data.get_path().as_path(), newname)?;
++        let new_path = child_path(parent_data.get_path().as_path(), newname)?;
++        self.check_entry(Some(&data), newparent, newname, &new_path)?;
+         let flags = OpenFlags {
+             desired_access: FILE_WRITE_ATTRIBUTES,
+             create_disposition: FILE_OPEN,
+@@ -4273,6 +4475,8 @@ impl FileSystem for PassthroughFs {
+         cleanup.mark_created();
+         let entry = self.lookup_in(&ctx, newparent, &parent_data, &dir, newname)?;
+         cleanup.keep();
++        // The call was a success.
++        self.sent_back.done(ctx.pid as u32);
+         self.tell(&ctx, newparent, newname, &entry);
+         Ok(entry)
+     }
+@@ -4320,8 +4524,11 @@ impl FileSystem for PassthroughFs {
+             return Err(einval());
+         }
+ 
++        let room = self.handle_room(true)?;
++
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let child_path = child_path(parent_data.get_path().as_path(), name)?;
++        self.check_entry(None, parent, name, &child_path)?;
+         let mut cleanup = CreatedEntry::pending(&parent_g, name);
+ 
+         let wb = self.writeback.load(Ordering::Relaxed);
+@@ -4399,7 +4606,7 @@ impl FileSystem for PassthroughFs {
+             _ => {}
+         }
+ 
+-        let opened = Arc::new(Opened::file(entry.inode, guard));
++        let opened = Arc::new(Opened::file(entry.inode, guard, room));
+         self.register_open_file(&opened);
+         Ok((entry, Some(self.give_handle(opened)), opts))
+     }
+@@ -7881,6 +8088,383 @@ mod tests {
+         assert_eq!(host_names(&share.root), ["sub"]);
+     }
+ 
++    #[test]
++    fn the_shared_directory_is_never_forgotten() {
++        let share = Share::new("root-kept");
++        let fs = share.served();
++        for count in [1, 2, u64::MAX] {
++            fs.forget(CTX, fuse::ROOT_ID, count);
++            fs.batch_forget(CTX, vec![(fuse::ROOT_ID, count)]);
++        }
++        fs.getattr(CTX, fuse::ROOT_ID, None).unwrap();
++        found(&fs, fuse::ROOT_ID, c"sub");
++    }
++
++    /// With a budget of its own: the other tests run in this process as well.
++    fn budgeted(share: &Share, limit: usize) -> (PassthroughFs, &'static Budget) {
++        let cfg = Config {
++            root_dir: share.root.to_str().unwrap().to_owned(),
++            ..Default::default()
++        };
++        let mut fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
++        fs.budget = Budget::with_limit(limit);
++        fs.names = Names::new(fs.budget);
++        fs.init(FsOptions::empty()).unwrap();
++        let budget = fs.budget;
++        (fs, budget)
++    }
++
++    fn files(share: &Share, n: usize) {
++        for i in 0..n {
++            fs::write(share.root.join(format!("f{i:02}")), b"text").unwrap();
++        }
++    }
++
++    fn look(fs: &PassthroughFs, name: &str) -> io::Result<Inode> {
++        let name = CString::new(name).unwrap();
++        fs.lookup(CTX, fuse::ROOT_ID, &name).map(|e| e.inode)
++    }
++
++    const ENOMEM: i32 = 12;
++
++    /// When the room is used up, the guest gets an error for a file that is new to it, and all
++    /// is well again once it forgets some.
++    #[test]
++    fn a_guest_that_forgets_nothing_runs_out_of_room() {
++        let share = Share::new("room-full");
++        files(&share, 60);
++        let (fs, budget) = budgeted(&share, 40 * 1000);
++        let known: Vec<_> = (0..60)
++            .map_while(|i| look(&fs, &format!("f{i:02}")).ok())
++            .collect();
++        assert!((25..50).contains(&known.len()), "{}", known.len());
++        assert_eq!(errno(look(&fs, "f59")), ENOMEM);
++        // What it knows goes on, but there may be no room to open it.
++        assert_eq!(look(&fs, "f00").unwrap(), known[0]);
++        fs.getattr(CTX, known[1], None).unwrap();
++        fs.batch_forget(CTX, known[10..].iter().map(|i| (*i, 9)).collect());
++        assert_eq!(opens(&fs, known[1]), 0);
++        assert!(look(&fs, "f59").is_ok());
++        fs.destroy();
++        assert_eq!(budget.used(), 0);
++    }
++
++    /// At the limit nothing is made that the guest could not be told of, a listing still has
++    /// all names, and what the guest knows needs no more room. All is given back at the end.
++    #[test]
++    fn at_the_limit_nothing_is_left_half_done() {
++        let share = Share::new("room-half");
++        files(&share, 30);
++        for i in 0..7 {
++            fs::hard_link(share.root.join("f00"), share.root.join(format!("again{i}"))).unwrap();
++        }
++        let limit = 24 * 1000;
++        let (fs, budget) = budgeted(&share, limit);
++        let top = fuse::ROOT_ID;
++        let dir = fs.opendir(CTX, top, 0).unwrap().0.unwrap();
++        // The listing takes its room first.
++        fs.readdir(CTX, top, dir, 4096, 0, |_| Ok(0)).unwrap();
++        let first = look(&fs, "f00").unwrap();
++        let known = (0..30)
++            .take_while(|i| look(&fs, &format!("f{i:02}")).is_ok())
++            .count();
++        assert!((8..28).contains(&known), "{known}");
++        let ext = Extensions::default;
++        let before = host_names(&share.root).len();
++        let refused = [
++            errno(fs.mkdir(CTX, top, c"new", 0o755, 0, ext())),
++            errno(fs.mknod(CTX, top, c"new", S_IFREG as u32, 0, 0, ext())),
++            errno(fs.symlink(CTX, c"x", top, c"new", ext())),
++            errno(fs.symlink(CTX, c"/x", top, c"new", ext())),
++            errno(fs.create(CTX, top, c"new", 0o644, false, 1, 0, ext())),
++        ];
++        assert_eq!(refused, [ENOMEM; 5]);
++        assert_eq!(host_names(&share.root).len(), before);
++        // Another name of a known file needs room, too; the known one does not.
++        let again = (0..7).filter(|i| look(&fs, &format!("again{i}")).is_ok());
++        assert!(again.count() < 4 && budget.used() <= limit);
++        assert_eq!(look(&fs, "f00").unwrap(), first);
++        let (mut names, mut told) = (0, 0);
++        fs.readdirplus(CTX, top, dir, 4096, 0, |entry, found| {
++            assert_ne!(entry.ino, 0);
++            names += 1;
++            told += usize::from(found.inode != 0);
++            Ok(1)
++        })
++        .unwrap();
++        assert_eq!(names, before + 2);
++        assert!(told > 5 && told < names, "{told} of {names}");
++        fs.destroy();
++        assert_eq!(budget.used(), 0);
++        fs.init(FsOptions::empty()).unwrap();
++        assert_eq!(fs.names.get(top, c"f00"), None);
++        assert_eq!(errno(fs.getattr(CTX, first, None)), EBADF);
++        assert_ne!(look(&fs, "f00").unwrap(), first);
++    }
++
++    /// A listing without room is refused, and those that the guest has begun with go on as they
++    /// were, whatever becomes of the folder.
++    #[test]
++    fn a_listing_in_use_is_kept() {
++        let share = Share::new("room-listings");
++        files(&share, 100);
++        let probe = budgeted(&share, usize::MAX);
++        let list = |fs: &PassthroughFs, dir, from| {
++            let mut names = Vec::new();
++            let result = fs.readdir(CTX, fuse::ROOT_ID, dir, 4096, from, |entry| {
++                names.push(entry.name.to_vec());
++                Ok(1)
++            });
++            result.map(|()| names)
++        };
++        let dir = |fs: &PassthroughFs| fs.opendir(CTX, fuse::ROOT_ID, 0).unwrap().0.unwrap();
++        let handle = dir(&probe.0);
++        let before = probe.1.used();
++        let all = list(&probe.0, handle, 0).unwrap();
++        let size = probe.1.used() - before;
++        assert_eq!(all.len(), 103);
++
++        // The root, three handles, and two listings and a half.
++        let handles = 3 * (mem::size_of::<Opened>() + budget::HANDLE);
++        let root = inode_bytes(&share.root) + 10;
++        let (fs, budget) = budgeted(&share, root + handles + size * 5 / 2);
++        let dirs: Vec<_> = (0..3).map(|_| dir(&fs)).collect();
++        for &dir in &dirs[..2] {
++            assert_eq!(list(&fs, dir, 0).unwrap(), all);
++        }
++        assert_eq!(errno(list(&fs, dirs[2], 0)), ENOMEM);
++        fs::remove_file(share.root.join("f00")).unwrap();
++        for &dir in &dirs[..2] {
++            assert_eq!(list(&fs, dir, 60).unwrap(), all[60..]);
++        }
++        fs.releasedir(CTX, fuse::ROOT_ID, 0, dirs[0]).unwrap();
++        assert_eq!(list(&fs, dirs[2], 0).unwrap().len(), 102);
++        fs.destroy();
++        assert_eq!(budget.used(), 0);
++    }
++
++    /// Two shares of a VM have one number of open files. Folders are not open on the host.
++    #[test]
++    fn a_vm_has_so_many_files_open() {
++        const ENFILE: i32 = 23;
++        let share = Share::new("room-open");
++        files(&share, 4);
++        let slots: &'static FileSlots = Box::leak(Box::new(FileSlots::new(3)));
++        let [first, second] = [0, 1].map(|_| {
++            let mut fs = budgeted(&share, usize::MAX).0;
++            fs.file_slots = slots;
++            fs
++        });
++        let top = fuse::ROOT_ID;
++        let open_one = |fs: &PassthroughFs, name: &str| {
++            let file = look(fs, name).unwrap();
++            fs.open(CTX, file, false, 0)
++                .map(|(handle, _)| (file, handle.unwrap()))
++        };
++        let (file, handle) = open_one(&first, "f00").unwrap();
++        open_one(&first, "f01").unwrap();
++        open_one(&second, "f02").unwrap();
++        for fs in [&first, &second] {
++            assert_eq!(errno(open_one(fs, "f03")), ENFILE);
++            let new = fs.create(CTX, top, c"new", 0o644, false, 1, 0, <_>::default());
++            assert_eq!(errno(new), ENFILE);
++            assert!(!share.root.join("new").exists());
++            fs.opendir(CTX, top, 0).unwrap();
++        }
++        close(&first, file, handle);
++        // One that fails gives its place back.
++        assert_ne!(errno(second.open(CTX, top, false, 0)), 0);
++        open_one(&second, "f03").unwrap();
++        assert_eq!(errno(open_one(&first, "f00")), ENFILE);
++        first.destroy();
++        second.destroy();
++        assert_eq!(slots.used.load(Ordering::Relaxed), 0);
++    }
++
++    #[test]
++    fn a_longer_name_needs_room() {
++        let share = Share::new("room-other-name");
++        let (mut fs, budget) = budgeted(&share, usize::MAX);
++        let long = "l".repeat(200);
++        fs::write(share.root.join("s"), b"text").unwrap();
++        fs::hard_link(share.root.join("s"), share.root.join(&long)).unwrap();
++        let file = look(&fs, &long).unwrap();
++        assert_eq!(look(&fs, "s").unwrap(), file);
++        fs::remove_file(share.root.join("s")).unwrap();
++        fs.budget = Budget::with_limit(199 - 1);
++        assert_eq!(errno(fs.getattr(CTX, file, None)), ENOMEM);
++        let path = fs.inode_data(file).unwrap().get_path();
++        assert!(path.ends_with("s"), "{path:?}");
++        fs.budget = Budget::with_limit(199);
++        fs.getattr(CTX, file, None).unwrap();
++        fs.budget = budget;
++        assert_eq!(opens(&fs, file), 0);
++        fs.destroy();
++        assert_eq!(budget.used(), 0);
++    }
++
++    /// What `link` does if the guest cannot be told of the new name.
++    #[test]
++    fn a_new_name_is_taken_away_again() {
++        let share = Share::new("room-link");
++        let (old, new) = (share.root.join("old"), share.root.join("new"));
++        fs::write(&old, b"text").unwrap();
++        let fs = share.served();
++        let (_, dir) = fs.parent_dir(fuse::ROOT_ID).unwrap();
++        for made in [false, true] {
++            let mut cleanup = CreatedEntry::pending(&dir, c"new");
++            if !new.exists() {
++                fs::hard_link(&old, &new).unwrap();
++            }
++            if made {
++                cleanup.mark_created();
++            }
++            drop(cleanup);
++            assert_eq!(new.exists(), !made);
++            assert_eq!(fs::read(&old).unwrap(), b"text");
++        }
++    }
++
++    #[test]
++    fn a_rename_that_makes_paths_too_long_changes_nothing() {
++        let share = Share::new("room-rename");
++        let (mut fs, budget) = budgeted(&share, usize::MAX);
++        let top = fuse::ROOT_ID;
++        let sub = found(&fs, top, c"sub");
++        fs::write(share.root.join("sub").join("other"), b"").unwrap();
++        let file = found(&fs, sub, c"inside.txt");
++        let other = found(&fs, sub, c"other");
++        let rename = |fs: &PassthroughFs| errno(fs.rename(CTX, top, c"sub", top, c"subfolder", 0));
++        // Three paths, each longer by six.
++        fs.budget = Budget::with_limit(18 - 1);
++        assert_eq!(rename(&fs), ENOMEM);
++        assert_eq!(host_names(&share.root), ["sub"]);
++        assert_eq!(errno(fs.link(CTX, other, sub, c"another")), ENOMEM);
++        assert_eq!(host_names(&share.root.join("sub")).len(), 2);
++        fs.budget = Budget::with_limit(18);
++        assert_eq!(rename(&fs), 0);
++        assert!(share.root.join("subfolder").is_dir());
++        fs.budget = budget;
++        assert_eq!(opens(&fs, file), 0);
++        fs.destroy();
++        assert_eq!(budget.used(), 0);
++    }
++
++    /// `chmod 600 a b` and the like in one process, for two names of one file of which Windows
++    /// replaced one: each file is changed once, and by its own name.
++    #[test]
++    fn two_names_in_one_call_are_two_files() {
++        let names = [c"a", c"b"];
++        with_changes(|changes| {
++            for (what, change) in changes {
++                if !matches!(*what, "truncate" | "chmod" | "chown") {
++                    continue;
++                }
++                for replaced in names {
++                    for order in [[c"a", c"b"], [c"b", c"a"]] {
++                        let said = format!("{what}, {replaced:?} replaced, {order:?}");
++                        let share = Share::new("room-two-names");
++                        let at = |name: &CStr| share.root.join(name.to_str().unwrap());
++                        fs::write(at(c"a"), b"old text").unwrap();
++                        fs::hard_link(at(c"a"), at(c"b")).unwrap();
++                        let fs = share.served();
++                        // What the guest's kernel has for the names.
++                        let mut known =
++                            names.map(|name| fs.lookup(GUEST, fuse::ROOT_ID, name).unwrap().inode);
++                        fs::write(share.root.join("new"), b"new text").unwrap();
++                        fs::rename(share.root.join("new"), at(replaced)).unwrap();
++                        let mut changed = Vec::new();
++                        for name in order {
++                            let n = names.iter().position(|n| *n == name).unwrap();
++                            let mut result = change(&fs, GUEST, known[n]);
++                            if result == LINUX_ESTALE {
++                                let entry = fs.lookup(GUEST, fuse::ROOT_ID, name).unwrap();
++                                known[n] = entry.inode;
++                                result = change(&fs, GUEST, known[n]);
++                            }
++                            assert_eq!(result, 0, "{said}");
++                            let own = fs.known_at(fuse::ROOT_ID, name).unwrap().inode;
++                            assert_eq!(known[n], own, "{said}");
++                            changed.push(known[n]);
++                        }
++                        assert_ne!(changed[0], changed[1], "{said}");
++                    }
++                }
++            }
++        });
++    }
++
++    /// Two calls of one process, one after the other: the retry of the first does not let the
++    /// second through to the old file.
++    #[test]
++    fn a_truncate_after_a_chmod_is_a_call_of_its_own() {
++        with_changes(|changes| {
++            let named = |what| changes.iter().find(|change| change.0 == what).unwrap().1;
++            for order in [[c"a", c"b"], [c"b", c"a"]] {
++                let share = Share::new("room-two-calls");
++                let (a, b) = (share.root.join("a"), share.root.join("b"));
++                fs::write(&a, b"old text").unwrap();
++                fs::hard_link(&a, &b).unwrap();
++                let fs = share.served();
++                let look = |name| fs.lookup(GUEST, fuse::ROOT_ID, name).unwrap().inode;
++                let [old, same] = order.map(look);
++                assert_eq!(old, same);
++                fs::write(share.root.join("new"), b"new text").unwrap();
++                fs::rename(share.root.join("new"), &b).unwrap();
++
++                // chmod 600 a
++                if named("chmod")(&fs, GUEST, old) == LINUX_ESTALE {
++                    assert_eq!(look(c"a"), old);
++                    assert_eq!(named("chmod")(&fs, GUEST, old), 0, "{order:?}");
++                }
++                // truncate("b", 0)
++                let said = named("truncate")(&fs, GUEST, old);
++                assert_eq!(said, LINUX_ESTALE, "{order:?}");
++                assert_eq!(fs::read(&a).unwrap(), b"old text", "{order:?}");
++                let new = look(c"b");
++                assert_ne!(new, old);
++                assert_eq!(named("truncate")(&fs, GUEST, new), 0, "{order:?}");
++                assert_eq!(fs::read(&a).unwrap(), b"old text", "{order:?}");
++                assert_eq!(fs::read(&b).unwrap(), b"", "{order:?}");
++                assert_eq!(stored_lx(&a).unwrap().2, Some(S_IFREG as u32 | 0o600));
++            }
++        });
++    }
++
++    /// `ln a c`, then `chmod 600 b` in one thread, `a` and `b` names of one file of which
++    /// Windows replaced `b`: the link uses the note up, so the chmod is not taken for its
++    /// retry and is sent back to find the new `b`.
++    #[test]
++    fn a_link_is_a_call_of_its_own() {
++        with_changes(|changes| {
++            let named = |what| changes.iter().find(|change| change.0 == what).unwrap().1;
++            let share = Share::new("room-link-call");
++            let (a, b) = (share.root.join("a"), share.root.join("b"));
++            fs::write(&a, b"old text").unwrap();
++            fs::hard_link(&a, &b).unwrap();
++            let fs = share.served();
++            let look = |name| fs.lookup(GUEST, fuse::ROOT_ID, name).unwrap().inode;
++            let old = look(c"a");
++            assert_eq!(look(c"b"), old);
++            fs::write(share.root.join("new"), b"new text").unwrap();
++            fs::rename(share.root.join("new"), &b).unwrap();
++            let link = |inode| errno(fs.link(GUEST, inode, fuse::ROOT_ID, c"c"));
++            // ln a c
++            assert_eq!(link(old), LINUX_ESTALE);
++            assert_eq!(look(c"a"), old);
++            assert_eq!(link(old), 0);
++            assert_eq!(fs::read(share.root.join("c")).unwrap(), b"old text");
++            // chmod 600 b: the kernel still has the old inode for `b`.
++            assert_eq!(named("chmod")(&fs, GUEST, old), LINUX_ESTALE);
++            assert_eq!(stored_lx(&a), None);
++            let new = look(c"b");
++            assert_ne!(new, old);
++            assert_eq!(named("chmod")(&fs, GUEST, new), 0);
++            assert_eq!(stored_lx(&a), None);
++            assert_eq!(stored_lx(&b).unwrap().2, Some(S_IFREG as u32 | 0o600));
++        });
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]
+diff --git a/src/libkrun/src/vmm/builder.rs b/src/libkrun/src/vmm/builder.rs
+index dc7b438..0c25100 100644
+--- a/src/libkrun/src/vmm/builder.rs
++++ b/src/libkrun/src/vmm/builder.rs
+@@ -843,6 +843,10 @@ pub fn build_microvm(
+     #[cfg(all(feature = "tee", not(feature = "tdx")))]
+     let fw_range_for_mem: Option<(u64, usize)> = None;
+ 
++    #[cfg(target_os = "windows")]
++    if let Some(mib) = vm_resources.vm_config().mem_size_mib {
++        devices::virtio::fs::set_vm_memory((mib as u64) << 20);
++    }
+     #[allow(unused_mut)]
+     let (guest_memory, mut arch_memory_info, shm_manager, payload_config) = create_guest_memory(
+         vm_resources

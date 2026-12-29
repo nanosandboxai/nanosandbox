@@ -66,12 +66,11 @@ dirs = "6"
 libkrun-sys = { path = "../libkrun-sys", features = ["net", "blk"] }
 libc = "0.2"
 
-# Windows backend (WHP microVM, gvproxy sidecar, setup checks) from the
-# nanosanbox-win repo, pinned by commit.
+# Windows backend: WHP microVM, gvproxy sidecar, setup checks.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "f0187c2c2e60602181f11236129deaa09fbbb2dc" }
+nanosb-win-vmm = { path = "../../../windows/crates/nanosb-win-vmm" }
+nanosb-win-net = { path = "../../../windows/crates/nanosb-win-net" }
+nanosb-win-setup = { path = "../../../windows/crates/nanosb-win-setup" }
 
 # The guest's ownership of image files, kept in an xattr where the host
 # cannot chown (macOS; Linux as an unprivileged user).

@@ -1,0 +1,483 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:19:00 +0100
+Subject: [PATCH] virtio/fs/windows: answer with the error that fits
+
+- readlink reads links only (EINVAL), from an open handle.
+- fallocate with a mode, such as punching a hole, is EOPNOTSUPP; it did not do
+  what it was asked for.
+- create with O_DIRECTORY is EINVAL.
+- Windows cannot store a name that is not UTF-8. Making one is EILSEQ, and a
+  lookup finds none.
+- Errors of read, write, listings and seeks are Linux ones, so that a full disk
+  is "no space left".
+
+Tests: windows::passthrough, the reply-* shares and
+a_windows_symlink_is_read_from_its_data.
+---
+ src/devices/src/virtio/fs/windows/fs_utils.rs |   1 +
+ .../src/virtio/fs/windows/passthrough.rs      | 291 +++++++++++++-----
+ 2 files changed, 213 insertions(+), 79 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/fs_utils.rs b/src/devices/src/virtio/fs/windows/fs_utils.rs
+index 80f2054..8ed60fd 100644
+--- a/src/devices/src/virtio/fs/windows/fs_utils.rs
++++ b/src/devices/src/virtio/fs/windows/fs_utils.rs
+@@ -63,6 +63,7 @@ pub fn win_err_to_linux(e: io::Error) -> io::Error {
+             32 | 170 => libc::EBUSY,  // ERROR_SHARING_VIOLATION / ERROR_BUSY
+             109 | 232 => libc::EPIPE, // ERROR_BROKEN_PIPE / ERROR_NO_DATA
+             120 => libc::ENOSYS,      // ERROR_CALL_NOT_IMPLEMENTED
++            1113 => libc::EILSEQ,     // ERROR_NO_UNICODE_TRANSLATION
+ 
+             _ => map_kind_to_linux(e.kind()),
+         }
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index c04ce6a..786b5bd 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -7,7 +7,7 @@ pub use super::super::{CachePolicy, PermissionSemantics};
+ use core::ffi::c_void;
+ use std::collections::BTreeMap;
+ use std::ffi::{CStr, OsString};
+-use std::fs::{self, File};
++use std::fs::File;
+ use std::io;
+ use std::mem::{self, ManuallyDrop};
+ use std::os::windows::ffi::{OsStrExt, OsStringExt};
+@@ -39,12 +39,12 @@ use windows_sys::Wdk::Storage::FileSystem::{
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+     ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME,
+-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND,
+-    ERROR_REPARSE_POINT_ENCOUNTERED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+-    NTSTATUS, OBJ_DONT_REPARSE, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
+-    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+-    STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_IMPLEMENTED,
+-    STATUS_NOT_SUPPORTED, UNICODE_STRING,
++    ERROR_INVALID_PARAMETER, ERROR_NO_UNICODE_TRANSLATION, ERROR_NOT_SUPPORTED,
++    ERROR_PATH_NOT_FOUND, ERROR_REPARSE_POINT_ENCOUNTERED, GENERIC_READ, GENERIC_WRITE, HANDLE,
++    INVALID_HANDLE_VALUE, NTSTATUS, OBJ_DONT_REPARSE, STATUS_BUFFER_OVERFLOW,
++    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
++    STATUS_NO_EAS_ON_FILE, STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY,
++    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
+ };
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+@@ -68,8 +68,8 @@ use super::super::super::bindings::{
+     LINUX_O_TRUNC, LINUX_RENAME_EXCHANGE, LINUX_RENAME_NOREPLACE,
+ };
+ use super::super::super::linux_errno::{
+-    LINUX_EFBIG, LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR, LINUX_ESTALE,
+-    linux_errno_raw, linux_error,
++    LINUX_EFBIG, LINUX_EILSEQ, LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR,
++    LINUX_ESTALE, linux_errno_raw, linux_error,
+ };
+ use super::super::filesystem::*;
+ use super::super::fuse;
+@@ -235,9 +235,13 @@ impl ObjectName {
+     }
+ 
+     fn in_dir(dir: HANDLE, name: &CStr) -> io::Result<Self> {
+-        // The callers pass this error through win_err_to_linux, so a refused name is
+-        // reported as the Windows code that it maps to EINVAL.
+-        check_name(name).map_err(|_| io::Error::from_raw_os_error(ERROR_INVALID_NAME as i32))?;
++        // The callers pass this error through win_err_to_linux, so it is a Windows code.
++        check_name(name).map_err(|e| {
++            io::Error::from_raw_os_error(match e.raw_os_error() {
++                Some(LINUX_EILSEQ) => ERROR_NO_UNICODE_TRANSLATION as i32,
++                _ => ERROR_INVALID_NAME as i32,
++            })
++        })?;
+         let name = cstr_to_path(name);
+         let name: Vec<u16> = name.as_os_str().encode_wide().chain(Some(0)).collect();
+         if name.len() > MAX_NAME_UNITS + 1 {
+@@ -568,6 +572,10 @@ fn check_name(name: &CStr) -> io::Result<()> {
+     {
+         return Err(einval());
+     }
++    // Windows has no such name, and one made to fit could be that of another entry.
++    if str::from_utf8(bytes).is_err() {
++        return Err(io::Error::from_raw_os_error(LINUX_EILSEQ));
++    }
+     Ok(())
+ }
+ 
+@@ -820,6 +828,8 @@ enum EntryType {
+     Link,
+ }
+ 
++const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
++
+ /// Set in a reparse tag that makes the entry a name for another one.
+ const NAME_SURROGATE: u32 = 0x2000_0000;
+ 
+@@ -1093,42 +1103,82 @@ fn build_stat64(
+     st
+ }
+ 
+-fn read_lx_symlink_by_handle(handle: HANDLE) -> io::Result<Vec<u8>> {
+-    let mut buffer = [0u8; 16384];
+-    let mut bytes_returned = 0u32;
+-
+-    let result = unsafe {
++/// The reparse tag and data of the entry open as `handle`.
++fn reparse_data(handle: HANDLE) -> io::Result<(u32, Vec<u8>)> {
++    // The most that Windows stores.
++    let mut buffer = vec![0u8; 16384];
++    let mut returned = 0u32;
++    let ok = unsafe {
+         DeviceIoControl(
+             handle,
+             FSCTL_GET_REPARSE_POINT,
+-            std::ptr::null(),
++            ptr::null(),
+             0,
+-            buffer.as_mut_ptr() as *mut _,
++            buffer.as_mut_ptr().cast(),
+             buffer.len() as u32,
+-            &mut bytes_returned,
+-            std::ptr::null_mut(),
++            &mut returned,
++            ptr::null_mut(),
+         )
+     };
+-
+-    if result == 0 || bytes_returned < 8 {
++    if ok == 0 {
+         return Err(io::Error::last_os_error());
+     }
++    buffer.truncate(returned as usize);
++    let (Some(tag), Some(len)) = (u32_at(&buffer, 0), u16_at(&buffer, 4)) else {
++        return Err(bad_link());
++    };
++    let data = buffer.get(REPARSE_HEADER_LEN..REPARSE_HEADER_LEN + len);
++    Ok((tag, data.ok_or_else(bad_link)?.to_vec()))
++}
++
++fn u16_at(bytes: &[u8], at: usize) -> Option<usize> {
++    let bytes = bytes.get(at..at + 2)?;
++    Some(u16::from_le_bytes(bytes.try_into().ok()?).into())
++}
++
++fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
++    let bytes = bytes.get(at..at + 4)?;
++    Some(u32::from_le_bytes(bytes.try_into().ok()?))
++}
++
++fn bad_link() -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, "not a link that can be read")
++}
+ 
+-    // Inspect ReparseTag (first 4 bytes)
+-    let tag = u32::from_le_bytes(buffer[0..4].try_into().unwrap());
+-    if tag != IO_REPARSE_TAG_LX_SYMLINK as u32 {
+-        return Err(io::Error::other("Not an LX_SYMLINK reparse point"));
++fn read_lx_symlink_by_handle(handle: HANDLE) -> io::Result<Vec<u8>> {
++    match reparse_data(handle)? {
++        (tag, data) if tag == IO_REPARSE_TAG_LX_SYMLINK as u32 => lx_symlink_target(&data),
++        _ => Err(bad_link()),
+     }
++}
+ 
+-    let data_len = u16::from_le_bytes(buffer[4..6].try_into().unwrap()) as usize;
+-    if bytes_returned < (8 + data_len) as u32 {
+-        return Err(io::Error::new(
+-            io::ErrorKind::InvalidData,
+-            "Truncated LX_SYMLINK payload",
+-        ));
++/// The target of the link open as `handle`, as the guest reads it.
++fn read_link_target(handle: HANDLE) -> io::Result<Vec<u8>> {
++    match reparse_data(handle)? {
++        // It holds the Linux target byte for byte.
++        (tag, data) if tag == IO_REPARSE_TAG_LX_SYMLINK as u32 => lx_symlink_target(&data),
++        (IO_REPARSE_TAG_SYMLINK, data) => nt_symlink_target(&data).ok_or_else(bad_link),
++        _ => Err(bad_link()),
+     }
++}
+ 
+-    lx_symlink_target(&buffer[REPARSE_HEADER_LEN..REPARSE_HEADER_LEN + data_len])
++/// The target stored in the data of a Windows symlink, with `/` between the names.
++fn nt_symlink_target(data: &[u8]) -> Option<Vec<u8>> {
++    const NAMES: usize = 12;
++    const RELATIVE: u32 = 1;
++    let (at, len) = (u16_at(data, 0)?, u16_at(data, 2)?);
++    let units: Vec<u16> = data
++        .get(NAMES + at..NAMES + at + len)?
++        .chunks_exact(2)
++        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
++        .collect();
++    let mut target = String::from_utf16_lossy(&units);
++    if u32_at(data, 8)? & RELATIVE == 0
++        && let Some(path) = target.strip_prefix(r"\??\")
++    {
++        target = path.to_owned();
++    }
++    Some(target.replace('\\', "/").into_bytes())
+ }
+ 
+ /// The target stored in an LX_SYMLINK reparse payload (`[version: u32][target]`).
+@@ -3228,7 +3278,7 @@ impl PassthroughFs {
+                 break;
+             }
+             if status < 0 {
+-                return Err(nt_status_to_io_error(status));
++                return Err(win_err_to_linux(nt_status_to_io_error(status)));
+             }
+ 
+             let mut offset = 0usize;
+@@ -3433,6 +3483,10 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     fn lookup(&self, ctx: Context, parent: Inode, name: &CStr) -> io::Result<Entry> {
++        // There is no such entry, see `check_name`.
++        if str::from_utf8(name.to_bytes()).is_err() {
++            return Err(enoent());
++        }
+         let entry = match self.do_lookup(&ctx, parent, name) {
+             // Not in the folder that the guest knows, which is no longer the one of that
+             // name. The guest's kernel asks twice within one try for a name it has had: to
+@@ -3941,47 +3995,20 @@ impl FileSystem for PassthroughFs {
+ 
+     fn readlink(&self, ctx: Context, inode: Inode) -> io::Result<Vec<u8>> {
+         self.check_path(&ctx, inode)?;
+-        let data = self
+-            .inodes
+-            .read()
+-            .unwrap()
+-            .get(&inode)
+-            .cloned()
+-            .ok_or_else(ebadf)?;
+-
+-        let path = self.path_of(&data)?;
+-
+-        let handle = HandleGuard(open_handle(
+-            &path,
+-            &OpenFlags {
+-                desired_access: FILE_READ_ATTRIBUTES,
+-                create_disposition: FILE_OPEN,
+-                create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+-            },
+-        )?);
+-
+-        let mut buf = match read_lx_symlink_by_handle(handle.as_raw()) {
+-            // An LX_SYMLINK holds the Linux target byte for byte.
+-            Ok(buf) => buf,
+-            _ => {
+-                let target = fs::read_link(&*path).map_err(win_err_to_linux)?;
+-                let mut buf = target.to_string_lossy().into_owned().into_bytes();
+-                // Convert Windows path formatting back to a Linux-friendly format.
+-                // Windows symlinks use '\\', but the FUSE Linux guest expects '/'
+-                buf.iter_mut().for_each(|b| {
+-                    if *b == b'\\' {
+-                        *b = b'/'
+-                    }
+-                });
+-                buf
+-            }
++        let data = self.inode_data(inode)?;
++        if data.entry_type != EntryType::Link {
++            return Err(einval());
++        }
++        let flags = OpenFlags {
++            desired_access: FILE_READ_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
++            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+         };
+-
+-        // Cap to PATH_MAX (4096) to match Linux parity exactly.
+-        // While Windows NT paths can be 32k, FUSE/Linux expects a max of 4096 bytes.
+-        buf.truncate(4096);
+-
+-        Ok(buf)
++        let link = self.open_same(&data, &flags)?;
++        let mut target = read_link_target(link.as_raw()).map_err(win_err_to_linux)?;
++        // Longer ones are nothing Linux could use (PATH_MAX).
++        target.truncate(4096);
++        Ok(target)
+     }
+ 
+     /*
+@@ -4289,6 +4316,10 @@ impl FileSystem for PassthroughFs {
+             check_secctx(extensions.secctx.as_ref())?;
+         }
+ 
++        if flags as i32 & LINUX_O_DIRECTORY != 0 {
++            return Err(einval());
++        }
++
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let child_path = child_path(parent_data.get_path().as_path(), name)?;
+         let mut cleanup = CreatedEntry::pending(&parent_g, name);
+@@ -4392,6 +4423,7 @@ impl FileSystem for PassthroughFs {
+             return Err(einval());
+         }
+         w.write_from(&file, size as usize, offset)
++            .map_err(win_err_to_linux)
+     }
+ 
+     fn write<R: io::Read + ZeroCopyReader>(
+@@ -4425,6 +4457,7 @@ impl FileSystem for PassthroughFs {
+             Err(io::Error::from_raw_os_error(LINUX_EFBIG))
+         } else {
+             r.read_to(&file, size as usize, offset)
++                .map_err(win_err_to_linux)
+         };
+ 
+         if let Ok(written) = &result {
+@@ -4708,7 +4741,7 @@ impl FileSystem for PassthroughFs {
+         _ctx: Context,
+         inode: Inode,
+         handle: Handle,
+-        _mode: u32,
++        mode: u32,
+         offset: u64,
+         length: u64,
+     ) -> io::Result<()> {
+@@ -4716,6 +4749,13 @@ impl FileSystem for PassthroughFs {
+         let opened = self.opened(inode, handle)?;
+         let file = borrow_file(opened.file_for(FILE_WRITE_DATA | FILE_APPEND_DATA)?);
+ 
++        // Only the plain one, which makes the file longer.
++        if mode != 0 {
++            return Err(io::Error::from_raw_os_error(linux_errno_raw(
++                libc::EOPNOTSUPP,
++            )));
++        }
++
+         // EFBIG - offset+size exceeds the maximum file size.
+         if !fits_file(offset, length) {
+             return Err(io::Error::from_raw_os_error(LINUX_EFBIG));
+@@ -4832,7 +4872,7 @@ impl FileSystem for PassthroughFs {
+             unsafe { CreateFileMappingW(handle_raw, ptr::null(), page_flags, 0, 0, ptr::null()) };
+ 
+         if mapping_handle.is_null() {
+-            return Err(io::Error::last_os_error());
++            return Err(win_err_to_linux(io::Error::last_os_error()));
+         }
+ 
+         // 2. Map the view exactly into the guest's DAX window address
+@@ -4852,7 +4892,7 @@ impl FileSystem for PassthroughFs {
+         unsafe { windows_sys::Win32::Foundation::CloseHandle(mapping_handle) };
+ 
+         if ret.Value.is_null() {
+-            return Err(io::Error::last_os_error());
++            return Err(win_err_to_linux(io::Error::last_os_error()));
+         }
+ 
+         Ok(())
+@@ -4884,7 +4924,7 @@ impl FileSystem for PassthroughFs {
+                 })
+             };
+             if ret == 0 {
+-                return Err(io::Error::last_os_error());
++                return Err(win_err_to_linux(io::Error::last_os_error()));
+             }
+         }
+ 
+@@ -4906,6 +4946,7 @@ mod tests {
+         DescriptorType, Reader, Writer, create_descriptor_chain,
+     };
+     use super::super::super::server::Server;
++    use std::fs;
+     use std::sync::atomic::AtomicI32;
+     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+     use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+@@ -7706,6 +7747,98 @@ mod tests {
+         assert_ne!(errno(fs.link(CTX, sub, top, c"dir")), 0);
+     }
+ 
++    #[test]
++    fn a_request_that_is_not_supported_says_so() {
++        let share = Share::new("reply-refused");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let file = inside(&fs);
++        let path = share.root.join("sub").join("inside.txt");
++        let handle = open(&fs, file, libc::O_RDWR).unwrap();
++        // Keep the size, punch a hole, zero a range.
++        for mode in [1, 3, 0x10] {
++            let result = fs.fallocate(CTX, file, handle, mode, 0, 100);
++            assert_eq!(errno(result), 95, "{mode}"); // EOPNOTSUPP
++        }
++        assert_eq!(fs::read(&path).unwrap(), b"shared");
++        fs.fallocate(CTX, file, handle, 0, 0, 100).unwrap();
++        assert_eq!(fs::metadata(&path).unwrap().len(), 100);
++
++        let flags = LINUX_O_DIRECTORY as u32;
++        let ext = Extensions::default;
++        let created = fs.create(CTX, top, c"dir", 0o644, false, flags, 0, ext());
++        assert_eq!(errno(created), EINVAL);
++        for name in [c"a\xff", c"\xc3"] {
++            assert_eq!(errno(fs.lookup(CTX, top, name)), ENOENT);
++            let results = [
++                errno(fs.create(CTX, top, name, 0o644, false, 1, 0, ext())),
++                errno(fs.mknod(CTX, top, name, S_IFREG as u32, 0, 0, ext())),
++                errno(fs.symlink(CTX, c"t", top, name, ext())),
++                errno(fs.symlink(CTX, c"/t", top, name, ext())),
++                errno(fs.link(CTX, file, top, name)),
++                errno(fs.mkdir(CTX, top, name, 0o755, 0, ext())),
++                errno(fs.rename(CTX, top, c"sub", top, name, 0)),
++            ];
++            assert_eq!(results, [LINUX_EILSEQ; 7], "{name:?}");
++        }
++        assert_eq!(host_names(&share.root), ["sub"]);
++        // The target of a link is the guest's own business.
++        fs.symlink(CTX, c"a\xff", top, c"link", ext()).unwrap();
++        let link = found(&fs, top, c"link");
++        assert_eq!(fs.readlink(CTX, link).unwrap(), b"a\xff");
++    }
++
++    #[test]
++    fn only_a_link_has_a_target() {
++        let share = Share::new("reply-link");
++        let beside = share.base.join("beside");
++        fs::create_dir(&beside).unwrap();
++        junction(&share.root.join("jump"), &beside);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        for name in [c"sub", c"jump"] {
++            let inode = found(&fs, top, name);
++            assert_eq!(errno(fs.readlink(CTX, inode)), EINVAL, "{name:?}");
++        }
++        assert_eq!(errno(fs.readlink(CTX, inside(&fs))), EINVAL);
++        for (n, target) in ["sub/inside.txt", r"sub\inside.txt", r"..\outside.txt"]
++            .into_iter()
++            .enumerate()
++        {
++            let name = format!("link{n}");
++            if !nt_symlink(target, &share.root.join(&name)) {
++                eprintln!("skipped: this user may not make symlinks");
++                return;
++            }
++            let link = found(&fs, top, &CString::new(name).unwrap());
++            let read = fs.readlink(CTX, link).unwrap();
++            assert_eq!(read, target.replace('\\', "/").as_bytes());
++        }
++    }
++
++    #[test]
++    fn a_windows_symlink_is_read_from_its_data() {
++        let data = |flags: u32, at: u16, name: &str| {
++            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
++            let mut data = Vec::new();
++            for field in [at, name.len() as u16, 0, 0] {
++                data.extend(field.to_le_bytes());
++            }
++            data.extend(flags.to_le_bytes());
++            data.extend(vec![0; at.into()]);
++            data.extend(name);
++            data
++        };
++        let target = |data: &[u8]| nt_symlink_target(data).map(|t| String::from_utf8(t).unwrap());
++        assert_eq!(target(&data(1, 0, r"a\\b")).as_deref(), Some("a//b"));
++        assert_eq!(target(&data(1, 6, r"..\x")).as_deref(), Some("../x"));
++        assert_eq!(target(&data(0, 0, r"\??\C:\x")).as_deref(), Some("C:/x"));
++        let whole = data(1, 4, "name");
++        for len in 0..whole.len() {
++            assert_eq!(target(&whole[..len]), None, "{len}");
++        }
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

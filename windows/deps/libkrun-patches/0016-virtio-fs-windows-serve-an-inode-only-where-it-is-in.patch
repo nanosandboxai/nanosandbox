@@ -1,0 +1,1500 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:16:00 +0100
+Subject: [PATCH] virtio/fs/windows: serve an inode only where it is in the
+ share
+
+An inode is opened by its path if that leads to an entry with the same ID, as
+the lookup found it. If the host moved it, it is opened by its ID, and must
+have the same creation time and be below the shared directory. What the host
+moves out of the share is "no such file" from then on, also a folder and all
+in it. A file that the guest has open stays open and can be used until it is
+closed.
+
+- What was found through a junction or volume mount point is served as long as
+  its path leads to it.
+- Volumes are told apart by their 64-bit serial number where they have one.
+- The path of an entry is at most 32,700 units long (ENAMETOOLONG), so every
+  entry has one that Windows takes.
+
+A file with several names is not gone when the one of its path is: the other
+names that the guest has are tried, once.
+
+A change by a path (setattr without a handle, setxattr, removexattr, link, and
+readlink) checks all names first, as an open does. If the host gave one to
+another file, the guest is sent back once to look it up, and the old file is not
+changed, whether it is a backup or has another name. An open file is left alone,
+as fchmod looks the same, except for truncate and link.
+
+A normal open needs no more calls than before: the location is only asked for
+when the path does not lead to the entry.
+
+Tests: windows::passthrough, the place-* shares.
+---
+ src/devices/src/virtio/fs/windows/fs_utils.rs |    1 +
+ .../src/virtio/fs/windows/passthrough.rs      | 1073 +++++++++++++++--
+ 2 files changed, 975 insertions(+), 99 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/fs_utils.rs b/src/devices/src/virtio/fs/windows/fs_utils.rs
+index 5541cb3..80f2054 100644
+--- a/src/devices/src/virtio/fs/windows/fs_utils.rs
++++ b/src/devices/src/virtio/fs/windows/fs_utils.rs
+@@ -32,6 +32,7 @@ pub fn win_err_to_linux(e: io::Error) -> io::Error {
+             6 | 21 => libc::ENXIO,   // ERROR_INVALID_HANDLE / ERROR_NOT_READY
+             1117 => libc::EIO,       // ERROR_IO_DEVICE
+ 
++            4395 => libc::ENOENT, // ERROR_REPARSE_POINT_ENCOUNTERED: a link where there was none
+             2 | 3 | 15 | 267 => libc::ENOENT, // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND / ERROR_INVALID_DRIVE / ERROR_DIRECTORY
+             5 => libc::EACCES,                // ERROR_ACCESS_DENIED
+             80 | 183 => libc::EEXIST,         // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 60a7148..96dc921 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -16,7 +16,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+ use std::path::{Path, PathBuf};
+ use std::ptr;
+ use std::slice;
+-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, RwLock};
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+@@ -37,18 +37,20 @@ use windows_sys::Wdk::Storage::FileSystem::{
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+     ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
+-    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW,
+-    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+-    STATUS_NO_EAS_ON_FILE, STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY,
+-    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
++    ERROR_REPARSE_POINT_ENCOUNTERED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
++    NTSTATUS, OBJ_DONT_REPARSE, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
++    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
++    STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_IMPLEMENTED,
++    STATUS_NOT_SUPPORTED, UNICODE_STRING,
+ };
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_END_OF_FILE_INFO,
+-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+-    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo,
+-    FileEndOfFileInfo, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, GetVolumePathNameW,
+-    SetFileInformationByHandle,
++    FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
++    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
++    FILE_WRITE_EA, FileBasicInfo, FileEndOfFileInfo, FileIdInfo, GetDiskFreeSpaceExW,
++    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
++    GetVolumePathNameW, SetFileInformationByHandle, VOLUME_NAME_NT,
+ };
+ use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+ use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+@@ -185,6 +187,10 @@ impl Drop for CreatedEntry<'_> {
+     }
+ }
+ 
++/// The longest path of an entry, in units of UTF-16. Windows takes 32,767; some are left for
++/// the name of the device, with which a final path starts.
++const MAX_PATH_UNITS: usize = 32_700;
++
+ /// The longest name of one entry, in units of UTF-16.
+ const MAX_NAME_UNITS: usize = 255;
+ 
+@@ -193,9 +199,19 @@ const MAX_NAME_UNITS: usize = 255;
+ struct ObjectName {
+     dir: HANDLE,
+     name: Vec<u16>,
++    attributes: u32,
+ }
+ 
+ impl ObjectName {
++    /// An entry below the directory open as `top`, with no link or junction on the way.
++    fn below(top: HANDLE, path: &Path) -> io::Result<Self> {
++        let name = path.as_os_str().encode_wide().chain(Some(0)).collect();
++        Ok(Self {
++            attributes: OBJ_DONT_REPARSE,
++            ..Self::fitting(top, name)?
++        })
++    }
++
+     fn path(path: &Path) -> io::Result<Self> {
+         Self::fitting(ptr::null_mut(), path_to_nt_wide(path))
+     }
+@@ -207,7 +223,11 @@ impl ObjectName {
+                 ERROR_FILENAME_EXCED_RANGE as i32,
+             ));
+         }
+-        Ok(Self { dir, name })
++        Ok(Self {
++            dir,
++            name,
++            attributes: 0,
++        })
+     }
+ 
+     fn in_dir(dir: HANDLE, name: &CStr) -> io::Result<Self> {
+@@ -237,7 +257,7 @@ impl ObjectName {
+             Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+             RootDirectory: self.dir,
+             ObjectName: &mut us,
+-            Attributes: 0, // no OBJ_CASE_INSENSITIVE → case-sensitive
++            Attributes: self.attributes, // no OBJ_CASE_INSENSITIVE → case-sensitive
+             SecurityDescriptor: ptr::null(),
+             SecurityQualityOfService: ptr::null(),
+         })
+@@ -277,17 +297,25 @@ type Handle = u64;
+ #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+ struct InodeAltKey {
+     file_index: u64,
+-    volume_serial: u32,
++    volume_serial: u64,
+ }
+ 
+ struct InodeData {
+     inode: Inode,
+     parent_inode: Inode,
+     file_index: u64,
+-    volume_serial: u32,
++    volume_serial: u64,
+     entry_type: EntryType,
++    // Together with the ID it tells which file this is.
++    created: AtomicI64,
++    // The type the guest was told last, as in a mode.
++    told_type: AtomicU32,
+     // Children of a junction or volume mount point may live on another volume.
+     is_mount_point: bool,
++    // Whether the way here has no such one, as found by the last lookup. Then nothing is
++    // followed on that way, and the entry can be looked for by its ID when the host has moved
++    // it.
++    by_id: AtomicBool,
+     path: RwLock<Arc<PathBuf>>,
+     wide_path: RwLock<Arc<Vec<u16>>>,
+     refcount: AtomicU64,
+@@ -306,6 +334,10 @@ struct InodeData {
+ }
+ 
+ impl InodeData {
++    fn is_by_id(&self) -> bool {
++        self.by_id.load(Ordering::Relaxed)
++    }
++
+     /// The stored owner and mode of this entry, whose ChangeTime is `change_time`, calling
+     /// `read` when it has to be read from the host. A failure to read is not kept.
+     fn override_stat(
+@@ -350,6 +382,19 @@ impl InodeData {
+ unsafe impl Send for HandleGuard {}
+ unsafe impl Sync for HandleGuard {}
+ 
++/// The kind of a change of an inode, as chmod or truncate. `more`: the same call can have more
++/// requests after it.
++fn change(more: bool) -> Kind {
++    let _ = more;
++    Kind::Other
++}
++
++/// Whether the guest takes a file with this type in its mode for a regular file, a folder or
++/// a symlink.
++fn is_known(file_type: u32) -> bool {
++    matches!(file_type, 0o100000 | 0o040000 | 0o120000)
++}
++
+ /// What a handle number given to the guest stands for.
+ struct Opened {
+     inode: Inode,
+@@ -533,7 +578,14 @@ fn child_path(parent: &Path, name: &CStr) -> io::Result<PathBuf> {
+     if name.as_os_str().encode_wide().count() > MAX_NAME_UNITS {
+         return Err(io::Error::from_raw_os_error(LINUX_ENAMETOOLONG));
+     }
+-    Ok(parent.join(name))
++    let path = parent.join(name);
++    // Each unit is at least one byte.
++    if path.as_os_str().len() > MAX_PATH_UNITS
++        && path.as_os_str().encode_wide().count() > MAX_PATH_UNITS
++    {
++        return Err(io::Error::from_raw_os_error(LINUX_ENAMETOOLONG));
++    }
++    Ok(path)
+ }
+ 
+ /// Refuse a symlink target that resolves outside the shared directory from a link made `depth`
+@@ -646,6 +698,7 @@ fn get_file_info_by_handle(handle: HANDLE) -> io::Result<FileInfo> {
+ /// Query `path` without opening it, which costs a fraction of an open, query and close.
+ /// Like an open with `FILE_OPEN_REPARSE_POINT`, a reparse point describes itself, not its
+ /// target. `None` when the file system cannot answer by name.
++#[cfg(test)]
+ fn get_file_info_by_name(path: &Path) -> io::Result<Option<FileInfo>> {
+     query_information_by_name(&ObjectName::path(path)?, FileStatInformation)
+ }
+@@ -694,7 +747,9 @@ fn query_by_name(name: &ObjectName) -> io::Result<Option<(FileInfo, OverrideStat
+ 
+ fn is_missing(e: &io::Error) -> bool {
+     matches!(e.raw_os_error(), Some(code)
+-        if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32)
++        if code == ERROR_FILE_NOT_FOUND as i32
++            || code == ERROR_PATH_NOT_FOUND as i32
++            || code == ERROR_REPARSE_POINT_ENCOUNTERED as i32)
+ }
+ 
+ /// `T` must be the plain-data structure `class` fills.
+@@ -870,7 +925,20 @@ fn estale() -> io::Error {
+     io::Error::from_raw_os_error(LINUX_ESTALE)
+ }
+ 
+-fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
++fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u64> {
++    let mut id: FILE_ID_INFO = unsafe { mem::zeroed() };
++    let ok = unsafe {
++        GetFileInformationByHandleEx(
++            handle,
++            FileIdInfo,
++            (&raw mut id).cast(),
++            mem::size_of::<FILE_ID_INFO>() as u32,
++        )
++    };
++    if ok != 0 {
++        return Ok(id.VolumeSerialNumber);
++    }
++    // FAT has only the short one.
+     let mut serial = 0u32;
+     let res = unsafe {
+         GetVolumeInformationByHandleW(
+@@ -887,10 +955,41 @@ fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
+     if res == 0 {
+         Err(io::Error::last_os_error())
+     } else {
+-        Ok(serial)
++        Ok(serial.into())
++    }
++}
++
++/// Where the entry open as `handle` is now, on which device, without any link or junction.
++fn final_path(handle: HANDLE) -> io::Result<Vec<u16>> {
++    let mut path = vec![0u16; 512];
++    loop {
++        let len = unsafe {
++            GetFinalPathNameByHandleW(
++                handle,
++                path.as_mut_ptr(),
++                path.len() as u32,
++                FILE_NAME_NORMALIZED | VOLUME_NAME_NT,
++            )
++        } as usize;
++        if len == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // If it does not fit, `len` is the size it needs.
++        let fits = len < path.len();
++        path.resize(len, 0);
++        if fits {
++            return Ok(path);
++        }
+     }
+ }
+ 
++/// Whether the final path `path` is `top` or below it.
++fn is_below(path: &[u16], top: &[u16]) -> bool {
++    const SEP: u16 = b'\\' as u16;
++    path.strip_prefix(top)
++        .is_some_and(|rest| rest.is_empty() || top.last() == Some(&SEP) || rest[0] == SEP)
++}
++
+ /// `handle` as a `File` that does not close it.
+ fn borrow_file(handle: HANDLE) -> ManuallyDrop<File> {
+     // SAFETY: the caller keeps the handle open meanwhile, and the `File` is not dropped.
+@@ -1833,7 +1932,7 @@ pub struct PassthroughFs {
+     /// Handle to the root directory, kept open for FILE_OPEN_BY_FILE_ID.
+     root_handle: RwLock<HANDLE>,
+     /// File IDs only resolve on this volume.
+-    root_volume_serial: u32,
++    root_volume_serial: u64,
+     /// The uid and gid of the shared directory, which an entry with no stored owner of its
+     /// own takes: read from the host once, then changed only by this server's guest. The
+     /// host may be unable to store it (a volume without extended attributes), and another
+@@ -1937,11 +2036,13 @@ impl PassthroughFs {
+     /// The attributes and volume of what `name` in `parent` leads to now, not following a
+     /// link. Nothing is opened, unless `parent` is a mount point (only a handle tells which
+     /// volume is behind it) or the file system cannot answer by name.
+-    fn examine(&self, parent: Inode, name: &CStr) -> io::Result<(FileInfo, u32)> {
++    fn examine(&self, parent: Inode, name: &CStr) -> io::Result<(FileInfo, u64)> {
+         let parent_data = self.inode_data(parent)?;
+         let path = child_path(parent_data.get_path().as_path(), name)?;
++        let by_id = parent_data.is_by_id() && !parent_data.is_mount_point;
++        let name = self.name_for(&path, by_id)?;
+         if !parent_data.is_mount_point
+-            && let Some(info) = get_file_info_by_name(&path)?
++            && let Some(info) = query_information_by_name(&name, FileStatInformation)?
+         {
+             return Ok((info, parent_data.volume_serial));
+         }
+@@ -1950,7 +2051,7 @@ impl PassthroughFs {
+             create_disposition: FILE_OPEN,
+             create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+         };
+-        let handle = HandleGuard(open_handle(&path, &flags)?);
++        let handle = HandleGuard(open_named(&name, &flags)?.0);
+         let volume_serial = if parent_data.is_mount_point {
+             get_volume_serial_by_handle(handle.as_raw())?
+         } else {
+@@ -2058,7 +2159,10 @@ impl PassthroughFs {
+             // The guest has no name that it may use without asking, as for a file that is
+             // mounted again in it. Then the path tells.
+             if current == inode && names.is_empty() {
+-                match get_file_info_by_name(&data.get_path()) {
++                let info = self
++                    .name_of(&data)
++                    .and_then(|name| query_information_by_name(&name, FileStatInformation));
++                match info as io::Result<Option<FileInfo>> {
+                     Ok(Some(info))
+                         if info.FileId as u64 != data.file_index || changed(&data, &info) =>
+                     {
+@@ -2089,10 +2193,8 @@ impl PassthroughFs {
+         false
+     }
+ 
+-    /// Open the entry of `data` and no other: by its ID when it lives on the root's volume,
+-    /// and by its path otherwise, or when the ID does not open. Some file systems open
+-    /// none by ID. The path may lead to another entry by now, so what was opened must have
+-    /// the same ID.
++    /// Open the entry of `data` and no other, if it is in the share: where its path leads,
++    /// or, when the host moved it, by its ID.
+     fn open_same(&self, data: &InodeData, flags: &OpenFlags) -> io::Result<HandleGuard> {
+         // It is an entry that exists, and the ID tells which one.
+         let flags = &OpenFlags {
+@@ -2100,27 +2202,168 @@ impl PassthroughFs {
+             create_disposition: FILE_OPEN,
+             ..*flags
+         };
+-        let by_id = (data.volume_serial == self.root_volume_serial)
+-            .then(|| open_by_id(*self.root_handle.read().unwrap(), data.file_index, flags))
+-            .and_then(Result::ok);
+-        let (handle, same_volume) = match by_id {
+-            Some(handle) => (HandleGuard(handle), true),
+-            None => {
+-                let path = data.get_path();
+-                let handle = HandleGuard(open_handle(&path, flags).map_err(win_err_to_linux)?);
+-                let volume_serial = get_volume_serial_by_handle(handle.as_raw());
+-                let volume_serial = volume_serial.map_err(win_err_to_linux)?;
+-                (handle, volume_serial == data.volume_serial)
++        let error = match self.open_at_path(data, flags)? {
++            Ok(handle) => return Ok(handle),
++            Err(e) => e,
++        };
++        let error = if error.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data)
++        {
++            // Once more, by that one. If it cannot be opened either, that is the answer.
++            match self.open_at_path(data, flags)? {
++                Ok(handle) => return Ok(handle),
++                Err(e) => e,
+             }
++        } else {
++            error
++        };
++        if !data.is_by_id() {
++            return Err(error);
++        }
++        let by_id = open_by_id(*self.root_handle.read().unwrap(), data.file_index, flags);
++        let Ok(handle) = by_id.map(HandleGuard) else {
++            return Err(error);
+         };
+         let info = get_file_info_by_handle(handle.as_raw()).map_err(win_err_to_linux)?;
+-        if same_volume && info.FileId as u64 == data.file_index {
++        // The root has no lookup that would tell the server of a new time.
++        let same = info.FileId as u64 == data.file_index
++            && (data.inode == fuse::ROOT_ID
++                || info.CreationTime == data.created.load(Ordering::Relaxed));
++        if same && self.is_in_share(&handle)? {
+             Ok(handle)
+         } else {
+             Err(enoent())
+         }
+     }
+ 
++    /// The entry of `data` where its path leads, or why it is not there.
++    fn open_at_path(
++        &self,
++        data: &InodeData,
++        flags: &OpenFlags,
++    ) -> io::Result<io::Result<HandleGuard>> {
++        let opened = self
++            .name_of(data)
++            .and_then(|name| open_named(&name, flags))
++            .map(|(handle, _)| HandleGuard(handle));
++        Ok(Err(match opened {
++            Ok(handle) if self.is_entry(data, &handle)? => return Ok(Ok(handle)),
++            Ok(_) => enoent(),
++            Err(e) => win_err_to_linux(e),
++        }))
++    }
++
++    /// Whether another name that the guest has for the entry leads to it. Its path is that one
++    /// from then on: the host, or the guest itself, removed the one it had.
++    fn has_other_name(&self, data: &InodeData) -> bool {
++        // Whatever their age.
++        let names = data.told.names(Duration::from_secs(u32::MAX.into()));
++        let path = data.get_path();
++        for (parent, name) in names {
++            let Ok(folder) = self.inode_data(parent) else {
++                continue;
++            };
++            let other = child_path(&folder.get_path(), &name);
++            let Some(other) = other.ok().filter(|other| *other != *path) else {
++                continue;
++            };
++            let same = self
++                .examine(parent, &name)
++                .is_ok_and(|(info, volume_serial)| {
++                    info.FileId as u64 == data.file_index && volume_serial == data.volume_serial
++                });
++            if same {
++                // One way may have a junction, and the other none.
++                let by_id = folder.is_by_id() && !folder.is_mount_point;
++                data.by_id.store(by_id, Ordering::Relaxed);
++                data.update_path_if_changed(&other);
++                return true;
++            }
++        }
++        false
++    }
++
++    /// Before a request that changes a file by its inode, or gives it another name: do the
++    /// guest's names still lead there? The inode can also be a backup by now, or have another
++    /// name in the share, and the change would be made to that. `by_name` is said where only
++    /// a path can have led here; the guest's kernel repeats those calls, but not one of a
++    /// program that has the file open. `more`: the same call can have more requests after it.
++    fn check_change(
++        &self,
++        ctx: &Context,
++        inode: Inode,
++        by_name: bool,
++        more: bool,
++    ) -> io::Result<()> {
++        let data = self.inode_data(inode)?;
++        let is_open = || match data.entry_type {
++            EntryType::Directory => {
++                let handles = self.handles.read().unwrap();
++                handles.values().any(|h| h.inode == inode)
++            }
++            _ => self.is_open(inode),
++        };
++        // A FIFO, a socket or a device that is open is not known here.
++        let known = is_known(data.told_type.load(Ordering::Relaxed));
++        let stale = (by_name || known && !is_open()) && self.is_stale(ctx, inode, false);
++        match self.answer(ctx, inode, stale, change(more)) {
++            Answer::SendBack => Err(estale()),
++            Answer::Serve | Answer::ServeRetry => Ok(()),
++        }
++    }
++
++    /// The same before a path goes on from here, through a symlink.
++    fn check_path(&self, ctx: &Context, inode: Inode) -> io::Result<()> {
++        self.inode_data(inode)?;
++        let stale = self.is_stale(ctx, inode, false);
++        if stale && self.answer(ctx, inode, true, Kind::Other) == Answer::SendBack {
++            return Err(estale());
++        }
++        Ok(())
++    }
++
++    /// How to name `path` in a call, for an entry that was found without a junction on the way
++    /// if `by_id` says so. Then none is followed, and no link either.
++    fn name_for(&self, path: &Path, by_id: bool) -> io::Result<ObjectName> {
++        let top = self.inode_data(fuse::ROOT_ID).map(|top| top.get_path());
++        match top.as_ref().map(|top| path.strip_prefix(&**top)) {
++            Ok(Ok(below)) if by_id && !below.as_os_str().is_empty() => {
++                ObjectName::below(*self.root_handle.read().unwrap(), below)
++            }
++            _ => ObjectName::path(path),
++        }
++    }
++
++    fn name_of(&self, data: &InodeData) -> io::Result<ObjectName> {
++        self.name_for(&data.get_path(), data.is_by_id())
++    }
++
++    /// Whether the path of `data` led to its entry, now open as `handle`.
++    fn is_entry(&self, data: &InodeData, handle: &HandleGuard) -> io::Result<bool> {
++        let info = get_file_info_by_handle(handle.as_raw()).map_err(win_err_to_linux)?;
++        if info.FileId as u64 != data.file_index {
++            return Ok(false);
++        }
++        // It is the same in nearly every case, but programs can set the time, and Windows
++        // gives a file that takes the place of another one its time.
++        if info.CreationTime != data.created.load(Ordering::Relaxed) {
++            let volume_serial = get_volume_serial_by_handle(handle.as_raw());
++            if volume_serial.map_err(win_err_to_linux)? != data.volume_serial {
++                return Ok(false);
++            }
++            data.created.store(info.CreationTime, Ordering::Relaxed);
++        }
++        Ok(true)
++    }
++
++    /// Whether the entry open as `handle` is below the shared directory. Windows names only
++    /// one of several hard links; if that one is elsewhere, the guest has to look its name
++    /// up again.
++    fn is_in_share(&self, handle: &HandleGuard) -> io::Result<bool> {
++        let top = final_path(*self.root_handle.read().unwrap()).map_err(win_err_to_linux)?;
++        let path = final_path(handle.as_raw()).map_err(win_err_to_linux)?;
++        Ok(is_below(&path, &top))
++    }
++
+     fn is_open(&self, inode: Inode) -> bool {
+         self.open_files.lock().unwrap().contains_key(&inode)
+     }
+@@ -2148,7 +2391,8 @@ impl PassthroughFs {
+ 
+     /// The owner and mode stored for the entry of `data`.
+     fn read_stored(&self, data: &InodeData) -> io::Result<OverrideStat> {
+-        match get_lx_info_by_name(&data.get_path()) {
++        let stored = self.name_of(data).and_then(|name| get_lx_info(&name));
++        match stored {
+             Ok(Some(lx)) if lx.FileId as u64 == data.file_index => {
+                 return Ok(lx_metadata(&lx).unwrap_or_default());
+             }
+@@ -2259,10 +2503,36 @@ impl PassthroughFs {
+ 
+     /// The path of `data`, unless its file is gone: missing, or another one has the path.
+     fn path_of(&self, data: &InodeData) -> io::Result<Arc<PathBuf>> {
++        match self.current_path_of(data) {
++            Err(e) if e.raw_os_error() == enoent().raw_os_error() && self.has_other_name(data) => {
++                self.current_path_of(data)
++            }
++            result => result,
++        }
++    }
++
++    fn current_path_of(&self, data: &InodeData) -> io::Result<Arc<PathBuf>> {
+         let path = data.get_path();
+-        match get_file_info_by_name(&path).map_err(win_err_to_linux)? {
+-            Some(info) if info.FileId as u64 != data.file_index => Err(enoent()),
+-            _ => Ok(path),
++        let name = self.name_of(data).map_err(win_err_to_linux)?;
++        let info = query_information_by_name(&name, FileStatInformation);
++        let info = match info.map_err(win_err_to_linux)? {
++            Some(info) => info,
++            // The file system cannot tell by name.
++            None => {
++                let flags = OpenFlags {
++                    desired_access: FILE_READ_ATTRIBUTES,
++                    create_disposition: FILE_OPEN,
++                    create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
++                };
++                let handle = open_named(&name, &flags).map_err(win_err_to_linux)?;
++                let handle = HandleGuard(handle.0);
++                get_file_info_by_handle(handle.as_raw()).map_err(win_err_to_linux)?
++            }
++        };
++        if info.FileId as u64 == data.file_index {
++            Ok(path)
++        } else {
++            Err(enoent())
+         }
+     }
+ 
+@@ -2333,14 +2603,17 @@ impl PassthroughFs {
+             PermissionSemantics::LinuxSimplified
+             | PermissionSemantics::LinuxSimplifiedFixedOwner => None,
+         };
+-        build_stat64(
++        let stat = build_stat64(
+             ctx,
+             self.cfg.semantics,
+             info,
+             data.inode,
+             handle,
+             override_stat,
+-        )
++        );
++        let told_type = stat.st_mode & libc::S_IFMT as u32;
++        data.told_type.store(told_type, Ordering::Relaxed);
++        stat
+     }
+ 
+     /// Drop `security.capability` and the suid/sgid bits, as a write or truncating open by
+@@ -2501,7 +2774,7 @@ impl PassthroughFs {
+         parent_data: &InodeData,
+         child_path: &Path,
+         file_info: &FileInfo,
+-        volume_serial: u32,
++        volume_serial: u64,
+         handle: Option<HANDLE>,
+         stored: Stored,
+     ) -> io::Result<Entry> {
+@@ -2510,10 +2783,14 @@ impl PassthroughFs {
+             volume_serial,
+         };
+ 
++        let by_id = parent_data.is_by_id() && !parent_data.is_mount_point;
+         let data = {
+             let handle_existing = |existing: &Arc<InodeData>| {
+                 existing.refcount.fetch_add(1, Ordering::Acquire);
+                 existing.update_path_if_changed(child_path);
++                let created = file_info.CreationTime;
++                existing.created.store(created, Ordering::Relaxed);
++                existing.by_id.store(by_id, Ordering::Relaxed);
+                 Arc::clone(existing)
+             };
+ 
+@@ -2541,6 +2818,9 @@ impl PassthroughFs {
+                         is_mount_point: file_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
+                             != 0
+                             && file_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT,
++                        by_id: AtomicBool::new(by_id),
++                        created: AtomicI64::new(file_info.CreationTime),
++                        told_type: AtomicU32::new(0),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
+                         wide_path: RwLock::new(Arc::new(path_to_wide(child_path))),
+                         refcount: AtomicU64::new(1),
+@@ -2593,9 +2873,25 @@ impl PassthroughFs {
+         ctx: &Context,
+         inode: Inode,
+         handle: Option<Handle>,
++    ) -> io::Result<(stat64, Duration)> {
++        match self.current_attr(ctx, inode, handle) {
++            Err(e)
++                if e.raw_os_error() == enoent().raw_os_error()
++                    && self.has_other_name(&*self.inode_data(inode)?) =>
++            {
++                self.current_attr(ctx, inode, handle)
++            }
++            result => result,
++        }
++    }
++
++    fn current_attr(
++        &self,
++        ctx: &Context,
++        inode: Inode,
++        handle: Option<Handle>,
+     ) -> io::Result<(stat64, Duration)> {
+         let data = self.inode_data(inode)?;
+-        let path = data.get_path();
+ 
+         let opened = handle.map(|h| self.opened(inode, h)).transpose()?;
+         let (raw_h, _guard) = match &opened {
+@@ -2605,9 +2901,8 @@ impl PassthroughFs {
+             }
+             _ => {
+                 // A symlink needs a handle to read its target.
+-                if let Some((info, stored)) = ObjectName::path(&path)
+-                    .and_then(|name| query_by_name(&name))
+-                    .map_err(win_err_to_linux)?
++                let name = self.name_of(&data).map_err(win_err_to_linux)?;
++                if let Some((info, stored)) = query_by_name(&name).map_err(win_err_to_linux)?
+                     && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                 {
+                     if info.FileId as u64 != data.file_index {
+@@ -2617,8 +2912,8 @@ impl PassthroughFs {
+                     let stat = self.attr_of(ctx, &data, &info, None, stored);
+                     return Ok((stat, self.cfg.attr_timeout));
+                 }
+-                let h = open_handle(
+-                    &path,
++                let (h, _) = open_named(
++                    &name,
+                     &OpenFlags {
+                         desired_access: FILE_READ_ATTRIBUTES,
+                         create_disposition: FILE_OPEN,
+@@ -2961,6 +3256,9 @@ impl FileSystem for PassthroughFs {
+                 // openat() refuses a reparse point as the shared root.
+                 entry_type: EntryType::Directory,
+                 is_mount_point: false,
++                by_id: AtomicBool::new(true),
++                created: AtomicI64::new(file_info.CreationTime),
++                told_type: AtomicU32::new(0),
+                 path: RwLock::new(Arc::new(root_path.clone())),
+                 wide_path: RwLock::new(Arc::new(path_to_wide(&root_path))),
+                 refcount: AtomicU64::new(2),
+@@ -3305,6 +3603,10 @@ impl FileSystem for PassthroughFs {
+     ) -> io::Result<(stat64, Duration)> {
+         let data = self.inode_data(inode)?;
+         let opened = handle.map(|h| self.opened(inode, h)).transpose()?;
++        // ftruncate says its handle, so without one it is truncate, by a path.
++        if handle.is_none() {
++            self.check_change(&ctx, inode, valid.contains(SetattrValid::SIZE), false)?;
++        }
+         // Not the file that has kept its ID under another name: the guest means the one of
+         // the name, unless it has this one open.
+         if handle.is_none() && !self.is_open(inode) {
+@@ -3555,7 +3857,8 @@ impl FileSystem for PassthroughFs {
+         Ok((stat, self.cfg.attr_timeout))
+     }
+ 
+-    fn readlink(&self, _ctx: Context, inode: Inode) -> io::Result<Vec<u8>> {
++    fn readlink(&self, ctx: Context, inode: Inode) -> io::Result<Vec<u8>> {
++        self.check_path(&ctx, inode)?;
+         let data = self
+             .inodes
+             .read()
+@@ -3622,6 +3925,7 @@ impl FileSystem for PassthroughFs {
+ 
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let parent_path = parent_data.get_path();
++        let new_path = child_path(parent_path.as_path(), name)?;
+         let depth = parent_path
+             .strip_prefix(self.inode_path(fuse::ROOT_ID)?.as_path())
+             .map_or(0, |below| below.components().count());
+@@ -3661,7 +3965,7 @@ impl FileSystem for PassthroughFs {
+ 
+         if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
+             write_new_metadata(
+-                &child_path(parent_path.as_path(), name)?,
++                &new_path,
+                 Some(link_g.as_raw()),
+                 (Some(ctx.uid), Some(ctx.gid), Some(S_IFLNK as u32 | 0o777)),
+                 extensions.secctx.as_ref(),
+@@ -3838,6 +4142,7 @@ impl FileSystem for PassthroughFs {
+     ) -> io::Result<Entry> {
+         let data = self.inode_data(inode)?;
+         // A link is made by name, so this is no request for an open file.
++        self.check_change(&ctx, inode, true, true)?;
+         let existing = match self.path_of(&data) {
+             Err(e)
+                 if e.raw_os_error() == enoent().raw_os_error()
+@@ -4162,7 +4467,7 @@ impl FileSystem for PassthroughFs {
+ 
+     fn setxattr(
+         &self,
+-        _ctx: Context,
++        ctx: Context,
+         inode: Inode,
+         name: &CStr,
+         value: &[u8],
+@@ -4185,6 +4490,7 @@ impl FileSystem for PassthroughFs {
+         }
+ 
+         let data = self.inode_data(inode)?;
++        self.check_change(&ctx, inode, false, false)?;
+         let _guard = data.xattr_lock.lock().unwrap();
+         let h = self.open_stored(&data, FILE_READ_EA | FILE_WRITE_EA)?;
+         let mut xattrs =
+@@ -4285,7 +4591,7 @@ impl FileSystem for PassthroughFs {
+         }
+     }
+ 
+-    fn removexattr(&self, _ctx: Context, inode: Inode, name: &CStr) -> io::Result<()> {
++    fn removexattr(&self, ctx: Context, inode: Inode, name: &CStr) -> io::Result<()> {
+         if matches!(self.cfg.semantics, PermissionSemantics::LinuxSimplified) || !self.cfg.xattr {
+             return Err(enosys());
+         }
+@@ -4297,6 +4603,7 @@ impl FileSystem for PassthroughFs {
+         }
+ 
+         let data = self.inode_data(inode)?;
++        self.check_change(&ctx, inode, false, false)?;
+         let _guard = data.xattr_lock.lock().unwrap();
+         let h = self.open_stored(&data, FILE_READ_EA | FILE_WRITE_EA)?;
+         let mut xattrs =
+@@ -5091,52 +5398,104 @@ mod tests {
+ 
+     #[test]
+     fn a_request_for_a_file_that_is_gone_is_sent_back_once() {
++        // Without the mounted files of patch 0022 the old inode stays the old file.
++        const TAKES_OVER: bool = false;
+         let share = Share::new("stale-getattr");
+         let fs = share.served();
+         let top = fuse::ROOT_ID;
+         let path = share.root.join("f");
++        let mode = || {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            attr.st_mode = S_IFREG as u32 | 0o600;
++            attr
++        };
++        let mtime = || {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            attr.st_mtime = 1_000_000_000;
++            attr
++        };
++        let requests: [&dyn Fn(Context, Inode) -> i32; 6] = [
++            &|ctx, file| errno(fs.getattr(ctx, file, None)),
++            &|ctx, file| errno(fs.access(ctx, file, 4)),
++            &|ctx, file| errno(fs.setattr(ctx, file, mode(), None, SetattrValid::MODE)),
++            &|ctx, file| errno(fs.setattr(ctx, file, mode(), None, SetattrValid::SIZE)),
++            &|ctx, file| errno(fs.setxattr(ctx, file, c"user.x", b"1", 0)),
++            // Times alone need no stored metadata: the file is opened for them.
++            &|ctx, file| errno(fs.setattr(ctx, file, mtime(), None, SetattrValid::MTIME)),
++        ];
+         let mut pid = 10;
+-        for replaced in [false, true] {
+-            fs::write(&path, b"old").unwrap();
+-            let file = found(&fs, top, c"f");
+-            fs::remove_file(&path).unwrap();
+-            if replaced {
+-                fs::write(&path, b"another file").unwrap();
+-            }
+-            let mode = || {
+-                let mut attr: stat64 = unsafe { mem::zeroed() };
+-                attr.st_mode = S_IFREG as u32 | 0o600;
+-                attr
+-            };
+-            let requests: [&dyn Fn() -> i32; 5] = [
+-                &|| errno(fs.getattr(GUEST, file, None)),
+-                &|| errno(fs.access(GUEST, file, 4)),
+-                &|| errno(fs.setattr(GUEST, file, mode(), None, SetattrValid::MODE)),
+-                &|| errno(fs.setattr(GUEST, file, mode(), None, SetattrValid::SIZE)),
+-                &|| errno(fs.setxattr(GUEST, file, c"user.x", b"1", 0)),
+-            ];
++        for how in ["gone", "replaced", "moved"] {
++            let replaced = how == "replaced";
+             for (n, request) in requests.iter().enumerate() {
++                // A file of its own for each request: what one does, the next does not see.
++                let _ = fs::remove_file(&path);
++                fs::write(&path, b"old").unwrap();
++                let _ = fs::remove_file(share.root.join("f~"));
++                let file = found(&fs, top, c"f");
++                if how != "moved" {
++                    fs::remove_file(&path).unwrap();
++                }
++                match how {
++                    "replaced" => fs::write(&path, b"another file").unwrap(),
++                    // Moved away, and nothing in its place.
++                    "moved" => fs::rename(&path, share.root.join("f~")).unwrap(),
++                    _ => {}
++                }
+                 pid += 1;
+                 let ctx = Context { pid, ..CTX };
+                 let answer = || {
+-                    let e = io::Error::from_raw_os_error(request());
++                    let e = io::Error::from_raw_os_error(request(ctx, file));
+                     fs.inode_error(ctx, file, e).raw_os_error().unwrap()
+                 };
+-                assert_eq!(
+-                    [answer(), answer(), answer()],
+-                    [LINUX_ESTALE, ENOENT, ENOENT],
+-                    "request {n}, replaced: {replaced}"
++                let said = format!("request {n}, {how}");
++                assert_eq!(answer(), LINUX_ESTALE, "{said}");
++                // The kernel looks the name up and repeats the call. If the old inode is asked
++                // for again without that, as for a file mounted again, it is still the old
++                // file: "no such file", and the new one is left alone.
++                let second = answer();
++                if replaced && TAKES_OVER {
++                    // It stands for the file that has its name now.
++                    assert_eq!(second, 0, "{said}");
++                    continue;
++                }
++                assert_eq!(second, ENOENT, "{said}");
++                if how == "moved" {
++                    let moved = share.root.join("f~");
++                    assert_eq!(fs::read(&moved).unwrap(), b"old", "{said}");
++                    let time = fs::metadata(&moved).unwrap().modified().unwrap();
++                    let then = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
++                    assert_ne!(time, then, "{said}");
++                    assert_eq!(stored_lx(&moved), None, "{said}");
++                    let h = open_for_ea(&moved, FILE_READ_EA).unwrap();
++                    let xattrs = query_ea(h.as_raw(), KRUN_XATTR_EA).unwrap();
++                    assert!(xattrs.is_empty(), "{said}");
++                    continue;
++                }
++                if replaced {
++                    assert_eq!(fs::read(&path).unwrap(), b"another file", "{said}");
++                    let time = fs::metadata(&path).unwrap().modified().unwrap();
++                    let then = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
++                    assert_ne!(time, then, "{said}");
++                    assert_eq!(stored_lx(&path), None, "{said}");
++                    let h = open_for_ea(&path, FILE_READ_EA).unwrap();
++                    let xattrs = query_ea(h.as_raw(), KRUN_XATTR_EA).unwrap();
++                    assert!(xattrs.is_empty(), "{said}");
++                    continue;
++                }
++                // Each change is a call of its own: the third one is sent back again.
++                let third = answer();
++                let change = n >= 2;
++                assert!(
++                    third == ENOENT || change && third == LINUX_ESTALE,
++                    "{said}: {third}"
+                 );
+             }
+-            if replaced {
+-                assert_eq!(fs::read(&path).unwrap(), b"another file");
+-                assert_eq!(stored_lx(&path), None);
+-            }
+         }
+ 
+         // One the guest holds open has attributes also without a name.
+         fs::write(&path, b"open").unwrap();
+         let file = found(&fs, top, c"f");
++        assert_eq!(fs.lookup(GUEST, top, c"f").unwrap().inode, file);
+         let handle = open(&fs, file, libc::O_RDONLY).unwrap();
+         fs::remove_file(&path).unwrap();
+         for by in [None, Some(handle)] {
+@@ -5306,16 +5665,27 @@ mod tests {
+             SetattrValid::UID,
+             SetattrValid::SIZE,
+         ] {
+-            let mut attr: stat64 = unsafe { mem::zeroed() };
+-            attr.st_mtime = 1_000_000_000;
+-            attr.st_mode = S_IFREG as u32 | 0o600;
+-            let result = fs.setattr(GUEST, file, attr, None, valid);
+-            assert_eq!(errno(result), ENOENT, "{valid:?}");
++            // Each is a call of its own, sent back at most once, as the kernel repeats it.
++            let set = |inode| {
++                let mut attr: stat64 = unsafe { mem::zeroed() };
++                attr.st_mtime = 1_000_000_000;
++                attr.st_mode = S_IFREG as u32 | 0o600;
++                errno(fs.setattr(GUEST, inode, attr, None, valid))
++            };
++            // Sent back, the kernel looks the name up and tries once more, which reaches the
++            // new file. Once the thread was sent back already, the old way is "no such file".
++            match set(file) {
++                LINUX_ESTALE => {
++                    let new = found(&fs, fuse::ROOT_ID, c"f");
++                    assert_ne!(new, file);
++                    assert_eq!(set(new), 0, "{valid:?}");
++                }
++                result => assert_eq!(result, ENOENT, "{valid:?}"),
++            }
+         }
+         assert_eq!(fs::metadata(&backup).unwrap().modified().unwrap(), time);
+         assert_eq!(fs::read(&backup).unwrap(), b"old text");
+-        assert_eq!(fs::read(&path).unwrap(), b"new");
+-        assert_eq!((stored_lx(&backup), stored_lx(&path)), (None, None));
++        assert_eq!(stored_lx(&backup), None);
+     }
+ 
+     /// The guest's kernel repeats none of these, so a program would see the ESTALE.
+@@ -6407,7 +6777,7 @@ mod tests {
+         assert_eq!(read_metadata(&long).unwrap_err().raw_os_error(), too_long);
+     }
+ 
+-    /// Folder in folder, further than a path of the host can say.
++    /// Folder in folder, as far as a path of the host can say.
+     #[test]
+     fn very_deep_folders_can_be_made_and_removed() {
+         let share = Share::new("length-deep");
+@@ -6426,15 +6796,10 @@ mod tests {
+                 break None;
+             }
+         };
+-        let deepest = *folders.last().unwrap();
+-        let stat = errno(fs.getattr(CTX, deepest, None));
+-        eprintln!(
+-            "{} folders, stopped by {stopped:?}, stat of the last: {stat}",
+-            folders.len() - 1
+-        );
+         assert!(folders.len() > 100);
+-        assert!([None, Some(ENAMETOOLONG)].contains(&stopped), "{stopped:?}");
+-        assert!([0, ENAMETOOLONG].contains(&stat), "{stat}");
++        assert_eq!(stopped, Some(ENAMETOOLONG));
++        let deepest = *folders.last().unwrap();
++        assert_eq!(errno(fs.getattr(CTX, deepest, None)), 0);
+         folders.pop();
+         while let Some(parent) = folders.pop() {
+             fs.rmdir(CTX, parent, &name).unwrap();
+@@ -6600,6 +6965,516 @@ mod tests {
+         }
+     }
+ 
++    /// Open and close; the error.
++    fn opens(fs: &PassthroughFs, inode: Inode) -> i32 {
++        let opened = fs.open(CTX, inode, false, 0);
++        errno(opened.map(|(handle, _)| close(fs, inode, handle.unwrap())))
++    }
++
++    fn names_in(fs: &PassthroughFs, dir: Inode) -> io::Result<Vec<String>> {
++        let handle = fs.opendir(CTX, dir, 0)?.0.unwrap();
++        let mut names = Vec::new();
++        fs.readdirplus(CTX, dir, handle, 4096, 0, |entry, _| {
++            names.push(String::from_utf8_lossy(entry.name).into_owned());
++            Ok(1)
++        })?;
++        Ok(names)
++    }
++
++    #[test]
++    fn what_leaves_the_share_is_gone() {
++        let share = Share::new("place-out");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        fs::write(share.root.join("f"), b"text").unwrap();
++        fs::create_dir(share.root.join("sub").join("below")).unwrap();
++        let (file, sub) = (found(&fs, top, c"f"), found(&fs, top, c"sub"));
++        let inner = found(&fs, sub, c"inside.txt");
++        let below = found(&fs, sub, c"below");
++        let out = share.base.join("out");
++        fs::create_dir(&out).unwrap();
++        fs::rename(share.root.join("f"), out.join("f")).unwrap();
++        fs::rename(share.root.join("sub"), out.join("sub")).unwrap();
++        let before = host_names(&out.join("sub"));
++
++        let ext = Extensions::default;
++        for inode in [file, inner] {
++            for flags in [libc::O_RDONLY, libc::O_WRONLY | LINUX_O_TRUNC] {
++                assert_eq!(errno(fs.open(CTX, inode, false, flags as u32)), ENOENT);
++            }
++            assert_eq!(errno(fs.getattr(CTX, inode, None)), ENOENT);
++            assert_eq!(errno(fs.setxattr(CTX, inode, c"user.x", b"1", 0)), ENOENT);
++        }
++        for dir in [sub, below] {
++            assert_eq!(errno(names_in(&fs, dir)), ENOENT);
++            assert_eq!(errno(fs.lookup(CTX, dir, c"inside.txt")), ENOENT);
++            assert_eq!(errno(fs.mkdir(CTX, dir, c"d", 0o755, 0, ext())), ENOENT);
++            let created = fs.create(CTX, dir, c"new", 0o644, false, 1, 0, ext());
++            assert_eq!(errno(created), ENOENT);
++            assert_eq!(errno(fs.unlink(CTX, dir, c"inside.txt")), ENOENT);
++        }
++        assert_eq!(host_names(&out.join("sub")), before);
++        assert_eq!(fs::read(out.join("f")).unwrap(), b"text");
++
++        // Back again, all is as before.
++        fs::rename(out.join("sub"), share.root.join("sub")).unwrap();
++        assert_eq!(errno(names_in(&fs, sub)), 0);
++        assert_eq!(opens(&fs, inner), 0);
++    }
++
++    #[test]
++    fn an_open_file_stays_open_wherever_it_goes() {
++        let share = Share::new("place-open");
++        let fs = share.served();
++        let path = share.root.join("f");
++        fs::write(&path, b"text").unwrap();
++        let file = found(&fs, fuse::ROOT_ID, c"f");
++        let handle = open(&fs, file, libc::O_RDWR).unwrap();
++        let out = share.base.join("out");
++        fs::rename(&path, &out).unwrap();
++        assert_eq!(read_by(&fs, file, handle).unwrap(), b"text");
++        write_at(&fs, file, handle, b"T", 0);
++        assert_eq!(fs.getattr(CTX, file, None).unwrap().0.st_size, 4);
++        assert_eq!(fs::read(&out).unwrap(), b"Text");
++        // But it cannot be opened again.
++        assert_eq!(opens(&fs, file), ENOENT);
++    }
++
++    #[test]
++    fn what_is_behind_a_junction_goes_with_it() {
++        let share = Share::new("place-junction");
++        let beside = share.base.join("beside");
++        fs::create_dir_all(beside.join("d")).unwrap();
++        fs::write(beside.join("d").join("f"), b"beside").unwrap();
++        junction(&share.root.join("jump"), &beside);
++        let fs = share.served();
++        let jump = found(&fs, fuse::ROOT_ID, c"jump");
++        let dir = found(&fs, jump, c"d");
++        let file = found(&fs, dir, c"f");
++        assert_eq!(opens(&fs, file), 0);
++        assert_eq!(names_in(&fs, dir).unwrap().len(), 3);
++        fs::remove_dir(share.root.join("jump")).unwrap();
++        assert_eq!(opens(&fs, file), ENOENT);
++        assert_eq!(errno(names_in(&fs, dir)), ENOENT);
++        assert_eq!(errno(names_in(&fs, jump)), ENOENT);
++        assert_eq!(fs::read(beside.join("d").join("f")).unwrap(), b"beside");
++    }
++
++    /// The host moves a folder elsewhere and leaves a junction, or a link, to it.
++    #[test]
++    fn a_way_that_changed_is_looked_up_again() {
++        for link in [false, true] {
++            let share = Share::new(&format!("place-way-{link}"));
++            let fs = share.served();
++            let top = fuse::ROOT_ID;
++            let sub = found(&fs, top, c"sub");
++            let file = found(&fs, sub, c"inside.txt");
++            let (path, out) = (share.root.join("sub"), share.base.join("out"));
++            fs::rename(&path, &out).unwrap();
++            if !link {
++                junction(&path, &out);
++            } else if std::os::windows::fs::symlink_dir(&out, &path).is_err() {
++                eprintln!("skipped: this user may not make symlinks");
++                return;
++            }
++            // By the old way it has left the share.
++            assert_eq!(opens(&fs, file), ENOENT);
++            assert_eq!(errno(fs.getattr(CTX, file, None)), ENOENT);
++            assert_eq!(errno(names_in(&fs, sub)), ENOENT);
++            let jump = found(&fs, top, c"sub");
++            assert_ne!(jump, sub);
++            if link {
++                assert_eq!(errno(fs.lookup(CTX, jump, c"inside.txt")), LINUX_ENOTDIR);
++                assert_eq!(opens(&fs, file), ENOENT);
++            } else {
++                assert_eq!(found(&fs, jump, c"inside.txt"), file);
++                // The old way was one of its names a moment ago: that costs one ESTALE.
++                sent_back(&fs, file, libc::O_RDONLY);
++                assert!(!sent_back(&fs, file, libc::O_RDONLY));
++                fs.getattr(CTX, file, None).unwrap();
++            }
++        }
++    }
++
++    #[test]
++    fn a_file_moved_within_the_share_is_told_by_its_age() {
++        let share = Share::new("place-age");
++        let fs = share.served();
++        let path = share.root.join("f");
++        fs::write(&path, b"text").unwrap();
++        let file = found(&fs, fuse::ROOT_ID, c"f");
++        let data = fs.inode_data(file).unwrap();
++        // Where the path leads to it, another time is only news: backup programs set it.
++        data.created.fetch_add(1, Ordering::Relaxed);
++        assert_eq!(opens(&fs, file), 0);
++        fs::rename(&path, share.root.join("sub").join("f")).unwrap();
++        assert_eq!(opens(&fs, file), 0);
++        // With the ID alone it is another file.
++        data.created.fetch_add(1, Ordering::Relaxed);
++        assert_eq!(opens(&fs, file), ENOENT);
++    }
++
++    #[test]
++    fn a_folder_is_told_from_one_whose_name_starts_the_same() {
++        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
++        for (path, top, inside) in [
++            (r"\Device\V3\a\b", r"\Device\V3\a", true),
++            (r"\Device\V3\a", r"\Device\V3\a", true),
++            (r"\Device\V3\ab", r"\Device\V3\a", false),
++            (r"\Device\V3\a", r"\Device\V3\", true),
++            (r"\Device\V3\a", r"\Device\V3\a\b", false),
++            (r"\Device\V4\a\b", r"\Device\V3\a", false),
++        ] {
++            assert_eq!(is_below(&wide(path), &wide(top)), inside, "{path} {top}");
++        }
++    }
++
++    /// As `rm a b` for two names of one file, by a thread that has been sent back just before.
++    #[test]
++    fn a_file_is_not_gone_with_one_of_its_names() {
++        let share = Share::new("place-names");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        for name in ["a", "other"] {
++            fs::write(share.root.join(name), b"text").unwrap();
++        }
++        let file = found(&fs, top, c"a");
++        for name in [c"b", c"c"] {
++            assert_eq!(fs.link(GUEST, file, top, name).unwrap().inode, file);
++        }
++        let stat = || {
++            let result = fs.getattr(GUEST, file, None);
++            let e = result.as_ref().err().and_then(io::Error::raw_os_error);
++            e.map(|e| {
++                fs.inode_error(GUEST, file, io::Error::from_raw_os_error(e))
++                    .raw_os_error()
++            })
++        };
++        fs::write(share.root.join("other"), b"longer text").unwrap();
++        // A note of this thread, and a lookup since.
++        let other = found(&fs, top, c"other");
++        fs::remove_file(share.root.join("other")).unwrap();
++        assert!(sent_back(&fs, other, libc::O_RDONLY));
++        fs.lookup(GUEST, top, c"a").unwrap();
++        for (removed, by_host) in [(c"a", false), (c"b", true)] {
++            if by_host {
++                fs::remove_file(share.root.join("b")).unwrap();
++            } else {
++                fs.unlink(GUEST, top, removed).unwrap();
++            }
++            assert_eq!(stat(), None, "{removed:?}");
++            let change = || {
++                let mut attr: stat64 = unsafe { mem::zeroed() };
++                attr.st_mode = S_IFREG as u32 | 0o600;
++                errno(fs.setattr(GUEST, file, attr, None, SetattrValid::MODE))
++            };
++            // The host may have given the name to another file, so the guest looks again.
++            let mut result = change();
++            if by_host && result == LINUX_ESTALE {
++                fs.lookup(GUEST, top, c"c").unwrap();
++                result = change();
++            }
++            assert_eq!(result, 0, "{removed:?}");
++        }
++        fs.unlink(GUEST, top, c"c").unwrap();
++        assert!(stat().is_some());
++        assert_eq!(opens(&fs, file), ENOENT);
++    }
++
++    type Change<'a> = (&'a str, &'a dyn Fn(&PassthroughFs, Context, Inode) -> i32);
++
++    /// The calls by a path that change a file, as the guest's kernel sends them.
++    fn with_changes(test: impl Fn(&[Change])) {
++        let set = |fs: &PassthroughFs, ctx, file, valid| {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            attr.st_mode = S_IFREG as u32 | 0o600;
++            (attr.st_uid, attr.st_mtime) = (1000, 1_000_000_000);
++            errno(fs.setattr(ctx, file, attr, None, valid))
++        };
++        test(&[
++            ("truncate", &|fs, ctx, file| {
++                set(fs, ctx, file, SetattrValid::SIZE)
++            }),
++            ("chmod", &|fs, ctx, file| {
++                set(fs, ctx, file, SetattrValid::MODE)
++            }),
++            ("chown", &|fs, ctx, file| {
++                set(fs, ctx, file, SetattrValid::UID)
++            }),
++            ("utimensat", &|fs, ctx, file| {
++                set(fs, ctx, file, SetattrValid::MTIME)
++            }),
++            ("setxattr", &|fs, ctx, file| {
++                errno(fs.setxattr(ctx, file, c"user.x", b"new", 0))
++            }),
++            ("removexattr", &|fs, ctx, file| {
++                errno(fs.removexattr(ctx, file, c"user.x"))
++            }),
++            ("link", &|fs, ctx, file| {
++                errno(fs.link(ctx, file, fuse::ROOT_ID, c"made"))
++            }),
++        ]);
++    }
++
++    /// Windows saves a file by a rename, and the guest's kernel still has the old inode for
++    /// the name. It is the backup now, or a file with another name: that must not be changed.
++    #[test]
++    fn a_change_by_name_is_made_to_no_other_file() {
++        let top = fuse::ROOT_ID;
++        // `f` is saved, `f~` has the old file: as a backup, one that the guest has seen, or as
++        // another name that was looked up before or after.
++        let cases = ["backup", "known backup", "f last", "f~ last"];
++        with_changes(|changes| {
++            for (what, change) in changes {
++                for case in cases {
++                    let share = Share::new("place-replaced");
++                    let (path, kept) = (share.root.join("f"), share.root.join("f~"));
++                    fs::write(&path, b"old text").unwrap();
++                    let fs = share.served();
++                    let look = |name| fs.lookup(GUEST, top, name).unwrap().inode;
++                    let linked = case.ends_with("last");
++                    if linked {
++                        fs::hard_link(&path, &kept).unwrap();
++                        look(c"f~");
++                    }
++                    let old = look(c"f");
++                    if case == "f~ last" {
++                        assert_eq!(look(c"f~"), old);
++                    }
++                    fs.setxattr(GUEST, old, c"user.x", b"old", 0).unwrap();
++                    if !linked {
++                        fs::rename(&path, &kept).unwrap();
++                    }
++                    let new = share.root.join("new");
++                    fs::write(&new, b"new text of f").unwrap();
++                    fs::rename(&new, &path).unwrap();
++                    if case == "known backup" {
++                        assert_eq!(look(c"f~"), old);
++                    }
++                    let state = || {
++                        let meta = fs::metadata(&kept).unwrap();
++                        let h = open_for_ea(&kept, FILE_READ_EA).unwrap();
++                        let xattrs = query_ea(h.as_raw(), KRUN_XATTR_EA).unwrap();
++                        let text = fs::read(&kept).unwrap();
++                        (text, meta.modified().unwrap(), stored_lx(&kept), xattrs)
++                    };
++                    let before = state();
++
++                    let said = format!("{what}, {case}");
++                    assert_eq!(change(&fs, GUEST, old), LINUX_ESTALE, "{said}");
++                    assert_eq!(state(), before, "{said}");
++                    assert!(!share.root.join("made").exists(), "{said}");
++                    // The guest's kernel looks the name up and tries once more.
++                    let now = look(c"f");
++                    assert_ne!(now, old);
++                    let expected = if *what == "removexattr" { 61 } else { 0 }; // ENODATA
++                    assert_eq!(change(&fs, GUEST, now), expected, "{said}");
++                    assert_eq!(state(), before, "{said}");
++                    match *what {
++                        "truncate" => assert_eq!(fs::read(&path).unwrap(), b""),
++                        "chmod" => {
++                            let mode = stored_lx(&path).unwrap().2;
++                            assert_eq!(mode, Some(S_IFREG as u32 | 0o600));
++                        }
++                        "link" => {
++                            let made = fs::read(share.root.join("made")).unwrap();
++                            assert_eq!(made, b"new text of f");
++                        }
++                        _ => {}
++                    }
++                    // By the name that is its own the old file can be changed.
++                    assert_eq!(look(c"f~"), old);
++                    let _ = fs::remove_file(share.root.join("made"));
++                    let by = Context { pid: 9, ..CTX };
++                    let mut result = change(&fs, by, old);
++                    if result == LINUX_ESTALE {
++                        assert_eq!(look(c"f~"), old);
++                        result = change(&fs, by, old);
++                    }
++                    assert_eq!(result, 0, "{said}");
++                    assert_ne!((*what, state()), ("chmod", before), "{said}");
++                }
++            }
++        });
++    }
++
++    /// A program that has the file open goes on with it, but truncate and link are by a path.
++    #[test]
++    fn a_change_of_an_open_file_is_sent_back_only_by_a_path() {
++        with_changes(|changes| {
++            for (what, change) in changes {
++                let share = Share::new("place-open-replaced");
++                let path = share.root.join("f");
++                fs::write(&path, b"old text").unwrap();
++                let fs = share.served();
++                let file = found(&fs, fuse::ROOT_ID, c"f");
++                let handle = open(&fs, file, libc::O_RDWR).unwrap();
++                fs.setxattr(CTX, file, c"user.x", b"old", 0).unwrap();
++                fs::rename(&path, share.root.join("f~")).unwrap();
++                fs::write(&path, b"new text").unwrap();
++                let ctx = Context { pid: 9, ..CTX };
++                let by_path = matches!(*what, "truncate" | "link");
++                let expected = if by_path { LINUX_ESTALE } else { 0 };
++                assert_eq!(change(&fs, ctx, file), expected, "{what}");
++                assert_eq!(fs::read(&path).unwrap(), b"new text", "{what}");
++                assert_eq!(fs::read(share.root.join("f~")).unwrap(), b"old text");
++                // Without a name to look up it is not sent back again.
++                assert_ne!(change(&fs, ctx, file), LINUX_ESTALE, "{what}");
++                assert_eq!(fs::read(&path).unwrap(), b"new text", "{what}");
++                close(&fs, file, handle);
++            }
++        });
++    }
++
++    /// A symlink that Windows replaced leads on to the new place, and a folder that it replaced
++    /// is not the one that is changed.
++    #[test]
++    fn a_path_goes_on_through_what_is_there_now() {
++        let share = Share::new("place-through");
++        let at = |name: &str| share.root.join(name);
++        let (fs, host) = (share.served(), share.served());
++        let top = fuse::ROOT_ID;
++        let make = |target, name| {
++            host.symlink(CTX, target, top, name, Extensions::default())
++                .unwrap();
++        };
++        make(c"/one", c"l");
++        fs::create_dir(at("d")).unwrap();
++        let (link, dir) = (found(&fs, top, c"l"), found(&fs, top, c"d"));
++        let by = |pid| Context { pid, ..CTX };
++        assert_eq!(fs.readlink(by(10), link).unwrap(), b"/one");
++        make(c"/two", c"new");
++        for name in ["l", "d"] {
++            fs::rename(at(name), at(&format!("{name}~"))).unwrap();
++        }
++        fs::rename(at("new"), at("l")).unwrap();
++        fs::create_dir(at("d")).unwrap();
++        // The guest has seen both of the old ones.
++        assert_eq!(found(&fs, top, c"l~"), link);
++        assert_eq!(found(&fs, top, c"d~"), dir);
++        assert_eq!(errno(fs.readlink(by(11), link)), LINUX_ESTALE);
++        let new = found(&fs, top, c"l");
++        assert_eq!(fs.readlink(by(11), new).unwrap(), b"/two");
++        let chmod = |pid| {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            attr.st_mode = libc::S_IFDIR as u32 | 0o700;
++            errno(fs.setattr(by(pid), dir, attr, None, SetattrValid::MODE))
++        };
++        let handle = fs.opendir(CTX, dir, 0).unwrap().0.unwrap();
++        assert_eq!(chmod(12), 0);
++        assert_eq!(stored_lx(&at("d")), None);
++        fs.releasedir(CTX, dir, 0, handle).unwrap();
++        assert_eq!(chmod(13), LINUX_ESTALE);
++    }
++
++    /// The server does not hear whether a program has a FIFO open, so it cannot tell a fchmod,
++    /// which the guest's kernel does not repeat, from a chmod. A link is by a path.
++    #[test]
++    fn a_special_file_may_be_open() {
++        let share = Share::new("place-fifo");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        const S_IFIFO: u32 = 0o010000;
++        let made = fs
++            .mknod(CTX, top, c"p", S_IFIFO | 0o644, 0, 0, Extensions::default())
++            .unwrap();
++        assert_eq!(made.attr.st_mode & 0o170000, S_IFIFO);
++        let fifo = found(&fs, top, c"p");
++        fs::rename(share.root.join("p"), share.root.join("p~")).unwrap();
++        fs::write(share.root.join("p"), b"").unwrap();
++        assert_eq!(found(&fs, top, c"p~"), fifo);
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        attr.st_mode = S_IFIFO | 0o600;
++        fs.setattr(GUEST, fifo, attr, None, SetattrValid::MODE)
++            .unwrap();
++        assert_eq!(errno(fs.link(GUEST, fifo, top, c"q")), LINUX_ESTALE);
++        assert!(!share.root.join("q").exists());
++    }
++
++    /// A file by names with and without a junction on the way. Whichever goes, the next one is
++    /// followed as it was found.
++    #[test]
++    fn another_name_is_followed_the_way_it_was_found() {
++        let share = Share::new("place-other-way");
++        let beside = share.base.join("beside");
++        fs::create_dir(&beside).unwrap();
++        let a = share.root.join("a");
++        fs::write(&a, b"text").unwrap();
++        for name in ["b", "c"] {
++            fs::hard_link(&a, beside.join(name)).unwrap();
++        }
++        junction(&share.root.join("jump"), &beside);
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let jump = found(&fs, top, c"jump");
++        let file = found(&fs, jump, c"b");
++        assert_eq!(found(&fs, jump, c"c"), file);
++        assert_eq!(found(&fs, top, c"a"), file);
++        let by_id = || fs.inode_data(file).unwrap().is_by_id();
++        assert!(by_id());
++        fs::remove_file(&a).unwrap();
++        assert_eq!(opens(&fs, file), 0);
++        assert!(!by_id());
++        // Back to one without.
++        fs::hard_link(beside.join("b"), &a).unwrap();
++        for name in ["b", "c"] {
++            fs::remove_file(beside.join(name)).unwrap();
++        }
++        assert_eq!(opens(&fs, file), 0);
++        assert!(by_id());
++        fs::remove_file(&a).unwrap();
++        assert_eq!(opens(&fs, file), ENOENT);
++        assert_eq!(errno(fs.getattr(CTX, file, None)), ENOENT);
++    }
++
++    /// Both names lead to it, but Windows does not open it, as with a socket of WSL.
++    #[test]
++    fn a_file_with_two_names_that_cannot_be_opened_is_an_error() {
++        let share = Share::new("place-unopened");
++        let fs = share.served();
++        let (a, b) = (share.root.join("a"), share.root.join("b"));
++        // A tag of no driver with its GUID and one byte, and the one of WSL's sockets.
++        let mut other = 0x0000_1234u32.to_le_bytes().to_vec();
++        other.extend([1, 0, 0, 0]);
++        other.extend([7; 17]);
++        let mut socket = 0x8000_0023u32.to_le_bytes().to_vec();
++        socket.extend([0; 4]);
++        for (what, tag) in [("other", other), ("socket", socket)] {
++            for path in [&a, &b] {
++                let _ = fs::remove_file(path);
++            }
++            fs::write(&a, b"").unwrap();
++            fs::hard_link(&a, &b).unwrap();
++            let h = open_attributes(&a, GENERIC_WRITE);
++            let mut returned = 0u32;
++            let ok = unsafe {
++                DeviceIoControl(
++                    h.as_raw(),
++                    FSCTL_SET_REPARSE_POINT,
++                    tag.as_ptr().cast(),
++                    tag.len() as u32,
++                    ptr::null_mut(),
++                    0,
++                    &mut returned,
++                    ptr::null_mut(),
++                )
++            };
++            if ok == 0 && what == "socket" {
++                let e = io::Error::last_os_error();
++                eprintln!("skipped: this user may not make a WSL socket: {e}");
++                continue;
++            }
++            assert_ne!(ok, 0, "{what}: {}", io::Error::last_os_error());
++            drop(h);
++            let file = found(&fs, fuse::ROOT_ID, c"a");
++            assert_eq!(found(&fs, fuse::ROOT_ID, c"b"), file);
++            let result = opens(&fs, file);
++            assert_ne!(result, 0, "{what}");
++            eprintln!("{what}: the open says {result}");
++            fs.getattr(CTX, file, None).unwrap();
++        }
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

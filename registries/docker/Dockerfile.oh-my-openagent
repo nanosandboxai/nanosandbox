@@ -10,7 +10,7 @@ LABEL org.opencontainers.image.licenses="SUL-1.0"
 # Note: omo-ai declares engines.node >= 24; the shared base is node:26-slim,
 # which satisfies it. The 2026-11-20 spike ran on node:22, where npm only
 # warned -- see docs/plans/2026-11-20-oh-my-agents-spikes.md.
-ARG OMO_VERSION=5.1.81
+ARG OMO_VERSION=5.1.164
 
 # OmO's lsp-daemon proxy sweep shells out to `ps`, and its interactive TUI
 # downloads `fd`/`ripgrep` on first run when they are missing. Install them so
