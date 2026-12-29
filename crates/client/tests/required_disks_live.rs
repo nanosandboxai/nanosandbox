@@ -348,7 +348,7 @@ cat /proc/$$/limits
 grep -E '^(Name|PPid|Uid|Gid|Groups|Sig|Shd|Cap|NoNew|Seccomp)' /proc/$$/status | grep -v SigQ
 # Its group, session, terminal and the terminal's group.
 sed 's/.*) //' /proc/$$/stat | cut -d' ' -f 3-6 | sed "s/\b$$\b/self/g"
-for fd in /proc/$$/fd/*; do echo "${fd##*/} $(readlink $fd | sed 's/[0-9]\{3,\}/N/')"; done
+for fd in /proc/$$/fd/*; do echo "${fd##*/} $(readlink $fd | sed 's/\[[0-9]*\]/[N]/')"; done
 echo "children: $(ps -o ppid | grep -c "^ *$$\$")"
 for a in "$@"; do echo "<$a>"; done
 echo to-stderr >&2
