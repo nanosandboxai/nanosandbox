@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fail if a Windows backend crate depends on a workspace crate outside
-# windows/crates/, or if Cargo.lock names the former nanosanbox-win repository.
+# windows/crates/, or if Cargo.lock takes one from another place (a git or registry source).
 # Usage: scripts/check-win-layering.sh [crate...]   (default: the three crates)
 set -euo pipefail
 
@@ -10,8 +10,8 @@ crates=("$@")
 [ ${#crates[@]} -eq 0 ] && crates=(nanosb-win-vmm nanosb-win-net nanosb-win-setup)
 
 fail=0
-if grep -n 'nanosanbox-win' Cargo.lock >&2; then
-  echo "ERROR: Cargo.lock takes a crate from the nanosanbox-win repository; use windows/crates/" >&2
+if grep -A2 '^name = "nanosb-win-' Cargo.lock | grep '^source = ' >&2; then
+  echo "ERROR: Cargo.lock takes a nanosb-win-* crate from outside this repository; use windows/crates/" >&2
   fail=1
 fi
 

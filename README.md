@@ -1103,6 +1103,7 @@ snapshots, published ports, and an explicit security context. Design decisions:
 
 - [Snapshots](docs/decisions/snapshots.md) — disk-only snapshots.
 - [Volume backings](docs/decisions/volume-backings.md) — folder and disk-image volumes.
+- [Shared volumes](docs/decisions/shared-volumes.md) — disks that go from sandbox to sandbox, with saved versions.
 - [Volume checkpoints](docs/decisions/volume-checkpoints.md) — the format for saved volumes (not in use yet).
 - [Networking & dynamic publish scope](docs/decisions/networking-dynamic-publish-scope.md).
 - [Security context contract](docs/decisions/security-context-contract.md).

@@ -1,4 +1,4 @@
-Issues of the former repository nanosandboxai/nanosanbox-win, exported 2026-12-28.
+Issues from when the Windows backend was a repository of its own, exported 2026-12-28.
 Its code is in windows/, its documents in docs/windows/. Numbers and links (#12) are of that repository.
 
 ==============================================================================
@@ -13,7 +13,7 @@ labels: windows, P1, epic:W0
 A script registers two S4U scheduled tasks for `nanosbadmin` (limited = medium integrity, highest = elevated); `vm-cargo.sh --as user\|admin\|system` runs cargo in that context and returns exit code and log; `whoami /groups` output proves the integrity level of each
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -34,7 +34,7 @@ labels: windows, P1, epic:W0
 `vm-up.sh`, `vm-down.sh`, `vm-status.sh`, `vm-ps.sh <file.ps1>` exist and are used by the skill; `vm-up.sh` waits until run-command answers
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -55,7 +55,7 @@ labels: windows, P2, epic:W0
 A workflow (manual + nightly) starts the VM, syncs a ref, runs the WHP end-to-end suite as user, uploads logs, deallocates the VM even on failure
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:
@@ -74,7 +74,7 @@ labels: windows, P1, epic:W0
 `.claude/skills/windows-vm-testing` and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -96,7 +96,7 @@ Tracking issue for epic W0.
 - [ ] #4 WIN-4 — Testing skills kept current
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -120,7 +120,7 @@ labels: windows, P1, epic:W1
 Build steps, patches and pinned commit recorded in `spike/README.md`
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -141,7 +141,7 @@ labels: windows, P1, epic:W1
 A libkrunfw kernel artifact loads on Windows; how it is located at run time is recorded
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -162,7 +162,7 @@ labels: windows, P1, epic:W1
 `spike/boot` prints `SPIKE_OK` and `uname`; median boot time of 5 runs recorded
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -183,7 +183,7 @@ labels: windows, P1, epic:W1
 PASS/FAIL recorded for: virtio-blk root + data disk, 1/2/4 vCPU, console on pipe handles, vsock bridge to the exec-agent, virtio-net to `gvproxy.exe` with port forward (all required); TSI, virtio-fs from NTFS, pause by thread suspend (optional)
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -204,7 +204,7 @@ labels: windows, P1, epic:W1
 `docs/spike-results.md` ends with GO, GO WITH FIXES (each with an upstream fix estimate) or NO-GO; roadmap updated
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -230,7 +230,7 @@ Tracking issue for epic W1.
 - [ ] #35 WIN-72 — Pause/resume keeps guest time correct
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -251,7 +251,7 @@ labels: windows, P1, epic:W3
 Workspace with the four crates as empty libs; CI on `windows-latest` and `ubuntu-latest` runs fmt, clippy `-D warnings`, tests
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -265,7 +265,7 @@ Stays OPEN: the `windows-latest` job in `.github/workflows/ci.yml` must run gree
 ----------------------------------------
 jvaca92Code, 2026-12-12:
 
-PASS. The `windows-latest` CI job ran green on GitHub (run 48950121386: fmt, clippy `-D warnings`, tests). It also ran clean on the VM as the normal user earlier. Scope: Windows-only CI, per the user's decision recorded above. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+PASS. The `windows-latest` CI job ran green on GitHub (run 48950121386: fmt, clippy `-D warnings`, tests). It also ran clean on the VM as the normal user earlier. Scope: Windows-only CI, per the user's decision recorded above. PR #36
 
 ==============================================================================
 #13 WIN-18 — Reproducible libkrun 2.0 Windows build
@@ -279,7 +279,7 @@ labels: windows, P1, epic:W3
 `deps/build-libkrun.ps1` builds the pinned nanosandbox-fork commit; SHA-256 of the output recorded
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -308,7 +308,7 @@ labels: windows, P1, epic:W3
 `deps/build-libkrunfw` produces the x86_64 kernel DLL from the pinned libkrunfw tag; loaded dynamically (LGPL boundary kept)
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -338,7 +338,7 @@ labels: windows, P1, epic:W3
 Pinned gvisor-tap-vsock tag built for windows/amd64
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-11:
@@ -364,7 +364,7 @@ labels: windows, P2, epic:W3
 Tag push publishes the zip with checksums; contents listed in the release notes
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -399,7 +399,7 @@ Tracking issue for epic W3.
 - [ ] #16 WIN-21 — `deps-windows-amd64.zip` release workflow
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:
@@ -418,14 +418,14 @@ labels: windows, P1, epic:W5
 Writes regular files, directories, symlinks, hard links, device nodes, uid/gid/mode, xattrs, timestamps into a sparse raw ext4 image of a given size; `e2fsck -fn` clean in a Linux CI job
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
 
 PASS. `nanosb-ext4` writes regular files, directories, fast and slow symlinks, hard links, char/block/fifo/socket nodes, uid/gid/mode, xattrs (in-inode and block), and timestamps with nanoseconds into a sparse raw ext4 image of a given size.
 - 18 tests pass on macOS, the Windows VM (normal user) and GitHub `windows-latest`.
-- **e2fsck -fn clean in a Linux CI job:** in run 48950121386 the job `e2fsck -fn on the Windows-built ext4 images` checked the 8 images the Windows test job built: `images=8 bad=0`. On the VM a Linux guest found 10/10 clean, including an alpine image after a guest booted from it and wrote to it. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+- **e2fsck -fn clean in a Linux CI job:** in run 48950121386 the job `e2fsck -fn on the Windows-built ext4 images` checked the 8 images the Windows test job built: `images=8 bad=0`. On the VM a Linux guest found 10/10 clean, including an alpine image after a guest booted from it and wrote to it. PR #36
 
 ==============================================================================
 #19 WIN-27 — OCI layers to image
@@ -439,7 +439,7 @@ labels: windows, P1, epic:W5
 Applies ordered layer tarballs (gzip and zstd), honours whiteouts and opaque directories; output for `alpine`, `node:22-slim` and one agent image matches a reference extraction file-for-file (path, mode, owner, link target, content hash)
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -448,7 +448,7 @@ PASS. Ordered gzip/zstd/plain layer tarballs; whiteouts, opaque directories and 
 - `alpine:latest` (1 layer): 521 entries, identical; e2fsck clean.
 - `node:22-slim` (5 layers): 7,293 entries, identical; e2fsck clean.
 - **agent image** `ghcr.io/nanosandboxai/nanosandbox/claude:latest` linux/amd64 (`sha256:222db876…`, 9 layers, including a real whiteout): 11,511 entries, image manifest == reference **byte-for-byte**; `e2fsck -fn` exit 0 (11,518 inodes / 221,093 blocks).
-- Synthetic whiteout/opaque/hard-link layers: identical to the reference. PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+- Synthetic whiteout/opaque/hard-link layers: identical to the reference. PR #36
 
 ==============================================================================
 #20 WIN-28 — Windows correctness
@@ -462,12 +462,12 @@ labels: windows, P1, epic:W5
 Same tests pass on `windows-latest` with no admin rights: case-distinct names, names illegal on NTFS, paths over 260 chars, symlinks
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
 
-PASS. The same 18 tests pass on Windows without admin, both on the Azure VM as the normal user (Medium) and on GitHub `windows-latest`. They cover case-distinct names, names illegal on NTFS (`aux`, `a:b`, trailing dot/space, non-UTF-8), paths over 260 characters, and symlinks. The images Windows produced are e2fsck-clean (CI `images=8 bad=0`; VM guest 10/10), and a WHP guest boots an alpine image built by `oci2ext4.exe` as its root disk (owners, modes, symlinks correct; writable). PR https://github.com/nanosandboxai/nanosanbox-win/pull/36
+PASS. The same 18 tests pass on Windows without admin, both on the Azure VM as the normal user (Medium) and on GitHub `windows-latest`. They cover case-distinct names, names illegal on NTFS (`aux`, `a:b`, trailing dot/space, non-UTF-8), paths over 260 characters, and symlinks. The images Windows produced are e2fsck-clean (CI `images=8 bad=0`; VM guest 10/10), and a WHP guest boots an alpine image built by `oci2ext4.exe` as its root disk (owners, modes, symlinks correct; writable). PR #36
 
 ==============================================================================
 #21 Epic W5 — ext4 disk-image rootfs (crate part)
@@ -481,7 +481,7 @@ Tracking issue for epic W5.
 - [ ] #20 WIN-28 — Windows correctness
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -500,7 +500,7 @@ labels: windows, P1, epic:W6
 A test boots Alpine from an ext4 image and reads `ok` from the console; exit code propagated
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -526,7 +526,7 @@ labels: windows, P1, epic:W6
 stdin/stdout/stderr pipes and a tty mode; stdin close reaches the guest
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -550,7 +550,7 @@ labels: windows, P1, epic:W6
 Guest vsock port bridged to a host endpoint usable through `nanosb-platform` `LocalStream`; round trip with the exec-agent
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -573,7 +573,7 @@ labels: windows, P1, epic:W6
 Pause freezes the guest clock source without killing it; graceful stop exits 143, kill 137; child tree dies with the owner
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -598,7 +598,7 @@ labels: windows, P1, epic:W6
 Start/stop `gvproxy.exe`, link to the VM, guest reaches the internet, `expose(port)` and `unexpose(port)` work on 127.0.0.1 only
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -623,7 +623,7 @@ labels: windows, P2, epic:W6
 vCPU cap from the backend, memory cap, clear typed errors when exceeded
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -650,7 +650,7 @@ Tracking issue for epic W6.
 - [ ] #27 WIN-37 — Limits
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:
@@ -669,7 +669,7 @@ labels: windows, P1, epic:W10
 Per-user install into `%USERPROFILE%\.nanosandbox`; checks prerequisites via `nanosb-win-setup`; offers to enable `HypervisorPlatform` with an elevation prompt; uninstall removes everything it added
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -705,7 +705,7 @@ labels: windows, P2, epic:W10
 `winget install` works from a local manifest; submission checklist written
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-12:
@@ -740,7 +740,7 @@ labels: windows, P1, epic:W10
 Signing step in the release workflow for every `.exe` and `.dll`; unsigned build fails the release job
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:
@@ -759,7 +759,7 @@ Tracking issue for epic W10.
 - [ ] #31 WIN-65 — Authenticode signing
 
 ---
-Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in the `nanosanbox-win` repo. Target: Windows 11 x64, native WHP microVM per sandbox.
+Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:

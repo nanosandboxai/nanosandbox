@@ -96,7 +96,7 @@ removes what it built. One composite action does it,
 
 ```yaml
     steps:
-      - uses: actions/checkout@v4            # first: the action is in the checkout
+      - uses: actions/checkout@v7            # first: the action is in the checkout
       - uses: ./.github/actions/clean-runner # second: what a killed job or a restart left
         with:
           phase: start

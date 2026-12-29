@@ -1,7 +1,7 @@
 # W1 WHP spike results
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Spike for WIN-5 … WIN-9 (plan: `docs/superpowers/plans/2026-12-10-windows-spike-and-platform-seam.md`,

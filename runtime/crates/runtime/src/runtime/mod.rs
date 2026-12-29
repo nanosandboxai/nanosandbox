@@ -207,6 +207,11 @@ impl Runtime {
         self.backend.boot_notices(id)
     }
 
+    /// Why the guest agent gave up the last boot, when it said so.
+    pub fn boot_failure(&self, id: &str) -> Option<String> {
+        self.backend.boot_failure(id)
+    }
+
     /// See [`VmDriver::boot_output`].
     pub fn boot_output(&self, id: &str) -> Option<BootOutput> {
         self.backend.boot_output(id)

@@ -572,9 +572,8 @@ runner without publishing. One input is pinned:
   netfilter overlay and its marker, `gvproxy.exe`, `krun-init`): built from the
   pinned sources in `windows/deps/` by
   [`windows-deps.yml`](../.github/workflows/windows-deps.yml). The workflow takes
-  the zip of the `windows-deps-v*` release named in `WIN_DEPS_RELEASE`, or, while
-  there is none, the artifact of the run `WIN_DEPS_RUN_ID`, which expires on
-  **2027-03-28**, and checks it against `WIN_DEPS_SHA256`.
+  the zip of the `windows-deps-v*` release named in `WIN_DEPS_RELEASE` and checks
+  it against `WIN_DEPS_SHA256`.
 
 Everything else, `nanosb-win-setup.exe` and `install.ps1` / `uninstall.ps1`
 included, is built from the commit that is released. A change in `windows/deps/`
@@ -582,10 +581,10 @@ needs a new deps release (a maintainer pushes the tag) and a new pin.
 
 ## Building an older version
 
-Commits before the Windows code moved into `windows/` (up to 0.4.0) take three
-crates from a repository of its own, `nanosanbox-win`. Cargo reads it on every
-system. Its commits are part of this repository's history, so when it is not
-there any more, git can fetch them from here:
+Commits before the Windows code moved into `windows/` (0.4.0-rc1 to rc5 among
+them) name a separate repository in `Cargo.lock`, which Cargo reads on every
+system. GitHub keeps its commits here too, with pull request #436, so git can
+fetch them from this repository:
 
 ```bash
 GIT_CONFIG_COUNT=1 \

@@ -58,6 +58,10 @@ pub enum Capability {
     /// registry (older helpers answer "sandbox name is required").
     /// Advertised by the helper only.
     HostVolumes,
+    /// Shared volumes: `VolumeSpec.managed`, `MountSpec.volume` and the verbs
+    /// `volume_checkpoint`, `volume_checkpoints`, `volume_restore` and
+    /// `volume_copy`.
+    SharedVolumes,
     /// `start` and `restart` of a stopped sandbox take its `env`, and are refused
     /// with the names when a part of it can't be found (older helpers ignore the
     /// field and start without). Advertised by the helper only.
@@ -102,6 +106,7 @@ impl Capability {
             Capability::Images,
             Capability::FsWriteRelay,
             Capability::HostVolumes,
+            Capability::SharedVolumes,
             Capability::StartEnv,
             Capability::Docker,
             Capability::DockerBridge,
@@ -119,6 +124,7 @@ impl Capability {
             Capability::Images
                 | Capability::FsWriteRelay
                 | Capability::HostVolumes
+                | Capability::SharedVolumes
                 | Capability::StartEnv
         )
     }
@@ -145,6 +151,7 @@ impl Capability {
             Capability::Images => "images",
             Capability::FsWriteRelay => "fs_write_relay",
             Capability::HostVolumes => "host_volumes",
+            Capability::SharedVolumes => "shared_volumes",
             Capability::StartEnv => "start_env",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
@@ -444,6 +451,7 @@ mod tests {
                 Capability::Images
                     | Capability::FsWriteRelay
                     | Capability::HostVolumes
+                    | Capability::SharedVolumes
                     | Capability::StartEnv
             );
             assert_eq!(c.requires_opt_in(), opt_in, "{c:?}");

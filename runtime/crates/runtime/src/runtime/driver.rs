@@ -94,6 +94,8 @@ pub trait VmDriver: Send + Sync {
     /// What the last boot's host side wants the user to know: a mount left
     /// out, a copy shared instead of a file.
     fn boot_notices(&self, id: &str) -> Vec<String>;
+    /// Why the guest agent gave up the last boot, when it said so.
+    fn boot_failure(&self, id: &str) -> Option<String>;
     /// Where the lines of the last boot are. `None`: the root is a folder, which no
     /// agent sets up, or the guest's agent is an older one that does not say where
     /// they end; what the VM process said is in this process's log.
@@ -186,6 +188,9 @@ impl VmDriver for super::LibkrunRuntime {
 
     fn boot_notices(&self, id: &str) -> Vec<String> {
         super::LibkrunRuntime::boot_notices(self, id)
+    }
+    fn boot_failure(&self, id: &str) -> Option<String> {
+        super::LibkrunRuntime::boot_failure(self, id)
     }
     fn boot_output(&self, id: &str) -> Option<BootOutput> {
         super::LibkrunRuntime::boot_output(self, id)

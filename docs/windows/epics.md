@@ -1,7 +1,7 @@
-# Epics and issues — `nanosanbox-win`
+# Epics and issues of the Windows backend
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Roadmap: [roadmap.md](roadmap.md). Issues for the product repo are in

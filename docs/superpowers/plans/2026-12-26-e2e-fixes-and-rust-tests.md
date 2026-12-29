@@ -4,7 +4,7 @@
 
 **Goal:** Every live suite passes on Linux, macOS and Windows, and every test case is written in the language of the code it tests.
 
-**Architecture:** Product bugs are fixed where they are (runtime crate, `nanosanbox-win`, our libkrun fork); tests that no longer match the product are corrected without testing less. Shell and Python test cases then move into Rust test programs that run on all three systems; scripts only start things.
+**Architecture:** Product bugs are fixed where they are (runtime crate, the Windows repository, our libkrun fork); tests that no longer match the product are corrected without testing less. Shell and Python test cases then move into Rust test programs that run on all three systems; scripts only start things.
 
 **Tech Stack:** Rust (`cargo test`, `assert_cmd`, `tempfile`), the libkrun fork (Rust + the C guest init), GitHub Actions, Azure images (`devops-computes`).
 
@@ -16,7 +16,7 @@
 2. **Owners in shares on Linux are stored beside the file, as on macOS,** when the host user cannot change owners.
 3. **Tests are written in the app's language.** Scripts only start or coordinate processes. Recorded in `AGENTS.md`.
 4. **Every feature behaves the same on Windows, macOS and Linux.** macOS and Linux are the reference: on Windows the desktop and the TUI share the host's clone with the sandbox. A difference that cannot be removed is the maintainer's decision.
-5. **`nanosanbox-win` is tested from its `main`,** then moves into this repository in its own pull request (#436), after this one.
+5. **The Windows repository is tested from its `main`,** then moves into this repository in its own pull request (#436), after this one.
 6. **The missing end-to-end tests land in this pull request too** (Part 4), not in a second one.
 
 ## Findings
@@ -56,7 +56,7 @@ Found while these were fixed (Windows runs 51960991991 and 51974346051, reviews,
 
 - PASS means a green run on that system. A failure is OPEN with its cause; never narrow a test to pass it.
 - No self-hosted job runs for a pull request.
-- `LIBKRUN_SHA` points at a commit on the fork's `nanosandbox` branch, and the `nanosanbox-win` `rev` at one on its `main`, before a PR opens. Record each fork commit in `runtime/scripts/patches/README.md`.
+- `LIBKRUN_SHA` points at a commit on the fork's `nanosandbox` branch, and the Windows crates' `rev` at one on its `main`, before a PR opens. Record each fork commit in `runtime/scripts/patches/README.md`.
 - Local CLI, cloud node agent and containerd shim stay compatible; `SandboxSpec` does not change.
 - Docs change with the behaviour, in the same commit.
 - Conventional commit subjects, one logical change each.
@@ -86,15 +86,15 @@ Found while these were fixed (Windows runs 51960991991 and 51974346051, reviews,
 
 ### Task 2: Keep gvproxy's sockets within Windows' path limit
 
-**Files:** Modify `runtime/crates/runtime/src/runtime/whp.rs` (the `GvproxyConfig::new` call); in `nanosanbox-win`, `crates/nanosb-win-net/src/{lib,sidecar}.rs`; then the `rev` in `runtime/crates/runtime/Cargo.toml` and `desktop/src-tauri/Cargo.toml`.
+**Files:** Modify `runtime/crates/runtime/src/runtime/whp.rs` (the `GvproxyConfig::new` call); in the Windows repository, `crates/nanosb-win-net/src/{lib,sidecar}.rs`; then the `rev` in `runtime/crates/runtime/Cargo.toml` and `desktop/src-tauri/Cargo.toml`.
 
 **Interfaces:** Produces `fn net_dir(run_dir: &Path, temp: &Path, id: &str) -> PathBuf`: `run_dir\net` when `run_dir\net\gvproxy-api.sock` is at most 107 bytes of UTF-8, else `temp\nsb-<first 12 hex digits of id>`.
 
 - [ ] **Step 1: Write the failing tests:** `a_short_home_keeps_its_net_folder`; `a_long_home_moves_the_sockets_to_temp` (home `C:\actions-runner\_work\_temp\nanosb-home`: result under `temp`, socket path at most 107 bytes); `bytes_count_not_characters` (a home of `ü`s).
 - [ ] **Step 2: Implement `net_dir`** and remove the temp folder when the sandbox ends.
-- [ ] **Step 3: Say why gvproxy ended.** In `nanosanbox-win`, when the child has exited, return a new `Error::Exited { code: Option<i32>, last_line: String, log: PathBuf }` instead of `StartTimeout`. Test it with an executable that prints a line and exits.
+- [ ] **Step 3: Say why gvproxy ended.** In the Windows repository, when the child has exited, return a new `Error::Exited { code: Option<i32>, last_line: String, log: PathBuf }` instead of `StartTimeout`. Test it with an executable that prints a line and exits.
 - [ ] **Step 4: Live test** in `windows_network_live.rs`: `a_long_home_still_has_a_network`, with the helper's `NANOSB_HOME` at 60 characters and a 40-character sandbox name; the guest resolves a name and `exec` answers.
-- [ ] **Step 5: Commit** in both repositories; push `nanosanbox-win` to `main` before moving the `rev`.
+- [ ] **Step 5: Commit** in both repositories; push the Windows repository to `main` before moving the `rev`.
 
 ### Task 3: The size of a file the host replaced (libkrun fork, Linux)
 

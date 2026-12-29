@@ -169,6 +169,7 @@ fn volume_verbs_go_to_a_sandbox_supervisor() {
         disk_image: None,
         fstype: None,
         quota_bytes: None,
+        managed: false,
     };
     let (code, message) = error_code(conn.call(&Request::VolumeCreate(VolumeCreateSpec {
         name: Some("win-none".into()),

@@ -170,7 +170,10 @@ mod imp {
             };
             // Another mount over its place: that one is reached, not this disk.
             if file.metadata().ok().map(|md| dev_id(md.dev())) != Some(m.dev.clone()) {
-                crate::diag(&format!("exec-agent: {} is covered by another mount", m.path));
+                crate::diag(&format!(
+                    "exec-agent: {} is covered by another mount",
+                    m.path
+                ));
                 covered |= m.disk;
                 continue;
             }
