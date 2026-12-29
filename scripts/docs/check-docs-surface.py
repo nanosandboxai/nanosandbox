@@ -159,6 +159,8 @@ class Surface:
                     sub_shorts[c["name"]].add(f["short"])
             for a in c["aliases"]:
                 self.sub_names.add(a)
+                sub_longs[a] = sub_longs[c["name"]]
+                sub_shorts[a] = sub_shorts[c["name"]]
             for s in c.get("subcommands", []):
                 nested.append((c["name"], s))
         for parent, s in nested:
@@ -167,6 +169,8 @@ class Surface:
             sub_longs[key], sub_shorts[key] = set(), set()
             for a in s["aliases"]:
                 self.sub_names.add(f"{parent} {a}")
+                sub_longs[f"{parent} {a}"] = sub_longs[key]
+                sub_shorts[f"{parent} {a}"] = sub_shorts[key]
                 self.sub_names.add(a)
             for f in s["flags"]:
                 if f["long"]:
@@ -259,6 +263,10 @@ def main():
                                 )
                             else:
                                 k = j
+                                # `volume create`: the flags are the inner command's.
+                                if k < n and f"{sub} {norm(tokens[k])}" in surface.sub_names:
+                                    sub = f"{sub} {norm(tokens[k])}"
+                                    k += 1
                                 while k < n and norm(tokens[k]) != "--":
                                     tk = norm(tokens[k])
                                     if tk in ("&&", ";", "|", "||", "\\"):

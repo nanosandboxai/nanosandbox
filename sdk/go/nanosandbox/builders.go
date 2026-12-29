@@ -130,6 +130,16 @@ func (b *SandboxBuilder) MountTmpfs(guestPath string) *SandboxBuilder {
 	return b
 }
 
+// MountVolume attaches a shared volume of the host by its name.
+func (b *SandboxBuilder) MountVolume(volume, guestPath string, readonly bool) *SandboxBuilder {
+	m := JsonObjectValue()
+	m.Set("volume", JsonStringValue(volume))
+	m.Set("guest_path", JsonStringValue(guestPath))
+	m.Set("readonly", JsonBoolValue(readonly))
+	b.Mounts = append(b.Mounts, m)
+	return b
+}
+
 // MountOptions sets options on the most recently added mount.
 func (b *SandboxBuilder) MountOptions(options []string) *SandboxBuilder {
 	if len(b.Mounts) > 0 {
@@ -237,11 +247,19 @@ type VolumeBuilder struct {
 	DiskImage  string
 	Fstype     string
 	QuotaBytes int
+	Managed    bool
 }
 
 // NewVolumeBuilder returns a builder for the named volume.
 func NewVolumeBuilder(name string) *VolumeBuilder {
 	return &VolumeBuilder{Name: name}
+}
+
+// NewSharedVolumeBuilder returns a builder for a shared volume with a disk of
+// the given bytes (whole MiB, at least 64). The runtime formats it, and
+// SandboxBuilder.MountVolume attaches it by name.
+func NewSharedVolumeBuilder(name string, bytes int) *VolumeBuilder {
+	return &VolumeBuilder{Name: name, QuotaBytes: bytes, Managed: true}
 }
 
 // WithDir sets the host directory backing the volume.
@@ -283,6 +301,9 @@ func (b *VolumeBuilder) Build() JsonValue {
 	}
 	if b.QuotaBytes > 0 {
 		spec.Set("quota_bytes", JsonIntValue(int64(b.QuotaBytes)))
+	}
+	if b.Managed {
+		spec.Set("managed", JsonBoolValue(true))
 	}
 	return spec
 }

@@ -12,6 +12,8 @@
 | D | Helper VM: look into a volume, clean a clone, grow a disk, copy from an old volume or sandbox | helper VM, grow, copy into |
 | E | Desktop reads conversations and changes through the guest | desktop |
 
+B puts the calls on each SDK's client, not on a sandbox: a volume is made before the first sandbox that uses it.
+
 The issue stays open until E is done.
 
 ## Decisions for A

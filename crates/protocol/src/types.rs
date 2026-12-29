@@ -173,6 +173,7 @@ pub enum LogSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MountSpec {
     /// Host path (bind / virtiofs) or image-backed volume name.
+    #[serde(default)]
     pub host_path: String,
     /// Mount point inside the guest.
     pub guest_path: String,
@@ -200,7 +201,7 @@ pub struct MountSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
     /// Attach the shared volume with this name ([`VolumeSpec::managed`]).
-    /// `host_path` is empty then, and of the other fields only `guest_path`,
+    /// `host_path` is left out then, and of the other fields only `guest_path`,
     /// `readonly` and `options` apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,

@@ -42,7 +42,7 @@
         "short": null
       },
       {
-        "long": "max_pids",
+        "long": "max-pids",
         "short": null
       },
       {
@@ -70,21 +70,56 @@
     "subcommands": [
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "extra-mounts-json",
+            "short": null
+          },
+          {
+            "long": "timeout-secs",
+            "short": null
+          },
+          {
+            "long": "foreground",
+            "short": null
+          }
+        ],
         "hidden": true,
         "name": "__supervise",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "foreground",
+            "short": null
+          },
+          {
+            "long": "name",
+            "short": null
+          },
+          {
+            "long": "spec",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "supervise",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "follow",
+            "short": "f"
+          },
+          {
+            "long": "tail",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "logs",
         "subcommands": []
@@ -98,14 +133,44 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "file",
+            "short": "f"
+          },
+          {
+            "long": "prune",
+            "short": null
+          },
+          {
+            "long": "force",
+            "short": null
+          },
+          {
+            "long": "dry-run",
+            "short": null
+          },
+          {
+            "long": "sandbox",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "apply",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "allow-no-env",
+            "short": null
+          },
+          {
+            "long": "new-disk",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "restart",
         "subcommands": []
@@ -133,21 +198,108 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "name",
+            "short": null
+          },
+          {
+            "long": "cpus",
+            "short": null
+          },
+          {
+            "long": "memory",
+            "short": null
+          },
+          {
+            "long": "env",
+            "short": "e"
+          },
+          {
+            "long": "env-file",
+            "short": null
+          },
+          {
+            "long": "port",
+            "short": "p"
+          },
+          {
+            "long": "volume",
+            "short": null
+          },
+          {
+            "long": "timeout",
+            "short": null
+          },
+          {
+            "long": "disk",
+            "short": null
+          },
+          {
+            "long": "max-pids",
+            "short": null
+          },
+          {
+            "long": "run-as-root",
+            "short": null
+          },
+          {
+            "long": "user",
+            "short": null
+          },
+          {
+            "long": "home",
+            "short": null
+          },
+          {
+            "long": "workdir",
+            "short": null
+          },
+          {
+            "long": "exec",
+            "short": null
+          },
+          {
+            "long": "follow",
+            "short": "f"
+          },
+          {
+            "long": "detach",
+            "short": "d"
+          }
+        ],
         "hidden": false,
         "name": "run",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "shell",
+            "short": null
+          },
+          {
+            "long": "tty",
+            "short": "t"
+          },
+          {
+            "long": "follow",
+            "short": "f"
+          }
+        ],
         "hidden": false,
         "name": "exec",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "all",
+            "short": "a"
+          }
+        ],
         "hidden": false,
         "name": "ps",
         "subcommands": []
@@ -177,7 +329,16 @@
         "aliases": [
           "delete"
         ],
-        "flags": [],
+        "flags": [
+          {
+            "long": "force",
+            "short": "f"
+          },
+          {
+            "long": "discard-unsaved",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "rm",
         "subcommands": []
@@ -198,14 +359,36 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "project",
+            "short": null
+          },
+          {
+            "long": "clone",
+            "short": null
+          },
+          {
+            "long": "no-limits",
+            "short": null
+          },
+          {
+            "long": "dry-run",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "cleanup",
         "subcommands": []
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "project",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "sessions",
         "subcommands": []
@@ -215,7 +398,82 @@
         "flags": [],
         "hidden": false,
         "name": "cache",
-        "subcommands": []
+        "subcommands": [
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "all",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "prune",
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "aliases": [],
+        "flags": [],
+        "hidden": false,
+        "name": "volume",
+        "subcommands": [
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "size",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "create",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "ls",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "save",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "versions",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "restore",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "copy",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [],
+            "hidden": false,
+            "name": "rm",
+            "subcommands": []
+          }
+        ]
       },
       {
         "aliases": [],
@@ -233,7 +491,12 @@
       },
       {
         "aliases": [],
-        "flags": [],
+        "flags": [
+          {
+            "long": "dry-run",
+            "short": null
+          }
+        ],
         "hidden": false,
         "name": "gc",
         "subcommands": []

@@ -59,6 +59,30 @@ public final class SandboxBuilder {
         return this;
     }
 
+    /** Attaches the shared volume {@code volume} at {@code guestPath}, writable. */
+    public SandboxBuilder withVolume(String volume, String guestPath) {
+        return withVolume(volume, guestPath, false);
+    }
+
+    /**
+     * Attaches the shared volume {@code volume} at {@code guestPath}. One
+     * sandbox at a time can write to it; a read-only one sees its content as
+     * of when the sandbox was created.
+     */
+    public SandboxBuilder withVolume(String volume, String guestPath, boolean readonly) {
+        Json mounts = spec.get("mounts");
+        if (mounts.kind() != Json.Kind.ARRAY) {
+            mounts = Json.array();
+            spec.set("mounts", mounts);
+        }
+        Json mount = Json.object();
+        mount.set("volume", Json.ofString(volume));
+        mount.set("guest_path", Json.ofString(guestPath));
+        mount.set("readonly", Json.ofBool(readonly));
+        mounts.add(mount);
+        return this;
+    }
+
     /** Adds a label to the sandbox. */
     public SandboxBuilder withLabel(String key, String value) {
         Json labels = spec.get("labels");

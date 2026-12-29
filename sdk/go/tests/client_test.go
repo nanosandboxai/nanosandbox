@@ -396,6 +396,23 @@ func TestVolumeBuilder(t *testing.T) {
 	}
 }
 
+func TestSharedVolumeBuilders(t *testing.T) {
+	vol := nanosandbox.JsonStringify(nanosandbox.NewSharedVolumeBuilder("home", 1073741824).Build())
+	if want := `{"name":"home","quota_bytes":1073741824,"managed":true}`; vol != want {
+		t.Fatalf("volume spec %s, want %s", vol, want)
+	}
+	spec := nanosandbox.NewSandboxBuilder("alpine").
+		MountVolume("home", "/home/developer", false).
+		MountVolume("data", "/data", true).
+		Build()
+	mounts, _ := spec.Get("mounts")
+	want := `[{"volume":"home","guest_path":"/home/developer","readonly":false},` +
+		`{"volume":"data","guest_path":"/data","readonly":true}]`
+	if got := nanosandbox.JsonStringify(mounts); got != want {
+		t.Fatalf("mounts %s, want %s", got, want)
+	}
+}
+
 func TestModify(t *testing.T) {
 	withHelper(t, func(h *FakeHelper) {
 		h.Push(nanosandbox.JsonParseOr(`{"type":"ok","version":"1"}`))
@@ -928,6 +945,81 @@ func TestVolumeGetRemoveAndFs(t *testing.T) {
 		verr := box.VolumeRemove("data")
 		if verr != nil {
 			t.Fatalf("volume_remove: %v", verr)
+		}
+	})
+}
+
+func TestClientVolumeCallsSendNoSandboxName(t *testing.T) {
+	const home = `{"type":"volume","name":"home","used_bytes":0,"managed":true}`
+	const saved = `{"type":"volume_checkpoint","id":"v1","volume":"home","created_at_ms":1000,"reason":"manual","disk_bytes":1}`
+	one := func(v nanosandbox.JsonValue, err error) (string, error) {
+		return nanosandbox.JsonStringify(v), err
+	}
+	many := func(v []nanosandbox.JsonValue, err error) (string, error) {
+		return nanosandbox.JsonStringify(nanosandbox.JsonValue{Kind: nanosandbox.JsonArray, Arr: v}), err
+	}
+	withHelper(t, func(h *FakeHelper) {
+		c, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		cases := []struct {
+			call                    func() (string, error)
+			request, answer, result string
+		}{
+			{func() (string, error) {
+				return one(c.VolumeCreate(nanosandbox.NewSharedVolumeBuilder("home", 1073741824).Build()))
+			}, `{"type":"volume_create","volume":{"name":"home","quota_bytes":1073741824,"managed":true}}`, home, home},
+			{func() (string, error) { return many(c.VolumeList()) },
+				`{"type":"volume_list"}`,
+				`{"type":"volumes","volumes":[{"name":"home"}]}`, `[{"name":"home"}]`},
+			{func() (string, error) { return one(c.VolumeGet("home")) },
+				`{"type":"volume_get","volume":"home"}`, home, home},
+			{func() (string, error) { return "", c.VolumeRemove("home") },
+				`{"type":"volume_remove","volume":"home"}`, `{"type":"ok","version":"1"}`, ""},
+			{func() (string, error) { return one(c.VolumeCheckpoint("home")) },
+				`{"type":"volume_checkpoint","volume":"home"}`, saved, saved},
+			{func() (string, error) { return many(c.VolumeCheckpoints("home")) },
+				`{"type":"volume_checkpoints","volume":"home"}`,
+				`{"type":"volume_checkpoints","checkpoints":[{"id":"v2"},{"id":"v1"}]}`, `[{"id":"v2"},{"id":"v1"}]`},
+			{func() (string, error) { return one(c.VolumeRestore("home", "v1")) },
+				`{"type":"volume_restore","volume":"home","checkpoint":"v1"}`, home, home},
+			{func() (string, error) { return one(c.VolumeCopy("home", "home 2")) },
+				`{"type":"volume_copy","volume":"home","new_name":"home 2"}`, home, home},
+		}
+		for _, tc := range cases {
+			h.Push(nanosandbox.JsonParseOr(tc.answer))
+			got, cerr := tc.call()
+			if cerr != nil || got != tc.result {
+				t.Errorf("%s: got %s, %v; want %s", tc.request, got, cerr, tc.result)
+			}
+			h.Mu.Lock()
+			sent := h.Requests[len(h.Requests)-1]
+			h.Mu.Unlock()
+			if sent != tc.request {
+				t.Errorf("sent %s, want %s", sent, tc.request)
+			}
+		}
+	})
+}
+
+func TestVolumeErrorsKeepTheirCode(t *testing.T) {
+	withHelper(t, func(h *FakeHelper) {
+		client, err := nanosandbox.Connect(h.Path)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		h.Push(nanosandbox.JsonParseOr(`{"type":"error","code":"invalid_state","message":"volume 'home' is in use"}`))
+		_, rerr := client.VolumeRestore("home", "v1")
+		ne, ok := errorsAsNanosb(rerr)
+		if !ok || ne.Code != "invalid_state" || ne.Message != "volume 'home' is in use" {
+			t.Fatalf("restore: want invalid_state, got %v", rerr)
+		}
+		h.Push(nanosandbox.JsonParseOr(`{"type":"error","code":"not_found","message":"no volume 'x'"}`))
+		_, lerr := client.VolumeCheckpoints("x")
+		ne, ok = errorsAsNanosb(lerr)
+		if !ok || !ne.IsNotFound() {
+			t.Fatalf("checkpoints: want not_found, got %v", lerr)
 		}
 	})
 }

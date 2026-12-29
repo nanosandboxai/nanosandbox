@@ -44,6 +44,7 @@ sdk/java/
 │   ├── PipeIdentity.java            # Windows: pinned server identity check (pipe-identity.ps1)
 │   ├── SandboxClient.java           # stateless client (dial-per-call)
 │   ├── SandboxBuilder.java          # fluent create-spec builder
+│   ├── VolumeBuilder.java           # fluent volume-spec builder (shared volumes)
 │   ├── Sandbox.java                 # lifecycle/exec/attach + verb surface
 │   ├── SandboxFs.java               # fs/volumes/secrets/snapshots verbs
 │   └── SandboxObs.java              # logs/metrics verbs
@@ -53,6 +54,7 @@ sdk/java/
 ├── src/test/java/nanosandbox/
 │   ├── JsonTest.java                # unit tests + fake NDJSON helper (in-process / harness)
 │   ├── HandshakeTest.java           # hello negotiation (1.0.0..1.1.0)
+│   ├── SharedVolumesTest.java       # host-level and shared volume requests
 │   ├── WindowsPipeTest.java         # pipe-name vectors (every OS)
 │   ├── PipeIdentityTest.java        # pinned identity cache + checker protocol
 │   ├── ManagedRuntimeTest.java      # helper/provisioner lookup per OS + script sync
@@ -185,6 +187,48 @@ until the terminal frame (`guest exit/error` or `event done`).
 **Attach sessions:** `sendInput` and `resize` wait for the helper's ack; console output that arrives before it is kept and given out by the next `readEvents`, in order. If the console ends while one of them waits, it fails with code `transport`, and `readEvents` still gives out the rest and then the end. Call them from one thread at a time. The kept output has no limit, and an ack that never comes blocks the call: there are no timeouts yet.
 
 **Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
+## Shared volumes
+
+A shared volume is a disk that the runtime makes and keeps after the sandbox is
+gone. Sandboxes attach it by name: one at a time can write to it, and a
+read-only one sees the content as of its creation. The helper must advertise
+the `shared_volumes` capability.
+
+```java
+// A 10 GiB volume (whole MiB, from 64 MiB to 1 TiB).
+client.volumeCreate(VolumeBuilder.shared("home", 10L << 30).build());
+
+Sandbox box = client.createWith(new SandboxBuilder("library/alpine:latest").withName("demo")
+    .withVolume("home", "/home/developer")); // read-only: withVolume("home", "/home/developer", true)
+box.start();
+
+Json saved = client.volumeCheckpoint("home");             // save a version; the sandbox goes on
+List<Json> versions = client.volumeCheckpoints("home");   // newest first
+
+box.stop(false);                                          // a restore needs a free volume
+box.waitUntilStopped(Duration.ofSeconds(30));
+client.volumeRestore("home", saved.getStr("id"));
+```
+
+Volume methods of the client; they work on the volumes of the host, without a
+sandbox. They return the same `Json` values as the
+methods of the sandbox handle.
+
+| Method | Result |
+|---|---|
+| `volumeCreate(spec)` | makes a volume from a `VolumeBuilder` spec |
+| `volumeList()` | every volume of the host |
+| `volumeGet(volume)` | one volume |
+| `volumeRemove(volume)` | removes a volume that no sandbox uses |
+| `volumeCheckpoint(volume)` | saves the present content as a version |
+| `volumeCheckpoints(volume)` | the saved versions, newest first |
+| `volumeRestore(volume, checkpoint)` | goes back to a version; the present content is saved first |
+| `volumeCopy(volume, newName)` | a new shared volume with the present content |
+
+A volume that is in use where it must be free gives `invalid_state`. The volume
+methods of the sandbox handle (`volumeCreate`, `volumeList`, `volumeGet`,
+`volumeRemove`) are unchanged.
 
 ## Examples
 
@@ -360,7 +404,7 @@ NANOSB_HELPER_SOCKET=/path/to/helper.sock mvn -q -f sdk/java/pom.xml test -Dtest
 # NANOSB_HELPER_PROTOCOL=1.0.0 for the conformance harness or an older helper
 ```
 
-Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`
+Conformance driver — runs all 41 scenarios in `sdk/conformance/scenarios/`
 against the `nanosb-conformance` harness:
 
 ```bash
@@ -372,7 +416,7 @@ java -cp sdk/java/target/classes sdk/java/conformance/Run.java
 
 Run from the repository root (the driver resolves `sdk/conformance/scenarios`
 and `target/debug/nanosb-conformance` relative to the working directory).
-Expected output: `42 passed, 0 failed` (the 40 scenarios,
+Expected output: `43 passed, 0 failed` (the 41 scenarios,
 `builders.json` and `late_error.json`), exit code 0.
 
 Live tests (opt-in: `NANOSB_E2E=1`; without it they are skipped, with it a

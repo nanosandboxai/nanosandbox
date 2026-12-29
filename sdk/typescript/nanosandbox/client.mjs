@@ -87,6 +87,46 @@ export class SandboxClient {
     return (await this._call({ type: "snapshot_list" })).snapshots;
   }
 
+  // ── volumes of the host: no sandbox name, so none has to run ─────────
+  async volumeCreate(spec) {
+    return this._call({ type: "volume_create", volume: spec });
+  }
+
+  async volumeList() {
+    return (await this._call({ type: "volume_list" })).volumes;
+  }
+
+  async volumeGet(volume) {
+    return this._call({ type: "volume_get", volume });
+  }
+
+  async volumeRemove(volume) {
+    await this._call({ type: "volume_remove", volume });
+  }
+
+  /** Save the present content of a shared volume as a version. */
+  async volumeCheckpoint(volume) {
+    return this._call({ type: "volume_checkpoint", volume });
+  }
+
+  /** The saved versions of a shared volume, newest first. */
+  async volumeCheckpoints(volume) {
+    return (await this._call({ type: "volume_checkpoints", volume })).checkpoints;
+  }
+
+  /**
+   * Put a shared volume back to a saved version. Its present content is saved
+   * first. Fails with `invalid_state` while a sandbox uses the volume.
+   */
+  async volumeRestore(volume, checkpoint) {
+    return this._call({ type: "volume_restore", volume, checkpoint });
+  }
+
+  /** Copy a shared volume to a new one. */
+  async volumeCopy(volume, newName) {
+    return this._call({ type: "volume_copy", volume, new_name: newName });
+  }
+
   async get(name) {
     return this._call({ type: "get", name });
   }
