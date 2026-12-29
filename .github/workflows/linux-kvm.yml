@@ -29,6 +29,19 @@ name: Linux/KVM E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      suites:
+        description: 'Live suites of crates/client/tests to run, separated by spaces'
+        default: 'supervise_live'
+        type: string
+      filter:
+        description: 'Only the tests whose name contains this'
+        default: ''
+        type: string
+      libkrun_sha:
+        description: 'A commit of nanosandboxai/libkrun to test instead of the pinned one'
+        default: ''
+        type: string
   schedule:
     - cron: "0 6 * * 1" # weekly, Mondays 06:00 UTC
 
@@ -39,7 +52,7 @@ jobs:
   linux-kvm-e2e:
     name: Live microVM boot (Linux/KVM)
     runs-on: [self-hosted, linux, kvm]
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     steps:
       - name: Checkout (with submodules)
@@ -66,8 +79,14 @@ jobs:
 
       - name: Build runtime dependencies
         if: steps.kvm.outputs.available == 'true'
+        env:
+          OTHER_SHA: ${{ inputs.libkrun_sha }}
         run: |
           export PATH="$HOME/.cargo/bin:/usr/local/go/bin:$PATH"
+          if [[ "$OTHER_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            sed -i "s/^LIBKRUN_SHA=.*/LIBKRUN_SHA=\"$OTHER_SHA\"/" runtime/scripts/build-libkrun.sh
+          fi
+          grep '^LIBKRUN_SHA=' runtime/scripts/build-libkrun.sh
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
           ( cd runtime/deps/libkrunfw && make )
           # Where the runtime loads it from; no sudo on a self-hosted runner.
@@ -93,12 +112,27 @@ jobs:
           mkdir -p "$HOME/.nanosandbox/guest-bin"
           install -m 755 "guest/crates/exec-agent/target/$target/release/exec-agent" "$HOME/.nanosandbox/guest-bin/exec-agent"
 
-      - name: Live suite supervise_live
+      - name: Live suites
         if: steps.kvm.outputs.available == 'true'
+        env:
+          SUITES: ${{ inputs.suites || 'supervise_live' }}
+          FILTER: ${{ inputs.filter }}
+          NANOSB_TEST_HUB: mirror.gcr.io
+          NANOSB_E2FSCK: /usr/sbin/e2fsck
         run: |
           export PATH="$HOME/.nanosandbox/bin:$HOME/.cargo/bin:$PATH"
-          NANOSB_CLI="$PWD/target/release/nanosb" \
-            cargo test -p nanosb-client --test supervise_live -- --ignored --nocapture
+          export NANOSB_CLI="$PWD/target/release/nanosb"
+          export NANOSB_RUNTIME_BIN="$PWD/target/release/nanosb-runtime"
+          failed=()
+          for suite in $SUITES; do
+            echo "::group::$suite"
+            cargo test -p nanosb-client --test "$suite" -- --ignored --nocapture --test-threads=1 $FILTER || failed+=("$suite")
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
 
       - name: Skipped (no KVM)
         if: steps.kvm.outputs.available != 'true'
