@@ -6,7 +6,7 @@
 //! them.
 //!
 //! The other side is libkrun's virtio-fs server: that of `krun.dll`
-//! (nanosanbox-win, `deps/libkrun-patches`: 0002 for links, 0007 for modes), and
+//! (`windows/deps/libkrun-patches`: 0002 for links, 0007 for modes), and
 //! `src/devices/src/virtio/fs/macos/passthrough.rs` of the fork.
 #![allow(dead_code)]
 

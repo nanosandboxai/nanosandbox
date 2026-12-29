@@ -1,0 +1,728 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:20:00 +0100
+Subject: [PATCH] virtio/fs: answer malformed requests with an error, and take
+ plain names
+
+- A request that cannot be handled gets EIO if there is room for a reply, and
+  the next one its turn. An entry of the queue that is no request is left. The
+  first of them are in the log.
+- A name of an entry is one name of up to 1,024 bytes (EINVAL, ENAMETOOLONG).
+  What fits beyond that is up to the host's file system.
+- On a read-only share an open changes nothing: not the setuid bits either, and
+  O_CREAT and O_TRUNC are EROFS.
+
+As in the fork nanosandboxai/libkrun for Linux and macOS.
+---
+ src/devices/src/virtio/fs/read_only.rs        |  70 +++----
+ src/devices/src/virtio/fs/server.rs           | 187 +++++++++++++++---
+ .../src/virtio/fs/windows/passthrough.rs      |  42 ++++
+ src/devices/src/virtio/fs/worker.rs           | 159 ++++++++++++---
+ 4 files changed, 362 insertions(+), 96 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/read_only.rs b/src/devices/src/virtio/fs/read_only.rs
+index ab99a0b..4785197 100644
+--- a/src/devices/src/virtio/fs/read_only.rs
++++ b/src/devices/src/virtio/fs/read_only.rs
+@@ -34,24 +34,23 @@ use crate::virtio::linux_errno;
+ type Inode = u64;
+ type Handle = u64;
+ 
++// The flags of the guest, which are those of Linux.
++const O_ACCMODE: i32 = 0o3;
++const O_CREAT: i32 = 0o100;
++const O_EXCL: i32 = 0o200;
++const O_TRUNC: i32 = 0o1000;
++
+ fn read_only_open_flags(flags: u32) -> io::Result<u32> {
+     let f = flags as i32;
+-    #[cfg(not(target_os = "windows"))]
+-    let o_accmode = libc::O_ACCMODE;
+-    #[cfg(target_os = "windows")]
+-    let o_accmode = fs_utils::O_ACCMODE;
+-    if f & o_accmode != libc::O_RDONLY {
+-        return Err(linux_errno::erofs());
+-    }
+-    if f & libc::O_TRUNC != 0 {
++    if f & O_ACCMODE != libc::O_RDONLY || f & (O_CREAT | O_TRUNC) != 0 {
+         return Err(linux_errno::erofs());
+     }
+     #[cfg(target_os = "linux")]
+-    if f & libc::O_TMPFILE != 0 {
++    if f & libc::O_TMPFILE == libc::O_TMPFILE {
+         return Err(linux_errno::erofs());
+     }
+ 
+-    Ok((flags & !(o_accmode as u32)) | (libc::O_RDONLY as u32))
++    Ok((f & !O_EXCL) as u32)
+ }
+ 
+ pub struct PassthroughFsRo {
+@@ -115,11 +114,12 @@ impl FileSystem for PassthroughFsRo {
+         &self,
+         ctx: Context,
+         inode: Inode,
+-        kill_priv: bool,
++        _kill_priv: bool,
+         flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+         let ro_flags = read_only_open_flags(flags)?;
+-        self.inner.open(ctx, inode, kill_priv, ro_flags)
++        // Nor is setuid cleared.
++        self.inner.open(ctx, inode, false, ro_flags)
+     }
+ 
+     fn read<W: io::Write + ZeroCopyWriter>(
+@@ -189,16 +189,7 @@ impl FileSystem for PassthroughFsRo {
+         inode: Inode,
+         flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+-        let f = flags as i32;
+-        #[cfg(not(target_os = "windows"))]
+-        let o_accmode = libc::O_ACCMODE;
+-        #[cfg(target_os = "windows")]
+-        let o_accmode = fs_utils::O_ACCMODE;
+-        if f & o_accmode != libc::O_RDONLY {
+-            return Err(linux_errno::erofs());
+-        }
+-        // Force O_RDONLY on the underlying call.
+-        let ro_flags = (flags & !(o_accmode as u32)) | (libc::O_RDONLY as u32);
++        let ro_flags = read_only_open_flags(flags)?;
+         self.inner.opendir(ctx, inode, ro_flags)
+     }
+ 
+@@ -491,35 +482,22 @@ impl FileSystem for PassthroughFsRo {
+ 
+ #[cfg(test)]
+ mod tests {
+-    #[cfg(target_os = "windows")]
+-    use super::super::windows::fs_utils;
+-    use super::linux_errno;
+-    use super::read_only_open_flags;
++    use super::*;
+ 
+-    #[test]
+-    fn read_only_open_flags_allow_append() {
+-        let flags = (libc::O_RDONLY | libc::O_APPEND) as u32;
+-        let ro_flags = read_only_open_flags(flags).unwrap();
+-
+-        #[cfg(not(target_os = "windows"))]
+-        let o_accmode = libc::O_ACCMODE;
+-        #[cfg(target_os = "windows")]
+-        let o_accmode = fs_utils::O_ACCMODE;
+-        assert_eq!((ro_flags as i32) & o_accmode, libc::O_RDONLY);
+-        assert_ne!((ro_flags as i32) & libc::O_APPEND, 0);
+-    }
++    const O_APPEND: i32 = 0o2000;
+ 
+     #[test]
+-    fn read_only_open_flags_reject_write_access() {
+-        let err = read_only_open_flags(libc::O_WRONLY as u32).unwrap_err();
+-
+-        assert_eq!(err.raw_os_error(), linux_errno::erofs().raw_os_error());
++    fn read_only_open_flags_allow_append() {
++        let flags = libc::O_RDONLY | O_APPEND | O_EXCL;
++        assert_eq!(read_only_open_flags(flags as u32).unwrap(), O_APPEND as u32);
+     }
+ 
+     #[test]
+-    fn read_only_open_flags_reject_truncate() {
+-        let err = read_only_open_flags((libc::O_RDONLY | libc::O_TRUNC) as u32).unwrap_err();
+-
+-        assert_eq!(err.raw_os_error(), linux_errno::erofs().raw_os_error());
++    fn read_only_open_flags_reject_what_writes() {
++        for flags in [libc::O_WRONLY, libc::O_RDWR, 3, O_TRUNC, O_CREAT] {
++            let err = read_only_open_flags(flags as u32).unwrap_err();
++            let erofs = linux_errno::erofs().raw_os_error();
++            assert_eq!(err.raw_os_error(), erofs, "{flags:o}");
++        }
+     }
+ }
+diff --git a/src/devices/src/virtio/fs/server.rs b/src/devices/src/virtio/fs/server.rs
+index d9653c0..7557639 100644
+--- a/src/devices/src/virtio/fs/server.rs
++++ b/src/devices/src/virtio/fs/server.rs
+@@ -196,7 +196,10 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         r.read_exact(&mut buf).map_err(Error::DecodeMessage)?;
+ 
+-        let name = bytes_to_cstr(buf.as_ref())?;
++        let name = match entry_name(buf.as_ref())? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
+ 
+         match self
+             .fs
+@@ -327,11 +330,16 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         let extensions = get_extensions(options, name.len() + linkname.len(), buf.as_slice())?;
+ 
++        let name = match entry_name(name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.symlink(
+             Context::from(in_header),
+             bytes_to_cstr(linkname)?,
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             extensions,
+         ) {
+             Ok(entry) => {
+@@ -362,10 +370,15 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         let extensions = get_extensions(options, name.len(), buf.as_slice())?;
+ 
++        let name = match entry_name(name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.mknod(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             rdev,
+             umask,
+@@ -397,10 +410,15 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         let extensions = get_extensions(options, name.len(), buf.as_slice())?;
+ 
++        let name = match entry_name(name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.mkdir(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             umask,
+             extensions,
+@@ -422,11 +440,15 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
+-        match self.fs.unlink(
+-            Context::from(in_header),
+-            in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
+-        ) {
++        let name = match entry_name(&name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
++        match self
++            .fs
++            .unlink(Context::from(in_header), in_header.nodeid.into(), name)
++        {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+             Err(e) => reply_error(e, in_header.unique, w),
+         }
+@@ -440,11 +462,15 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
+-        match self.fs.rmdir(
+-            Context::from(in_header),
+-            in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
+-        ) {
++        let name = match entry_name(&name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
++        match self
++            .fs
++            .rmdir(Context::from(in_header), in_header.nodeid.into(), name)
++        {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+             Err(e) => reply_error(e, in_header.unique, w),
+         }
+@@ -476,12 +502,21 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         let (oldname, newname) = buf.split_at(split_pos);
+ 
++        let oldname = match entry_name(oldname)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++        let newname = match entry_name(newname)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.rename(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(oldname)?,
++            oldname,
+             newdir.into(),
+-            bytes_to_cstr(newname)?,
++            newname,
+             flags,
+         ) {
+             Ok(()) => reply_ok(None::<u8>, None, in_header.unique, w),
+@@ -515,11 +550,16 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         r.read_exact(&mut name).map_err(Error::DecodeMessage)?;
+ 
++        let name = match entry_name(&name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.link(
+             Context::from(in_header),
+             oldnodeid.into(),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(&name)?,
++            name,
+         ) {
+             Ok(entry) => {
+                 let out = EntryOut::from(entry);
+@@ -587,7 +627,8 @@ impl<F: FileSystem + Sync> Server<F> {
+         };
+ 
+         // Split the writer into 2 pieces: one for the `OutHeader` and the rest for the data.
+-        let data_writer = ZCWriter(w.split_at(size_of::<OutHeader>()).unwrap());
++        let data = w.split_at(size_of::<OutHeader>());
++        let data_writer = ZCWriter(data.map_err(|_| Error::InvalidHeaderLength)?);
+ 
+         match self.fs.read(
+             Context::from(in_header),
+@@ -1057,7 +1098,9 @@ impl<F: FileSystem + Sync> Server<F> {
+         }
+ 
+         // Skip over enough bytes for the header.
+-        let mut cursor = w.split_at(size_of::<OutHeader>()).unwrap();
++        let mut cursor = w
++            .split_at(size_of::<OutHeader>())
++            .map_err(|_| Error::InvalidHeaderLength)?;
+ 
+         let res = if plus {
+             self.fs.readdirplus(
+@@ -1201,10 +1244,15 @@ impl<F: FileSystem + Sync> Server<F> {
+ 
+         let kill_priv = open_flags & OPEN_KILL_SUIDGID != 0;
+ 
++        let name = match entry_name(name)? {
++            Ok(name) => name,
++            Err(e) => return reply_error(e, in_header.unique, w),
++        };
++
+         match self.fs.create(
+             Context::from(in_header),
+             in_header.nodeid.into(),
+-            bytes_to_cstr(name)?,
++            name,
+             mode,
+             kill_priv,
+             flags,
+@@ -1545,6 +1593,22 @@ fn reply_ok<T: ByteValued>(
+     Ok(w.bytes_written())
+ }
+ 
++/// The reply to a request that could not be handled at all, as far as there is room for it.
++/// Without one, the guest's program would take the empty buffer for a good answer.
++pub(super) fn reply_failed(mut r: Reader, w: Writer) -> usize {
++    let Ok(header) = r.read_obj::<InHeader>() else {
++        return 0;
++    };
++    if w.available_bytes() < size_of::<OutHeader>() {
++        return 0;
++    }
++    reply_error(eio(), header.unique, w).unwrap_or(0)
++}
++
++fn eio() -> io::Error {
++    linux_error(io::Error::from_raw_os_error(libc::EIO))
++}
++
+ fn reply_error(e: io::Error, unique: u64, mut w: Writer) -> Result<usize> {
+     let header = OutHeader {
+         len: size_of::<OutHeader>() as u32,
+@@ -1559,6 +1623,25 @@ fn reply_error(e: io::Error, unique: u64, mut w: Writer) -> Result<usize> {
+     Ok(w.bytes_written())
+ }
+ 
++/// The longest name that a guest's kernel sends (`FUSE_NAME_MAX`). What fits is up to the
++/// host's file system: APFS takes 255 characters, which can be more than 255 bytes.
++const NAME_MAX: usize = 1024;
++
++/// The name of an entry in a folder, if it is a plain name of a length that file systems
++/// take, or the error for the guest.
++fn entry_name(buf: &[u8]) -> Result<io::Result<&CStr>> {
++    let name = bytes_to_cstr(buf)?;
++    let bytes = name.to_bytes();
++    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
++        return Ok(Err(einval()));
++    }
++    if bytes.len() > NAME_MAX {
++        let e = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
++        return Ok(Err(linux_error(e)));
++    }
++    Ok(Ok(name))
++}
++
+ fn bytes_to_cstr(buf: &[u8]) -> Result<&CStr> {
+     // Convert to a `CStr` first so that we can drop the '\0' byte at the end
+     // and make sure there are no interior '\0' bytes.
+@@ -1700,8 +1783,9 @@ fn get_extensions(options: FsOptions, skip: usize, request_bytes: &[u8]) -> Resu
+             .checked_sub(size_of::<ExtHeader>())
+             .ok_or(Error::InvalidHeaderLength)?;
+ 
+-        let (current_extension_bytes, next_extension_bytes) =
+-            remaining_bytes.split_at(extension_size);
++        let (current_extension_bytes, next_extension_bytes) = remaining_bytes
++            .split_at_checked(extension_size)
++            .ok_or(Error::InvalidHeaderLength)?;
+ 
+         let ext_type = ExtType::try_from(extension_header.ext_type)
+             .map_err(|_| Error::DecodeMessage(einval()))?;
+@@ -1718,7 +1802,7 @@ fn get_extensions(options: FsOptions, skip: usize, request_bytes: &[u8]) -> Resu
+             ExtType::SupGroups => {
+                 // We're not exposing this feature to the guest, so we shouldn't get
+                 // any messages including this extension.
+-                unimplemented!("Support for supplemental groups is not implemented");
++                return Err(Error::DecodeMessage(einval()));
+             }
+         }
+ 
+@@ -1734,3 +1818,60 @@ fn get_extensions(options: FsOptions, skip: usize, request_bytes: &[u8]) -> Resu
+ 
+     Ok(extensions)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn extensions_of_a_wrong_size_are_an_error() {
++        let ext = |size: u32, ext_type: u32, rest: &[u8]| {
++            let mut b = [size.to_ne_bytes(), ext_type.to_ne_bytes()].concat();
++            b.extend_from_slice(rest);
++            b
++        };
++        let get = |b: &[u8]| get_extensions(FsOptions::SECURITY_CTX, 0, b);
++        // None, as from a guest without a security module.
++        assert!(get(&ext(8, 0, b"")).is_ok());
++        assert!(get(&ext(7, 0, b"")).is_err());
++        assert!(get(&ext(9, 0, b"")).is_err());
++        assert!(get(&ext(u32::MAX, 0, b"abc")).is_err());
++        assert!(get(&ext(8, 32, b"")).is_err());
++        assert!(get(&ext(8, 1, b"")).is_err());
++        assert!(get(b"abc").is_err() && get(b"").is_err());
++        let all = FsOptions::SECURITY_CTX;
++        assert!(get_extensions(all, 9, &ext(8, 0, b"")).is_err());
++    }
++
++    #[test]
++    fn only_plain_names_are_entries() {
++        for name in [
++            &b"f\0"[..],
++            b"...\0",
++            b"..f\0",
++            b".git\0",
++            b"a b\\c\0",
++            b"\xff\0",
++        ] {
++            assert!(entry_name(name).unwrap().is_ok(), "{name:?}");
++        }
++        for name in [
++            &b"\0"[..],
++            b".\0",
++            b"..\0",
++            b"/\0",
++            b"/etc\0",
++            b"../f\0",
++            b"d/f\0",
++            b"d/..\0",
++        ] {
++            let e = entry_name(name).unwrap().unwrap_err();
++            assert_eq!(e.raw_os_error(), Some(22), "{name:?}");
++        }
++        assert!(entry_name(b"no end").is_err());
++        let long = |n: usize| [vec![b'x'; n], vec![0]].concat();
++        assert!(entry_name(&long(1024)).unwrap().is_ok());
++        let e = entry_name(&long(1025)).unwrap().unwrap_err();
++        assert_eq!(e.raw_os_error(), Some(36));
++    }
++}
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 786b5bd..f8a1a13 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -7839,6 +7839,48 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn an_open_changes_nothing_on_a_read_only_share() {
++        use super::super::super::read_only::PassthroughFsRo;
++        let share = Share::new("read-only");
++        let path = share.root.join("f");
++        fs::write(&path, b"text").unwrap();
++        let mode = S_IFREG as u32 | 0o4755;
++        let lx = [
++            (&b"$LXUID"[..], 0u32),
++            (&b"$LXGID"[..], 0),
++            (&b"$LXMOD"[..], mode),
++        ]
++        .map(|(name, value)| (name, value.to_le_bytes()));
++        let mut eas: Vec<(&[u8], &[u8])> = lx.iter().map(|(n, v)| (*n, &v[..])).collect();
++        eas.push((KRUN_CAP_EA, b"cap"));
++        write_eas(&path, &eas).unwrap();
++        let cfg = Config {
++            root_dir: share.root.to_str().unwrap().to_owned(),
++            ..Default::default()
++        };
++        let fs = PassthroughFsRo::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
++        fs.init(FsOptions::empty()).unwrap();
++        let file = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        assert_eq!(errno(fs.open(CTX, file, true, LINUX_O_TRUNC as u32)), 30);
++        let (handle, _) = fs.open(CTX, file, true, 0).unwrap();
++        fs.release(CTX, file, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++        assert_eq!(fs::read(&path).unwrap(), b"text");
++        assert_eq!(stored_lx(&path).unwrap().2, Some(mode));
++        let h = open_for_ea(&path, FILE_READ_EA).unwrap();
++        assert_eq!(query_ea(h.as_raw(), KRUN_CAP_EA).unwrap(), b"cap");
++        drop(h);
++        // The file is gone, and an open does not make it.
++        fs::remove_file(&path).unwrap();
++        for flags in [0, LINUX_O_CREAT, LINUX_O_CREAT | LINUX_O_EXCL] {
++            for _ in 0..2 {
++                assert_ne!(errno(fs.open(CTX, file, true, flags as u32)), 0);
++            }
++        }
++        assert_eq!(host_names(&share.root), ["sub"]);
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]
+diff --git a/src/devices/src/virtio/fs/worker.rs b/src/devices/src/virtio/fs/worker.rs
+index 60fe431..74f3477 100644
+--- a/src/devices/src/virtio/fs/worker.rs
++++ b/src/devices/src/virtio/fs/worker.rs
+@@ -24,7 +24,7 @@ use super::inode_alloc::InodeAllocator;
+ use super::null_fs::NullFs;
+ use super::passthrough::{self, PassthroughFs};
+ use super::read_only::PassthroughFsRo;
+-use super::server::Server;
++use super::server::{self, Server};
+ use super::virtual_entry::VirtualDirEntry;
+ use crate::virtio::{DeviceShm, InterruptTransport, VirtioShmRegion};
+ 
+@@ -88,8 +88,13 @@ pub struct FsWorker {
+     exit_code: Arc<AtomicI32>,
+     #[cfg(target_os = "macos")]
+     map_sender: Option<Sender<WorkerMessage>>,
++    failed: usize,
+ }
+ 
++/// Messages that could not be handled are in the log up to this many: the guest can send
++/// any number.
++const MAX_FAILED_SAID: usize = 20;
++
+ impl FsWorker {
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+@@ -142,6 +147,7 @@ impl FsWorker {
+             exit_code,
+             #[cfg(target_os = "macos")]
+             map_sender,
++            failed: 0,
+         })
+     }
+ 
+@@ -215,47 +221,70 @@ impl FsWorker {
+             error!("Failed to get queue event: {e:?}");
+         }
+ 
++        self.process_all(queue_index);
++    }
++
++    fn process_all(&mut self, queue_index: usize) {
++        let mut more = false;
+         loop {
+             self.queues[queue_index]
+                 .disable_notification(&self.mem)
+                 .unwrap();
+ 
+-            self.process_queue(queue_index);
++            let found = self.process_queue(queue_index);
+ 
+-            if !self.queues[queue_index]
++            // An entry that is no request stays in the queue. Wait for the next event, or
++            // it would be looked at for ever.
++            if more && !found {
++                if self.failed < MAX_FAILED_SAID {
++                    self.failed += 1;
++                    warn!("Fs: queue {queue_index} has an invalid entry");
++                }
++                let _ = self.queues[queue_index].enable_notification(&self.mem);
++                break;
++            }
++            more = self.queues[queue_index]
+                 .enable_notification(&self.mem)
+-                .unwrap()
+-            {
++                .unwrap();
++            if !more {
+                 break;
+             }
+         }
+     }
+ 
+-    fn process_queue(&mut self, queue_index: usize) {
++    /// Returns whether there was a request.
++    fn process_queue(&mut self, queue_index: usize) -> bool {
++        let mut found = false;
+         let queue = &mut self.queues[queue_index];
+         while let Some(head) = queue.pop(&self.mem) {
+-            let reader = Reader::new(&self.mem, head.clone())
+-                .map_err(FsError::QueueReader)
+-                .unwrap();
+-            let writer = Writer::new(&self.mem, head.clone())
+-                .map_err(FsError::QueueWriter)
+-                .unwrap();
+-
+-            let len = match self.server.handle_message(
+-                reader,
+-                writer,
+-                self.allow_idmap,
+-                self.shm_region.as_ref().map(|shm| &shm.region),
+-                &self.exit_code,
+-                #[cfg(target_os = "macos")]
+-                &self.map_sender,
+-            ) {
+-                Ok(len) => len,
+-                Err(e) => {
+-                    error!("error handling message: {e:?}");
+-                    0
+-                }
++            found = true;
++            let reader = Reader::new(&self.mem, head.clone());
++            let writer = Writer::new(&self.mem, head.clone());
++            let len = match (reader, writer) {
++                (Ok(reader), Ok(writer)) => self.server.handle_message(
++                    reader,
++                    writer,
++                    self.allow_idmap,
++                    self.shm_region.as_ref().map(|shm| &shm.region),
++                    &self.exit_code,
++                    #[cfg(target_os = "macos")]
++                    &self.map_sender,
++                ),
++                (Err(e), _) => Err(FsError::QueueReader(e)),
++                (_, Err(e)) => Err(FsError::QueueWriter(e)),
+             };
++            let len = len.unwrap_or_else(|e| {
++                if self.failed < MAX_FAILED_SAID {
++                    self.failed += 1;
++                    error!("error handling message {}: {e:?}", self.failed);
++                }
++                let reader = Reader::new(&self.mem, head.clone());
++                let writer = Writer::new(&self.mem, head.clone());
++                match (reader, writer) {
++                    (Ok(r), Ok(w)) => server::reply_failed(r, w),
++                    _ => 0,
++                }
++            });
+ 
+             if let Err(e) = queue.add_used(&self.mem, head.index, len as u32) {
+                 error!("failed to add used elements to the queue: {e:?}");
+@@ -265,5 +294,81 @@ impl FsWorker {
+                 self.interrupt.signal_used_queue();
+             }
+         }
++        found
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::super::queue::tests::VirtQueue;
++    use super::*;
++    use crate::legacy::DummyIrqChip;
++    use vm_memory::{Bytes, GuestAddress};
++
++    const NEXT: u16 = 1;
++    const WRITE: u16 = 2;
++    const HEADER: u64 = 0x1000;
++    const REPLY: u64 = 0x2000;
++
++    /// One request in the queue: descriptors (address, length, flags), and its place.
++    fn reply(descriptors: &[(u64, u32, u16)], head: u16, request: &[u32]) -> (u16, Vec<i32>) {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vq = VirtQueue::new(GuestAddress(0), &mem, 16);
++        for (i, (addr, len, flags)) in descriptors.iter().enumerate() {
++            vq.dtable[i].set(*addr, *len, *flags, i as u16 + 1);
++        }
++        for (i, word) in request.iter().enumerate() {
++            let at = GuestAddress(HEADER + 4 * i as u64);
++            mem.write_obj(*word, at).unwrap();
++        }
++        vq.avail.ring[0].set(head);
++        vq.avail.idx.set(1);
++        let interrupt = InterruptTransport::new(DummyIrqChip::new().into(), "fs".into());
++        let queues = vec![vq.create_queue()];
++        let mut worker = FsWorker::new(
++            queues,
++            Vec::new(),
++            interrupt.unwrap(),
++            mem.clone(),
++            false,
++            None,
++            None,
++            false,
++            Vec::new(),
++            EventFd::new(0).unwrap(),
++            Arc::default(),
++            #[cfg(target_os = "macos")]
++            None,
++        )
++        .unwrap();
++        worker.process_all(0);
++        let out = (0..4).map(|i| mem.read_obj(GuestAddress(REPLY + 4 * i)).unwrap());
++        (vq.used.idx.get(), out.collect())
++    }
++
++    #[test]
++    fn a_malformed_request_gets_an_error_and_the_next_one_its_turn() {
++        // FUSE_READ of 4 bytes, by its header: length, opcode, unique, inode, ...
++        let mut read = vec![80, 15, 7, 0, 1, 0, 0, 0, 0, 0];
++        read.extend([0, 0, 0, 0, 4, 0, 0, 0, 0, 0]);
++        let request = (HEADER, 80, NEXT);
++        let eio = [16, -5, 7, 0];
++
++        // A message that is cut short, or of no kind that there is.
++        assert_eq!(
++            reply(&[(HEADER, 44, NEXT), (REPLY, 64, WRITE)], 0, &read),
++            (1, eio.to_vec())
++        );
++        // No room for a reply.
++        assert_eq!(reply(&[request, (REPLY, 8, WRITE)], 0, &read).0, 1);
++        assert_eq!(reply(&[(HEADER, 80, 0)], 0, &read).0, 1);
++        // Memory that the guest does not have, and descriptors that are none.
++        assert_eq!(reply(&[request, (0x100_0000, 64, WRITE)], 0, &read).0, 1);
++        assert_eq!(
++            reply(&[(0x100_0000, 80, NEXT), (REPLY, 64, WRITE)], 0, &read).0,
++            1
++        );
++        // An entry that is no request: the server does not look at it for ever.
++        assert_eq!(reply(&[request, (REPLY, 64, WRITE)], 99, &read).0, 0);
+     }
+ }

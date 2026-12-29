@@ -6,7 +6,7 @@ stable `nanosandbox-sdk` name, mirroring the other language SDKs.
 
 ## Install
 
-Requires Rust 1.94 or newer (the release toolchain) and macOS Apple Silicon or
+Requires Rust 1.94 or newer and macOS Apple Silicon or
 Linux x86_64/aarch64.
 
 ```bash

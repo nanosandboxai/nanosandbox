@@ -1,0 +1,2 @@
+@rem Extras: clocksource, 16 vCPUs, 4 GiB RAM. Run --as user.
+C:\dev\spike\bin\boot.exe run --log error --vcpus 16 --ram 4096 --dir C:\dev\spike\run\extra --timeout 60 -- "echo NPROC=$(nproc) MEM=$(grep MemTotal /proc/meminfo); echo CLOCK=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource) avail=$(cat /sys/devices/system/clocksource/clocksource0/available_clocksource); dmesg | grep -i -m3 -e hypervisor -e tsc; echo SPIKE_OK"

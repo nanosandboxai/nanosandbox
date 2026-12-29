@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:17:00 +0100
+Subject: [PATCH] virtio/fs/windows: make Windows symlinks only for targets
+ that do not go up
+
+A link that Windows follows is made if its target stays in the directory of the
+link or below it. All others, also those with ".." in the middle, are WSL
+symlinks, which the guest reads as it wrote them and Win32 programs do not
+follow. So a link means the same wherever it is moved.
+
+Tests: windows::passthrough, a_symlink_target_that_goes_up_is_refused and
+only_a_link_that_does_not_go_up_is_a_windows_one.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 101 +++++++++---------
+ 1 file changed, 51 insertions(+), 50 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 96dc921..7b74b70 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -588,25 +588,22 @@ fn child_path(parent: &Path, name: &CStr) -> io::Result<PathBuf> {
+     Ok(path)
+ }
+ 
+-/// Refuse a symlink target that resolves outside the shared directory from a link made `depth`
+-/// directories below the shared root.
++/// Refuse a target for a Windows symlink that could name an entry outside the directory of
++/// the link, so that it means the same wherever it is moved.
+ ///
+ /// A host program that opens the link follows it, reading the target as a Windows path: `\` is
+ /// a separator, `:` names a drive or a stream, a target starting with `/` starts at the root of
+ /// a drive, and Win32 drops the trailing dots and spaces of a component, so a component made
+ /// only of them does not name what it spells.
+-fn check_symlink_target(target: &CStr, mut depth: usize) -> io::Result<()> {
++fn check_symlink_target(target: &CStr) -> io::Result<()> {
+     let bytes = target.to_bytes();
+     if bytes.first() == Some(&b'/') || bytes.iter().any(|b| matches!(b, b'\\' | b':')) {
+         return Err(einval());
+     }
+-    for component in bytes.split(|b| *b == b'/') {
+-        match component {
+-            b"" | b"." => {}
+-            b".." => depth = depth.checked_sub(1).ok_or_else(einval)?,
+-            _ if component.iter().all(|b| matches!(b, b'.' | b' ')) => return Err(einval()),
+-            _ => depth += 1,
+-        }
++    let goes_up =
++        |name: &[u8]| !matches!(name, b"" | b".") && name.iter().all(|b| matches!(b, b'.' | b' '));
++    if str::from_utf8(bytes).is_err() || bytes.split(|b| *b == b'/').any(goes_up) {
++        return Err(einval());
+     }
+     Ok(())
+ }
+@@ -2536,10 +2533,6 @@ impl PassthroughFs {
+         }
+     }
+ 
+-    fn inode_path(&self, inode: Inode) -> io::Result<Arc<PathBuf>> {
+-        Ok(self.inode_data(inode)?.get_path())
+-    }
+-
+     /// Point the cached paths a rename moved from `old` to `new` at their new
+     /// names. The guest keeps the inode it held before the rename, so without
+     /// this a path-based operation on the moved entry, or on a child of a moved
+@@ -3903,13 +3896,12 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     /*
+-     * A target that stays inside the share is first made an NT symlink, which Windows
+-     * programs can follow too. Making one needs SeCreateSymbolicLinkPrivilege (an elevated
+-     * administrator, or Developer Mode); without it, and for any target an NT symlink must
+-     * not hold (absolute, or leaving the share: the host would resolve it against its own
+-     * file system), the link is made an IO_REPARSE_TAG_LX_SYMLINK reparse point instead,
+-     * as WSL does. That needs no privilege, stores the Linux target unchanged and is never
+-     * followed by the host; readlink, lookup and readdir report both kinds as symlinks.
++     * A target that does not go up is first made a Windows symlink, which all programs on the
++     * host can follow. Making one needs SeCreateSymbolicLinkPrivilege (an elevated
++     * administrator, or Developer Mode). Without it, and for every other target, the link is
++     * an IO_REPARSE_TAG_LX_SYMLINK reparse point as WSL makes them. That needs no privilege
++     * and keeps the Linux target as it is. Ordinary Windows programs do not follow it; WSL,
++     * Cygwin and Git Bash do. readlink, lookup and readdir report both kinds as symlinks.
+      */
+     fn symlink(
+         &self,
+@@ -3926,14 +3918,11 @@ impl FileSystem for PassthroughFs {
+         let (parent_data, parent_g) = self.parent_dir(parent)?;
+         let parent_path = parent_data.get_path();
+         let new_path = child_path(parent_path.as_path(), name)?;
+-        let depth = parent_path
+-            .strip_prefix(self.inode_path(fuse::ROOT_ID)?.as_path())
+-            .map_or(0, |below| below.components().count());
+         if linkname.to_bytes().is_empty() {
+             return Err(linux_error(io::Error::from_raw_os_error(libc::ENOENT)));
+         }
+ 
+-        let nt_result = if check_symlink_target(linkname, depth).is_ok() {
++        let nt_result = if check_symlink_target(linkname).is_ok() {
+             let target = cstr_to_path(linkname);
+             let link_path = self.path_in(parent, name)?;
+             // Windows requires knowing if a symlink target is a file or a directory.
+@@ -7475,6 +7464,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn only_a_link_that_does_not_go_up_is_a_windows_one() {
++        let share = Share::new("link-kind");
++        fs::write(share.root.join("sub").join("f"), b"text").unwrap();
++        let fs = share.served();
++        let sub = found(&fs, fuse::ROOT_ID, c"sub");
++        let tag = |path: &Path| get_file_info_by_name(path).unwrap().unwrap().ReparseTag;
++        for (target, name) in [
++            (c"../sub/f", c"up"),
++            (c"x/../f", c"through"),
++            (c"/x", c"top"),
++        ] {
++            fs.symlink(CTX, target, sub, name, Extensions::default())
++                .unwrap();
++            let path = share.root.join("sub").join(name.to_str().unwrap());
++            assert_eq!(tag(&path), IO_REPARSE_TAG_LX_SYMLINK as u32, "{target:?}");
++            let link = found(&fs, sub, name);
++            assert_eq!(fs.readlink(CTX, link).unwrap(), target.to_bytes());
++            assert!(fs::read(&path).is_err());
++        }
++        fs.symlink(CTX, c"f", sub, c"beside", Extensions::default())
++            .unwrap();
++        // With the privilege, or in developer mode, Windows programs can follow it.
++        let path = share.root.join("sub").join("beside");
++        if tag(&path) != IO_REPARSE_TAG_LX_SYMLINK as u32 {
++            assert_eq!(fs::read(&path).unwrap(), b"text");
++        }
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]
+@@ -7531,34 +7549,17 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_symlink_target_outside_the_share_is_refused() {
+-        for (target, depth) in [
+-            (c"/etc/passwd", 2),
+-            (c"..", 0),
+-            (c"../x", 0),
+-            (c"a/../../x", 0),
+-            (c"../../x", 1),
+-            (c"a\\b", 0),
+-            (c"C:x", 0),
+-            (c".../../x", 1),
+-            (c"a/.. /x", 1),
++    fn a_symlink_target_that_goes_up_is_refused() {
++        for target in [
++            c"..", c"../x", c"a/../x", c"a/..", c"./../x", c".. /x", c"...", c" ", c"a/. ", c"/x",
++            c"a\\x", c"C:x", c"x:y", c"\xff",
+         ] {
+-            assert!(
+-                check_symlink_target(target, depth).is_err(),
+-                "{target:?} at depth {depth}"
+-            );
++            assert!(check_symlink_target(target).is_err(), "{target:?}");
+         }
+-        for (target, depth) in [
+-            (c"x", 0),
+-            (c"./a//b/", 0),
+-            (c"a/../x", 0),
+-            (c"..", 1),
+-            (c"../../x", 2),
++        for target in [
++            c"x", c"a/b", c"./x", c"a//x", c"a/", c"..x", c"x..", c"a b", c"\u{e9}",
+         ] {
+-            assert!(
+-                check_symlink_target(target, depth).is_ok(),
+-                "{target:?} at depth {depth}"
+-            );
++            assert!(check_symlink_target(target).is_ok(), "{target:?}");
+         }
+     }
+ 
