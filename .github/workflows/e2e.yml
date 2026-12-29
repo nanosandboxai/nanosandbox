@@ -183,7 +183,18 @@ jobs:
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
           NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
-        run: TMPDIR="$RUNNER_TEMP/t" cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture
+          RUST_BACKTRACE: "0"
+        run: |
+          sw_vers; sysctl kern.hv_support hw.model machdep.cpu.brand_string kern.hv_vmm_present hw.memsize || true
+          codesign -d --entitlements - target/release/nanosb-runtime 2>&1 | tail -5
+          otool -L target/release/nanosb-runtime | head -20
+          mkdir -p "$RUNNER_TEMP/keep"
+          ( while :; do cp -R "$NANOSB_HOME"/sandboxes/. "$RUNNER_TEMP/keep/" 2>/dev/null; sleep 0.1; done ) & copier=$!
+          code=0; TMPDIR="$RUNNER_TEMP/t" cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture || code=$?
+          kill $copier
+          find "$RUNNER_TEMP/keep" -type f -path '*log*' | while read -r f; do echo "=== $f"; tail -c 6000 "$f"; done
+          for f in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/nanosb* 2>/dev/null | head -1); do echo "=== $f"; head -c 9000 "$f"; done
+          exit $code
 
       - name: Epic 5 live assertions (S1-S9)
         env:
