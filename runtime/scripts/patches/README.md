@@ -2,7 +2,7 @@
 
 **Status: archived.** These changes now live as commits on the fork
 [`nanosandboxai/libkrun`](https://github.com/nanosandboxai/libkrun) branch
-`nanosandbox` (base `v1.19.5`):
+`nanosandbox` (base `v1.19.8`, merged on 2026-12-29; `v1.19.5` before):
 
 - `dbdc12a3` — next-mode init (extra virtiofs mounts + static network)
 - `a148cff4` — macOS virtiofs raw-FUSE traversal hardening
@@ -108,8 +108,71 @@
 - `fb19f561` — a guest that resets its rng device before the VMM's loop has seen that it
   was activated, as a shutdown can, no longer aborts the VM.
 
+- `d2a20ba1` — upstream `v1.19.8` merged (see the next section)
+- `546d0ebc`, `bcfe8bf0` — vsock: a request for credit is not overtaken by a newer credit
+  update, also not while it waits for a buffer of the guest. A command with much input and
+  output hung on Linux
+
+## What upstream solves of ours, and what not (v1.19.8, 2026-12-29)
+
+All 74 commits of the fork were compared with v1.19.8, with the 7 commits after it on
+`stable-1.19.x`, and with `main` (`04d1f052`, the 2.0 line). "Later" is what goes when the
+fork moves to 2.0.
+
+| Ours | In v1.19.8 | Kept? | Later (2.0) |
+|---|---|---|---|
+| Next-mode init: mounts, network, exec agent, env file (`dbdc12a3`..`9fbc8426`) | no | yes, the runtime uses all of it | port to the Rust init; its control server may replace parts |
+| IRQs up to 23 and all IOAPIC pins (`78c8c5b7`) | no | yes: a sandbox has more than 11 devices | drop: `f5fc9f25`, `c6a01c5d` |
+| Append at the host's end (`1dba2194`, `0590ad9b`, `4f62a586`) | no, only on `main` | yes | drop: `5588fae1`, `c65ef3e1`, `34885dec` |
+| Files the host replaced, sizes, ESTALE (`5494922d`..`78382466`, `d1188046`, `f3f66ed4`) | no | yes | no counterpart on macOS and Linux |
+| Hardening of the file server, memory limit (`b6518526`..`be5ecd82`) | no | yes | no counterpart for most |
+| Owners on Linux without root (`9b03eb93`..`e506c631`) | no | yes | compare with the permission semantics (`d84f9118`, `f8162594`, `e039c77e`) |
+| READDIRPLUS on macOS: ours had the reply but did not offer it | **yes** (`6bd20aec`, `05e3bd49`) | our reply, upstream's switch. Ours also gives back what did not fit when a name is gone | compare with `81d8477e` |
+| `no_entry()`, two copies | **yes**, `Entry::without_attributes()` | **removed** | |
+| What a host wrote before it closed (`2a39b316`) | **yes, in part** (`f00509b1`) | ours: it also tells a guest that goes on sending, and has limits | compare with `6e667bb0`, `0fe2a583` |
+| A host that reads nothing (`a9441569`..`dfc987c6`) | no | yes | mostly `e88e3841`; ours also reads on, and waits at the VM's end |
+| Polling set under the proxy's lock | **yes** (`f00509b1`) | the same; ours is kept for its helper | |
+| Console ports and descriptors 0-2 (`3c96d268`) | no; `5ca6a24b`, after v1.19.8, has one part | ours: it covers that part, and waits for the ports | compare with the Rust init |
+| Reset of the rng device (`fb19f561`) | no, nor on `main` | yes | still needed |
+| The sign that the workload ran (`22e30922`), exit code 125 (`ed0f9f8d`) | no | yes | port |
+| Activity records (`be8be873`..`ac1c9923`, about 1,700 lines) | no | yes, but **nothing on `main` uses them yet**: only the monitoring work (#371). They do nothing unless they are switched on | |
+
+Taken as they are, with an effect on us: a guest's discard at the end of a disk no longer
+shortens its file (imago 0.2.6, `05898284`; the runtime still gives the length back at a start,
+as disks from before may be short), the guest's clock after the host slept
+(`4709e93f`; the exec channel sets it too), SME hidden on every vCPU (`06ce8e7f`), the VMM's
+worker thread on every Mac (`7519abbc`), gvproxy's full socket on Linux (`3967bd65`), newer
+AMD CPU leaves (`b8f21e04`). Off unless called, and we do not: the balloon's "replace" mode,
+the reset exit code.
+
+**Listings on macOS**, old and new, two runs each on an M3 Pro, 20,000 small files in a shared
+folder that the guest has not read for 7 s: `ls -lR` 2.2-2.5 s, now 1.4-1.5 s; `find -size`
+1.3 s, now 1.0-1.1 s; `du -s` 1.1-1.5 s, now 0.9-1.0 s; the first `find` for names alone
+0.17 s, now 0.4-0.6 s, as it brings the attributes along.
+
+**Wrong upstream, corrected in our merge:** `drain_rxq` (`a754795b`) puts the first waiting
+packet back at the end of the queue when the guest has no buffer, so packets change places
+(test `what_waited_for_a_buffer_goes_in_its_order`). `main` had it too (`dc1a18ad`), until
+`3af16739` corrected it the same way.
+
+**Wrong upstream too, also on `main`:** a request for credit was sent after the proxy was
+unlocked (`push_credit_req`), so a newer credit update could come first. The guest then took
+back what it had been told, and a command with much input and output hung on Linux. It is sent
+under the lock now (`a_request_for_credit_keeps_its_place`), and no packet overtakes one that
+waits for a buffer (`what_waits_is_not_overtaken`). Live:
+`much_input_and_output_at_once_does_not_hang` in `helper_requests_live`. Look for both at every
+move to a newer upstream.
+
+**Not taken from upstream's `recv_pkt`:** it closes on every read error. On Linux a host that
+leaves without reading all gives ECONNRESET before what it wrote itself; that would be lost
+(tests `end_tests`, `Host::Written`).
+
+**On `main` only, worth a look before 2.0:** a process in the guest that is not root can set
+the VM's exit code, and our sign that the workload ran, through the ioctls of the root share
+(`3ef518a0`).
+
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`fb19f561`, the tip of `nanosandbox` on 2026-12-28; it contains `78c8c5b7`)
+(`bcfe8bf0` since 2026-12-29: `fb19f561`, upstream's `v1.19.8` and two fixes)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 

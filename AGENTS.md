@@ -461,7 +461,7 @@ nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 (`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
 `NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`) and
 macOS virtiofs hardening. The macOS/Linux build stays on the fork's
-`nanosandbox` branch (v1.19.5); never move it to the fork's `main`
+`nanosandbox` branch (v1.19.8); never move it to the fork's `main`
 (libkrun 2.0, which no build uses), and never put `nanosandbox` commits there.
 
 Windows does not use the fork. `windows/deps/build-libkrun.ps1` builds
