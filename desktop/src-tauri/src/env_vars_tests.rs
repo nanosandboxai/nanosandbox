@@ -1235,6 +1235,7 @@ fn a_project_changed_while_stopping_is_caught_before_the_create() {
         pane: crate::store::NewPane::default(),
         resume_branch: true,
         starting: None,
+        artifacts: Default::default(),
         resume_repo_branches: vec![
             (canon.join("api"), "feature/x".to_string()),
             (canon.join("web"), "feature/x-2".to_string()),

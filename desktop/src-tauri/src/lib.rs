@@ -6,6 +6,7 @@
 pub mod acting;
 pub mod activity;
 pub mod agents;
+pub mod artifact_store;
 pub mod backoff;
 pub mod branch_changes;
 pub mod bundled;
@@ -55,6 +56,7 @@ pub mod resume;
 pub mod review;
 pub mod runtime_mgr;
 pub mod runtime_sup;
+pub mod sandbox_artifacts;
 pub mod sandbox_mcp;
 pub mod sandbox_skills;
 pub mod save_out;
@@ -287,7 +289,6 @@ pub fn run() {
             commands::fs::fs_list,
             commands::fs::fs_read,
             commands::fs::fs_upload,
-            commands::ws_upload::fs_upload_workspace,
             commands::snapshots::snapshot_list,
             commands::snapshots::snapshot_create,
             commands::snapshots::snapshot_restore,
@@ -326,6 +327,17 @@ pub fn run() {
             commands::skills::skills_list,
             commands::skills::skill_get,
             commands::skills::skill_save,
+            commands::artifacts::artifacts_list,
+            commands::artifacts::artifacts_check,
+            commands::artifacts::artifacts_add,
+            commands::artifacts::artifact_save,
+            commands::artifacts::artifact_delete,
+            commands::artifacts::artifact_export,
+            commands::artifacts::sandbox_artifacts,
+            commands::artifacts::sandbox_artifacts_put,
+            commands::artifacts::sandbox_artifact_update,
+            commands::artifacts::sandbox_artifact_remove,
+            commands::artifacts::sandbox_artifact_keep,
             commands::skills::skill_delete,
             commands::skills::skill_usage,
             commands::skills::skill_set_default,

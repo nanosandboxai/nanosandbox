@@ -31,7 +31,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The app's data folder.
-fn desktop() -> PathBuf {
+pub(crate) fn desktop() -> PathBuf {
     crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home())
 }
 

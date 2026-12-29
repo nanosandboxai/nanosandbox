@@ -178,6 +178,14 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
         );
     }
     if let Err(e) =
+        crate::sandbox_artifacts::forget(&nanosb_host::supervisor::nanosb_home(), sandbox)
+    {
+        eprintln!(
+            "nanosb-desktop: could not delete the list of files given to {sandbox}: {}",
+            e.message
+        );
+    }
+    if let Err(e) =
         crate::sandbox_mcp::forget(&nanosb_host::supervisor::nanosb_home(), sandbox, None)
     {
         eprintln!(

@@ -303,6 +303,29 @@ pub fn skill_name(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A library file's name: at most this many bytes (a file system keeps 255,
+/// and a second one of the name gets a number).
+pub const ARTIFACT_NAME_MAX: usize = 200;
+
+/// A library file's Name (`RULES.artifactName`, `artifactNameError`): filled
+/// in, one plain file name (no `/`, not `.` or `..`, no control characters)
+/// of at most [`ARTIFACT_NAME_MAX`] bytes. Unique is checked by the library.
+pub fn artifact_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    if v.contains('/') || v == "." || v == ".." {
+        return Err("Use a file name without a folder".into());
+    }
+    if v.chars().any(|c| c < ' ' || c == '\u{7f}') {
+        return Err("Use a name without line breaks or control characters".into());
+    }
+    if v.len() > ARTIFACT_NAME_MAX {
+        return Err("Use a shorter name".into());
+    }
+    Ok(())
+}
+
 /// A skill catalog's name: at most this many characters.
 pub const CATALOG_NAME_MAX: usize = 64;
 
@@ -602,6 +625,7 @@ mod tests {
             "entry_name" => entry_name(value),
             "entry_variable" => entry_variable(value),
             "skill_name" => skill_name(value),
+            "artifact_name" => artifact_name(value),
             "catalog_name" => catalog_name(value),
             "catalog_url" => catalog_url(value),
             "mcp_name" => mcp_name(value),

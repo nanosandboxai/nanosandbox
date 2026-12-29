@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager};
 use ts_rs::TS;
 
 use crate::agents::ProtocolKiller;
+use crate::artifact_store::ArtifactPicks;
 use crate::commands::workspace::{emit, Workspace};
 use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
@@ -593,6 +594,9 @@ pub(crate) fn spawn_create(
                 notice: &notice,
                 now_ms: now_ms(),
                 clock: &now_ms,
+                place: &|name: &str, picks: &ArtifactPicks, project: Option<&str>| {
+                    super::artifacts::place(&app, name, picks, project)
+                },
             };
             let name = prepared.name.clone();
             // The home volume can have the conversations of the project's other sandboxes.

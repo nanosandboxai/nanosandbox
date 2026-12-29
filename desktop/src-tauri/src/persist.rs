@@ -62,7 +62,7 @@ pub fn clamp_drawer_width(width: u32) -> u32 {
 /// The Sandboxes page drawer's width (px) when none was saved (sketch 2c);
 /// double-clicking its splitter returns to it. A separate panel from the
 /// Workspace panel ([`DRAWER_WIDTH_DEFAULT`]).
-pub const SANDBOXES_DRAWER_WIDTH_DEFAULT: u32 = 440;
+pub const SANDBOXES_DRAWER_WIDTH_DEFAULT: u32 = 480;
 /// The narrowest the Sandboxes drawer gets (keeps its seven tabs on one line).
 pub const SANDBOXES_DRAWER_WIDTH_MIN: u32 = 420;
 /// The widest the Sandboxes drawer gets (the WebView also keeps it at most
@@ -1125,7 +1125,7 @@ mod tests {
         assert_eq!(loaded.workspace.sandboxes_drawer_width, None);
         let ws = Workspace::from_persisted(loaded.workspace);
         assert_eq!(ws.sandboxes_drawer_width(), SANDBOXES_DRAWER_WIDTH_DEFAULT);
-        assert_eq!(SANDBOXES_DRAWER_WIDTH_DEFAULT, 440);
+        assert_eq!(SANDBOXES_DRAWER_WIDTH_DEFAULT, 480);
         write_atomic(&file, &ws.persisted()).unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();

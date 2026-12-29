@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod artifacts;
 pub mod branch;
 pub mod env;
 pub mod fs;
@@ -29,7 +30,6 @@ pub mod update;
 pub mod volumes;
 pub mod workflow;
 pub mod workspace;
-pub mod ws_upload;
 
 #[cfg(test)]
 mod tests {

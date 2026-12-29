@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::agents::{kill_and_teardown_claimed, SandboxKiller};
+use crate::artifact_store::ArtifactPicks;
 use crate::commands::pty::{write_pane_command, PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
@@ -85,6 +86,11 @@ pub struct NewAgentReq {
     /// once it exists ([`crate::sandbox_mcp::SandboxMcp`]).
     #[serde(default)]
     pub mcp: EntryPicks,
+    /// The files it starts with: from the Artifacts library and only for it.
+    /// Not expressible in `/add`. Recorded per sandbox once they are there
+    /// ([`crate::sandbox_artifacts::Record`]).
+    #[serde(default)]
+    pub artifacts: ArtifactPicks,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
@@ -209,6 +215,7 @@ impl NewAgentReq {
             picks: EntryPicks::default(),
             skills: EntryPicks::default(),
             mcp: EntryPicks::default(),
+            artifacts: ArtifactPicks::default(),
             image,
             tag,
             run_as_root,
@@ -852,6 +859,8 @@ pub struct Prepared {
     /// The claim on this start a recreate already has; see
     /// `nanosb_host::agent::CreateAgent::starting`.
     pub starting: Option<std::sync::Arc<nanosb_host::starting::StartClaim>>,
+    /// The files put into it once it runs ([`CreateEnv::place`]).
+    pub artifacts: ArtifactPicks,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -1147,6 +1156,7 @@ pub fn prepare_with(
         resume_branch: false,
         resume_repo_branches: Vec::new(),
         starting: None,
+        artifacts: req.artifacts.clone(),
     })
 }
 
@@ -1415,6 +1425,9 @@ pub struct CreateEnv<'a> {
     /// Tell the user something about the create (a background notice).
     pub notice: &'a (dyn Fn(String) + Sync),
     pub now_ms: u64,
+    /// Put the files a sandbox starts with into it (its name, the picks, its
+    /// project): it runs, and its pane has not attached its agent yet.
+    pub place: &'a (dyn Fn(&str, &ArtifactPicks, Option<&str>) + Sync),
     /// Epoch ms now (the start-up steps' times).
     pub clock: &'a (dyn Fn() -> u64 + Sync),
 }
@@ -1438,6 +1451,7 @@ pub fn run_create(
     }
     let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
     let name = prepared.name.clone();
+    let artifacts = prepared.artifacts.clone();
     // What a folder it works in is, before its agent can change that.
     let folder = prepared
         .pane
@@ -1510,7 +1524,12 @@ pub fn run_create(
         result
     });
     match result {
-        Ok(created) => finish_create(env, pane_id, created),
+        Ok(created) => {
+            if env.ws.has_pane(pane_id) {
+                (env.place)(&name, &artifacts, prepared.pane.project.as_deref());
+            }
+            finish_create(env, pane_id, created)
+        }
         Err(e) => {
             let home = HomeInUse::of(&e);
             let msg = spawn_failure(format!("{e:#}"), &exe);
@@ -2389,12 +2408,16 @@ mod tests {
         }
     }
 
+    /// What `place` was told: name, files, project, whether its pane still loads.
+    type Placed = (String, String, Option<String>, bool);
+
     struct Harness {
         ws: Workspace,
         root: tempfile::TempDir,
         killer: FakeKiller,
         notified: AtomicUsize,
         notices: Mutex<Vec<String>>,
+        placed: Mutex<Vec<Placed>>,
         clock: std::sync::atomic::AtomicU64,
     }
 
@@ -2406,6 +2429,7 @@ mod tests {
                 killer: FakeKiller(Mutex::new(Vec::new())),
                 notified: AtomicUsize::new(0),
                 notices: Mutex::new(Vec::new()),
+                placed: Mutex::new(Vec::new()),
                 clock: std::sync::atomic::AtomicU64::new(1_000),
             }
         }
@@ -2428,6 +2452,21 @@ mod tests {
                 },
                 now_ms: 42,
                 clock: &|| self.clock.fetch_add(100, Ordering::SeqCst),
+                place: &|name, picks, project| {
+                    // Its agent has not started: the pane still loads.
+                    let loading = self
+                        .ws
+                        .snapshot()
+                        .panes
+                        .iter()
+                        .any(|p| matches!(p.status, PaneStatus::Loading { .. }));
+                    self.placed.lock().unwrap_or_else(|p| p.into_inner()).push((
+                        name.to_string(),
+                        picks.files.join(","),
+                        project.map(str::to_string),
+                        loading,
+                    ));
+                },
             };
             f(&env);
         }
@@ -2464,6 +2503,7 @@ mod tests {
             resume_branch: false,
             resume_repo_branches: Vec::new(),
             starting: None,
+            artifacts: ArtifactPicks::default(),
         }
     }
 
@@ -2691,6 +2731,10 @@ mod tests {
             project: Some(folder.path().to_path_buf()),
             project_mode: ProjectMode::Folder,
             name: Some("claude-folder01".into()),
+            artifacts: ArtifactPicks {
+                files: vec!["/f/a.txt".into()],
+                ..Default::default()
+            },
             ..req("claude")
         };
         let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
@@ -2712,6 +2756,12 @@ mod tests {
                 .find(|p| p.id == id)
                 .unwrap();
         assert!(pane.folder);
+        // Its files are put there while the pane still loads: before its agent.
+        let project = Some(folder.path().display().to_string());
+        assert_eq!(
+            *h.placed.lock().unwrap(),
+            vec![("claude-folder01".into(), "/f/a.txt".into(), project, true)]
+        );
         assert!(h.ws.persisted().panes[0].folder, "saved as folder");
         assert!(h.ws.take_project(id).is_none(), "no clone to tear down");
         let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));

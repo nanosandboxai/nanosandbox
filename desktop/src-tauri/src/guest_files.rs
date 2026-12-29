@@ -628,6 +628,25 @@ pub fn write(
     }
 }
 
+/// Delete the guest's file `full` (an absolute path) as its workload user;
+/// one that is not there is fine. A folder stays.
+pub fn remove(client: &SandboxClient, sandbox: &str, full: &str) -> Result<(), ApiError> {
+    let script = format!("rm -f -- {} && echo removed", quoted(full));
+    let deadline = Duration::from_secs(SAVE_SECS);
+    let failed = |why: String| {
+        let name = full.rsplit('/').next().unwrap_or(full);
+        ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The sandbox didn't delete {name}: {why}"),
+        )
+    };
+    let (out, code) = run_with(client, sandbox, script, "", deadline).map_err(failed)?;
+    match code {
+        Some(0) if out.trim() == "removed" => Ok(()),
+        _ => Err(failed("it refused".to_string())),
+    }
+}
+
 /// The hidden and generated folders and files of `group` that a listing
 /// leaves out (their names, once each), so a save can say so.
 pub fn left_out(client: &SandboxClient, sandbox: &str, group: &str) -> Vec<String> {

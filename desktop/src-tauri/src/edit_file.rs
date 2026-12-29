@@ -492,7 +492,7 @@ impl BranchTarget {
 
 impl FilesTarget {
     /// `path` is one of this group's, not of a repository beside it.
-    fn has(&self, path: &str) -> Result<(), ApiError> {
+    pub(crate) fn has(&self, path: &str) -> Result<(), ApiError> {
         let top = path.split_once('/').map(|(top, _)| top);
         match top.is_some_and(|top| self.skip.iter().any(|s| s == top)) {
             true => Err(not_here(path, format!("not one of {}", self.name))),
