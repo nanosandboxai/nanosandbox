@@ -2071,7 +2071,10 @@ fn never_ran(
     let command = config.command.as_deref().filter(|_| disk_root);
     let mut lines = lines();
     if let Some(why) = sb.and_then(|sb| sb.boot_failure()) {
-        lines.push(guest_text::clean(&format!("{}{why}", vm_log::GAVE_UP)));
+        lines.push(guest_text::clean_middle(&format!(
+            "{}{why}",
+            vm_log::GAVE_UP
+        )));
     }
     let reason = match config.vsock_socket {
         Some(_) => vm_log::exit_reason(&lines, exit_code, command),

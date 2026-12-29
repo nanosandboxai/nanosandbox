@@ -63,7 +63,7 @@ runtime/
 ### Component relationships
 
 - **nanosandbox** depends on **libkrun-sys** for FFI bindings
-- **libkrun-sys** links against a prebuilt `libkrun.a` (built from upstream v1.19.5 via `scripts/build-libkrun.sh`)
+- **libkrun-sys** links against a prebuilt `libkrun.a` (built from upstream v1.19.8 via `scripts/build-libkrun.sh`)
 - **libkrun** (upstream) depends on **libkrunfw** at runtime (dlopen)
 - **gvproxy** provides user-mode networking (virtio-net); optional, TSI fallback when absent
 - **Docker images** bundle agent CLIs and tooling only; guest setup lives at the microVM layer (libkrun init patches)
@@ -85,7 +85,7 @@ git submodule update --init --recursive
 ### Individual components
 ```bash
 ./scripts/build-all.sh libkrunfw    # kernel library
-./scripts/build-all.sh libkrun      # VMM (builds upstream libkrun v1.19.5)
+./scripts/build-all.sh libkrun      # VMM (builds upstream libkrun v1.19.8)
 ./scripts/build-all.sh gvproxy      # networking sidecar
 ./scripts/build-all.sh nanosandbox  # Rust SDK
 ./scripts/build-all.sh gateway      # Go server

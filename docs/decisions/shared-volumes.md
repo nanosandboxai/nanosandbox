@@ -157,7 +157,8 @@ work (`runtime::runtime::volume_vm`), on a **private copy** of the disk, and end
 | Copy | Copies the files of a user's disk image into a new shared volume |
 
 **Copying an old volume.** `nanosb volume copy` makes a shared volume from one that is a folder or a disk image, which stays as it is. Owners, modes, links, extended attributes and
-times are kept, as a sandbox sees them. A link is copied as a link and never followed. A device, a pipe, a socket or something mounted inside stops the copy, with its path. For a
+times are kept, as a sandbox sees them. On Linux, a shared folder does not keep the owner of a link: Linux allows no `user.*` attribute on one, so only the running sandbox knows it, and a copy has
+the owner that a new sandbox sees. A link is copied as a link and never followed. A device, a pipe, a socket or something mounted inside stops the copy, with its path. For a
 folder no VM is needed: the host reads the user's folder and writes a new file system (`nanosb_host::folder_disk`), so no folder is ever shared with the helper. A folder
 that a running sandbox has mounted is refused, and so is an image that one writes to, or one that needs other files (a qcow2 with a backing file). Not on Windows for a folder:
 the owner and mode that a sandbox gave a file are not read there yet.

@@ -49,7 +49,7 @@ build_libkrunfw() {
 }
 
 build_libkrun() {
-    echo "==> Building libkrun (upstream v1.19.5)..."
+    echo "==> Building libkrun (upstream v1.19.8)..."
     bash "$SCRIPT_DIR/build-libkrun.sh"
     # Copy built library to build/lib/
     LIBKRUN_OUTPUT_DIR="${LIBKRUN_OUTPUT_DIR:-$HOME/.nanosandbox/lib}"
