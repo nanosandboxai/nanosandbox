@@ -52,8 +52,9 @@ fn runtime_bin() -> PathBuf {
     workspace.join("target/debug/nanosb-runtime")
 }
 
-fn start_daemon() -> Daemon {
-    let dir = std::env::temp_dir().join(format!("nsb-live-{}", std::process::id()));
+/// `tag`: the tests run at once, each with a helper and a sandbox of its own.
+fn start_daemon(tag: &str) -> Daemon {
+    let dir = std::env::temp_dir().join(format!("nsb-live-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
@@ -68,7 +69,7 @@ fn start_daemon() -> Daemon {
         assert!(Instant::now() < deadline, "helper socket never appeared");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let name = format!("sdk-live-{}", std::process::id());
+    let name = format!("sdk-live-{tag}-{}", std::process::id());
     Daemon {
         child,
         socket,
@@ -81,7 +82,7 @@ fn start_daemon() -> Daemon {
 #[test]
 #[ignore = "requires nanosb-runtime + libkrun + a cached image"]
 fn live_conformance_smoke() {
-    let daemon = start_daemon();
+    let daemon = start_daemon("smoke");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     assert!(!client.capabilities().is_empty());
 
@@ -270,7 +271,7 @@ fn live_conformance_smoke() {
 #[test]
 #[ignore]
 fn live_restart_start_kill() {
-    let daemon = start_daemon();
+    let daemon = start_daemon("restart");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image =
         std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into());

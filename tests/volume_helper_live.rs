@@ -12,7 +12,7 @@
 //! lies in a `NANOSB_HOME` of its own, which `NANOSB_TEST_KEEP=1` keeps.
 #![cfg(unix)]
 
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -411,6 +411,23 @@ fn an_old_volume_is_copied_into_a_shared_one() {
     assert!(e.contains("in use"), "{e}");
     end(&one, true);
 
+    // What a new sandbox sees in the folder is what a copy can keep: all of it, but on
+    // Linux not the owner of a link. A shared folder has no place for that there, so the
+    // link has the owner that it has on the host.
+    let again = h.sandbox("again", &[MountSpec::bind(folder.to_string_lossy(), "/f")]);
+    let folder_is = look(&again, "/f");
+    end(&again, true);
+    let link = |owner: &str| format!("'./sub/link' -> '../../etc/passwd' {owner} ");
+    assert_eq!(folder_was.matches(&link("7:8")).count(), 1, "{folder_was}");
+    let on_host = std::fs::symlink_metadata(folder.join("sub/link")).unwrap();
+    let on_host = format!("{}:{}", on_host.uid(), on_host.gid());
+    let kept = if cfg!(target_os = "linux") {
+        folder_was.replace(&link("7:8"), &link(&on_host))
+    } else {
+        folder_was
+    };
+    assert_eq!(folder_is, kept);
+
     let before = h.dir.join("before");
     nanosb_platform::sparse::copy_sparse(&image, &before).unwrap();
     h.done(&["copy", "folder", "from-folder", "--size", "128m"]);
@@ -423,7 +440,7 @@ fn an_old_volume_is_copied_into_a_shared_one() {
             MountSpec::volume("from-image", "/i", false),
         ],
     );
-    assert_eq!(look(&two, "/f"), folder_was);
+    assert_eq!(look(&two, "/f"), folder_is);
     assert_eq!(look(&two, "/i"), image_was);
     end(&two, false);
     let made = h.client.volume_get("from-image").unwrap();
