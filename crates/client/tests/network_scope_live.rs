@@ -1,6 +1,8 @@
 //! Where a sandbox's outbound traffic may go, on macOS (HVF) and Linux (KVM): every
 //! `network.scope`, and `NANOSB_OUTBOUND_DENY` on top of one. gvproxy enforces it on the
-//! host (docs/network-scope.md). `windows_network_live.rs` has the same for Windows.
+//! host (docs/network-scope.md). `windows_network_live.rs` has the same for Windows, and
+//! there a sandbox's DNS zones too: on macOS and Linux they do not work in any scope
+//! (`GvproxyInstance::add_dns_zone` sends what gvproxy does not read).
 //!
 //!   (build and codesign `nanosb-runtime` as for `unix_disk_live`)
 //!   NANOSB_RUNTIME_BIN=target/release/nanosb-runtime \
@@ -64,12 +66,10 @@ impl Host {
 
     /// Which of `probes` get through from a sandbox with `scope`.
     fn reaches(&self, scope: &str, probes: &str) -> Vec<String> {
-        let mut net = NetworkSpec {
+        let net = NetworkSpec {
             scope: Some(scope.into()),
             ..NetworkSpec::default()
         };
-        net.dns_zones
-            .insert("db.nanosb.test".into(), "10.1.2.3".into());
         let sb = self
             .client
             .create_with(
@@ -144,12 +144,11 @@ fn scopes_limit_where_a_sandbox_reaches() {
          {} && echo OTHER;\
          nslookup -timeout=3 -retry=1 example.com 1.1.1.1 2>/dev/null | grep -q 'Name:' && echo INET_UDP;\
          nslookup example.com 2>/dev/null | grep -q 'Name:' && echo DNS_UPSTREAM;\
-         nslookup db.nanosb.test 2>/dev/null | grep -q 10.1.2.3 && echo DNS_ZONE;\
          true",
         http("1.1.1.1"),
         http(DENIED),
     );
-    let all = "HOST LAN INET_TCP OTHER INET_UDP DNS_UPSTREAM DNS_ZONE";
+    let all = "HOST LAN INET_TCP OTHER INET_UDP DNS_UPSTREAM";
     let mut wrong = Vec::new();
     let mut check = |h: &Host, what: &str, scope: &str, want: &str| {
         let got = h.reaches(scope, &probes).join(" ");
@@ -161,11 +160,11 @@ fn scopes_limit_where_a_sandbox_reaches() {
 
     let h = Host::start("s", None);
     check(&h, "scope", "any", all);
-    let internet = "INET_TCP OTHER INET_UDP DNS_UPSTREAM DNS_ZONE";
+    let internet = "INET_TCP OTHER INET_UDP DNS_UPSTREAM";
     check(&h, "scope", "public", internet);
-    check(&h, "scope", "private", "HOST LAN DNS_UPSTREAM DNS_ZONE");
-    check(&h, "scope", "group", "HOST DNS_ZONE");
-    check(&h, "scope", "none", "DNS_ZONE");
+    check(&h, "scope", "private", "HOST LAN DNS_UPSTREAM");
+    check(&h, "scope", "group", "HOST");
+    check(&h, "scope", "none", "");
     drop(h);
 
     let h = Host::start("d", Some(&format!("{DENIED}/32")));
