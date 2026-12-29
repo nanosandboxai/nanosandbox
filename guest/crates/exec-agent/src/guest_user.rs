@@ -289,7 +289,11 @@ mod tests {
         let r = resolve_with_ids("developer", None, PASSWD, GROUP, Some((501, 20))).unwrap();
         assert_eq!((r.uid, r.gid), (501, 20));
         let new = r.create.unwrap();
-        assert!(new.passwd.starts_with("developer:x:501:20:"), "{}", new.passwd);
+        assert!(
+            new.passwd.starts_with("developer:x:501:20:"),
+            "{}",
+            new.passwd
+        );
         assert_eq!(new.group, "developer:x:20:\n");
         // An existing user keeps its ids.
         let r = resolve_with_ids("node", None, PASSWD, GROUP, Some((501, 20))).unwrap();

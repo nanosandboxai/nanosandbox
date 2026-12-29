@@ -90,6 +90,8 @@ pub struct Tree {
     root: OwnedFd,
     /// The device of the sandbox's own disk.
     disk: libc::dev_t,
+    /// The devices of the shared volumes, which are the user's like the disk.
+    volumes: std::cell::RefCell<Vec<libc::dev_t>>,
     image: Option<OwnedFd>,
     /// Whom to guard against; `None` without a workload user.
     pub user: Option<User>,
@@ -109,6 +111,7 @@ impl Tree {
         let root = open_dir(root)?;
         Ok(Tree {
             disk: stat(&root)?.st_dev,
+            volumes: Default::default(),
             root,
             image,
             user,
@@ -116,10 +119,19 @@ impl Tree {
         })
     }
 
-    /// Whether the folder `dir` is on the sandbox's own disk, not in a share.
+    /// Treat the mounted shared volume `root` like the sandbox's own disk.
+    pub fn add_volume(&self, root: &OwnedFd) -> io::Result<()> {
+        let dev = stat(root)?.st_dev;
+        self.volumes.borrow_mut().push(dev);
+        Ok(())
+    }
+
+    /// Whether the folder `dir` is on the sandbox's own disk or a shared
+    /// volume, not in a share.
     /// (A file can show the device of an overlay's layer; a folder does not.)
     pub fn on_disk(&self, dir: &OwnedFd) -> io::Result<bool> {
-        Ok(stat(dir)?.st_dev == self.disk)
+        let dev = stat(dir)?.st_dev;
+        Ok(dev == self.disk || self.volumes.borrow().contains(&dev))
     }
 
     /// Walk to `path`, creating what is missing.

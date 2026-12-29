@@ -111,6 +111,10 @@ pub fn names_no_sandbox(req: &Request) -> bool {
         | Request::VolumeList { .. }
         | Request::VolumeGet(_)
         | Request::VolumeRemove(_)
+        | Request::VolumeCheckpoint(_)
+        | Request::VolumeCheckpoints(_)
+        | Request::VolumeRestore(_)
+        | Request::VolumeCopy(_)
         | Request::SnapshotList
         | Request::SnapshotRestore(_)
         | Request::SnapshotFork(_)

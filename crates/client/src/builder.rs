@@ -280,8 +280,18 @@ impl VolumeBuilder {
                 disk_image: None,
                 fstype: None,
                 quota_bytes: None,
+                managed: false,
             },
         }
+    }
+
+    /// A shared volume with a disk of `bytes` (whole MiB, at least 64): the
+    /// runtime formats it, and [`MountSpec::volume`](nanosb_protocol::MountSpec::volume)
+    /// attaches it by name.
+    pub fn shared(name: impl Into<String>, bytes: u64) -> Self {
+        let mut b = Self::new(name).volume_quota(bytes);
+        b.spec.managed = true;
+        b
     }
 
     pub fn dir(mut self, dir: impl Into<String>) -> Self {

@@ -462,6 +462,13 @@ impl Sandbox {
             .and_then(|rt| rt.boot_output(&self.id))
     }
 
+    /// Why the guest agent gave up the last boot, when it said so.
+    pub fn boot_failure(&self) -> Option<String> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.boot_failure(&self.id))
+    }
+
     /// What saves the sandbox's work before a stop or kill, without this
     /// sandbox's lock (see [`crate::runtime::WorkSaver`]).
     pub fn saver(&self) -> Option<crate::runtime::WorkSaver> {
