@@ -92,13 +92,22 @@ jobs:
           fi
           grep '^LIBKRUN_SHA=' runtime/scripts/build-libkrun.sh
           LIBKRUN_OUTPUT_DIR="$HOME/.nanosandbox/lib" runtime/scripts/build-libkrun.sh
-          ( cd runtime/deps/libkrunfw && make )
+          # The kernel that releases have: with what Docker in a sandbox needs.
+          (
+            cd runtime/deps/libkrunfw
+            python3 ../../scripts/ci/enable-docker-netfilter.py --all
+            python3 ../../scripts/ci/check-docker-netfilter-config.py --configs "$PWD"
+            make
+            python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          )
           # Where the runtime loads it from; no sudo on a self-hosted runner.
           mkdir -p "$HOME/.nanosandbox/libs" "$HOME/.nanosandbox/bin"
           # (`make` names it by its full version.)
           fw="$(find runtime/deps/libkrunfw -maxdepth 1 -name 'libkrunfw.so.5.*' | sort -V | tail -1)"
           install -m 755 "$fw" "$HOME/.nanosandbox/libs/libkrunfw.so.5"
-          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$HOME/.nanosandbox/bin/gvproxy" ./cmd/gvproxy )
+          bash runtime/scripts/ci/write-netfilter-marker.sh runtime/deps/libkrunfw/linux-6.12.76/.config \
+            "$HOME/.nanosandbox/libs/libkrunfw.docker-netfilter"
+          runtime/scripts/build-gvproxy.sh "$HOME/.nanosandbox/bin/gvproxy"
 
       - name: Build nanosb
         if: steps.kvm.outputs.available == 'true'
@@ -124,15 +133,23 @@ jobs:
           ROUNDS: ${{ inputs.rounds }}
           NANOSB_TEST_HUB: mirror.gcr.io
           NANOSB_E2FSCK: /usr/sbin/e2fsck
+          # `latest` exists from the first stable release with these images on.
+          NANOSB_TEST_DOCKER_IMAGE: ghcr.io/nanosandboxai/nanosandbox/claude-docker:22500f1
         run: |
           export PATH="$HOME/.nanosandbox/bin:$HOME/.cargo/bin:$PATH"
           if [ -n "$ROUNDS" ]; then export NANOSB_ROUNDS="$ROUNDS"; fi
-          export NANOSB_CLI="$PWD/target/release/nanosb"
+          export NANOSB_CLI="$PWD/target/release/nanosb" LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib"
           export NANOSB_RUNTIME_BIN="$PWD/target/release/nanosb-runtime"
+          # Suites with a NANOSB_HOME of their own find the staged files here too.
+          export NANOSB_RUNTIME_DIR="$HOME/.nanosandbox"
+          # These suites do not pull their image.
+          case " $SUITES " in *" epic7_docker_live "* | *" epic8_bridge_live "*) "$NANOSB_CLI" pull "$NANOSB_TEST_DOCKER_IMAGE" ;; esac
           failed=()
           for suite in $SUITES; do
             echo "::group::$suite"
-            cargo test -p nanosb-client --test "$suite" -- --ignored --nocapture --test-threads=1 $FILTER || failed+=("$suite")
+            # cli/NAME is a suite of tests/, the others are of crates/client/tests.
+            package=nanosb-client; case "$suite" in cli/*) package=nanosb-cli ;; esac
+            cargo test -p "$package" --test "${suite#cli/}" -- --ignored --nocapture --test-threads=1 $FILTER || failed+=("$suite")
             echo "::endgroup::"
           done
           if [ "${#failed[@]}" -gt 0 ]; then

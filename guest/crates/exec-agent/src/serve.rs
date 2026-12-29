@@ -9,7 +9,7 @@ use nanosb_protocol::exec_v2::{
 use nanosb_protocol::FsRequest;
 
 use crate::fs::{handle_fs, FsStreamState};
-use crate::process::{Proc, Sink};
+use crate::process::{Proc, Sink, FIRST_ATTACHMENT};
 use crate::proto::{ExecControl, ExecRequest};
 use crate::session::SessionRegistry;
 use crate::wire::{read_v1, read_v2, Conn, Mode, Writer};
@@ -170,14 +170,36 @@ struct IdMsg {
 enum Target {
     None,
     Plain(Arc<Proc>),
-    Session(String, Arc<Proc>),
+    /// A session, and which of its attachments this connection is.
+    Session(String, Arc<Proc>, u64),
 }
 
 impl Target {
     fn proc(&self) -> Option<&Arc<Proc>> {
         match self {
             Target::None => None,
-            Target::Plain(p) | Target::Session(_, p) => Some(p),
+            Target::Plain(p) | Target::Session(_, p, _) => Some(p),
+        }
+    }
+
+    /// Write input to it. A session takes it only from the client attached to
+    /// it: once a newer one is, this one's is dropped (as in [`Self::drive`]).
+    fn write_stdin(&self, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            Target::None => Ok(()),
+            Target::Plain(p) => p.write_stdin(bytes),
+            Target::Session(_, p, attachment) => p.write_attached(*attachment, bytes),
+        }
+    }
+
+    /// Do `act`, which must not wait, to the process this connection drives.
+    fn drive(&self, act: impl FnOnce(&Proc)) {
+        match self {
+            Target::None => {}
+            Target::Plain(p) => act(p),
+            Target::Session(_, p, attachment) => {
+                p.if_attached(*attachment, || act(p));
+            }
         }
     }
 
@@ -186,7 +208,7 @@ impl Target {
     fn release(&mut self, registry: &SessionRegistry, writer: &Writer) {
         match std::mem::replace(self, Target::None) {
             Target::Plain(p) => p.kill(),
-            Target::Session(id, _) => registry.detach(&id, writer),
+            Target::Session(id, ..) => registry.detach(&id, writer),
             Target::None => {}
         }
     }
@@ -247,27 +269,24 @@ fn frames_v2<R: std::io::Read>(
                     }
                 }
             }
-            kind::STDIN => match target.proc() {
-                Some(p) => p.write_stdin(&frame.payload),
-                None => Ok(()),
-            },
+            kind::STDIN => target.write_stdin(&frame.payload),
             kind::STDIN_CLOSE => {
-                target.proc().inspect(|p| p.close_stdin());
+                target.drive(Proc::close_stdin);
                 Ok(())
             }
             kind::KILL => {
                 // With an id: another connection's, which can't read a frame now.
                 match json::<IdMsg>(&frame.payload) {
                     Ok(m) => registry.kill_plain(&m.id),
-                    Err(_) => drop(target.proc().inspect(|p| p.kill())),
+                    Err(_) => target.drive(Proc::kill),
                 }
                 Ok(())
             }
             kind::RESIZE => json::<ResizeMsg>(&frame.payload).map(|m| {
-                target.proc().inspect(|p| p.resize(m.cols, m.rows));
+                target.drive(|p| p.resize(m.cols, m.rows));
             }),
             kind::SIGNAL => json::<SignalMsg>(&frame.payload).map(|m| {
-                target.proc().inspect(|p| p.signal(m.signal));
+                target.drive(|p| p.signal(m.signal));
             }),
             kind::FS_REQ => match json::<FsRequest>(&frame.payload) {
                 Ok(fs) => handle_fs(fs, &mut fs_stream, writer)
@@ -290,7 +309,7 @@ fn frames_v2<R: std::io::Read>(
                             match registry.open(req, policy, writer.clone(), move || w.started(0)) {
                                 Ok((id, p)) => {
                                     let info = registry.info(&id);
-                                    *target = Target::Session(id, p);
+                                    *target = Target::Session(id, p, FIRST_ATTACHMENT);
                                     match info {
                                         Some(i) => writer.v2_json(kind::SESSION_INFO, &i),
                                         None => Ok(()),
@@ -311,12 +330,12 @@ fn frames_v2<R: std::io::Read>(
                         .attach(&a.id, a.since, writer.clone(), move |info| {
                             w.v2_json(kind::SESSION_INFO, info)
                         })
-                        .map(|p| *target = Target::Session(a.id, p))
+                        .map(|(p, attachment)| *target = Target::Session(a.id, p, attachment))
                 }
                 Err(e) => Err(e),
             },
             kind::SESSION_DETACH => {
-                if let Target::Session(id, _) = &*target {
+                if let Target::Session(id, ..) = &*target {
                     registry.detach(id, writer);
                     *target = Target::None;
                 }

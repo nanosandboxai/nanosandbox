@@ -1,0 +1,204 @@
+Subject: [PATCH] gvproxy: outbound policy for the host's own addresses
+
+stack.outbound.denyHost (and -outbound-deny-host) denies the guest the
+addresses of the host's own interfaces, public ones too, as they are when it
+connects: a list of prefixes given at the start cannot follow a change of
+network. nanosandbox's scope `public` uses it.
+
+Without the flag there is no change in behaviour.
+
+The same change as deps/gvproxy-patches of nanosanbox-win (Windows, base
+v0.9.1), on the commit that runtime/deps/gvproxy pins.
+---
+ cmd/gvproxy/config.go                   |  5 +++++
+ cmd/gvproxy/outbound_test.go            |  4 +++-
+ pkg/services/forwarder/outbound.go      | 31 +++++++++++++++++++++++++++++--
+ pkg/services/forwarder/outbound_test.go | 26 ++++++++++++++++++++++++++
+ pkg/types/outbound.go                   |  4 ++++
+ 5 files changed, 67 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/gvproxy/config.go b/cmd/gvproxy/config.go
+index 88edf544..9b2b2393 100644
+--- a/cmd/gvproxy/config.go
++++ b/cmd/gvproxy/config.go
+@@ -49,6 +49,7 @@ type GvproxyArgs struct {
+ 	ec2MetadataAccess  bool
+ 	outboundAllow      arrayFlags
+ 	outboundDeny       arrayFlags
++	outboundDenyHost   bool
+ 	noUpstreamDNS      bool
+ 	noGatewayAPI       bool
+ }
+@@ -144,6 +145,7 @@ func GvproxyArgParse(flagSet *flag.FlagSet, args *GvproxyArgs, argv []string) (*
+ 	flagSet.StringVar(&args.notificationSocket, "notification", "", "Socket to be used to send network-ready notifications")
+ 	flagSet.Var(&args.outboundAllow, "outbound-allow", "Only let the guest reach this CIDR prefix (repeatable; default: everything)")
+ 	flagSet.Var(&args.outboundDeny, "outbound-deny", "Never let the guest reach this CIDR prefix (repeatable; wins over -outbound-allow)")
++	flagSet.BoolVar(&args.outboundDenyHost, "outbound-deny-host", false, "Never let the guest reach an address of the host's own interfaces, as they are when it connects")
+ 	flagSet.BoolVar(&args.noUpstreamDNS, "no-upstream-dns", false, "Answer DNS only from the configured zones; refuse other names")
+ 	flagSet.BoolVar(&args.noGatewayAPI, "no-gateway-api", false, "Offer the guest only DNS and DHCP at the gateway address")
+ 	if err := flagSet.Parse(argv); err != nil {
+@@ -316,6 +318,9 @@ func GvproxyConfigure(config *GvproxyConfig, args *GvproxyArgs, version string)
+ 	}
+ 	config.Stack.Outbound.Allow = append(config.Stack.Outbound.Allow, args.outboundAllow...)
+ 	config.Stack.Outbound.Deny = append(config.Stack.Outbound.Deny, args.outboundDeny...)
++	if args.outboundDenyHost {
++		config.Stack.Outbound.DenyHost = true
++	}
+ 	if args.noUpstreamDNS {
+ 		config.Stack.Outbound.NoUpstreamDNS = true
+ 	}
+diff --git a/cmd/gvproxy/outbound_test.go b/cmd/gvproxy/outbound_test.go
+index fcfdf436..25654da0 100644
+--- a/cmd/gvproxy/outbound_test.go
++++ b/cmd/gvproxy/outbound_test.go
+@@ -16,7 +16,7 @@ func TestOutboundFlagsReachTheStack(t *testing.T) {
+ 	_, err := GvproxyArgParse(flagSet, &args, []string{
+ 		"-outbound-allow", "127.0.0.0/8",
+ 		"-outbound-deny", "0.0.0.0/0", "-outbound-deny", "::/0",
+-		"-no-upstream-dns",
++		"-no-upstream-dns", "-outbound-deny-host",
+ 	})
+ 	require.NoError(t, err)
+ 	_, err = GvproxyConfigure(&cnf, &args, "testing")
+@@ -24,6 +24,7 @@ func TestOutboundFlagsReachTheStack(t *testing.T) {
+ 	assert.Equal(t, []string{"127.0.0.0/8"}, cnf.Stack.Outbound.Allow)
+ 	assert.Equal(t, []string{"0.0.0.0/0", "::/0"}, cnf.Stack.Outbound.Deny)
+ 	assert.True(t, cnf.Stack.Outbound.NoUpstreamDNS)
++	assert.True(t, cnf.Stack.Outbound.DenyHost)
+ }
+ 
+ func TestNoGatewayAPIFlagReachesTheStack(t *testing.T) {
+@@ -52,4 +53,5 @@ func TestNoOutboundFlagsLeaveEverythingAllowed(t *testing.T) {
+ 	assert.Empty(t, cnf.Stack.Outbound.Allow)
+ 	assert.Empty(t, cnf.Stack.Outbound.Deny)
+ 	assert.False(t, cnf.Stack.Outbound.NoUpstreamDNS)
++	assert.False(t, cnf.Stack.Outbound.DenyHost)
+ }
+diff --git a/pkg/services/forwarder/outbound.go b/pkg/services/forwarder/outbound.go
+index 732a4190..fc9a84e8 100644
+--- a/pkg/services/forwarder/outbound.go
++++ b/pkg/services/forwarder/outbound.go
+@@ -2,6 +2,7 @@ package forwarder
+ 
+ import (
+ 	"fmt"
++	"net"
+ 	"net/netip"
+ 
+ 	"github.com/containers/gvisor-tap-vsock/pkg/types"
+@@ -14,12 +15,14 @@ import (
+ type Outbound struct {
+ 	allow []netip.Prefix
+ 	deny  []netip.Prefix
++	// hostAddrs lists the host's own addresses, when they are denied.
++	hostAddrs func() ([]net.Addr, error)
+ }
+ 
+ // NewOutbound parses policy. It returns nil (allow everything) for an empty
+ // policy.
+ func NewOutbound(policy types.OutboundPolicy) (*Outbound, error) {
+-	if len(policy.Allow) == 0 && len(policy.Deny) == 0 {
++	if len(policy.Allow) == 0 && len(policy.Deny) == 0 && !policy.DenyHost {
+ 		return nil, nil
+ 	}
+ 	allow, err := parsePrefixes(policy.Allow)
+@@ -30,7 +33,11 @@ func NewOutbound(policy types.OutboundPolicy) (*Outbound, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("outbound deny: %w", err)
+ 	}
+-	return &Outbound{allow: allow, deny: deny}, nil
++	o := &Outbound{allow: allow, deny: deny}
++	if policy.DenyHost {
++		o.hostAddrs = net.InterfaceAddrs
++	}
++	return o, nil
+ }
+ 
+ func parsePrefixes(cidrs []string) ([]netip.Prefix, error) {
+@@ -61,6 +68,10 @@ func (o *Outbound) Allowed(address tcpip.Address) bool {
+ 			return false
+ 		}
+ 	}
++	if o.hostAddrs != nil && o.isHost(addr) {
++		log.Debugf("outbound to %s denied: an address of the host", addr)
++		return false
++	}
+ 	if len(o.allow) == 0 {
+ 		return true
+ 	}
+@@ -72,3 +83,19 @@ func (o *Outbound) Allowed(address tcpip.Address) bool {
+ 	log.Debugf("outbound to %s not in the allow list", addr)
+ 	return false
+ }
++
++// isHost reports whether addr is one of the host's own, asked anew each time:
++// networks come and go. Without an answer it counts as one.
++func (o *Outbound) isHost(addr netip.Addr) bool {
++	own, err := o.hostAddrs()
++	if err != nil {
++		log.Warnf("cannot list the host's addresses: %v", err)
++		return true
++	}
++	for _, a := range own {
++		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(addr.AsSlice()) {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/pkg/services/forwarder/outbound_test.go b/pkg/services/forwarder/outbound_test.go
+index cd94ac4e..09f87196 100644
+--- a/pkg/services/forwarder/outbound_test.go
++++ b/pkg/services/forwarder/outbound_test.go
+@@ -1,6 +1,8 @@
+ package forwarder
+ 
+ import (
++	"errors"
++	"net"
+ 	"net/netip"
+ 	"testing"
+ 
+@@ -75,3 +77,27 @@ func TestOutboundRejectsABadPrefix(t *testing.T) {
+ 		t.Fatal("a prefix without a length must be rejected")
+ 	}
+ }
++
++func TestOutboundDeniesTheHostsAddressesOfTheMoment(t *testing.T) {
++	o, err := NewOutbound(types.OutboundPolicy{DenyHost: true, Allow: []string{"0.0.0.0/0"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if o.Allowed(addr("127.0.0.1")) || !o.Allowed(addr("192.0.2.77")) {
++		t.Fatal("the interfaces of this host are not the ones that are denied")
++	}
++	var own []net.Addr
++	var failure error
++	o.hostAddrs = func() ([]net.Addr, error) { return own, failure }
++	if !o.Allowed(addr("203.0.113.7")) {
++		t.Fatal("not the host's yet")
++	}
++	own = []net.Addr{&net.IPNet{IP: net.ParseIP("203.0.113.7"), Mask: net.CIDRMask(24, 32)}}
++	if o.Allowed(addr("203.0.113.7")) || !o.Allowed(addr("203.0.113.8")) {
++		t.Fatal("only the host's own address is denied, not its network")
++	}
++	failure = errors.New("no list")
++	if o.Allowed(addr("203.0.113.8")) {
++		t.Fatal("without the list nothing is allowed")
++	}
++}
+diff --git a/pkg/types/outbound.go b/pkg/types/outbound.go
+index 55f1f907..1d17c3cb 100644
+--- a/pkg/types/outbound.go
++++ b/pkg/types/outbound.go
+@@ -14,6 +14,10 @@ type OutboundPolicy struct {
+ 	// wins over Allow.
+ 	Deny []string `yaml:"deny,omitempty"`
+ 
++	// DenyHost denies the addresses of the host's own interfaces, public ones
++	// too, as they are when the guest connects. It wins over Allow.
++	DenyHost bool `yaml:"denyHost,omitempty"`
++
+ 	// NoUpstreamDNS makes the DNS server answer only from its zones: a name
+ 	// outside them gets REFUSED instead of a lookup on the host's resolver.
+ 	NoUpstreamDNS bool `yaml:"noUpstreamDNS,omitempty"`

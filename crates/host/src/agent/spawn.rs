@@ -153,6 +153,7 @@ fn admit_then_write(
 /// Write the files a supervisor reads at start; returns its log file.
 fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     // (The supervisor clears the last run's logs out of it, once it goes on.)
+    nanosb_platform::sys::create_private_dir(&sp.sandbox_dir)?;
     std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
     // Every front door gets an env salt, so the supervisor records an env
     // digest `nanosb apply` can compare.
