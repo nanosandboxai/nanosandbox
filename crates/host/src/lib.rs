@@ -11,11 +11,15 @@ pub mod apply;
 pub mod boot_env;
 pub mod capacity;
 pub mod clone_ops;
+pub mod conversations;
 pub mod deploy;
 pub mod disk;
 pub mod doctor;
+#[cfg(unix)]
+pub mod folder_disk;
 pub mod forks;
 pub mod gitcmd;
+pub mod home_volume;
 pub mod installations;
 pub mod left_gvproxy;
 pub mod lock;
@@ -26,6 +30,7 @@ pub mod starting;
 pub mod supervisor;
 #[cfg(test)]
 mod test_endpoint;
+pub mod volumes;
 
 /// Serializes the tests that set or read process-global env:
 /// `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` (anything that resolves

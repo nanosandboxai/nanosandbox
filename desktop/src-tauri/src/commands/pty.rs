@@ -16,12 +16,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use nanosb_client::protocol::{ExecRequest, GuestEvent};
 use nanosb_client::{PtyReader, PtyWriter, SandboxClient};
+use nanosb_host::conversations::Extent;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
+use crate::home_talks::{Copies, Place};
 use crate::pty_bridge::{Bridge, PtyItem, PtySink};
 use crate::resume::{Conversation, Opened, Refusal};
 use crate::sessions::{AgentSession, ListCache, SessionList, Written};
@@ -534,6 +536,8 @@ pub struct PtyPanes {
     open: Mutex<HashMap<u32, OpenSession>>,
     /// What each pane's last conversation listing parsed.
     pub lists: crate::sessions::ListCaches,
+    /// The conversations that only the sandboxes themselves can read.
+    pub copies: crate::home_talks::Copies,
 }
 
 impl PtyPanes {
@@ -890,6 +894,39 @@ pub fn open_command(
     crate::resume::launch_command(cmd, agent, conv, folder, sandbox_dir)
 }
 
+/// [`open_command`], with the conversations read where they are ([`Copies::read`]). When
+/// the sandbox does not give them, a chosen conversation can be tried again, and the
+/// latest one is not known: the agent starts a new one, and the saved ones stay.
+fn open_saved(
+    copies: &Copies,
+    cmd: PaneCommand,
+    agent: Option<&str>,
+    conv: &Conversation,
+    folder: bool,
+    sandbox_dir: &Path,
+) -> Result<(PaneCommand, Opened), Refusal> {
+    let reads = agent.filter(|_| !is_shell(&cmd)).unwrap_or("");
+    let extent = match conv {
+        // Nothing is read.
+        Conversation::Fresh => return open_command(cmd, agent, conv, folder, sandbox_dir),
+        Conversation::Continue => Extent::Newest,
+        Conversation::Resume(_) => Extent::All,
+    };
+    let open = |dir: &Path| open_command(cmd.clone(), agent, conv, folder, dir);
+    match copies.read(reads, sandbox_dir, extent, |at| open(at.dir)) {
+        Ok(opened) => opened,
+        Err(why) if *conv == Conversation::Continue => {
+            eprintln!(
+                "nanosb-desktop: {}: its agent starts a new conversation, the saved ones \
+                 could not be read: {why}",
+                sandbox_dir.display()
+            );
+            Ok((cmd, Opened::AsIs))
+        }
+        Err(why) => Err(Refusal::Retry(why)),
+    }
+}
+
 /// Run an open of pane `pane_id` with the conversation asked for
 /// ([`PtyPanes::request`]), taken for this open. The open that reaches the
 /// agent uses it up. One that fails with `keep` (the sandbox, a store that
@@ -1008,7 +1045,8 @@ fn open_session(
         |e| ApiError::from_sandbox(&sandbox, "its terminal opens only while it runs", e);
     let kept = |e| (on_sandbox(e), true);
     let (opened, open, mut reader, writer) = with_request(&panes, pane_id, |conv| {
-        let (cmd, opened) = open_command(cmd, pane_agent.as_deref(), conv, folder, &sandbox_dir)
+        let agent = pane_agent.as_deref();
+        let (cmd, opened) = open_saved(&panes.copies, cmd, agent, conv, folder, &sandbox_dir)
             .map_err(refusal_error)?;
         let client = SandboxClient::for_sandbox(&sandbox).map_err(kept)?;
         let (open, (reader, writer)) = start_agent(&panes, pane_id, &opened, || {
@@ -1190,14 +1228,18 @@ pub async fn pane_sessions(app: AppHandle, id: u32) -> Result<SessionList, ApiEr
             opening: panes.about_to_open(id),
         });
         let cache = panes.lists.of(id);
-        let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(session_list(
-            pane.agent.as_deref().filter(|_| interactive),
-            pane.folder,
-            &dir,
-            running.as_ref(),
-            Some(&mut cache),
-        ))
+        let agent = pane.agent.as_deref().filter(|_| interactive);
+        let read = |at: &mut Place<'_>| {
+            let running = running.as_ref();
+            // (Always after the lock of the copy, as in a delete.)
+            let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+            session_list(agent, pane.folder, &dir, at, running, Some(&mut cache))
+        };
+        let list = panes
+            .copies
+            .read(agent.unwrap_or(""), &dir, Extent::All, read);
+        let starts = matches!(pane.status, PaneStatus::Loading { .. });
+        Ok(list.unwrap_or_else(|why| not_read(agent, pane.folder, &dir, why, starts)))
     })
     .await
     .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
@@ -1235,8 +1277,38 @@ impl Running {
 /// the copy may have caught the agent's SQLite mid-write.
 const DB_RETRY: std::time::Duration = std::time::Duration::from_millis(150);
 
+/// The [`SessionList`] of a pane whose sandbox did not give its conversations, and `why`.
+/// One that `starts` gives them soon: nothing is listed yet.
+fn not_read(
+    agent: Option<&str>,
+    folder: bool,
+    sandbox_dir: &Path,
+    why: String,
+    starts: bool,
+) -> SessionList {
+    match listing_agent(agent, folder, sandbox_dir) {
+        None => SessionList::default(),
+        Some(_) if starts => SessionList {
+            supported: true,
+            ..SessionList::default()
+        },
+        Some(_) => SessionList {
+            supported: true,
+            readable: false,
+            why: Some(why),
+            ..SessionList::default()
+        },
+    }
+}
+
+/// `agent`, if a pane of it in the sandbox at `sandbox_dir` lists conversations.
+fn listing_agent<'a>(agent: Option<&'a str>, folder: bool, sandbox_dir: &Path) -> Option<&'a str> {
+    let cmd = pane_command(sandbox_dir, agent).ok()?;
+    agent.filter(|a| !is_shell(&cmd) && crate::resume::can_resume_by_id(a, &cmd, folder))
+}
+
 /// The [`SessionList`] of a pane of `agent` in the sandbox at
-/// `sandbox_dir`. `running` (`None`: a stopped pane, whose agent has no
+/// `sandbox_dir`, whose conversations are read at `at`. `running` (`None`: a stopped pane, whose agent has no
 /// conversation open): `current` is the conversation its agent has open
 /// ([`open_conversation`]), or `unsaved` says it is not saved yet; `in_use`
 /// names the conversations whose files changed since its session opened (the
@@ -1248,22 +1320,18 @@ pub fn session_list(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
+    at: &Place<'_>,
     running: Option<&Running>,
     mut cache: Option<&mut ListCache>,
 ) -> SessionList {
-    let Ok(cmd) = pane_command(sandbox_dir, agent) else {
-        return SessionList::default();
-    };
-    let Some(agent) =
-        agent.filter(|a| !is_shell(&cmd) && crate::resume::can_resume_by_id(a, &cmd, folder))
-    else {
+    let Some(agent) = listing_agent(agent, folder, sandbox_dir) else {
         return SessionList::default();
     };
     let clone = crate::resume::clone_dir(sandbox_dir);
     let mut read = || {
         crate::sessions::read_sessions_touched(
             agent,
-            sandbox_dir,
+            at.dir,
             clone.as_deref(),
             cache.as_deref_mut(),
         )
@@ -1275,8 +1343,8 @@ pub fn session_list(
         std::thread::sleep(DB_RETRY);
         read()
     });
-    let partial = cache.is_some_and(|c| c.more());
-    let Ok((sessions, written)) = read else {
+    let partial = at.more || cache.is_some_and(|c| c.more());
+    let Ok((sessions, mut written)) = read else {
         return SessionList {
             supported: true,
             readable: false,
@@ -1284,6 +1352,11 @@ pub fn session_list(
             ..SessionList::default()
         };
     };
+    if at.copied {
+        // What the disk says is when the copy was made.
+        let files = written.values_mut().filter(|w| w.file);
+        files.for_each(|w| w.created_ms = None);
+    }
     let open = running.and_then(|r| r.open.as_ref());
     let current = open.and_then(|o| open_conversation(o, &sessions, &written));
     let mut in_use: Vec<String> = match (running, open) {
@@ -1323,6 +1396,7 @@ pub fn session_list(
         current,
         supported: true,
         readable: true,
+        why: None,
         can_delete: crate::sessions::can_delete(agent),
         in_use,
     }
@@ -1354,14 +1428,16 @@ pub async fn pane_session_delete(
             open: panes.open_session(id),
             opening: panes.about_to_open(id),
         });
-        session_delete(
-            pane.agent.as_deref().filter(|_| interactive),
-            pane.folder,
-            &dir,
-            running.as_ref(),
-            &session_id,
-            &panes.lists.of(id),
-        )
+        let agent = pane.agent.as_deref().filter(|_| interactive);
+        let cache = panes.lists.of(id);
+        let delete = |at: &mut Place<'_>| {
+            let running = running.as_ref();
+            session_delete(agent, pane.folder, &dir, at, running, &session_id, &cache)
+        };
+        panes
+            .copies
+            .read(agent.unwrap_or(""), &dir, Extent::All, delete)
+            .unwrap_or_else(|why| Err(ApiError::new(ApiErrorCode::Conflict, why)))
     })
     .await
     .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
@@ -1383,12 +1459,13 @@ pub fn session_delete(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
+    at: &mut Place<'_>,
     running: Option<&Running>,
     session_id: &str,
     cache: &Mutex<ListCache>,
 ) -> Result<SessionList, ApiError> {
     use crate::sessions::DeleteRefused;
-    let list = session_list(agent, folder, sandbox_dir, running, None);
+    let list = session_list(agent, folder, sandbox_dir, at, running, None);
     let agent = agent
         .filter(|_| list.supported && list.can_delete)
         .ok_or_else(|| {
@@ -1418,22 +1495,21 @@ pub fn session_delete(
         ));
     }
     let clone = crate::resume::clone_dir(sandbox_dir);
-    crate::sessions::delete_session(agent, sandbox_dir, clone.as_deref(), session_id).map_err(
-        |r| {
-            let code = match r {
-                DeleteRefused::NotListed => ApiErrorCode::NotFound,
-                DeleteRefused::Unsupported => ApiErrorCode::Unsupported,
-                DeleteRefused::Failed(_) => ApiErrorCode::Internal,
-                _ => ApiErrorCode::Conflict,
-            };
-            ApiError::new(code, r.message())
-        },
-    )?;
+    crate::sessions::delete_session(agent, at, clone.as_deref(), session_id).map_err(|r| {
+        let code = match r {
+            DeleteRefused::NotListed => ApiErrorCode::NotFound,
+            DeleteRefused::Unsupported => ApiErrorCode::Unsupported,
+            DeleteRefused::Failed(_) => ApiErrorCode::Internal,
+            _ => ApiErrorCode::Conflict,
+        };
+        ApiError::new(code, r.message())
+    })?;
     let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
     Ok(session_list(
         Some(agent),
         folder,
         sandbox_dir,
+        at,
         running,
         Some(&mut cache),
     ))
@@ -1488,7 +1564,7 @@ mod tests {
         dir: &Path,
         running: Option<&Running>,
     ) -> SessionList {
-        session_list(agent, folder, dir, running, None)
+        session_list(agent, folder, dir, &Place::own(dir), running, None)
     }
 
     fn deleted(
@@ -1498,7 +1574,15 @@ mod tests {
         running: Option<&Running>,
         id: &str,
     ) -> Result<SessionList, ApiError> {
-        session_delete(agent, folder, dir, running, id, &Mutex::default())
+        session_delete(
+            agent,
+            folder,
+            dir,
+            &mut Place::own(dir),
+            running,
+            id,
+            &Mutex::default(),
+        )
     }
 
     /// The interactive pane command `AgentCommandBuilder` writes for `agent`.
@@ -1516,6 +1600,45 @@ mod tests {
             program: c.binary,
             args: c.args,
         }
+    }
+
+    /// The sandbox does not give its conversations (it does not run): the latest one is
+    /// not known, and a chosen one can be tried again.
+    #[test]
+    fn a_pane_opens_without_the_conversations_of_its_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut home = sandbox::Mount::bind("/v/shop/disk.raw", "/home/developer");
+        home.volume = Some("shop".into());
+        home.on_top = vec![".claude/projects".into()];
+        let config = serde_json::json!({ "mounts": [home] });
+        std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+        let claude = PaneCommand {
+            program: "claude".into(),
+            args: vec![],
+        };
+        let open = |conv: Conversation| {
+            let (copies, cmd) = (Copies::default(), claude.clone());
+            open_saved(&copies, cmd, Some("claude"), &conv, false, dir.path())
+        };
+        let as_is = Ok((claude.clone(), Opened::AsIs));
+        assert_eq!(open(Conversation::Continue), as_is);
+        assert_eq!(open(Conversation::Fresh), as_is);
+        let why = nanosb_host::conversations::NOT_RUNNING.to_string();
+        let chosen = open(Conversation::Resume("a-1".into()));
+        assert_eq!(chosen, Err(Refusal::Retry(why.clone())));
+
+        pane_file(dir.path(), &claude);
+        let list = |agent, starts| not_read(agent, false, dir.path(), why.clone(), starts);
+        let stopped = list(Some("claude"), false);
+        assert!(stopped.supported && !stopped.readable);
+        assert_eq!(stopped.why, Some(why.clone()));
+        assert!(list(Some("claude"), true).readable);
+        assert!(!list(None, false).supported);
+    }
+
+    fn pane_file(dir: &Path, cmd: &PaneCommand) {
+        let text = serde_json::to_string(cmd).unwrap();
+        std::fs::write(dir.join(PANE_COMMAND_FILE), text).unwrap();
     }
 
     /// A conversation asked for (New conversation, a chosen one, Start
@@ -2017,6 +2140,7 @@ mod tests {
                 Some("claude"),
                 false,
                 c.path(),
+                &Place::own(c.path()),
                 None,
                 Some(&mut cache.lock().unwrap()),
             )
@@ -2024,9 +2148,27 @@ mod tests {
         assert_eq!(list(&cache).sessions.len(), 2);
         // Gone behind the app's back: listed from disk, refused.
         std::fs::remove_file(c.projects().join("b.jsonl")).unwrap();
-        let err = session_delete(Some("claude"), false, c.path(), None, "b", &cache).unwrap_err();
+        let err = session_delete(
+            Some("claude"),
+            false,
+            c.path(),
+            &mut Place::own(c.path()),
+            None,
+            "b",
+            &cache,
+        )
+        .unwrap_err();
         assert_eq!(err.code, ApiErrorCode::NotFound);
-        let after = session_delete(Some("claude"), false, c.path(), None, "a", &cache).unwrap();
+        let after = session_delete(
+            Some("claude"),
+            false,
+            c.path(),
+            &mut Place::own(c.path()),
+            None,
+            "a",
+            &cache,
+        )
+        .unwrap();
         assert!(after.sessions.is_empty());
         assert!(list(&cache).sessions.is_empty());
     }

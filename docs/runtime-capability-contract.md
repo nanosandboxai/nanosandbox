@@ -34,6 +34,7 @@ must check that a capability is present before calling the verbs it gates
 | `metrics` | metrics / metrics_stream |
 | `volumes` | `volumes/*` verbs |
 | `shared_volumes` | shared volumes: `VolumeSpec.managed`, `MountSpec.volume`, `volume_checkpoint` / `volume_checkpoints` / `volume_restore` / `volume_copy` — **helper only** ([decision](decisions/shared-volumes.md)) |
+| `required_disks` | `MountSpec.required`: a disk image without which the sandbox does not start — **helper only** ([meaning](protocol/sandbox-spec.md#a-required-disk)) |
 | `secrets` | `secrets/*` verbs |
 | `snapshots` | `snapshot/*` verbs |
 | `pause` | pause / resume |
@@ -527,8 +528,15 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   home, another computer or another path to the same file is not seen then.
 - **Shared volumes** (`MountSpec.volume`) are stricter than other mounts: the VM holds `disk.lock` beside the
   disk, and a start that cannot lock or mount it fails. Their disk
-  cannot be attached by its path. They need a disk root; a folder root (the containerd
-  shim) refuses them. Existing specs are unchanged. See [the decision](decisions/shared-volumes.md).
+  cannot be attached by its path. Existing specs are unchanged. See [the decision](decisions/shared-volumes.md).
+- **Required disks** (`MountSpec.required`, for the containerd shim) are the same for a disk given by its path, without the
+  volume registry and saved versions. Existing specs are unchanged, but an older runtime ignores the field. See
+  [the spec](protocol/sandbox-spec.md#a-required-disk).
+- **A folder root with a shared volume or a required disk** is booted by the guest agent, not by the guest init alone:
+  the init runs `exec-agent boot --folder` in the workload's place, which starts the agent, waits until everything is mounted, and
+  becomes the workload in the same process. Exit code, signals, stdio, environment, user and working directory are as without the disk.
+  The agent says that the workload ran (`<sandbox_dir>/agent/workload-ran`) and why a boot failed (`….boot-failed`), and it answers only
+  once the program was executed, as on a disk root. A folder root without such a disk is started as before.
 - **The reason of a failed boot.** A guest agent that gives up a boot writes the reason beside the sign that the
   workload ran (`<ran file>.boot-failed`), and `failure` in `state.json` quotes it. Its line on the console can
   be lost when the VM ends right after it.
@@ -575,7 +583,7 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   that ended without running the workload is still a failed start: no firmware, a
   root that could not be set up, a program that does not exist (126, 127). The
   guest reports that the workload ran: on a disk root in a file of its boot
-  root, on a directory root through libkrun (`krun_set_workload_ran_file`), which
+  root, on a directory root (without a volume) through libkrun (`krun_set_workload_ran_file`), which
   writes `<sandbox_dir>/workload-ran`, never a file in the directory. The
   supervisor removes it before each boot. So a container that fails at once ends
   `stopped` with its own code, also 125, 126 or 127. Where a directory root's

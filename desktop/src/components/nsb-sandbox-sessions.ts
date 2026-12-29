@@ -326,7 +326,7 @@ export class NsbSandboxSessions extends LitElement {
     const list = this.list;
     if (this.failed || (list && list.supported && !list.readable))
       return html`<div class="problem" role="alert">
-        <p class="note">${CANT_READ}</p>
+        <p class="note">${(!this.failed && list?.why) || CANT_READ}</p>
         <nsb-button size="sm" variant="text" @click=${() => this.refresh()}>Try again</nsb-button>
       </div>`;
     // While the sandbox starts or the terminal attaches, nothing saved is no answer yet.

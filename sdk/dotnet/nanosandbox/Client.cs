@@ -83,6 +83,68 @@ public class SandboxClient {
         return resp.get("snapshots").arrayValue;
     }
 
+    // Volumes of the host (requests without a sandbox name) --------------
+
+    /// Create a volume on the host from a `VolumeBuilder` spec.
+    public JsonValue volumeCreate(JsonValue volume) {
+        JsonValue req = JsonValue.makeObject();
+        req.put("type", JsonValue.of("volume_create"));
+        req.put("volume", volume);
+        return call(req);
+    }
+
+    /// List the host's volumes.
+    public List<JsonValue> volumeList() {
+        JsonValue req = JsonValue.makeObject();
+        req.put("type", JsonValue.of("volume_list"));
+        return call(req).get("volumes").arrayValue;
+    }
+
+    /// Fetch one host volume's info.
+    public JsonValue volumeGet(String volume) {
+        return call(volumeRequest("volume_get", volume));
+    }
+
+    /// Remove a host volume (`invalid_state` while a sandbox uses it).
+    public void volumeRemove(String volume) {
+        call(volumeRequest("volume_remove", volume));
+    }
+
+    /// Save the present content of a shared volume as a version. A sandbox
+    /// that uses it goes on; where the host cannot clone files it must be
+    /// stopped first (`invalid_state`).
+    public JsonValue volumeCheckpoint(String volume) {
+        return call(volumeRequest("volume_checkpoint", volume));
+    }
+
+    /// List the saved versions of a shared volume, newest first.
+    public List<JsonValue> volumeCheckpoints(String volume) {
+        return call(volumeRequest("volume_checkpoints", volume)).get("checkpoints").arrayValue;
+    }
+
+    /// Make a saved version the content of a shared volume that no sandbox
+    /// uses. What it holds now is saved as a version first.
+    public JsonValue volumeRestore(String volume, String checkpoint) {
+        JsonValue req = volumeRequest("volume_restore", volume);
+        req.put("checkpoint", JsonValue.of(checkpoint));
+        return call(req);
+    }
+
+    /// Make the shared volume `newName` with the present content of `volume`.
+    /// Later changes to one do not reach the other.
+    public JsonValue volumeCopy(String volume, String newName) {
+        JsonValue req = volumeRequest("volume_copy", volume);
+        req.put("new_name", JsonValue.of(newName));
+        return call(req);
+    }
+
+    private static JsonValue volumeRequest(String type, String volume) {
+        JsonValue req = JsonValue.makeObject();
+        req.put("type", JsonValue.of(type));
+        req.put("volume", JsonValue.of(volume));
+        return req;
+    }
+
     /// Fetch a sandbox's info by name.
     public JsonValue get(String name) {
         JsonValue req = JsonValue.makeObject();

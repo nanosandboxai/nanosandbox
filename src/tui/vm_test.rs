@@ -440,8 +440,8 @@ async fn env_reaches_the_agent_by_the_restart_it_offers() {
         .build();
     config.interactive = true;
     config.sandbox.command = Some("/bin/sh".to_string());
-    // Counts its runs in the project, and says what it was given.
-    let script = "cd /home/developer; echo run >> runs; \
+    // Counts its runs in the project, where it starts, and says what it was given.
+    let script = "echo run >> runs; \
                   echo \"RUN:$(wc -l < runs | tr -d ' ') GOT:[$TUI_TYPED]\"; \
                   while read line; do :; done";
     config.sandbox.command_args = vec!["-c".to_string(), script.to_string()];
@@ -693,6 +693,90 @@ async fn docker_interactive_session_runs_as_developer() {
         screen.contains("DOCKER_INFO:ok"),
         "docker info failed in the developer PTY session:\n{screen}"
     );
+}
+
+/// The home volume of a project, with real microVMs: a second agent works on a copy, and
+/// a later sandbox goes on with the home of the first. The project's folder is inside it.
+///
+/// Run: `NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+///   cargo test -p nanosb-cli tui::vm_test::a_project_keeps_its_home -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn a_project_keeps_its_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("my app");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("code"), "source").unwrap();
+    let id = std::process::id();
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let mut run = async |app: &mut App, n: usize, home, script: &str| -> (String, Ends) {
+        let name = format!("tui-home-{id}-{n}");
+        let mut config = AgentSandboxConfig::builder()
+            .name(&name)
+            .image(alpine())
+            .cpus(1)
+            .memory_mb(512)
+            .timeout_secs(600)
+            .project(&project, None)
+            .interactive(true)
+            .build();
+        config.home_volume = home;
+        config.sandbox.user = Some("developer".into());
+        config.sandbox.home = Some("/home/developer".into());
+        config.sandbox.command = Some("/bin/sh".into());
+        let script = format!("{script}; echo DONE; while read line; do :; done");
+        config.sandbox.command_args = vec!["-c".into(), script];
+        add_agent_from_config(app, &name, config, &tx);
+        let panel_id = app.panels.last().unwrap().panel_id;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        while tokio::time::Instant::now() < deadline {
+            let next = tokio::time::timeout(Duration::from_millis(300), rx.recv());
+            if let Ok(Some(ev)) = next.await {
+                let _ = handle_event(app, ev, &tx).await;
+            }
+            let panel = app.panels.iter().find(|p| p.panel_id == panel_id).unwrap();
+            assert_eq!(panel.loading_error, None, "{name}");
+            let screen = panel.terminal.as_ref().map(|t| t.screen().contents());
+            if let Some(screen) = screen.filter(|s| s.contains("DONE")) {
+                return (screen, Ends(name));
+            }
+        }
+        panic!("{name} never said DONE");
+    };
+    use sandbox::HomeVolume::{Auto, Copy};
+    let (said, first) = run(
+        &mut app,
+        1,
+        Auto,
+        "echo one > ~/kept; pwd; cat code; echo; touch made; id -un; mount | grep -c ' /home/developer type ext4'",
+    )
+    .await;
+    assert!(
+        said.contains("/home/developer/my-app\n") || said.contains("/home/developer/my-app"),
+        "{said}"
+    );
+    assert!(
+        said.contains("source") && said.contains("developer\n1"),
+        "{said}"
+    );
+    assert!(
+        project.join("made").exists(),
+        "the project is the user's own folder"
+    );
+
+    let (said, second) = run(&mut app, 2, Copy, "cat ~/kept; echo two > ~/kept; cat code").await;
+    assert!(said.contains("one") && said.contains("source"), "{said}");
+    let names: Vec<_> = volumes.list().into_iter().map(|v| v.name).collect();
+    assert!(names.contains(&"my-app".into()) && names.contains(&"my-app (copy 1)".into()));
+
+    drop((first, second));
+    let (said, third) = run(&mut app, 3, Auto, "cat ~/kept; ls ~").await;
+    assert!(said.contains("one") && !said.contains("two"), "{said}");
+    drop(third);
+    super::run::shut_down(&mut app, &mut rx, None).await;
 }
 
 /// `/destroy` while the sandbox of a panel boots, at once and a moment later:

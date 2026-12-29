@@ -343,6 +343,11 @@ mod cli {
             #[arg(short = 'p', long = "port")]
             ports: Vec<String>,
 
+            /// Attach a shared volume. Format: NAME:/PATH, or NAME:/PATH:ro to
+            /// only read it. Repeatable. Make one with `nanosb volume create`.
+            #[arg(long = "volume", value_parser = nanosb_cli::volume_cli::parse_attach)]
+            volumes: Vec<nanosb_protocol::MountSpec>,
+
             /// Timeout in seconds (default: 600)
             #[arg(long, default_value = "600")]
             timeout: u32,
@@ -502,6 +507,12 @@ mod cli {
             action: CacheAction,
         },
 
+        /// Volumes that outlive sandboxes: make, save, go back, copy, remove
+        Volume {
+            #[command(subcommand)]
+            action: VolumeAction,
+        },
+
         /// List registered projects
         Projects,
 
@@ -526,6 +537,73 @@ mod cli {
             #[arg(long)]
             all: bool,
         },
+    }
+
+    #[derive(Subcommand)]
+    pub enum VolumeAction {
+        /// Make a shared volume: a disk that goes from sandbox to sandbox
+        Create {
+            /// Its name
+            name: String,
+            /// The size of the disk, such as 512m or 16g. It takes only the
+            /// space of what is written to it.
+            #[arg(long, default_value = nanosb_cli::volume_cli::DEFAULT_SIZE, value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: u64,
+        },
+        /// List the volumes of this device
+        Ls,
+        /// Save the present content as a version that is kept
+        Save { name: String },
+        /// List the saved versions, newest first
+        Versions { name: String },
+        /// Go back to a saved version. The present content is saved first.
+        Restore {
+            name: String,
+            /// The id of the version (`nanosb volume versions`)
+            version: String,
+        },
+        /// Make a new shared volume with the present content of another one, which
+        /// can also be a folder or a disk image and stays as it is
+        Copy {
+            name: String,
+            new_name: String,
+            /// The size of the new disk when the other one is a folder or a disk
+            /// image (default: 16g)
+            #[arg(long, value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: Option<u64>,
+        },
+        /// Make the disk of a shared volume larger. No sandbox may use it
+        Grow {
+            name: String,
+            /// The new size, such as 32g. A disk never gets smaller.
+            #[arg(value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: u64,
+        },
+        /// List the files in a shared volume whose names are known for secrets,
+        /// such as keys, tokens and .env files. Nothing is opened or changed
+        Secrets { name: String },
+        /// Remove a volume with its saved versions
+        Rm { name: String },
+    }
+
+    #[derive(Tabled)]
+    struct VolumeRow {
+        #[tabled(rename = "NAME")]
+        name: String,
+        #[tabled(rename = "KIND")]
+        kind: &'static str,
+        #[tabled(rename = "SIZE")]
+        size: String,
+    }
+
+    #[derive(Tabled)]
+    struct VersionRow {
+        #[tabled(rename = "VERSION")]
+        id: String,
+        #[tabled(rename = "SAVED")]
+        saved: String,
+        #[tabled(rename = "WHY")]
+        why: &'static str,
     }
 
     /// Image info for table display
@@ -938,6 +1016,7 @@ mod cli {
                 env,
                 env_file,
                 ports,
+                volumes,
                 timeout,
                 disk,
                 max_pids,
@@ -960,6 +1039,7 @@ mod cli {
                     &env,
                     env_file.as_deref(),
                     &port_pairs,
+                    &volumes,
                     timeout,
                     disk,
                     max_pids,
@@ -1010,6 +1090,7 @@ mod cli {
             Some(Commands::Cache { action }) => match action {
                 CacheAction::Prune { all } => cmd_cache_prune(all, cli.format).await,
             },
+            Some(Commands::Volume { action }) => cmd_volume(action, cli.format),
             Some(Commands::Projects) => cmd_projects(cli.format).await,
             Some(Commands::ProjectsForget { path }) => cmd_projects_forget(&path, cli.format).await,
             Some(Commands::HostSupervise {
@@ -1171,6 +1252,98 @@ mod cli {
     }
 
     /// List cached images
+    fn cmd_volume(action: VolumeAction, format: OutputFormat) -> anyhow::Result<()> {
+        use nanosb_cli::volume_cli as volumes;
+        let json = matches!(format, OutputFormat::Json);
+        let show = |value: serde_json::Value, text: String| -> anyhow::Result<()> {
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&value)?),
+                false => println!("{text}"),
+            }
+            Ok(())
+        };
+        match action {
+            VolumeAction::Create { name, size } => {
+                let made = volumes::create(&name, size)?;
+                let text = format!(
+                    "Volume '{name}' created. Attach it with: nanosb run --volume '{name}:/PATH' <image>"
+                );
+                show(serde_json::to_value(made)?, text)
+            }
+            VolumeAction::Ls => {
+                let all = volumes::list()?;
+                let rows = all.iter().map(|v| VolumeRow {
+                    name: v.name.clone(),
+                    kind: volumes::kind(v),
+                    size: volumes::usage(v),
+                });
+                let text = match all.is_empty() {
+                    true => "No volumes. Make one with: nanosb volume create <name>".to_string(),
+                    false => Table::new(rows).to_string(),
+                };
+                show(serde_json::to_value(&all)?, text)
+            }
+            VolumeAction::Save { name } => {
+                let saved = volumes::save(&name)?;
+                let mut text = format!("Volume '{name}' saved as {}", saved.id);
+                if let Some(notice) = &saved.notice {
+                    text.push_str(&format!("\n{notice}"));
+                }
+                show(serde_json::to_value(&saved)?, text)
+            }
+            VolumeAction::Versions { name } => {
+                let all = volumes::versions(&name)?;
+                let rows = all.iter().map(|c| VersionRow {
+                    id: c.id.clone(),
+                    saved: chrono::DateTime::from_timestamp_millis(c.created_at_ms as i64)
+                        .map(|t| format_duration(chrono::Utc::now() - t))
+                        .unwrap_or_default(),
+                    why: volumes::reason(c),
+                });
+                let text = match all.is_empty() {
+                    true => format!("Volume '{name}' has no saved version yet"),
+                    false => Table::new(rows).to_string(),
+                };
+                show(serde_json::to_value(&all)?, text)
+            }
+            VolumeAction::Restore { name, version } => {
+                let restored = volumes::restore(&name, &version)?;
+                let text = format!(
+                    "Volume '{name}' is back at {version}. What it held before was saved first (nanosb volume versions '{name}')"
+                );
+                show(serde_json::to_value(restored)?, text)
+            }
+            VolumeAction::Copy {
+                name,
+                new_name,
+                size,
+            } => {
+                let made = volumes::copy(&name, &new_name, size)?;
+                show(
+                    serde_json::to_value(made)?,
+                    format!("Volume '{name}' copied to '{new_name}'"),
+                )
+            }
+            VolumeAction::Grow { name, size } => {
+                let grown = volumes::grow(&name, size)?;
+                let text = format!("Volume '{name}' is larger now: {}", volumes::usage(&grown));
+                show(serde_json::to_value(grown)?, text)
+            }
+            VolumeAction::Secrets { name } => {
+                let found = volumes::secrets(&name)?;
+                let text = volumes::secrets_text(&name, &found);
+                show(serde_json::to_value(found)?, text)
+            }
+            VolumeAction::Rm { name } => {
+                volumes::remove(&name)?;
+                show(
+                    serde_json::json!({ "removed": name }),
+                    format!("Volume '{name}' removed"),
+                )
+            }
+        }
+    }
+
     async fn cmd_images(format: OutputFormat) -> anyhow::Result<()> {
         let manager = ImageManager::with_default_cache()?;
         let images = manager.list().await?;
@@ -1440,7 +1613,10 @@ mod cli {
                 nanosb_host::apply::apply_planned(
                     &planned,
                     &manifest,
-                    &nanosb_host::apply::SupervisorBackend::default(),
+                    &nanosb_host::apply::SupervisorBackend {
+                        flush: Some(nanosb_cli::host_volumes::flush_users),
+                        ..Default::default()
+                    },
                     false,
                 )
                 .map_err(|f| f.error)
@@ -1940,6 +2116,7 @@ mod cli {
         env_args: &[String],
         env_files: &[String],
         ports: &[(u16, u16)],
+        volumes: &[nanosb_protocol::MountSpec],
         timeout: u32,
         disk: u64,
         max_pids: u32,
@@ -1994,17 +2171,28 @@ mod cli {
             config.command_args = command[1..].to_vec();
         }
 
+        if !volumes.is_empty() {
+            for volume in volumes {
+                config
+                    .mounts
+                    .push(nanosb_host::spec::mount_spec_to_mount(volume)?);
+            }
+            nanosb_host::home_volume::part_homes(&mut config);
+            let client = SupervisorClient::new(sandbox_name);
+            nanosb_cli::deploy::prepare_shared_volumes(&mut config, client.sandbox_dir())?;
+        }
+
         // Optional exec channel: stage the guest agent and bridge a host vsock
         // socket so `nanosb exec` can run commands in this sandbox.
         let mut extra_mounts: Vec<runtime::config::ExtraMount> = Vec::new();
-        if exec {
+        // On a folder root the agent also mounts the volumes.
+        let mounts_volumes = !volumes.is_empty() && runtime::config::image_root_is_folder();
+        if exec || mounts_volumes {
             let sandbox_dir = SupervisorClient::new(sandbox_name)
                 .sandbox_dir()
                 .to_path_buf();
             let agent_dir = sandbox_dir.join("agent");
             let guest_path = nanosb_cli::deploy::stage_exec_agent(&agent_dir)?;
-            let exec_sock = sandbox_dir.join("exec.sock");
-            let _ = std::fs::remove_file(&exec_sock);
             extra_mounts.push(runtime::config::ExtraMount {
                 tag: "agent".to_string(),
                 host_path: agent_dir.to_string_lossy().to_string(),
@@ -2012,15 +2200,19 @@ mod cli {
                 readonly: false,
                 give: false,
             });
-            config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-            config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
-            // With no user command, PID 1 is the agent itself; otherwise the
-            // workload stays PID 1 and the agent runs resident alongside it.
-            if command.is_empty() {
-                config.command = Some(guest_path);
-                config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
-            } else {
-                config.exec_agent = Some(guest_path);
+            if exec {
+                let exec_sock = sandbox_dir.join("exec.sock");
+                let _ = std::fs::remove_file(&exec_sock);
+                config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+                config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
+                // With no user command, PID 1 is the agent itself; otherwise the
+                // workload stays PID 1 and the agent runs resident alongside it.
+                if command.is_empty() {
+                    config.command = Some(guest_path);
+                    config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
+                } else {
+                    config.exec_agent = Some(guest_path);
+                }
             }
         }
         let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
@@ -2197,6 +2389,7 @@ mod cli {
         env_args: &[String],
         env_file: Option<&str>,
         ports: &[(u16, u16)],
+        volumes: &[nanosb_protocol::MountSpec],
         timeout: u32,
         disk: u64,
         max_pids: u32,
@@ -2229,6 +2422,7 @@ mod cli {
             env_args,
             &env_files,
             ports,
+            volumes,
             timeout,
             disk,
             max_pids,
@@ -3841,6 +4035,8 @@ const EXIT_BROKEN_PIPE: i32 = 141;
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
+    #[cfg(unix)]
+    runtime::runtime::volume_vm::boot_if_asked();
     // Not for the other commands: the user's programs start from them.
     let mode = std::env::args().nth(1);
     if matches!(mode.as_deref(), Some("internal-boot-vm" | "__supervise")) {

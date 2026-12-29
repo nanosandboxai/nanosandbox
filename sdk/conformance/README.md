@@ -11,13 +11,13 @@ sdk/conformance/
 ├── README.md      # this file
 ├── builders.json  # the specs every SDK's builders must make (SPEC.md §4)
 ├── late_error.json # streams that end with an error frame (SPEC.md §4)
-├── scenarios/     # 40 scripted scenario JSON files
+├── scenarios/     # 41 scripted scenario JSON files
 ├── live/          # the live corpus: cases against real sandboxes (below)
 └── live-methods.json # the SDK method behind each live step, and who lacks it
 ```
 
 Helper-only scenarios for verbs the language SDKs do not wrap yet (currently
-`images` and the host-level, name-less volume verbs) live in `crates/conformance/scenarios/` and are run only by the Rust
+`images`) live in `crates/conformance/scenarios/` and are run only by the Rust
 reference driver (`cargo test -p nanosb-conformance`).
 
 ## What this verifies
@@ -37,7 +37,7 @@ The corpus covers:
 | fs | write/read, read_to_string, write_stream (fs_data chunks), list/stat/exists, mkdir/remove_dir, copy/rename, copy_from_host/copy_to_host |
 | logs | tail + cursor, follow (event stream), source filter |
 | metrics | snapshot, metrics_stream |
-| volumes | create/list/get/remove, mount_add |
+| volumes | create/list/get/remove, mount_add; shared volumes: attach by name, save, list versions, restore, copy, on the host without a sandbox |
 | secrets | set/list/remove (values redacted) |
 | snapshots | create/list/restore/fork/remove |
 | errors | not_found, invalid_state, bad_request, unsupported |

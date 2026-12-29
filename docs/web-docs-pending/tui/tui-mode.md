@@ -44,7 +44,7 @@ variable changed.
 
 `/add <agent> --project <path>` gives the sandbox its own clone of the
 project (`git clone --local`, on a `nanosb/<id>` branch), and that clone is
-what the sandbox mounts at `/home/developer`. The agent's edits stay in the
+what the sandbox has at `/home/developer/<project>`. The agent's edits stay in the
 clone: your folder changes only when you bring them over with `/sync` (fetches
 the agent's commits to `refs/nanosb/<id>`) or `/apply`. `/diff`, `/status`
 and `/discard` work on the clone. A folder that is not a git repository is

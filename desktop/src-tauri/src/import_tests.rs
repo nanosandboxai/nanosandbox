@@ -212,6 +212,7 @@ fn cli_then_desktop_apply_same_file_is_unchanged() {
         let name = &c.sandbox.name;
         let p = nanosb_host::apply::plan_apply(c, &root.join(name), false).unwrap();
         write_state(&root, name, &config_hash(&p.config_json));
+        std::fs::write(root.join(name).join("config.json"), &p.config_json).unwrap();
         socks.push(listen(&root, name));
     }
     let p = preview(&file, false, None, &root).unwrap();
@@ -607,6 +608,7 @@ fn import_started_is_not_created() {
     let (_, web) = cli.iter().find(|(_, c)| c.sandbox.name == "web").unwrap();
     let p = nanosb_host::apply::plan_apply(web, &root.join("web"), false).unwrap();
     write_state(&root, "web", &config_hash(&p.config_json));
+    std::fs::write(root.join("web/config.json"), &p.config_json).unwrap();
     // ... and `db` does not exist yet: the import creates it.
     let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
         write_state(&root, &p.name, "h");

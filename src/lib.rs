@@ -3,7 +3,10 @@ pub mod deploy;
 pub mod doctor;
 pub mod gitcmd;
 pub mod helper;
+pub mod host_volumes;
 pub mod images;
 pub mod supervisor;
 #[cfg(feature = "tui")]
 pub mod tui;
+pub mod volume_cli;
+pub mod volume_helper;

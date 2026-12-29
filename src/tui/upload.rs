@@ -100,14 +100,26 @@ fn resolve_within_root(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Map a guest upload path (`/home/developer/...`) onto the host mount root.
+/// The panel's project: its folder on the host, and where the guest has it.
+#[derive(Debug, Clone)]
+pub struct MountRoot {
+    pub host: PathBuf,
+    pub guest: String,
+}
+
+/// Map a guest upload path onto the host folder of the project.
 ///
-/// Returns `None` if the path does not start with the guest home or if the
-/// resolved host path escapes the mount root.
-pub fn host_upload_path(mount_root: &Path, remote_path: &str) -> Option<PathBuf> {
-    let rel = remote_path.strip_prefix("/home/developer")?;
-    let rel = rel.trim_start_matches('/');
-    resolve_within_root(mount_root, Path::new(rel))
+/// Returns `None` if the guest path is not in the project, or if the resolved
+/// host path escapes it.
+pub fn host_upload_path(root: &MountRoot, remote_path: &str) -> Option<PathBuf> {
+    let rel = Path::new(remote_path).strip_prefix(&root.guest).ok()?;
+    resolve_within_root(&root.host, rel)
+}
+
+/// Where uploads go: into the project when it is the guest home, as in sandboxes of
+/// older versions, else beside it.
+fn upload_path(filename: &str) -> String {
+    format!("{UPLOAD_DIR}/{filename}")
 }
 
 /// Write upload bytes into the panel's virtiofs workspace mount.
@@ -115,16 +127,19 @@ pub fn host_upload_path(mount_root: &Path, remote_path: &str) -> Option<PathBuf>
 /// The guest sees the same bytes at `remote_path` because the mount is shared.
 /// Returns an error if the resolved path escapes the mount root.
 pub async fn fs_upload(
-    mount_root: &Path,
+    mount_root: &MountRoot,
     remote_path: &str,
     local_data: &[u8],
 ) -> Result<u64, String> {
-    let host_path = host_upload_path(mount_root, remote_path)
-        .ok_or_else(|| format!("unsupported upload path: {}", remote_path))?;
+    let host_path = host_upload_path(mount_root, remote_path).ok_or_else(|| {
+        "the sandbox does not answer, so the file cannot be put into its home; try again"
+            .to_string()
+    })?;
     // The clone is agent-writable, so a symlinked parent or destination could
     // redirect the host write outside the mount root. Canonicalize the created
     // parent and reject symlink destinations before writing.
     let root = mount_root
+        .host
         .canonicalize()
         .map_err(|e| format!("Canonicalize mount root: {}", e))?;
     if let Some(parent) = host_path.parent() {
@@ -213,7 +228,7 @@ pub fn exec_upload(sock: &Path, remote_path: &str, data: &[u8]) -> Result<u64, S
 /// Checks file size BEFORE reading, rejects symlink sources, and ensures the
 /// destination path stays within `/home/developer/.uploads/<basename>`.
 pub fn spawn_file_upload(
-    mount_root: Option<PathBuf>,
+    mount_root: Option<MountRoot>,
     host_path: PathBuf,
     exec_sock: Option<PathBuf>,
     panel_id: u64,
@@ -224,7 +239,7 @@ pub fn spawn_file_upload(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown".to_string());
-        let remote_path = format!("{}/{}", UPLOAD_DIR, filename);
+        let remote_path = upload_path(&filename);
 
         let Some(mount_root) = mount_root else {
             let _ = tx.send(AppEvent::UploadFailed {
@@ -338,7 +353,7 @@ async fn try_exec_upload(
 
 /// Spawn an async upload task for raw bytes (e.g. clipboard image).
 pub fn spawn_bytes_upload(
-    mount_root: Option<PathBuf>,
+    mount_root: Option<MountRoot>,
     data: Vec<u8>,
     filename: String,
     exec_sock: Option<PathBuf>,
@@ -346,7 +361,7 @@ pub fn spawn_bytes_upload(
     tx: mpsc::UnboundedSender<AppEvent>,
 ) {
     tokio::spawn(async move {
-        let remote_path = format!("{}/{}", UPLOAD_DIR, filename);
+        let remote_path = upload_path(&filename);
 
         let Some(mount_root) = mount_root else {
             let _ = tx.send(AppEvent::UploadFailed {
@@ -513,6 +528,14 @@ mod tests {
 
     // --- host_upload_path ---
 
+    /// A project at the guest home, as older versions put it.
+    fn at_home(host: &Path) -> MountRoot {
+        MountRoot {
+            host: host.to_path_buf(),
+            guest: "/home/developer".into(),
+        }
+    }
+
     #[test]
     fn test_host_upload_path_normal() {
         let dir = tempfile::tempdir().unwrap();
@@ -520,7 +543,7 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         let file_path = sub.join("foo.txt");
         std::fs::write(&file_path, b"data").unwrap();
-        let result = host_upload_path(dir.path(), "/home/developer/sub/foo.txt");
+        let result = host_upload_path(&at_home(dir.path()), "/home/developer/sub/foo.txt");
         assert!(result.is_some());
         assert_eq!(result.unwrap(), file_path.canonicalize().unwrap());
     }
@@ -528,7 +551,7 @@ mod tests {
     #[test]
     fn test_host_upload_path_traversal_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let result = host_upload_path(dir.path(), "/home/developer/../../etc/passwd");
+        let result = host_upload_path(&at_home(dir.path()), "/home/developer/../../etc/passwd");
         assert!(
             result.is_none(),
             "traversal via .. in remote path must be rejected"
@@ -538,9 +561,15 @@ mod tests {
     #[test]
     fn test_host_upload_path_non_workspace_prefix() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(host_upload_path(dir.path(), "/tmp/foo").is_none());
+        let mut root = at_home(dir.path());
+        assert!(host_upload_path(&root, "/tmp/foo").is_none());
         // The guest home alone maps to the mount root itself (valid).
-        assert!(host_upload_path(dir.path(), "/home/developer").is_some());
+        assert!(host_upload_path(&root, "/home/developer").is_some());
+        // In a folder of its own the project does not hold the home's uploads.
+        root.guest = "/home/developer/app".into();
+        assert!(host_upload_path(&root, "/home/developer/.uploads/a.png").is_none());
+        assert!(host_upload_path(&root, "/home/developer/app/a.png").is_some());
+        assert!(host_upload_path(&root, "/home/developer/apple").is_none());
     }
 
     // --- spawn_file_upload (async, integration-style) ---
@@ -579,7 +608,7 @@ mod tests {
             assert!(st.status.success(), "mklink /J failed: {st:?}");
         }
 
-        let mount_root = dir.path().to_path_buf();
+        let mount_root = at_home(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         spawn_file_upload(Some(mount_root), link, None, 0, tx);
@@ -600,7 +629,7 @@ mod tests {
         let (_dir, path) = make_temp_file(&[0u8; (MAX_UPLOAD_SIZE + 1) as usize]);
         let (tx, mut rx) = mpsc::unbounded_channel();
 
-        spawn_file_upload(Some(mount_dir.path().to_path_buf()), path, None, 0, tx);
+        spawn_file_upload(Some(at_home(mount_dir.path())), path, None, 0, tx);
 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let event = rx.try_recv().unwrap();
@@ -618,7 +647,7 @@ mod tests {
         let (_dir, path) = make_temp_file(b"hello world");
         let (tx, mut rx) = mpsc::unbounded_channel();
 
-        spawn_file_upload(Some(mount_dir.path().to_path_buf()), path, None, 0, tx);
+        spawn_file_upload(Some(at_home(mount_dir.path())), path, None, 0, tx);
 
         // Events until it is over (a busy machine may take a while).
         let mut started = false;

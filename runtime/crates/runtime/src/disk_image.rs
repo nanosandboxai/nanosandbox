@@ -187,37 +187,22 @@ mod build {
         Ok(out)
     }
 
-    /// A writable disk of `bytes`: with a journal, whatever kills its VM.
-    fn writable_options(bytes: u64) -> ImageOptions {
-        let mut opts = ImageOptions::new(bytes);
-        opts.label = b"nanosb-rw".to_vec();
-        opts.journal = true;
-        opts
-    }
-
     /// An empty ext4 file system of `bytes` (sparse, with a journal) at `path`.
     pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
-        create_disk(path, writable_options(bytes))
+        create_disk(path, ImageOptions::writable(bytes))
     }
 
     /// [`create_writable_disk`] with the UUID `uuid`.
     pub fn create_marked_disk(path: &Path, bytes: u64, uuid: [u8; 16]) -> Result<()> {
-        let mut opts = writable_options(bytes);
-        opts.uuid = uuid;
+        let opts = ImageOptions {
+            uuid,
+            ..ImageOptions::writable(bytes)
+        };
         create_disk(path, opts)
     }
 
     fn create_disk(path: &Path, opts: ImageOptions) -> Result<()> {
-        let tmp = path.with_extension("tmp");
-        let b = ImageBuilder::create(&tmp, opts).map_err(|e| ext4_err("create disk", e))?;
-        b.finish().map_err(|e| ext4_err("create disk", e))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            Error::SandboxCreationFailed(format!(
-                "put the new disk {} in place: {e}",
-                path.display()
-            ))
-        })?;
-        Ok(())
+        nanosb_ext4::create_disk(path, opts).map_err(|e| ext4_err("create disk", e))
     }
 
     /// Move the spare empty writable disk of `bytes` from `spare_dir` to
@@ -274,7 +259,7 @@ mod build {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = spare.with_extension(format!("partial-{}-{n}", std::process::id()));
-        let built = ImageBuilder::create(&tmp, writable_options(bytes))
+        let built = ImageBuilder::create(&tmp, ImageOptions::writable(bytes))
             .and_then(|b| b.finish())
             .map_err(|e| ext4_err("spare disk", e));
         if let Err(e) = built {

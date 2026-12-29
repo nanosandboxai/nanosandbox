@@ -63,9 +63,25 @@
         "options": { "type": "array", "items": { "type": "string" } },
         "uid": { "type": "integer" },
         "gid": { "type": "integer" },
-        "volume": { "type": "string" }
+        "volume": { "type": "string" },
+        "required": { "type": "boolean" }
       },
-      "required": ["host_path", "guest_path"],
+      "required": ["guest_path"],
+      "dependentSchemas": {
+        "required": {
+          "if": { "properties": { "required": { "const": true } } },
+          "then": { "required": ["host_path", "disk_image", "fstype"] }
+        }
+      },
+      "if": { "required": ["volume"] },
+      "then": { "properties": { "host_path": { "const": "" } } },
+      "else": {
+        "anyOf": [
+          { "required": ["host_path"] },
+          { "properties": { "tmpfs": { "const": true } }, "required": ["tmpfs"] },
+          { "properties": { "mount_type": { "const": "tmpfs" } }, "required": ["mount_type"] }
+        ]
+      },
       "additionalProperties": false
     },
     "NetworkSpec": {

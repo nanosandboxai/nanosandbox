@@ -661,6 +661,29 @@ pub fn safe_add_vsock(ctx_id: u32, tsi_features: u32) -> Result<(), String> {
     }
 }
 
+/// Make the block device `device` of the guest (`/dev/vda`: the first disk) its
+/// root. No folder of the host is shared for it then.
+pub fn safe_set_root_disk_remount(ctx_id: u32, device: &str, fstype: &str) -> Result<(), String> {
+    let c_device = to_cstring(device).ok_or_else(|| "Invalid device".to_string())?;
+    let c_fstype = to_cstring(fstype).ok_or_else(|| "Invalid fstype".to_string())?;
+    let ret = unsafe {
+        krun_set_root_disk_remount(
+            ctx_id as c_uint,
+            c_device.as_ptr(),
+            c_fstype.as_ptr(),
+            std::ptr::null(),
+        )
+    };
+    if ret < 0 {
+        Err(format!(
+            "krun_set_root_disk_remount failed with code {}",
+            ret
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn safe_disable_implicit_vsock(ctx_id: u32) -> Result<(), String> {
     let ret = unsafe { krun_disable_implicit_vsock(ctx_id as c_uint) };
     if ret < 0 {

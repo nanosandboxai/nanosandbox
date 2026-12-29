@@ -131,6 +131,76 @@ func (c *SandboxClient) Snapshots() ([]JsonValue, error) {
 	return arr, nil
 }
 
+// The volume calls below send no sandbox name: the helper answers from the
+// host's volumes, and no sandbox has to run.
+
+// VolumeCreate creates a volume of the host from a spec (VolumeBuilder.Build).
+func (c *SandboxClient) VolumeCreate(spec JsonValue) (JsonValue, error) {
+	req := JsonObjectValue()
+	req.Set("type", JsonStringValue("volume_create"))
+	req.Set("volume", spec)
+	return c.Call(req)
+}
+
+// VolumeList lists the volumes of the host.
+func (c *SandboxClient) VolumeList() ([]JsonValue, error) {
+	resp, err := c.Call(JsonObjectValue().SetT("type", JsonStringValue("volume_list")))
+	if err != nil {
+		return nil, err
+	}
+	vols, _ := resp.GetArr("volumes")
+	return vols, nil
+}
+
+// VolumeGet fetches the info of one volume of the host.
+func (c *SandboxClient) VolumeGet(volume string) (JsonValue, error) {
+	return c.Call(volumeRequest("volume_get", volume))
+}
+
+// VolumeRemove removes a volume of the host.
+func (c *SandboxClient) VolumeRemove(volume string) error {
+	_, err := c.Call(volumeRequest("volume_remove", volume))
+	return err
+}
+
+// VolumeCheckpoint saves the present content of a shared volume as a version.
+func (c *SandboxClient) VolumeCheckpoint(volume string) (JsonValue, error) {
+	return c.Call(volumeRequest("volume_checkpoint", volume))
+}
+
+// VolumeCheckpoints lists the saved versions of a shared volume, newest first.
+func (c *SandboxClient) VolumeCheckpoints(volume string) ([]JsonValue, error) {
+	resp, err := c.Call(volumeRequest("volume_checkpoints", volume))
+	if err != nil {
+		return nil, err
+	}
+	checkpoints, _ := resp.GetArr("checkpoints")
+	return checkpoints, nil
+}
+
+// VolumeRestore puts a shared volume back to a saved version. Its present
+// content is saved first. It fails with invalid_state while a sandbox uses the
+// volume.
+func (c *SandboxClient) VolumeRestore(volume, checkpoint string) (JsonValue, error) {
+	req := volumeRequest("volume_restore", volume)
+	req.Set("checkpoint", JsonStringValue(checkpoint))
+	return c.Call(req)
+}
+
+// VolumeCopy copies a shared volume to a new one.
+func (c *SandboxClient) VolumeCopy(volume, newName string) (JsonValue, error) {
+	req := volumeRequest("volume_copy", volume)
+	req.Set("new_name", JsonStringValue(newName))
+	return c.Call(req)
+}
+
+func volumeRequest(verb, volume string) JsonValue {
+	req := JsonObjectValue()
+	req.Set("type", JsonStringValue(verb))
+	req.Set("volume", JsonStringValue(volume))
+	return req
+}
+
 // Get fetches a sandbox's info by name.
 func (c *SandboxClient) Get(name string) (JsonValue, error) {
 	req := JsonObjectValue()

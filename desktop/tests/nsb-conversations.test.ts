@@ -45,6 +45,7 @@ const LIST: SessionList = {
   unsaved: false, partial: false,
   supported: true,
   readable: true,
+  why: null,
   can_delete: true,
   in_use: []
 };
@@ -135,6 +136,12 @@ describe("nsb-conversations", () => {
     stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: false }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved conversations. Try again."));
+    el.remove();
+    clearIpc();
+    const why = "The conversations are in the project's home volume. Start the sandbox to see them.";
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: false, why }) });
+    el = await mount();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe(why));
     el.remove();
     clearIpc();
     stubIpc({

@@ -326,7 +326,7 @@ are in [`docs/desktop.md`](docs/desktop.md).
 
 Eight protocol clients — **Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin** —
 plus a language-agnostic conformance harness, all speaking protocol **v1.0.0**
-(40 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
+(41 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
 READMEs under `sdk/<lang>/`.
 
 ```bash
@@ -406,6 +406,7 @@ scripts/tui-smoke.sh
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
 nanosb run <image> [cmd]       # Run a command in a new sandbox and end with its exit code (127: not found; it says why)
+                               # (--volume <name>:/path[:ro] attaches a shared volume)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
@@ -430,6 +431,15 @@ nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one;
                                #   with --no-limits however large it is)
 nanosb sessions [--project P]  # List saved sessions
+nanosb volume create <name> [--size 16g]  # Make a shared volume: a disk that goes from sandbox to sandbox
+nanosb volume ls | rm <name>   # List or remove volumes
+nanosb volume save <name>      # Save its content as a version (also while a sandbox uses it)
+nanosb volume versions <name>  # List the saved versions; each stop of a sandbox saves one
+nanosb volume restore <name> <version>    # Go back to a version
+nanosb volume copy <name> <new-name> [--size 16g]  # Make a new volume with the same content
+                               #   (--size: when <name> is a folder or a disk image)
+nanosb volume grow <name> <size>          # Make its disk larger, such as 32g; never smaller
+nanosb volume secrets <name>   # List files that look like secrets, by name; changes nothing
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
@@ -618,7 +628,7 @@ defaults:
   disk: 20480             # per-sandbox disk quota in MB (0 = unlimited)
   max_pids: 512           # guest process cap (0 = default 512)
   permissions: default
-  workdir: /home/developer  # guest working directory (default: the guest home)
+  workdir: /home/developer  # guest working directory (default: the project, else the guest home)
   workspace:
     mode: shared          # isolated | shared: where the TUI's panels and, on
                           # Windows, `nanosb apply` work; see "nanosb apply works
@@ -666,8 +676,9 @@ sandboxes:
     project:              # nanosb apply mounts this folder directly (no clone)
       path: .
       branch: main
-      mount_point: /home/developer
+      mount_point: /home/developer/my-app  # default: a folder in the home, named after the project
       auto_sync: false
+    home_volume: true     # the project's home volume: true (default) | copy (a copy when it is in use) | false
 
   codex:
     image: codex
@@ -678,7 +689,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Refactor the module in /home/developer."
+    prompt: "Refactor the module in the project."
 
   cursor:
     type: cursor
@@ -693,7 +704,7 @@ sandboxes:
     type: opencode
     image: opencode
     auto_mode: true
-    prompt: "Scan the project in /home/developer for TODOs."
+    prompt: "Scan the project for TODOs."
 
   aider:
     type: aider
@@ -717,7 +728,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Scan the project in /home/developer for TODOs."
+    prompt: "Scan the project for TODOs."
     agent_config:
       .omo/omo.jsonc: |
         {
@@ -738,7 +749,7 @@ sandboxes:
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Refactor the module in /home/developer."
+    prompt: "Refactor the module in the project."
 
   oh-my-claude:
     type: oh-my-claude
@@ -746,7 +757,7 @@ sandboxes:
     env:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
     auto_mode: true
-    prompt: "Audit the codebase in /home/developer."
+    prompt: "Audit the codebase."
 ```
 
 Bare agent image names (`claude`, `codex`, `goose`, `cursor`, `opencode`,
@@ -755,10 +766,19 @@ Bare agent image names (`claude`, `codex`, `goose`, `cursor`, `opencode`,
 `ghcr.io/nanosandboxai/nanosandbox/<name>:latest`; any other bare name
 resolves to the matching Docker Hub library image.
 
-The guest working directory and the project mount point default to the guest
-user's **home directory** (`/home/developer`). There is no mandatory
-`/workspace`: set `workdir` or `project.mount_point` explicitly when your agent
-should start in a different directory.
+A project is mounted in a folder of its own inside the guest user's home, named
+after it (`/home/developer/<project>`), and the agent starts there. Without a
+project the working directory is the home (`/home/developer`). There is no
+mandatory `/workspace`: set `workdir` or `project.mount_point` explicitly when
+your agent should start in a different directory. A sandbox that an earlier
+version made with its project at the home itself keeps it there; write
+`mount_point: /home/developer` to have it so in a new one.
+
+The home itself is the project's **home volume**: the next sandbox of the project
+has the files, tools, settings and agent conversations of the last one. A volume
+holds what belongs to the project and no sign-ins: agents and tools such as `gh`,
+`aws`, `docker` and `ssh` keep theirs in the sandbox itself ([decision](docs/decisions/shared-volumes.md#home-volumes)). Only one sandbox can
+write to it; `home_volume: copy` starts another one with a copy.
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or
 misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`
@@ -891,7 +911,7 @@ sandbox (`malformed detached leader authority`).
 
 A sandbox created with a git project (`/add --project`, the desktop's *Git
 repo*) works in an isolated clone of it: the clone, on its own `nanosb/<id>`
-branch, is what is mounted at `/home/developer`, so your folder changes only
+branch, is what the sandbox has as `/home/developer/<project>`, so your folder changes only
 through `/sync` / `/apply` (or your own `git fetch`). A folder that is not a git
 repository is mounted directly (the agent works in the folder; nothing is
 copied). For a folder holding several repositories, each is cloned and the

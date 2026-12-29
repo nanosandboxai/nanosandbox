@@ -664,6 +664,14 @@ pub(crate) async fn shut_down(
         }
     }
 
+    // Suspend when: project is mounted AND /quit (not /destroy). Else fully teardown.
+    let should_suspend = app.project_path.is_some() && !app.destroy_on_quit;
+    if should_suspend {
+        for why in note_home_conversations(app) {
+            eprintln!("{why}");
+        }
+    }
+
     // Stop the supervisor-backed sandboxes first: their agents write to the
     // clones until then. (/quit used to leave the supervisor, its VM and
     // gvproxy running.) The session is saved below, so `nanosb -r` can redeploy.
@@ -710,10 +718,6 @@ pub(crate) async fn shut_down(
             "A /discard did not end: that clone may be reset in part. Try it again in the next session."
         );
     }
-
-    // Determine whether to suspend (preserve session) or fully teardown.
-    // Suspend when: project is mounted AND /quit (not /destroy).
-    let should_suspend = app.project_path.is_some() && !app.destroy_on_quit;
 
     if should_suspend {
         // Suspend session: auto-commit + sync but keep clones alive.
@@ -2621,18 +2625,19 @@ pub(crate) fn start_panel(
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    start_panel_as(app, config, panel_id, false, tx);
+    start_panel_as(app, config, panel_id, false, None, tx);
 }
 
 /// [`start_panel`]; with `stop_first` the sandbox is stopped if it runs, and
 /// started anew with `config`, which an in-place restart does not read.
 ///
-/// A panel that has a project clone goes on in it.
+/// A panel that has a project clone goes on in it. `home`: of a new sandbox, claimed.
 fn start_panel_as(
     app: &mut App,
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     stop_first: bool,
+    home: Option<ClaimedHome>,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut kept = None;
@@ -2684,6 +2689,31 @@ fn start_panel_as(
                 return StartEnd::Left(why);
             }
         }
+        // Held until it runs. (A copy stays when it does not: /restart starts it with that.)
+        let _claim = match home {
+            None => None,
+            Some((home, mut claim)) => {
+                let volumes = nanosb_host::volumes::VolumeRegistry::new();
+                let made = tokio::task::spawn_blocking(move || {
+                    let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
+                    let flush =
+                        |disk: &std::path::Path| crate::host_volumes::flush_users(&sandboxes, disk);
+                    home.make_volume(&volumes, &flush, &mut claim)
+                        .map_err(|e| format!("the home volume '{}': {e}", home.volume))?;
+                    Ok(claim)
+                });
+                match made.await.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(claim) => Some(claim),
+                    Err(error) => {
+                        let _ = tx.send(AppEvent::SandboxFailed {
+                            panel_id,
+                            error: error.clone(),
+                        });
+                        return StartEnd::Left(error);
+                    }
+                }
+            }
+        };
         let given_up = nanosb_host::deploy::asked_work(&supervisor_sandbox_dir(&sandbox_name));
         if own_disk && given_up.is_some() {
             return start_as_it_is(config, panel_id, &tx, cancelled).await;
@@ -3268,7 +3298,7 @@ fn rerun_panel(app: &mut App, idx: usize, tx: &mpsc::UnboundedSender<AppEvent>) 
         return;
     }
     show_reconnecting(&mut app.panels[idx]);
-    start_panel_as(app, config, panel_id, true, tx);
+    start_panel_as(app, config, panel_id, true, None, tx);
 }
 
 /// `panel` waits for a new terminal.
@@ -3475,6 +3505,22 @@ pub(crate) async fn handle_key_event(
         key.code,
         KeyCode::Char('y' | 'Y' | 'n' | 'N') | KeyCode::Esc
     );
+    let messages = &app.system_messages;
+    let shown = |question: &str| messages.iter().any(|m| m.content == question);
+    app.offered_home.take_if(|offer| !shown(&offer.question));
+    if app.offered_home.is_some() && !key.modifiers.intersects(chord) {
+        if let Some(offer) = app.offered_home.take_if(|_| answers) {
+            app.system_messages.clear();
+            let mut config = *offer.config;
+            config.home_volume = match key.code {
+                KeyCode::Char('y' | 'Y') => sandbox::HomeVolume::Copy,
+                KeyCode::Char('n' | 'N') => sandbox::HomeVolume::Off,
+                _ => return,
+            };
+            launch(app, *offer.panel, config, tx);
+        }
+        return;
+    }
     let messages = &app.system_messages;
     let shown = |question: &str| messages.iter().any(|m| m.content == question);
     app.offered_end.take_if(|offer| !shown(&offer.question));
@@ -5164,7 +5210,11 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
             let answers =
                 runtime::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
             let client = runtime::exec::ExecClient::new(&sock);
-            let args = nanosb_host::clone_ops::discard_guest_args(&base);
+            let place = sandbox
+                .as_deref()
+                .map(|n| nanosb_host::agent::project_place(&supervisor_sandbox_dir(n)));
+            let place = place.unwrap_or_else(|| sandbox::deploy::GUEST_HOME.into());
+            let args = nanosb_host::clone_ops::discard_guest_args_at(&place, &base);
             if answers.probe().is_err() {
                 return Guest::NotAsked;
             }
@@ -5194,6 +5244,15 @@ fn handle_discard(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     });
 }
 
+/// Where the panel's sandbox has its project.
+fn panel_project_place(panel: &super::app::AgentPanel) -> String {
+    let project = panel.original_config.as_ref();
+    project
+        .and_then(|c| c.sandbox.project.as_ref())
+        .map_or(sandbox::deploy::GUEST_HOME, |p| &p.mount_point)
+        .to_string()
+}
+
 /// `/mounts` — show the virtiofs/mount surface for the focused panel.
 fn handle_mounts(app: &mut App) {
     let panel = match app.panels.get(app.focused_panel) {
@@ -5203,8 +5262,10 @@ fn handle_mounts(app: &mut App) {
             return;
         }
     };
-    let lines = nanosb_host::clone_ops::mount_lines(&nanosb_host::clone_ops::mounts(
+    let place = panel_project_place(panel);
+    let lines = nanosb_host::clone_ops::mount_lines(&nanosb_host::clone_ops::mounts_at(
         panel.project_mount.as_ref(),
+        &place,
     ));
     push_panel_message(app, lines.join("\n"));
 }
@@ -5363,13 +5424,21 @@ fn copy_to_clipboard(text: &str) -> std::result::Result<(), String> {
 /// Get the focused panel's id, project mount root and exec socket, if available.
 fn panel_mount_root(
     app: &App,
-) -> Option<(u64, Option<std::path::PathBuf>, Option<std::path::PathBuf>)> {
+) -> Option<(
+    u64,
+    Option<super::upload::MountRoot>,
+    Option<std::path::PathBuf>,
+)> {
     let idx = app.focused_panel;
     let panel = app.panels.get(idx)?;
     let mount_root = panel
         .project_mount
         .as_ref()
-        .and_then(|pm| pm.worktree_base.clone());
+        .and_then(|pm| pm.worktree_base.clone())
+        .map(|host| super::upload::MountRoot {
+            host,
+            guest: panel_project_place(panel),
+        });
     let exec_sock = panel
         .supervisor_name()
         .map(|n| supervisor_sandbox_dir(n).join("exec.sock"))
@@ -6985,14 +7054,85 @@ fn add_agent(
         });
     }
 
-    // Store the config for session persistence. The panel title keeps the
+    // The panel title keeps the
     // user-supplied name when present, otherwise the agent name; the unique
     // sandbox name stays internal so two panels never collide on disk.
-    panel.original_config = Some(config.clone());
     panel.display_name = Some(
         name.map(str::to_string)
             .unwrap_or_else(|| agent.to_string()),
     );
+
+    launch(app, panel, config, tx);
+}
+
+/// Start the new panel of `/add`, or ask first when the home volume of its project is
+/// in use.
+fn launch(
+    app: &mut App,
+    panel: super::app::AgentPanel,
+    mut config: sandbox::AgentSandboxConfig,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    match home_of(&mut config) {
+        Ok(home) => show_and_start(app, panel, config, home, tx),
+        Err(e) => {
+            let (content, used) = match e.downcast::<nanosb_host::home_volume::InUse>() {
+                Ok(used) => (
+                    format!(
+                        "{used}.\nStart with a copy of it? What changes there stays in the copy.\n\
+                         (y: with a copy, n: with an empty home that ends with the sandbox, Esc: not at all)"
+                    ),
+                    true,
+                ),
+                Err(e) => (format!("Not started: {e}"), false),
+            };
+            app.set_system_message_persistent(ChatMessage {
+                role: MessageRole::System,
+                content: content.clone(),
+            });
+            if used {
+                app.offered_home = Some(super::app::OfferedHome {
+                    panel: Box::new(panel),
+                    config: Box::new(config),
+                    question: content,
+                });
+            }
+        }
+    }
+}
+
+/// The home volume of a new sandbox of `config`, claimed for its start.
+type ClaimedHome = (
+    nanosb_host::home_volume::Home,
+    nanosb_host::home_volume::Claim,
+);
+
+fn home_of(config: &mut sandbox::AgentSandboxConfig) -> anyhow::Result<Option<ClaimedHome>> {
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let dir = nanosb_host::supervisor::sandbox_dir(&config.sandbox.name);
+    let home = nanosb_host::home_volume::attach(config, &dir, &volumes)?;
+    home.map(|home| {
+        let claim = home.claim(&volumes)?;
+        Ok((home, claim))
+    })
+    .transpose()
+}
+
+fn show_and_start(
+    app: &mut App,
+    mut panel: super::app::AgentPanel,
+    config: sandbox::AgentSandboxConfig,
+    home: Option<ClaimedHome>,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    // Store the runtime config for session persistence.
+    panel.original_config = Some(config.clone());
+    if let Some(notice) = home.as_ref().and_then(|(home, _)| home.notice()) {
+        let _ = tx.send(AppEvent::StayingNotice(format!(
+            "{}: {notice}.",
+            config.sandbox.name
+        )));
+    }
 
     let panel_idx = app.push_panel(panel);
     let panel_id = app.panels[panel_idx].panel_id;
@@ -7001,7 +7141,7 @@ fn add_agent(
     app.focus_panel_input();
 
     // Spawn sandbox creation in the background so the event loop stays responsive.
-    start_panel(app, config, panel_id, tx);
+    start_panel_as(app, config, panel_id, false, home, tx);
 }
 
 /// The `/add --project` note for a folder that is not a git repository.
@@ -7130,9 +7270,10 @@ pub(crate) fn add_agent_from_config(
             config.sandbox.project = Some(sandbox::ProjectConfig {
                 path: project_path.clone(),
                 branch: None,
-                mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+                mount_point: String::new(),
                 auto_sync: app.settings.gitsync.auto_sync,
             });
+            config.sandbox.place_project();
         }
     } else {
         // Config has a project — just set auto_sync from settings.
@@ -7155,16 +7296,19 @@ pub(crate) fn add_agent_from_config(
         }
     }
 
-    // Store the runtime config for session persistence.
-    panel.original_config = Some(config.clone());
-
-    let panel_idx = app.push_panel(panel);
-    let panel_id = app.panels[panel_idx].panel_id;
-    app.focused_panel = panel_idx;
-    app.show_welcome = false;
-    app.focus_panel_input();
-
-    start_panel(app, config, panel_id, tx);
+    // Nobody is asked about the agents of a file: the others of a project start as they
+    // did before there were home volumes.
+    let home = match home_of(&mut config) {
+        Ok(home) => home,
+        Err(e) => {
+            let _ = tx.send(AppEvent::StayingNotice(format!(
+                "{}: {e}. It has a home that ends with it; `home_volume: copy` in the file starts it with a copy.",
+                config.sandbox.name
+            )));
+            None
+        }
+    };
+    show_and_start(app, panel, config, home, tx);
 }
 fn normalize_agent_name(agent_name: &str) -> &str {
     match agent_name {
@@ -7462,6 +7606,70 @@ fn detect_agent_session_id_from_state(
     Ok(None)
 }
 
+/// Whether the sandbox at `dir` has the conversations of its agent in its home volume.
+fn in_home(agent_name: &str, dir: &std::path::Path) -> bool {
+    let agent = normalize_agent_name(agent_name).parse();
+    agent.is_ok_and(|agent| nanosb_host::conversations::in_home(dir, agent))
+}
+
+/// Note which conversation each panel had, where only its running sandbox can tell: in the
+/// home volume. For the saved session, so before the sandboxes stop. What the user should
+/// know of those that could not say.
+fn note_home_conversations(app: &mut super::app::App) -> Vec<String> {
+    let mut failed = Vec::new();
+    for panel in &mut app.panels {
+        let Some(name) = panel.supervisor_name() else {
+            continue;
+        };
+        let dir = supervisor_sandbox_dir(name);
+        if panel.selected_agent_session_id.is_some() || !in_home(&panel.agent_name, &dir) {
+            continue;
+        }
+        let guest = nanosb_host::conversations::Running::in_dir(&dir);
+        match guest.and_then(|guest| home_conversation(&panel.agent_name, &dir, &guest)) {
+            Ok(id) => panel.selected_agent_session_id = id,
+            Err(why) => failed.push(format!(
+                "{name}: its last conversation is not known, so a resumed session starts a new \
+                 one ({why}). It is kept in the project's home volume."
+            )),
+        }
+    }
+    failed
+}
+
+/// The id of the last conversation of the agent in the home volume of the sandbox at
+/// `dir`, asked of `guest`, which is that sandbox.
+fn home_conversation(
+    agent_name: &str,
+    dir: &std::path::Path,
+    guest: &dyn nanosb_host::conversations::Guest,
+) -> std::result::Result<Option<String>, String> {
+    use nanosb_host::conversations::{stores, workdir, Copy, Extent};
+    let cwd = workdir(dir);
+    let agent: sandbox::AgentType = normalize_agent_name(agent_name).parse()?;
+    let mut copy = Copy::new(&cwd).map_err(|e| e.to_string())?;
+    copy.update(guest, &stores(agent, &cwd), Extent::Newest)?;
+    detect_agent_session_id_from_state(agent_name, &copy.dir().join("state"))
+}
+
+/// The id of the last conversation in the `state/` of the sandbox `name`, `None` where the
+/// conversations are not there but in its home volume ([`note_home_conversations`]).
+fn conversation_in_state(
+    agent_name: &str,
+    name: &str,
+) -> std::result::Result<Option<String>, String> {
+    if in_home(agent_name, &supervisor_sandbox_dir(name)) {
+        return Ok(None);
+    }
+    let state_root = sandbox_state_dir(name);
+    detect_agent_session_id_from_state(agent_name, &state_root).map_err(|e| {
+        format!(
+            "failed to detect session id for agent '{agent_name}' from '{}': {e}",
+            state_root.display()
+        )
+    })
+}
+
 fn should_resume_panel(had_interaction: bool, selected_agent_session_id: Option<&str>) -> bool {
     had_interaction && selected_agent_session_id.is_some()
 }
@@ -7702,15 +7910,7 @@ pub(crate) fn resume_session(
             // Agent session state lives in the sandbox's dedicated state mounts
             // (`<sandbox_dir>/state`), outside the untrusted workspace clone.
             let _ = clone;
-            let state_root = sandbox_state_dir(&sp.config.sandbox.name);
-            detect_agent_session_id_from_state(&agent_type, &state_root).map_err(|e| {
-                format!(
-                    "failed to detect session id for agent '{}' from '{}': {}",
-                    agent_type,
-                    state_root.display(),
-                    e
-                )
-            })?
+            conversation_in_state(&agent_type, &sp.config.sandbox.name)?
         } else {
             None
         };
@@ -7978,15 +8178,7 @@ fn build_session_from_app(
             } else {
                 // Agent session state lives in the sandbox's dedicated state
                 // mounts, not the untrusted workspace clone.
-                let state_root = sandbox_state_dir(&config.sandbox.name);
-                detect_agent_session_id_from_state(&panel.agent_name, &state_root).map_err(|e| {
-                    format!(
-                        "failed to detect session id for agent '{}' from '{}': {}",
-                        panel.agent_name,
-                        state_root.display(),
-                        e
-                    )
-                })?
+                conversation_in_state(&panel.agent_name, &config.sandbox.name)?
             };
 
         panels.push(SessionPanel {
@@ -8396,6 +8588,35 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&clone_dir);
+    }
+
+    /// Of a sandbox with its conversations in the home volume, the running sandbox is
+    /// asked, and its `state/` is not looked into.
+    #[test]
+    fn test_the_conversation_in_a_home_volume_is_asked_for() {
+        struct Sandbox;
+        impl nanosb_host::conversations::Guest for Sandbox {
+            fn run(&self, script: &str, _: usize) -> Result<String, String> {
+                assert!(script.contains("/.claude/projects/-home-developer-shop'"));
+                let line = |id: &str, at| {
+                    format!("99|{at}|2026-12-28 10:00:00.0 +0000|1|{at}|./{id}.jsonl\n")
+                };
+                let lines = [line("old", 5), line("new", 9)].concat();
+                Ok(format!("STORE\n{lines}END\n"))
+            }
+            fn read(&self, path: &str, _: u64, _: u64) -> Result<Vec<u8>, String> {
+                let id = path.rsplit('/').next().unwrap().trim_end_matches(".jsonl");
+                Ok(format!(r#"{{"type":"user","sessionId":"{id}"}}"#).into())
+            }
+            fn remove(&self, _: &str) -> Result<(), String> {
+                panic!("nothing is removed")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = r#"{"workdir":"/home/developer/shop"}"#;
+        std::fs::write(dir.path().join("config.json"), config).unwrap();
+        let found = home_conversation("claude-code", dir.path(), &Sandbox).unwrap();
+        assert_eq!(found.as_deref(), Some("new"));
     }
 
     #[test]

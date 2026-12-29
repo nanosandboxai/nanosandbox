@@ -21,6 +21,7 @@ mod own_folders;
 mod root_mark;
 pub mod sandbox;
 pub mod validation;
+pub mod volume_vm;
 
 pub use validation::{
     validate_runtime_prerequisites, validate_runtime_prerequisites_detailed, ValidationResult,

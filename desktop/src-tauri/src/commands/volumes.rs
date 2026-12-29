@@ -1,4 +1,5 @@
-//! Volumes view (sketch screen 5, lower half): list, create, remove, browse.
+//! Volumes view (sketch screen 5, lower half): list, create, remove, browse; and for
+//! shared volumes save, versions, restore and copy.
 //!
 //! The runtime's volume registry is global (`$NANOSB_HOME/volumes`) and the
 //! helper serves the host-level volume verbs itself (no sandbox name), so
@@ -9,7 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use nanosb_client::protocol::{VolumeInfo, VolumeSpec};
+use nanosb_client::protocol::{
+    CheckpointReason, SandboxInfo, SandboxState, VolumeCheckpointInfo, VolumeInfo, VolumeSpec,
+};
 use nanosb_client::SandboxClient;
 use nanosb_host::mounts::{read_mounts, SandboxMount};
 use serde::Serialize;
@@ -49,21 +52,69 @@ fn volume_error(e: nanosb_client::Error) -> ApiError {
     }
 }
 
+/// What a volume is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum VolumeKind {
+    /// A disk that the runtime makes and keeps saved versions of
+    /// (`docs/decisions/shared-volumes.md`).
+    Shared,
+    DiskImage,
+    Folder,
+}
+
 /// One volume row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct VolumeRow {
     pub name: String,
+    pub kind: VolumeKind,
     /// `dir` or `disk-image · <fstype>`.
     pub backing: String,
     /// The backing host directory or image file.
     pub host_path: Option<String>,
     #[ts(type = "number")]
     pub used_bytes: u64,
+    /// The size of the disk; a folder has none.
     #[ts(type = "number | null")]
     pub quota_bytes: Option<u64>,
     /// `sandbox:/guest/path` for every sandbox that mounts it.
     pub mounted_in: Vec<String>,
+    /// The folder of the project whose home this shared volume is.
+    pub home_of: Option<String>,
+    /// The running sandbox that writes to this shared volume.
+    pub written_by: Option<String>,
+    /// Its newest saved version (shared volumes).
+    #[ts(type = "number | null")]
+    pub saved_at_ms: Option<u64>,
+    /// Why its saved versions could not be read.
+    pub versions_error: Option<String>,
+}
+
+/// A saved version of a shared volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct VolumeVersion {
+    pub id: String,
+    #[ts(type = "number")]
+    pub saved_at_ms: u64,
+    /// It stays until the volume is removed; the oldest of the others go when there
+    /// are many.
+    pub kept: bool,
+    /// What the user should know: the last changes may be missing.
+    pub notice: Option<String>,
+}
+
+impl From<VolumeCheckpointInfo> for VolumeVersion {
+    fn from(c: VolumeCheckpointInfo) -> Self {
+        Self {
+            id: c.id,
+            saved_at_ms: c.created_at_ms,
+            kept: c.reason == CheckpointReason::Manual,
+            notice: c.notice,
+        }
+    }
 }
 
 /// `dir`, or `disk-image · ext4`.
@@ -75,30 +126,88 @@ pub fn backing(v: &VolumeInfo) -> String {
     }
 }
 
-/// Rows for `volumes`, with the sandboxes mounting each.
-pub fn rows(volumes: Vec<VolumeInfo>, mounts: &[SandboxMount]) -> Vec<VolumeRow> {
-    volumes
-        .into_iter()
-        .map(|v| {
-            let host_path = v.disk_image.clone().or_else(|| v.dir.clone());
-            let mounted_in = mounts
-                .iter()
-                .filter(|m| host_path.as_deref() == Some(m.host_path.as_str()))
-                .map(|m| format!("{}:{}", m.sandbox, m.guest_path))
-                .collect();
-            VolumeRow {
-                backing: backing(&v),
-                name: v.name,
-                host_path,
-                used_bytes: v.used_bytes,
-                quota_bytes: v.quota_bytes,
-                mounted_in,
-            }
-        })
-        .collect()
+/// A sandbox that has the shared volume `volume` attached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedUser {
+    pub sandbox: String,
+    pub volume: String,
+    pub guest_path: String,
+    /// It runs, and may write.
+    pub writes: bool,
 }
 
-/// Every volume in the host registry, with the sandboxes mounting each.
+/// The shared volumes that `sandboxes` under `root` have, from their `config.json`. By
+/// name: the disk of one that only reads is a copy of its own.
+pub fn shared_users(root: &Path, sandboxes: &[SandboxInfo]) -> Vec<SharedUser> {
+    let mut out = Vec::new();
+    for sandbox in sandboxes {
+        let file = nanosb_protocol::dir_of(root, &sandbox.name).join("config.json");
+        // (`read_mounts` says when one cannot be read.)
+        let config = std::fs::read(file)
+            .ok()
+            .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok());
+        let mounts = config.as_ref().and_then(|c| c["mounts"].as_array());
+        for mount in mounts.into_iter().flatten() {
+            let text = |key: &str| mount[key].as_str().map(str::to_string);
+            if let (Some(volume), Some(guest_path)) = (text("volume"), text("container_path")) {
+                let runs = matches!(
+                    sandbox.state,
+                    SandboxState::Starting | SandboxState::Running
+                );
+                out.push(SharedUser {
+                    sandbox: sandbox.name.clone(),
+                    volume,
+                    guest_path,
+                    writes: runs && mount["readonly"].as_bool() != Some(true),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The row of `v`, with the sandboxes that have it.
+pub fn row(v: VolumeInfo, mounts: &[SandboxMount], users: &[SharedUser]) -> VolumeRow {
+    let host_path = v.disk_image.clone().or_else(|| v.dir.clone());
+    let at = |sandbox: &str, path: &str| format!("{sandbox}:{path}");
+    let kind = match (v.managed, &v.disk_image) {
+        (true, _) => VolumeKind::Shared,
+        (false, Some(_)) => VolumeKind::DiskImage,
+        (false, None) => VolumeKind::Folder,
+    };
+    let users: Vec<&SharedUser> = users
+        .iter()
+        .filter(|u| v.managed && u.volume == v.name)
+        .collect();
+    let mounted_in = if v.managed {
+        users
+            .iter()
+            .map(|u| at(&u.sandbox, &u.guest_path))
+            .collect()
+    } else {
+        mounts
+            .iter()
+            .filter(|m| host_path.as_deref() == Some(m.host_path.as_str()))
+            .map(|m| at(&m.sandbox, &m.guest_path))
+            .collect()
+    };
+    VolumeRow {
+        backing: backing(&v),
+        written_by: users.iter().find(|u| u.writes).map(|u| u.sandbox.clone()),
+        kind,
+        name: v.name,
+        host_path,
+        used_bytes: v.used_bytes,
+        quota_bytes: v.quota_bytes,
+        mounted_in,
+        home_of: v.home_of,
+        saved_at_ms: None,
+        versions_error: None,
+    }
+}
+
+/// Every volume in the host registry, with the sandboxes that have each and, for a
+/// shared one, when it was last saved.
 pub fn list(
     client: &SandboxClient,
     capabilities: &[String],
@@ -106,8 +215,26 @@ pub fn list(
 ) -> Result<Vec<VolumeRow>, ApiError> {
     require_host_volumes(capabilities)?;
     let volumes = client.volume_list().map_err(volume_error)?;
-    let names: Vec<String> = client.list(true)?.into_iter().map(|i| i.name).collect();
-    Ok(rows(volumes, &read_mounts(sandboxes_root, &names)))
+    let sandboxes = client.list(true)?;
+    let names: Vec<String> = sandboxes.iter().map(|i| i.name.clone()).collect();
+    let mounts = read_mounts(sandboxes_root, &names);
+    let users = shared_users(sandboxes_root, &sandboxes);
+    let mut rows = Vec::new();
+    for volume in volumes {
+        let mut row = row(volume, &mounts, &users);
+        if row.kind == VolumeKind::Shared {
+            match client.volume_checkpoints(&row.name).map_err(ApiError::from) {
+                // Newest first.
+                Ok(saved) => row.saved_at_ms = saved.first().map(|c| c.created_at_ms),
+                // Removed since the list was read.
+                Err(e) if e.code == ApiErrorCode::NotFound => continue,
+                Err(e) if e.code == ApiErrorCode::RuntimeUnavailable => return Err(e),
+                Err(e) => row.versions_error = Some(e.message),
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Canonical form of `p` when it exists, else `p` as given.
@@ -211,13 +338,7 @@ pub fn create(
     dir: Option<&str>,
 ) -> Result<VolumeRow, ApiError> {
     require_host_volumes(capabilities)?;
-    if name.is_empty() {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            "Name: Type a volume name",
-        ));
-    }
-    crate::validation::field_error("Name", crate::validation::name(name))?;
+    check_name(name)?;
     let home = crate::fsio::home_var().map(PathBuf::from);
     let dir = dir
         .map(|d| check_external_dir(d, &nanosb_host::supervisor::nanosb_home(), home.as_deref()))
@@ -232,7 +353,101 @@ pub fn create(
             managed: false,
         })
         .map_err(volume_error)?;
-    Ok(rows(vec![info], &[]).remove(0))
+    Ok(row(info, &[], &[]))
+}
+
+/// The capability of a helper that has shared volumes.
+pub const SHARED_VOLUMES_CAP: &str = "shared_volumes";
+
+/// Why the actions of shared volumes fail on a helper from before them.
+pub const NO_SHARED_VOLUMES: &str = "The running runtime helper is older than this app and has no shared volumes. Restart the runtime helper to update it.";
+
+fn require_shared_volumes(capabilities: &[String]) -> Result<(), ApiError> {
+    require_host_volumes(capabilities)?;
+    if capabilities.iter().any(|c| c == SHARED_VOLUMES_CAP) {
+        Ok(())
+    } else {
+        Err(ApiError::new(ApiErrorCode::Unsupported, NO_SHARED_VOLUMES))
+    }
+}
+
+/// The name of a new volume, as the Name field takes it.
+fn check_name(name: &str) -> Result<(), ApiError> {
+    if name.is_empty() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "Name: Type a volume name",
+        ));
+    }
+    crate::validation::field_error("Name", crate::validation::name(name))
+}
+
+/// Create the shared volume `name` with a disk of `size_gb`.
+pub fn create_shared(
+    client: &SandboxClient,
+    capabilities: &[String],
+    name: &str,
+    size_gb: u32,
+) -> Result<(), ApiError> {
+    require_shared_volumes(capabilities)?;
+    check_name(name)?;
+    crate::validation::field_error("Size", crate::validation::volume_size_gb(size_gb))?;
+    client.volume_create(VolumeSpec {
+        name: name.to_string(),
+        dir: None,
+        disk_image: None,
+        fstype: None,
+        quota_bytes: Some(u64::from(size_gb) << 30),
+        managed: true,
+    })?;
+    Ok(())
+}
+
+/// Save a version of the shared volume `name`, which stays until the volume goes.
+pub fn save(
+    client: &SandboxClient,
+    capabilities: &[String],
+    name: &str,
+) -> Result<VolumeVersion, ApiError> {
+    require_shared_volumes(capabilities)?;
+    Ok(client.volume_checkpoint(name)?.into())
+}
+
+/// The saved versions of the shared volume `name`, newest first.
+pub fn versions(
+    client: &SandboxClient,
+    capabilities: &[String],
+    name: &str,
+) -> Result<Vec<VolumeVersion>, ApiError> {
+    require_shared_volumes(capabilities)?;
+    let saved = client.volume_checkpoints(name)?;
+    Ok(saved.into_iter().map(Into::into).collect())
+}
+
+/// Go back to `version`. The runtime saves the present content first, and refuses while
+/// a sandbox writes to the volume (`Conflict`).
+pub fn restore(
+    client: &SandboxClient,
+    capabilities: &[String],
+    name: &str,
+    version: &str,
+) -> Result<(), ApiError> {
+    require_shared_volumes(capabilities)?;
+    client.volume_restore(name, version)?;
+    Ok(())
+}
+
+/// Make the shared volume `new_name` with the present content of `name`.
+pub fn copy(
+    client: &SandboxClient,
+    capabilities: &[String],
+    name: &str,
+    new_name: &str,
+) -> Result<(), ApiError> {
+    require_shared_volumes(capabilities)?;
+    check_name(new_name)?;
+    client.volume_copy(name, new_name)?;
+    Ok(())
 }
 
 /// Remove volume `name` (an external backing dir is left alone by the
@@ -295,6 +510,47 @@ pub async fn volume_remove(app: AppHandle, name: String) -> Result<(), ApiError>
     .await
 }
 
+#[tauri::command]
+pub async fn volume_create_shared(
+    app: AppHandle,
+    name: String,
+    size_gb: u32,
+) -> Result<(), ApiError> {
+    with_helper(app, move |c, caps| create_shared(c, caps, &name, size_gb)).await
+}
+
+#[tauri::command]
+pub async fn volume_save(app: AppHandle, name: String) -> Result<VolumeVersion, ApiError> {
+    with_helper(app, move |c, caps| save(c, caps, &name)).await
+}
+
+#[tauri::command]
+pub async fn volume_versions(app: AppHandle, name: String) -> Result<Vec<VolumeVersion>, ApiError> {
+    with_helper(app, move |c, caps| versions(c, caps, &name)).await
+}
+
+#[tauri::command]
+pub async fn volume_restore(app: AppHandle, name: String, version: String) -> Result<(), ApiError> {
+    with_helper(app, move |c, caps| restore(c, caps, &name, &version)).await
+}
+
+#[tauri::command]
+pub async fn volume_copy(app: AppHandle, name: String, new_name: String) -> Result<(), ApiError> {
+    with_helper(app, move |c, caps| copy(c, caps, &name, &new_name)).await
+}
+
+/// Run `f` with the helper and its capabilities.
+async fn with_helper<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&SandboxClient, &[String]) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    blocking(move || {
+        let (client, status) = connect(&app)?;
+        f(&client, &status.capabilities)
+    })
+    .await
+}
+
 /// Show the volume's backing directory in Finder / the file manager.
 #[tauri::command]
 pub async fn volume_browse(app: AppHandle, name: String) -> Result<(), ApiError> {
@@ -310,9 +566,7 @@ pub async fn volume_browse(app: AppHandle, name: String) -> Result<(), ApiError>
 
 #[cfg(test)]
 mod tests {
-    use nanosb_client::protocol::{
-        ErrorCode, ProtocolError, Response, SandboxInfo, SandboxList, SandboxState,
-    };
+    use nanosb_client::protocol::{ErrorCode, ProtocolError, Response, SandboxList};
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
@@ -401,6 +655,7 @@ mod tests {
             quota_bytes: image.map(|_| 10 << 30),
             used_bytes: 12,
             managed: false,
+            home_of: None,
         }
     }
 
@@ -597,6 +852,162 @@ mod tests {
             check(&home.join("real-link/x/y")).unwrap(),
             home.join("real/x/y").to_string_lossy()
         );
+    }
+
+    fn shared_caps() -> Vec<String> {
+        [caps(), vec!["shared_volumes".into()]].concat()
+    }
+
+    fn shared(name: &str, home_of: Option<&str>) -> VolumeInfo {
+        VolumeInfo {
+            managed: true,
+            home_of: home_of.map(str::to_string),
+            ..vol(name, None, Some(&format!("/v/{name}/disk.raw")))
+        }
+    }
+
+    fn version(id: &str, at: u64, reason: CheckpointReason) -> VolumeCheckpointInfo {
+        VolumeCheckpointInfo {
+            id: id.into(),
+            volume: "shop".into(),
+            created_at_ms: at,
+            reason,
+            disk_bytes: 16 << 30,
+            notice: None,
+        }
+    }
+
+    /// A shared volume says whose home it is, who writes to it and when it was saved.
+    /// One that only reads has a disk of its own, so its host path tells nothing.
+    #[test]
+    fn list_says_who_writes_to_a_shared_volume_and_when_it_was_saved() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, config) in [
+            (
+                "web",
+                r#"{"mounts":[{"host_path":"/v/shop/disk.raw","container_path":"/home/developer","volume":"shop"}]}"#,
+            ),
+            (
+                "reader",
+                r#"{"mounts":[{"host_path":"/s/reader/copy.raw","container_path":"/data","readonly":true,"volume":"shop"}]}"#,
+            ),
+            (
+                "old",
+                r#"{"mounts":[{"host_path":"/v/docs/disk.raw","container_path":"/docs","volume":"docs"}]}"#,
+            ),
+        ] {
+            std::fs::create_dir_all(root.path().join(name)).unwrap();
+            std::fs::write(root.path().join(name).join("config.json"), config).unwrap();
+        }
+        let h = FakeHelper::start();
+        h.push_response(&Response::Volumes {
+            volumes: vec![
+                shared("docs", None),
+                shared("gone", None),
+                shared("shop", Some("/code/shop")),
+                vol("scratch", Some("/v/scratch"), None),
+            ],
+        });
+        h.push_response(&Response::List(SandboxList {
+            sandboxes: vec![
+                info("reader", SandboxState::Running),
+                info("web", SandboxState::Running),
+                info("old", SandboxState::Stopped),
+            ],
+            next_cursor: None,
+        }));
+        h.push_response(&Response::Error(ProtocolError::io("disk error")));
+        h.push_response(&Response::Error(ProtocolError::not_found("gone")));
+        h.push_response(&Response::VolumeCheckpoints {
+            checkpoints: vec![
+                version("c2", 9, CheckpointReason::Stop),
+                version("c1", 5, CheckpointReason::Manual),
+            ],
+        });
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let got = list(&client, &shared_caps(), root.path()).unwrap();
+        let names: Vec<&str> = got.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["docs", "shop", "scratch"]);
+
+        let docs = &got[0];
+        assert_eq!((docs.written_by.as_ref(), docs.saved_at_ms), (None, None));
+        assert_eq!(docs.mounted_in, ["old:/docs"]);
+        assert!(docs.versions_error.as_ref().unwrap().contains("disk error"));
+
+        let shop = &got[1];
+        assert_eq!(shop.kind, VolumeKind::Shared);
+        assert_eq!(shop.home_of.as_deref(), Some("/code/shop"));
+        assert_eq!(shop.written_by.as_deref(), Some("web"));
+        assert_eq!(shop.mounted_in, ["reader:/data", "web:/home/developer"]);
+        assert_eq!(shop.saved_at_ms, Some(9));
+
+        assert_eq!(got[2].kind, VolumeKind::Folder);
+    }
+
+    #[test]
+    fn shared_volume_actions_use_the_verbs_of_the_protocol() {
+        let h = FakeHelper::start();
+        h.push_response(&Response::Volume(shared("shop", None)));
+        h.push_response(&Response::VolumeCheckpoint(version(
+            "c1",
+            5,
+            CheckpointReason::Manual,
+        )));
+        h.push_response(&Response::VolumeCheckpoints {
+            checkpoints: vec![version("c1", 5, CheckpointReason::Stop)],
+        });
+        h.push_response(&Response::Volume(shared("shop", None)));
+        h.push_response(&Response::Volume(shared("shop-copy", None)));
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let caps = shared_caps();
+        create_shared(&c, &caps, "shop", 16).unwrap();
+        assert!(save(&c, &caps, "shop").unwrap().kept);
+        assert!(!versions(&c, &caps, "shop").unwrap()[0].kept);
+        restore(&c, &caps, "shop", "c1").unwrap();
+        copy(&c, &caps, "shop", "shop-copy").unwrap();
+        let sent = sent(&h);
+        let types: Vec<&str> = sent.iter().map(|r| r["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            [
+                "volume_create",
+                "volume_checkpoint",
+                "volume_checkpoints",
+                "volume_restore",
+                "volume_copy"
+            ]
+        );
+        assert_eq!(sent[0]["volume"]["managed"], true);
+        assert_eq!(sent[0]["volume"]["quota_bytes"], 16u64 << 30);
+        assert_eq!(sent[3]["checkpoint"], "c1");
+        assert_eq!(sent[4]["new_name"], "shop-copy");
+
+        let bad = copy(&c, &caps, "shop", "a b").unwrap_err();
+        assert!(bad.message.starts_with("Name: "), "{bad:?}");
+        let bad = create_shared(&c, &caps, "big", 1025).unwrap_err();
+        assert_eq!(bad.message, "Size: Use a value from 1 to 1,024");
+    }
+
+    /// The page still lists the volumes of such a helper, and says what is missing.
+    #[test]
+    fn a_helper_without_shared_volumes_is_not_asked() {
+        assert_eq!(
+            SHARED_VOLUMES_CAP,
+            nanosb_protocol::Capability::SharedVolumes.as_str()
+        );
+        let h = FakeHelper::start();
+        let c = SandboxClient::connect(h.path()).unwrap();
+        for e in [
+            create_shared(&c, &caps(), "v", 1).unwrap_err(),
+            save(&c, &caps(), "v").map(drop).unwrap_err(),
+            versions(&c, &caps(), "v").map(drop).unwrap_err(),
+            restore(&c, &caps(), "v", "c1").unwrap_err(),
+            copy(&c, &caps(), "v", "w").unwrap_err(),
+        ] {
+            assert_eq!(e.code, ApiErrorCode::Unsupported);
+            assert_eq!(e.message, NO_SHARED_VOLUMES);
+        }
+        assert!(h.requests().is_empty());
     }
 
     #[test]

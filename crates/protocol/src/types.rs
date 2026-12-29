@@ -173,6 +173,7 @@ pub enum LogSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MountSpec {
     /// Host path (bind / virtiofs) or image-backed volume name.
+    #[serde(default)]
     pub host_path: String,
     /// Mount point inside the guest.
     pub guest_path: String,
@@ -200,10 +201,17 @@ pub struct MountSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
     /// Attach the shared volume with this name ([`VolumeSpec::managed`]).
-    /// `host_path` is empty then, and of the other fields only `guest_path`,
+    /// `host_path` is left out then, and of the other fields only `guest_path`,
     /// `readonly` and `options` apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+    /// The sandbox does not start without this disk ([`Self::disk_image`], by its
+    /// path): it is locked (one writer, by `disk.lock` beside it) and mounted
+    /// before the workload runs, or the start fails with the reason. In the guest
+    /// it is like a shared volume; the host saves no versions of it.
+    /// Gated by [`crate::Capability::RequiredDisks`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 impl MountSpec {
@@ -230,6 +238,7 @@ impl MountSpec {
             uid: None,
             gid: None,
             volume: None,
+            required: false,
         }
     }
 
@@ -388,6 +397,10 @@ pub struct VolumeInfo {
     /// A shared volume ([`VolumeSpec::managed`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
+    /// The host folder of the project whose home this shared volume is: new
+    /// sandboxes of that project get it as `/home/developer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_of: Option<String>,
 }
 
 /// Why a version of a volume was saved.

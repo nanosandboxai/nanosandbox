@@ -12,6 +12,7 @@ use crate::commands::workspace::{emit, Workspace};
 use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::home_volume::HomeChoice;
 use crate::keys::KeySource;
 use crate::new_agent::{
     check_new, create_check, credential_status, credential_status_unresolved, first_step,
@@ -444,13 +445,14 @@ pub fn retry_req(mut req: NewAgentReq, sandbox: &str, branch: Option<String>) ->
 /// left (its own stopped sandbox folder, if it got that far: nothing to
 /// save, its clone was already torn down and its work fetched back), then
 /// create again from the kept request ([`retry_req`]). Returns once the new
-/// create runs; its steps and outcome show on the pane.
-pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
+/// create runs; its steps and outcome show on the pane. `home`: what the user chose
+/// when the home it would get was in use.
+pub fn retry_create(app: &AppHandle, id: u32, home: Option<HomeChoice>) -> Result<(), ApiError> {
     let started_ms = now_ms();
     let ws = app.state::<Workspace>();
     let (sandbox, record) = ws.retry_request(id)?;
     if record.recreate.is_some() {
-        return super::env::start_recreate(app, &sandbox, None).map(|_| ());
+        return super::env::start_recreate(app, &sandbox, None, home).map(|_| ());
     }
     let branch = ws
         .snapshot()
@@ -458,7 +460,10 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
         .into_iter()
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
-    let req = retry_req(record.req, &sandbox, branch);
+    let mut req = retry_req(record.req, &sandbox, branch);
+    if let Some(home) = home {
+        req.home_volume = home;
+    }
     let (mut prepared, status, skills, mcp) =
         prepare_create(app, &req, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
     prepared.resume_branch = true;
@@ -470,6 +475,8 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
             &killer,
         )?;
     }
+    // The next Retry brings no answer: it goes by this one.
+    ws.keep_request(id, req.clone());
     ws.set_status(
         id,
         crate::store::PaneStatus::Loading {
@@ -537,8 +544,8 @@ pub fn remove_leftover(
 
 /// Retry a failed create in its pane ([`retry_create`]).
 #[tauri::command]
-pub async fn pane_retry(app: AppHandle, id: u32) -> Result<(), ApiError> {
-    blocking(move || retry_create(&app, id)).await
+pub async fn pane_retry(app: AppHandle, id: u32, home: Option<HomeChoice>) -> Result<(), ApiError> {
+    blocking(move || retry_create(&app, id, home)).await
 }
 
 /// A missing runtime file would only fail the create later, in its pane:
@@ -588,7 +595,15 @@ pub(crate) fn spawn_create(
                 clock: &now_ms,
             };
             let name = prepared.name.clone();
-            match run_create(&env, id, prepared, exe, &nanosb_host::agent::create_agent) {
+            // The home volume can have the conversations of the project's other sandboxes.
+            // A new one starts with its own; they are in its list.
+            if !nanosb_client::sandbox_dir(&name)
+                .join("config.json")
+                .exists()
+            {
+                app.state::<super::pty::PtyPanes>().request_fresh(id);
+            }
+            match run_create(&env, id, prepared, exe, &crate::home_volume::create) {
                 Ok(()) => {
                     done(&app, &name, true);
                     app.state::<crate::watchers::Watchers>().nudge();
@@ -686,6 +701,7 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 env: &s.env.entries,
                 secrets: &s.secrets.entries,
                 free: FreeResources::detect(),
+                volumes: &nanosb_host::volumes::VolumeRegistry::new(),
             },
         );
         // A skill it would get that can't be read: Create refuses it too.

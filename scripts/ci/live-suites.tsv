@@ -17,6 +17,9 @@ crates/client/tests/boot_env_live.rs	runtime	macos,linux
 crates/client/tests/host_writes_live.rs	runtime	macos,linux	
 crates/client/tests/unix_disk_live.rs	runtime	macos,linux	
 crates/client/tests/shared_volumes_live.rs	runtime	macos,linux,windows	the test for a file system without clones runs only where the temp folder has none (ext4, NTFS), the one for clones only where it has them
+crates/client/tests/required_disks_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
+tests/volume_helper_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
+tests/home_sign_ins_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/supervise_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/cli_state_live.rs	runtime	macos,linux,windows	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN)
 crates/client/tests/epic7_docker_live.rs	runtime	macos,linux	
@@ -35,7 +38,7 @@ crates/client/tests/windows_network_live.rs	runtime	windows
 crates/client/tests/windows_workspace_live.rs	runtime	windows	
 crates/client/tests/windows_cli_live.rs	runtime	windows	
 windows/crates/nanosb-win-vmm/tests/live.rs	runtime	windows	built with NANOSB_LIVE_VM=1; needs NANOSB_DEPS_DIR and NANOSB_ROOT_IMAGE
-crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 40 SDK scenarios against real sandboxes
+crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 41 SDK scenarios against real sandboxes
 sdk/python/tests/test_e2e.py	sdk	macos,linux,windows	smoke test, through ManagedRuntime
 sdk/python/tests/test_live.py	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)
 sdk/python/tests/test_first_use.py	sdk	macos,linux,windows	download, install and start from an empty home

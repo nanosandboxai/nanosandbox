@@ -17,7 +17,8 @@
 //! and where the user can write. A share holds the user's files on the host:
 //! nothing there is ever removed, renamed or given another owner; only missing
 //! folders are created, as the user. With no workload user there is nobody to
-//! guard against: every link is followed and nothing is moved.
+//! guard against: every link is followed and nothing is moved. The same holds on a
+//! root that is a folder of the host ([`Tree::folder`]).
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr, OsString};
@@ -95,6 +96,9 @@ pub struct Tree {
     image: Option<OwnedFd>,
     /// Whom to guard against; `None` without a workload user.
     pub user: Option<User>,
+    /// The root is the host's folder, which may be the user's own: on it every
+    /// link is followed and nothing is moved. The volumes are guarded as ever.
+    pub folder: bool,
     report: fn(&str),
 }
 
@@ -115,6 +119,7 @@ impl Tree {
             root,
             image,
             user,
+            folder: false,
             report,
         })
     }
@@ -132,6 +137,11 @@ impl Tree {
     pub fn on_disk(&self, dir: &OwnedFd) -> io::Result<bool> {
         let dev = stat(dir)?.st_dev;
         Ok(dev == self.disk || self.volumes.borrow().contains(&dev))
+    }
+
+    /// Whether the folder `dir` is on a root that is the host's ([`Self::folder`]).
+    fn in_folder(&self, dir: &OwnedFd) -> io::Result<bool> {
+        Ok(self.folder && stat(dir)?.st_dev == self.disk)
     }
 
     /// Walk to `path`, creating what is missing.
@@ -277,7 +287,7 @@ impl Tree {
     /// Whether the link at `real` (in the folder `dir`, leading to `to`)
     /// cannot be the workload user's.
     fn may_follow(&self, dir: &OwnedFd, real: &Path, to: &Path) -> io::Result<bool> {
-        if self.user.is_none() {
+        if self.user.is_none() || self.in_folder(dir)? {
             return Ok(true);
         }
         if !self.on_disk(dir)? {
@@ -389,6 +399,9 @@ impl Tree {
         }
         if !self.on_disk(dir)? {
             return left("it is in a folder shared from the host");
+        }
+        if self.in_folder(dir)? {
+            return left("the sandbox's root is a folder of the host");
         }
         if self.user.is_none() || !user_can_write(dir)? {
             return left("it is the image's or root's");
@@ -541,6 +554,37 @@ pub fn give_below(dir: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// The folder at `path` in the folder `dir`, each missing part made for the user `owner`.
+/// The last one is for the user alone: it can be for keys. No link is followed, whoever
+/// made it: a volume can come from another sandbox, where somebody was root.
+pub fn make_dir_in(dir: &OwnedFd, path: &Path, owner: (u32, u32)) -> io::Result<OwnedFd> {
+    let mut at = dir.try_clone()?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        };
+        let mode = if parts.peek().is_none() { 0o700 } else { 0o755 };
+        let next = match open_at(&at, name, 0) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                let n = cstr(name)?;
+                check(unsafe { libc::mkdirat(at.as_raw_fd(), n.as_ptr(), mode) })?;
+                chown_at(&at, name, owner.0, owner.1)?;
+                open_at(&at, name, 0)?
+            }
+            found => found?,
+        };
+        if stat(&next)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(io::Error::other(format!(
+                "{} is no folder, but a link or a file",
+                name.to_string_lossy()
+            )));
+        }
+        at = next;
+    }
+    Ok(at)
 }
 
 /// The entry `name` in `dir`, not following a link.

@@ -19,6 +19,8 @@ const ipc = vi.hoisted(() => ({
   /** `pane_resume_session` calls. */
   resumes: [] as [number, string][],
   retries: [] as number[],
+  /** `pane_retry`'s answer about a home in use, per retry. */
+  homes: [] as (string | null)[],
   recreates: [] as string[],
   /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
   recreateBlocked: null as string | null,
@@ -47,8 +49,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (pending) return new Promise<string[]>((resolve) => pending.push(resolve));
       return ipc.lines;
     },
-    paneRetry: async (id: number) => {
+    paneRetry: async (id: number, home: string | null = null) => {
       ipc.retries.push(id);
+      ipc.homes.push(home);
     },
     ptyOpen: async () => {
       ipc.ptyOpens += 1;
@@ -393,6 +396,44 @@ describe("a failed create", () => {
     await vi.waitFor(() => expect(ipc.retries).toEqual([7]));
     expect(ipc.recreates).toEqual([]);
     ipc.recreateBlocked = null;
+  });
+});
+
+describe("a home in use", () => {
+  const waiting = () =>
+    pane({
+      project: "/code/shop",
+      status: { kind: "Error", msg: "the home volume 'shop' of this project is in use by the sandbox 'web', and only one can write to it" },
+      startup: { steps: pulling(), home_in_use: { volume: "shop", by: "web" } }
+    });
+
+  it("is_a_question_with_ways_to_go_on_not_a_failure", async () => {
+    ipc.retries = [];
+    ipc.homes = [];
+    const el = await mount(waiting());
+    const view = el.shadowRoot?.querySelector(".startup");
+    expect(view?.querySelector(".head")?.textContent).toBe("The home of shop is in use");
+    expect(view?.querySelector(".head")?.classList.contains("fail")).toBe(false);
+    expect(view?.querySelector(".msg")?.textContent).toContain("web is using it. Only one sandbox can use it at a time.");
+    expect(view?.querySelector(".st")).toBeNull();
+    // web has no pane.
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start with a copy", "Start with an empty home", "Close pane"]);
+    button(el, "Start with a copy")?.click();
+    await vi.waitFor(() => expect(ipc.homes).toEqual(["copy"]));
+    await el.updateComplete;
+    button(el, "Start with an empty home")?.click();
+    await vi.waitFor(() => expect(ipc.homes).toEqual(["copy", "off"]));
+    expect(ipc.retries).toEqual([7, 7]);
+  });
+
+  it("offers_the_pane_of_the_sandbox_that_uses_it", async () => {
+    const el = await mount(waiting());
+    el.homePane = true;
+    await el.updateComplete;
+    const asked: string[] = [];
+    el.addEventListener("nsb-open-pane", (e) => asked.push((e as CustomEvent<string>).detail));
+    button(el, "Open web")?.click();
+    expect(asked).toEqual(["web"]);
   });
 });
 

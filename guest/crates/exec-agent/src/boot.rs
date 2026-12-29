@@ -27,6 +27,9 @@
 //! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR] [--create-ids UID:GID]] [--port N] [-- CMD ARGS...]`
 //!
 //! `DEV` is a device path or `serial:<id>` (see [`resolve_device`]).
+//!
+//! With `--folder` the root is the host's folder and stays: see [`crate::folder`].
+//! `--user` is then `UID[:GID]`, as the host resolved it.
 
 /// Parsed `boot` arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -39,6 +42,8 @@ pub struct BootArgs {
     pub port: Option<u32>,
     /// `uid:gid` for a user `--user` names that the image does not ship.
     pub create_ids: Option<(u32, u32)>,
+    /// The root is a folder of the host, set up already.
+    pub folder: bool,
     pub command: Vec<String>,
 }
 
@@ -70,6 +75,7 @@ pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs
             "--workdir" => out.workdir = Some(value("--workdir")?),
             "--user" => out.user = Some(value("--user")?),
             "--home" => out.home = Some(value("--home")?),
+            "--folder" => out.folder = true,
             "--create-ids" => {
                 let v = value("--create-ids")?;
                 let ids = v
@@ -90,6 +96,9 @@ pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs
     }
     if out.lower.is_some() != out.rw.is_some() {
         return Err("--lower and --rw go together".into());
+    }
+    if out.folder && out.lower.is_some() {
+        return Err("--folder takes no --lower and --rw".into());
     }
     if out.command.is_empty() {
         if let Some(json) = env_command.filter(|j| !j.trim().is_empty()) {
@@ -180,7 +189,7 @@ pub(crate) use linux::give_shares;
 pub use linux::main;
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(crate) mod linux {
     use super::{BootArgs, EXIT_SETUP_FAILED};
     use crate::diag;
     use crate::home;
@@ -389,9 +398,9 @@ mod linux {
     }
 
     /// The user the workload runs as (`--user`), as resolved in the guest.
-    struct WorkloadUser {
-        uid: u32,
-        gid: u32,
+    pub(crate) struct WorkloadUser {
+        pub uid: u32,
+        pub gid: u32,
     }
 
     /// The user as far as it is known before the patches, which may change
@@ -496,7 +505,7 @@ mod linux {
 
     /// Leave the reason for a boot that is given up for the host: what this
     /// process writes to the console can be lost when the VM ends with it.
-    fn tell_failure(boot_root: Option<&OwnedFd>, reason: &str) {
+    pub(crate) fn tell_failure(boot_root: Option<&OwnedFd>, reason: &str) {
         let Some(file) = ran_file(boot_root) else {
             return;
         };
@@ -562,11 +571,11 @@ mod linux {
     /// host names. Without it a VM that ends
     /// before the agent answered has failed to start; with it the workload has
     /// simply finished.
-    struct Ran(std::fs::File, PathBuf);
+    pub(crate) struct Ran(std::fs::File, PathBuf);
 
     impl Ran {
         /// Create the file, empty. Done while still root.
-        fn open(boot_root: Option<&OwnedFd>) -> Option<Ran> {
+        pub(crate) fn open(boot_root: Option<&OwnedFd>) -> Option<Ran> {
             let file = ran_file(boot_root);
             std::env::remove_var(runtime_config::WORKLOAD_RAN_ENV);
             let file = file?;
@@ -579,7 +588,7 @@ mod linux {
             }
         }
 
-        fn set(&mut self, ran: bool) {
+        pub(crate) fn set(&mut self, ran: bool) {
             use std::io::Seek;
             let r = if ran {
                 self.0.write_all(b"1")
@@ -614,7 +623,7 @@ mod linux {
     }
 
     /// Wait until the workload's program was executed (true) or could not be.
-    fn program_runs(mut server: File) -> bool {
+    pub(crate) fn program_runs(mut server: File) -> bool {
         loop {
             match server.read(&mut [0]) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -647,7 +656,7 @@ mod linux {
         if pid == 0 {
             // A group of its own, not the boot's.
             unsafe { libc::setpgid(0, 0) };
-            std::process::exit(exec_workload(cmd, user, ran, failed));
+            std::process::exit(exec_workload(cmd, user, ran, failed, false));
         }
         // Only the workload holds the pipe's end now: its exec closes it.
         drop(failed);
@@ -757,12 +766,14 @@ mod linux {
     }
 
     /// Become the workload. Returns only if that fails, with the exit code;
-    /// `failed` is told first.
-    fn exec_workload(
+    /// `failed` is told first. `shell_runs_scripts`: a script without a `#!` line
+    /// is given to `/bin/sh`, as the `execvp` of the guest init (glibc) does.
+    pub(crate) fn exec_workload(
         cmd: &[String],
         user: Option<&WorkloadUser>,
         mut ran: Option<Ran>,
         mut failed: Option<File>,
+        shell_runs_scripts: bool,
     ) -> i32 {
         let mut fail = || {
             if let Some(f) = &mut failed {
@@ -779,7 +790,13 @@ mod linux {
         if let Some(r) = &mut ran {
             r.set(true);
         }
-        let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+        let mut err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+        if shell_runs_scripts && err.raw_os_error() == Some(libc::ENOEXEC) {
+            if let Some(script) = crate::folder::find_program(&cmd[0]) {
+                let mut sh = std::process::Command::new("/bin/sh");
+                err = sh.arg(script).args(&cmd[1..]).exec();
+            }
+        }
         fail();
         if let Some(r) = &mut ran {
             r.set(false);
@@ -1013,6 +1030,9 @@ mod linux {
                 std::process::exit(2);
             }
         };
+        if a.folder {
+            crate::folder::main(&a);
+        }
         let mut boot_root = None;
         let Setup { user, docker, ran } = match setup(&a, &mut boot_root) {
             Ok(s) => s,
@@ -1082,7 +1102,7 @@ mod linux {
                             Some(pipe),
                             Duration::from_secs(secs),
                         ),
-                        None => exec_workload(&a.command, user.as_ref(), ran, Some(pipe)),
+                        None => exec_workload(&a.command, user.as_ref(), ran, Some(pipe), false),
                     },
                     Err(e) => {
                         diag(&format!("exec-agent boot: fork: {e}"));
@@ -1094,7 +1114,7 @@ mod linux {
                 if docker.is_some() {
                     diag("exec-agent boot: Docker needs the exec channel (--port); not started");
                 }
-                std::process::exit(exec_workload(&a.command, user.as_ref(), ran, None))
+                std::process::exit(exec_workload(&a.command, user.as_ref(), ran, None, false))
             }
         }
     }
@@ -1195,7 +1215,7 @@ mod linux {
                     0
                 });
                 std::thread::sleep(Duration::from_millis(before));
-                let code = exec_workload(&cmd, None, None, Some(pipe.unwrap()));
+                let code = exec_workload(&cmd, None, None, Some(pipe.unwrap()), false);
                 std::thread::sleep(Duration::from_millis(after));
                 unsafe { libc::_exit(code) };
             }
@@ -1311,7 +1331,7 @@ mod linux {
                         let hold = Duration::from_secs(20);
                         match tree {
                             Tree::Holds => run_and_hold(&cmd, None, ran, pipe.ok(), hold),
-                            _ => exec_workload(&cmd, None, ran, pipe.ok()),
+                            _ => exec_workload(&cmd, None, ran, pipe.ok(), false),
                         }
                     }
                 };
@@ -1491,6 +1511,10 @@ mod tests {
         .unwrap();
         assert_eq!(a.create_ids, Some((501, 20)));
         assert!(parse(&s(&["--create-ids", "501", "--port", "1"])).is_err());
+        let folder = parse(&s(&["--folder", "--user", "5:6", "--port", "1"])).unwrap();
+        assert!(folder.folder && !a.folder);
+        let disks = ["--folder", "--lower", "a", "--rw", "b", "--port", "1"];
+        assert!(parse(&s(&disks)).is_err());
     }
 
     #[test]

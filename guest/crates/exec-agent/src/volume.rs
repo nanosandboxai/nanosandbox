@@ -22,8 +22,14 @@ const LOST_FOUND: &str = "lost+found";
 /// Fill the empty volume `mounted` with what the sandbox has in `below`, the
 /// folder it is mounted over: files, owners, modes, links and extended
 /// attributes. A volume that holds anything is left as it is. `owner` is given
-/// to the volume's root instead of the owner of `below`. Whether it was filled.
-pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io::Result<bool> {
+/// to the volume's root instead of the owner of `below`. What is in a folder of
+/// `keep_out` is not copied. Whether it was filled.
+pub fn fill(
+    mounted: &OwnedFd,
+    below: &OwnedFd,
+    owner: Option<(u32, u32)>,
+    keep_out: &[String],
+) -> io::Result<bool> {
     let to = proc_path(mounted).join(".");
     let root = c_path(&to)?;
     // SAFETY: the strings end with NUL; no buffer is given.
@@ -56,6 +62,8 @@ pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io
     let mut copy = Copy {
         dev: meta.dev(),
         linked: HashMap::new(),
+        whole: false,
+        leave: keep_out.iter().map(|folder| from.join(folder)).collect(),
     };
     copy.entries(&from, &to)?;
     keep(&from, &to, &meta)?;
@@ -88,6 +96,21 @@ pub fn check_owner(mounted: &OwnedFd, user: u32) -> Result<(), String> {
     ))
 }
 
+/// Copy all that the folder `from` holds into `to`, the root of an empty volume,
+/// and give that the owner, mode and times of `from`. What cannot be copied, as a
+/// device, a socket or something mounted in `from`, is an error that names it.
+pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = from.symlink_metadata()?;
+    let mut copy = Copy {
+        dev: meta.dev(),
+        linked: HashMap::new(),
+        whole: true,
+        leave: Vec::new(),
+    };
+    copy.entries(from, to)?;
+    keep(from, to, &meta)
+}
+
 fn sync(volume: &OwnedFd) -> io::Result<()> {
     // The descriptor is of the path alone, which cannot be synced.
     let dir = std::fs::File::open(proc_path(volume).join("."))?;
@@ -103,6 +126,10 @@ struct Copy {
     dev: u64,
     /// Files with several names, by inode: where the first one was copied to.
     linked: HashMap<(u64, u64), PathBuf>,
+    /// What cannot be copied is an error, instead of left out.
+    whole: bool,
+    /// Folders that are not copied.
+    leave: Vec<PathBuf>,
 }
 
 impl Copy {
@@ -111,34 +138,62 @@ impl Copy {
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             let (from, to) = (entry.path(), to.join(entry.file_name()));
-            let meta = from.symlink_metadata()?;
-            let kind = meta.file_type();
-            if kind.is_dir() {
-                if meta.dev() != self.dev {
-                    continue;
-                }
-                std::fs::create_dir(&to)?;
-                self.entries(&from, &to)?;
-            } else if kind.is_symlink() {
-                symlink(std::fs::read_link(&from)?, &to)?;
-            } else if kind.is_file() {
-                if meta.nlink() > 1 {
-                    let id = (meta.dev(), meta.ino());
-                    if let Some(first) = self.linked.get(&id) {
-                        std::fs::hard_link(first, &to)?;
-                        continue;
-                    }
-                    self.linked.insert(id, to.clone());
-                }
-                std::fs::copy(&from, &to)?;
-            } else {
-                // A socket or a pipe means nothing without its program.
+            if self.leave.contains(&from) {
                 continue;
             }
-            keep(&from, &to, &meta)?;
+            let meta = from.symlink_metadata()?;
+            if !meta.is_dir() {
+                self.leaf(&from, &to, &meta).map_err(|e| at(&from, e))?;
+                continue;
+            }
+            if meta.dev() != self.dev {
+                match self.whole {
+                    true => return Err(at(&from, io::Error::other("something is mounted there"))),
+                    false => continue,
+                }
+            }
+            match std::fs::create_dir(&to) {
+                // The new volume has its own already.
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && entry.file_name() == LOST_FOUND => {}
+                made => made.map_err(|e| at(&from, e))?,
+            }
+            self.entries(&from, &to)?;
+            keep(&from, &to, &meta).map_err(|e| at(&from, e))?;
         }
         Ok(())
     }
+
+    /// Copy what is no folder.
+    fn leaf(&mut self, from: &Path, to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            symlink(std::fs::read_link(from)?, to)?;
+        } else if kind.is_file() {
+            if meta.nlink() > 1 {
+                let id = (meta.dev(), meta.ino());
+                if let Some(first) = self.linked.get(&id) {
+                    return std::fs::hard_link(first, to);
+                }
+                self.linked.insert(id, to.to_path_buf());
+            }
+            std::fs::copy(from, to)?;
+        } else if self.whole {
+            return Err(io::Error::other(
+                "it is a device, a pipe or a socket, which cannot be copied",
+            ));
+        } else {
+            // A socket or a pipe means nothing without its program.
+            return Ok(());
+        }
+        keep(from, to, meta)
+    }
+}
+
+/// `e`, with the path it is about.
+fn at(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
 /// Give `to` the extended attributes, owner, mode and time of `from`.

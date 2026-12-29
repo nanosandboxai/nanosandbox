@@ -336,6 +336,49 @@ fn config_of(sandbox_dir: &Path) -> serde_json::Value {
     serde_json::from_slice(&config).unwrap_or_default()
 }
 
+/// Where the sandbox in `sandbox_dir` has its project. Older versions put it at the
+/// guest home, and a sandbox keeps its place.
+pub fn project_place(sandbox_dir: &Path) -> String {
+    let config = config_of(sandbox_dir);
+    let place = config["project"]["mount_point"].as_str();
+    place.unwrap_or(runtime_config::GUEST_HOME).to_string()
+}
+
+/// A sandbox that exists keeps its project where it is, when `config` only has the place
+/// that new ones get: the agent's conversations belong to that folder. It is the guest
+/// home for those that older versions made, and else a folder in it, whose name can come
+/// from another way to write the project's path (a link to it, say). Returns what to
+/// tell the user.
+pub(crate) fn keep_place(
+    sandbox_dir: &Path,
+    config: &mut runtime_config::SandboxConfig,
+) -> Option<String> {
+    use runtime_config::GUEST_HOME;
+    let project = config.project.as_mut()?;
+    let new = runtime_config::project_mount_point(&project.path);
+    let made = config_of(sandbox_dir);
+    let place = project_place(sandbox_dir);
+    let place = place.trim_end_matches('/');
+    let at_home = place == GUEST_HOME;
+    let in_home = place.rsplit_once('/').is_some_and(|(p, _)| p == GUEST_HOME);
+    if !made["project"].is_object()
+        || !(at_home || in_home)
+        || project.mount_point != new
+        || place == new
+    {
+        return None;
+    }
+    project.mount_point = place.into();
+    if config.workdir == new {
+        config.workdir = made["workdir"].as_str().unwrap_or(place).into();
+    }
+    at_home.then(|| {
+        format!(
+            "an earlier version made this sandbox with its project at {GUEST_HOME}, and it stays there. A new one has it at {new}: to change over, remove the sandbox and apply again, or write `mount_point: {GUEST_HOME}` to keep it without this notice."
+        )
+    })
+}
+
 /// Whether the root of the sandbox in `sandbox_dir`, which runs, is one that only this
 /// run has: v0.3.0 made a folder of the image for each run and deleted it with it. Its
 /// restart in place went on in that folder. (A root of the user's stays, and one that

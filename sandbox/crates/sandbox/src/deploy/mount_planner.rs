@@ -18,6 +18,8 @@
 //! array order, and a Linux nested virtiofs mount is visible on top of its
 //! parent — so agent state stays in `~/.nanosandbox/sandboxes/{name}/state/`,
 //! NEVER inside the project/repo (which would pollute shared-mode repos).
+//! With a home volume the folders of the conversations are mounted once more on
+//! top of them, from the volume ([`super::agent_files`]).
 //!
 //! # Per-agent state directories (RW)
 //!
@@ -165,7 +167,7 @@ pub fn merged_config_path(relative_path: &str) -> Option<String> {
 
 /// The guest user's home directory. Pure agent images ship no `developer`
 /// user, so the runtime creates it at this fixed non-root home.
-pub const GUEST_HOME: &str = "/home/developer";
+pub use runtime_config::{project_mount_point, GUEST_HOME};
 
 /// Maximum number of `agent_config` files per sandbox.
 pub const MAX_AGENT_CONFIG_FILES: usize = 32;

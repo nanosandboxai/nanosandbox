@@ -18,7 +18,10 @@ fn counts(agent: &str, rel: &str) -> bool {
 /// sub-agents' files do not.
 #[test]
 fn only_the_agents_own_store_counts() {
-    let cursor = format!("/sb/state/.cursor/chats/{}", md5_hex(b"/home/developer"));
+    let cursor = format!(
+        "/sb/state/.cursor/chats/{}",
+        crate::resume::md5_hex(b"/home/developer")
+    );
     let yes: Vec<(&str, String)> = vec![
         (
             "claude",

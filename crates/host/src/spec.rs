@@ -41,21 +41,37 @@ fn shared_volume_mount(name: &str, spec: &MountSpec) -> Result<Mount, MountError
     let root = nanosb_platform::sys::nanosb_home().join("volumes");
     let volume =
         crate::shared_volumes::SharedVolume::open(&root, name).map_err(MountError::Volume)?;
-    let mut mount = Mount::bind(volume.disk(), &spec.guest_path);
+    Ok(shared_disk_mount(
+        name,
+        volume.disk(),
+        &spec.guest_path,
+        spec.readonly,
+        &spec.options,
+    ))
+}
+
+/// The mount of the disk of the shared volume `name`.
+pub(crate) fn shared_disk_mount(
+    name: &str,
+    disk: std::path::PathBuf,
+    guest_path: &str,
+    readonly: bool,
+    options: &[String],
+) -> Mount {
+    let mut mount = Mount::bind(disk, guest_path);
     mount.disk_image = Some("raw".into());
     mount.fstype = Some("ext4".into());
-    mount.readonly = spec.readonly;
+    mount.readonly = readonly;
     // What is deleted in the guest leaves the file on the host, too. A volume
     // can come from another sandbox, device or user, so a program on it gets
     // no other rights than those of whoever starts it, and it opens no devices.
-    mount.options = spec
-        .options
+    mount.options = options
         .iter()
         .cloned()
         .chain(["discard", "nodev", "nosuid"].map(Into::into))
         .collect();
     mount.volume = Some(name.into());
-    Ok(mount)
+    mount
 }
 
 /// Convert a protocol `MountSpec` into a runtime `Mount`.
@@ -63,12 +79,25 @@ pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
     if let Some(name) = &spec.volume {
         return shared_volume_mount(name, spec);
     }
+    let tmpfs = spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs;
+    if spec.required && (spec.disk_image.is_none() || spec.file || tmpfs) {
+        return Err(MountError::Unsupported(format!(
+            "the mount at '{}' is required, and only a disk_image can be",
+            spec.guest_path
+        )));
+    }
+    if spec.host_path.is_empty() && (spec.disk_image.is_some() || !tmpfs) {
+        return Err(MountError::Unsupported(format!(
+            "the mount at '{}' names neither a host_path nor a volume",
+            spec.guest_path
+        )));
+    }
     let mut mount = if let Some(format) = &spec.disk_image {
         let mut m = Mount::virtiofs(std::path::PathBuf::from(&spec.host_path), &spec.guest_path);
         m.disk_image = Some(format.clone());
         m.fstype = spec.fstype.clone();
         m
-    } else if spec.tmpfs || spec.mount_type == nanosb_protocol::MountType::Tmpfs {
+    } else if tmpfs {
         Mount::tmpfs(&spec.guest_path)
     } else {
         match spec.mount_type {
@@ -86,6 +115,7 @@ pub fn mount_spec_to_mount(spec: &MountSpec) -> Result<Mount, MountError> {
     mount.options = spec.options.clone();
     mount.uid = spec.uid;
     mount.gid = spec.gid;
+    mount.required = spec.required;
     if mount.mount_type != runtime_config::MountType::Tmpfs
         && mount.disk_image.is_none()
         && !mount.file
@@ -141,6 +171,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
         let mount = mount_spec_to_mount(m)?;
         config.mounts.push(mount);
     }
+    crate::home_volume::part_homes(&mut config);
 
     config.network = NetworkConfig {
         enabled: spec.network.enabled,
@@ -440,6 +471,53 @@ mod tests {
             })
             .collect();
         assert_eq!(said(&spec), Ok(()));
+    }
+
+    #[test]
+    fn a_mount_needs_a_host_path_or_a_volume_unless_it_is_a_tmpfs() {
+        let mount = |json: &str| {
+            let m: MountSpec = serde_json::from_str(json).unwrap();
+            mount_spec_to_mount(&m).map_err(|e| e.to_string())
+        };
+        for json in [
+            r#"{"guest_path":"/d"}"#,
+            r#"{"guest_path":"/d","file":true}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4"}"#,
+            r#"{"guest_path":"/d","disk_image":"raw","fstype":"ext4","tmpfs":true}"#,
+        ] {
+            let e = mount(json).unwrap_err();
+            assert!(
+                e.contains("neither a host_path nor a volume"),
+                "{json}: {e}"
+            );
+        }
+        assert!(mount(r#"{"guest_path":"/d","tmpfs":true}"#).is_ok());
+        assert!(mount(r#"{"guest_path":"/d","mount_type":"tmpfs"}"#).is_ok());
+    }
+
+    #[test]
+    fn only_a_disk_by_its_path_can_be_required() {
+        let mount = |more: &str| {
+            let json = format!(r#"{{"guest_path":"/d","required":true{more}}}"#);
+            let m: MountSpec = serde_json::from_str(&json).unwrap();
+            mount_spec_to_mount(&m).map_err(|e| e.to_string())
+        };
+        let m = mount(r#","host_path":"/v/disk.raw","disk_image":"raw","fstype":"ext4""#).unwrap();
+        assert!(m.required && m.must_work() && m.volume.is_none());
+        for more in [
+            r#","host_path":"/""#,
+            r#","tmpfs":true"#,
+            r#","host_path":"/v/disk.raw","disk_image":"raw","fstype":"ext4","file":true"#,
+        ] {
+            let e = mount(more).unwrap_err();
+            assert!(e.contains("only a disk_image can be"), "{more}: {e}");
+        }
+        assert!(mount(r#","volume":"home""#).is_err());
+        // Who does not use it sends and stores nothing new.
+        let plain = MountSpec::bind("/h", "/d");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
+        let plain = mount_spec_to_mount(&MountSpec::bind("/", "/d")).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("required"));
     }
 
     #[test]

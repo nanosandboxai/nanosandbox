@@ -209,7 +209,7 @@ table, accessors, and per-language handlers:
 ## Conformance suite
 
 All SDKs are validated by **one** corpus: [`conformance/`](conformance/README.md)
-holds the harness contract (`SPEC.md`) and **40 scenarios** (lifecycle, exec /
+holds the harness contract (`SPEC.md`) and **41 scenarios** (lifecycle, exec /
 exec_stream / shell / attach, fs incl. streamed write, logs, metrics, volumes,
 secrets, snapshots, errors, timeouts, capability gating).
 
@@ -225,7 +225,7 @@ dotnet  run --project sdk/dotnet/conformance
 java    -cp sdk/kotlin/nanosandbox-sdk-kotlin.jar nanosandbox.kt.RunKt
 ```
 
-Expected: `42 passed, 0 failed` (the 40 scenarios,
+Expected: `43 passed, 0 failed` (the 41 scenarios,
 `builders.json` and `late_error.json`).
 
 ## Real microVM end-to-end
@@ -256,7 +256,7 @@ What it needs: [`docs/ci.md`](../docs/ci.md#the-sdks-live-tests). See also
 
 ```
 sdk/
-├── conformance/     # harness contract (SPEC.md) + 40 shared scenarios + the live corpus
+├── conformance/     # harness contract (SPEC.md) + 41 shared scenarios + the live corpus
 ├── rust/            # Rust client (re-exports nanosb-client) + ManagedRuntime
 ├── python/          # Python client + ManagedRuntime
 ├── typescript/      # TypeScript/Node client + ManagedRuntime

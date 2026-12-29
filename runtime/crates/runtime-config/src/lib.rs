@@ -5,10 +5,11 @@ pub mod patch;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod firmware;
 pub mod own_disk;
+pub mod volume_helper;
 pub use firmware::{
     firmware_dir, firmware_dir_for, firmware_dir_in, install_root, runtime_dir, runtime_dir_from,
     LIBKRUNFW, RUNTIME_DIR_ENV,
@@ -767,6 +768,34 @@ pub struct Mount {
     /// start fails when it cannot be locked or mounted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+
+    /// The same for a disk that is no shared volume (`MountSpec.required`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+
+    /// Folders of the shared volume, from its root, that stay in sight where another
+    /// mount of the sandbox covers them: they are mounted over it once more. So of an
+    /// agent's folder on the host, the conversations can be in the home volume and the
+    /// sign-in not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_top: Vec<String>,
+
+    /// Folders that the volume does not have: at their places in it are folders of the
+    /// sandbox's own root, so what is written there is never in the volume and lives as
+    /// long as the sandbox. The folders of [`Self::on_top`] can lie in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_out: Vec<String>,
+}
+
+/// The variable that has Claude Code keep `.claude.json`, which can have a key, in its
+/// folder instead of the home: given where that folder is kept out of a volume at the home
+/// ([`Mount::keep_out`]). The caller gives way to one that the sandbox has already.
+pub fn claude_folder_env(mounts: &[Mount]) -> Option<(&'static str, String)> {
+    let home = mounts
+        .iter()
+        .find(|m| m.keep_out.iter().any(|f| f == ".claude"))?;
+    let home = home.container_path.trim_end_matches('/');
+    Some(("CLAUDE_CONFIG_DIR", format!("{home}/.claude")))
 }
 
 /// The file beside the disk of a shared volume that the VM writing to it locks
@@ -822,6 +851,9 @@ impl Mount {
             uid: None,
             gid: None,
             volume: None,
+            required: false,
+            on_top: Vec::new(),
+            keep_out: Vec::new(),
         }
     }
 
@@ -840,6 +872,12 @@ impl Mount {
             mount_type: MountType::Tmpfs,
             ..Self::bind("/", "")
         }
+    }
+
+    /// Whether the sandbox must not run without this mount: a shared volume, or
+    /// another disk that is required.
+    pub fn must_work(&self) -> bool {
+        self.volume.is_some() || self.required
     }
 
     /// Set mount as read-only
@@ -1564,8 +1602,70 @@ pub struct ProjectConfig {
     pub auto_sync: bool,
 }
 
+/// Of a sandbox whose record names none: older versions had the project at the home.
 fn default_project_mount_point() -> String {
-    "/home/developer".to_string()
+    GUEST_HOME.to_string()
+}
+
+/// The home of the guest's user. A shared volume can be mounted there, so a
+/// project is in a folder inside it ([`project_mount_point`]).
+pub const GUEST_HOME: &str = "/home/developer";
+
+/// Where a new sandbox has its project, and runs its agent: a folder of its own
+/// inside the guest home, named after the project (`/home/developer/my-app`).
+/// Claude never keeps workspace trust for the home folder itself ("Yes lasts for
+/// this session only"); in this folder it is kept. The name keeps letters, digits,
+/// `.`, `_` and `-` (anything else becomes `-`), never starts with `.` or `-` (the
+/// agents' own state folders are dot folders), and is `project` when nothing is
+/// left.
+pub fn project_mount_point(project: &Path) -> String {
+    // A path like `..` or `.` has no name of its own.
+    let named = project
+        .file_name()
+        .is_none()
+        .then(|| project.canonicalize().ok())
+        .flatten();
+    let base = named
+        .as_deref()
+        .unwrap_or(project)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = clean
+        .trim_start_matches(['.', '-'])
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let name = if name.is_empty() {
+        "project".to_string()
+    } else {
+        name
+    };
+    format!("{}/{}", GUEST_HOME, name)
+}
+
+impl SandboxConfig {
+    /// Put the project where a new sandbox has it ([`project_mount_point`]), and
+    /// start there when no other working folder was chosen.
+    pub fn place_project(&mut self) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        project.mount_point = project_mount_point(&project.path);
+        if self.workdir == GUEST_HOME {
+            self.workdir = project.mount_point.clone();
+        }
+    }
 }
 
 /// Agent-state directories that are nested virtiofs mounts inside the guest
@@ -1659,6 +1759,32 @@ pub fn normalize_image(image: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_sandbox_has_its_project_in_a_folder_of_its_own() {
+        let at = |p: &str| project_mount_point(Path::new(p));
+        assert_eq!(at("/w/my-app"), "/home/developer/my-app");
+        assert_eq!(at("/w/My App!"), "/home/developer/My-App-");
+        assert_eq!(at("/w/.config"), "/home/developer/config");
+        // Letters outside ASCII become `-` (a guest path every agent and git handles).
+        assert_eq!(at("/w/žluťoučký"), "/home/developer/lu-ou-k-");
+        assert_eq!(at("/"), "/home/developer/project");
+        assert_eq!(at("/w/..."), "/home/developer/project");
+        assert!(at(&format!("/x/{}", "a".repeat(200))).len() <= "/home/developer/".len() + 64);
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(at("."), project_mount_point(&here.canonicalize().unwrap()));
+
+        let mut config = SandboxConfig::builder().project("/w/my-app", None).build();
+        config.place_project();
+        assert_eq!(config.workdir, "/home/developer/my-app");
+        // A working folder that was chosen stays.
+        config.workdir = "/srv".into();
+        config.place_project();
+        assert_eq!(config.workdir, "/srv");
+        // A record without a place is one of an older version.
+        let old: ProjectConfig = serde_json::from_str(r#"{"path": "/w/my-app"}"#).unwrap();
+        assert_eq!(old.mount_point, GUEST_HOME);
+    }
 
     #[test]
     fn a_disk_image_of_the_users_can_be_the_root_or_says_why_not() {

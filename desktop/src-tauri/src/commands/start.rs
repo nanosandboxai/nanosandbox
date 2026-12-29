@@ -191,6 +191,10 @@ pub fn check_chosen(pane: &crate::store::Pane, sid: &str) -> Result<(), ApiError
         .as_deref()
         .filter(|_| !super::pty::is_shell(&cmd))
         .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, crate::resume::CANT_RESUME))?;
+    // The sandbox itself is asked once it runs, before the agent starts.
+    if crate::home_talks::in_home_of(agent, &dir) {
+        return Ok(());
+    }
     let clone = crate::resume::clone_dir(&dir);
     crate::resume::resume_by_id(agent, &cmd, sid, pane.folder, &dir, clone.as_deref())
         .map(|_| ())
