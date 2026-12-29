@@ -142,6 +142,8 @@ jobs:
           export NANOSB_RUNTIME_BIN="$PWD/target/release/nanosb-runtime"
           # Suites with a NANOSB_HOME of their own find the staged files here too.
           export NANOSB_RUNTIME_DIR="$HOME/.nanosandbox"
+          # These suites do not pull their image.
+          case " $SUITES " in *" epic7_docker_live "* | *" epic8_bridge_live "*) "$NANOSB_CLI" pull "$NANOSB_TEST_DOCKER_IMAGE" ;; esac
           failed=()
           for suite in $SUITES; do
             echo "::group::$suite"
