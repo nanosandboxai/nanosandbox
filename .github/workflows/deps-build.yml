@@ -3,7 +3,7 @@ name: Deps Build
 # Builds all external dependencies and nanosandbox across Linux distros + macOS.
 #
 # External dependencies:
-#   - libkrun:   Built from upstream source (containers/libkrun v1.19.5) as static library
+#   - libkrun:   Built from upstream source (nanosandboxai/libkrun, v1.19.8 with our changes) as static library
 #   - libkrunfw: Kernel firmware — built from kernel.c into .so/.dylib (submodule in runtime/deps/libkrunfw/)
 #   - gvproxy:   Go networking daemon — built from source (submodule in runtime/deps/gvproxy/)
 #
