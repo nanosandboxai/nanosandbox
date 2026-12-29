@@ -16,13 +16,15 @@ epic #413):
 
 | Layer | Runs on | When | Status |
 |---|---|---|---|
-| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners; the macOS installer job on the Mac mini | every commit of a pull request that is ready for review (never a draft), every push to `main`, by hand | in place |
+| **Checks**: builds, unit tests, lints, the headless TUI and desktop suites | GitHub's runners; macOS jobs on the Mac mini | every commit of a pull request that is ready for review (never a draft), every push to `main`, by hand | in place |
 | **Live**: the `#[ignore]`d suites that boot real microVMs | the project's own machines (Mac mini, Linux/KVM, Windows) | once after a merge to `main` or `release/**`, in the release process before publishing, by hand; never for a pull request's commits | not built yet; it will be the workflow "End-to-end tests (Linux, macOS, Windows)", and `e2e.yml` and `linux-kvm.yml` remain until then |
 
 Today the self-hosted jobs are the four macOS jobs of `release.yml` (see
 [release verification](release-verification.md), "The macOS runner"), the macOS
-installer job of `checks-desktop.yml`, and `linux-kvm.yml` (by hand and weekly,
-`[self-hosted, linux, kvm]`).
+installer job of `checks-desktop.yml`, the macOS jobs of `e2e.yml` and
+`deps-build.yml` (pushes to `main` and by hand), and `linux-kvm.yml` (by hand and
+weekly, `[self-hosted, linux, kvm]`). Every macOS job runs on the Mac mini. GitHub's
+Macs are only for code from outside, and while that Mac is down (below).
 
 ### Which code the Mac mini runs
 
@@ -36,14 +38,14 @@ approval has to stay on, and nobody approves a run without reading its changes.
 The other self-hosted machines run no pull request's code at all.
 
 While that Mac is down, set the repository variable `MACOS_CHECKS_ON_GITHUB` to
-`true`: the job then runs on GitHub's macOS runners. Otherwise it waits in the
+`true`: the installer job then runs on GitHub's macOS runners. Otherwise it waits in the
 queue, and "All checks" with it. A run that already waits has to be started again.
 
 ## The checks layer
 
 `.github/workflows/ci.yml` runs the checks: the gates, then one reusable
 workflow per group. Until the live layer replaces them, `e2e.yml` (on pull
-requests it builds a guest kernel; its live macOS job, on GitHub's runner,
+requests it builds a guest kernel; its live macOS job, on the Mac mini,
 runs on pushes to `main` and by hand) and
 `release-windows.yml` (path-filtered pull requests) keep triggers of their
 own. `windows-deps.yml` builds the native Windows dependencies (`krun.dll`,
@@ -134,9 +136,9 @@ Both phases clean the same, in this order:
 | libkrun build | `.cache/nanosandbox/libkrun` (removed as a whole) | 5 GB (`libkrun-limit-gb`) |
 
 The action stops no process and detaches no disk image. The runner ends a job's
-orphan processes itself. The live job, when it is added, starts VMs and mounts a
-disk image: it must stop its own VMs and detach its own image in a step of its
-own, by exact path, before the clean-up. A folder with something still mounted
+orphan processes itself. A job that starts VMs or mounts a disk image must stop its
+own VMs and detach its own image in a step of its own, by exact path, before the
+clean-up, as `e2e-macos` does with its VMs. A folder with something still mounted
 under it is not cleaned.
 
 It keeps the runner itself, the Rust toolchains, `~/.cargo/bin` with cargo's
