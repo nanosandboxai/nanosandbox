@@ -851,7 +851,7 @@ fs.rmSync('/p/tree', {recursive: true}); console.log(fs.readdirSync('/p/tree2').
         check("shell in a deleted folder", out, &["end"]);
     }
     {
-        let (_d, sb, p) = start_image("p", "node:22-alpine");
+        let (_d, sb, p) = start_image("p2", "node:22-alpine");
         std::fs::create_dir(p.join("tree")).unwrap();
         for i in 0..50 {
             std::fs::write(p.join("tree").join(i.to_string()), "x").unwrap();
@@ -860,7 +860,7 @@ fs.rmSync('/p/tree', {recursive: true}); console.log(fs.readdirSync('/p/tree2').
         check("node", run(&sb, "node", &p, node), &want);
     }
     {
-        let (_d, sb, p) = start_image("p", "docker.io/alpine/git:latest");
+        let (_d, sb, p) = start_image("p3", "docker.io/alpine/git:latest");
         let out = run(&sb, "sh", &p, git);
         let good = !["error", "fatal", "missing", "dangling"]
             .iter()
@@ -876,7 +876,7 @@ fs.rmSync('/p/tree', {recursive: true}); console.log(fs.readdirSync('/p/tree2').
 #[test]
 #[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
 fn many_processes_read_a_file_right_after_a_save() {
-    let (_d, sb, p) = start_with("c", "python:3.13-alpine", 4);
+    let (_d, sb, p) = start_with("many", "python:3.13-alpine", 4);
     std::fs::write(
         p.join("c.py"),
         r#"
@@ -1143,4 +1143,78 @@ fn no_open_fails_while_the_host_saves() {
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
     assert!(ok, "see the RESULT lines");
+}
+
+/// A listing hands the guest's kernel the files' attributes too (READDIRPLUS, on macOS
+/// since libkrun 1.19.8), and it looks several names up at once. Programs that list a
+/// folder and read its files while the host replaces them see every file, whole, with no
+/// error, and the last content once the host is done.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_folder_is_listed_and_read_while_the_host_replaces_its_files() {
+    const FILES: usize = 300;
+    let (_d, sb, p) = start_with("list", "python:3.13-alpine", 4);
+    let dir = p.join("d");
+    std::fs::create_dir(&dir).unwrap();
+    // Every content says its own length.
+    let text = |n: usize, round: usize| {
+        let body = format!("{n}:{round}:{}", "x".repeat((n * 7 + round * 131) % 5000));
+        format!("{}|{body}", body.len())
+    };
+    let save = |n: usize, round: usize| {
+        let new = p.join("new");
+        std::fs::write(&new, text(n, round)).unwrap();
+        std::fs::rename(&new, dir.join(format!("f{n}"))).unwrap();
+    };
+    (0..FILES).for_each(|n| save(n, 0));
+    std::fs::write(
+        p.join("list.py"),
+        r#"
+import collections, multiprocessing as mp, os, sys
+files = int(sys.argv[1])
+def look(wrong):
+    seen = 0
+    with os.scandir('/p/d') as entries:
+        for e in entries:
+            seen += 1
+            try:
+                e.stat()
+                with open(e.path) as f: size, body = f.read().split('|', 1)
+                if int(size) != len(body): wrong['cut off'] += 1
+            except Exception as x: wrong[repr(x)[:80]] += 1
+    if seen != files: wrong[f'{seen} names'] += 1
+def work(out):
+    wrong, rounds = collections.Counter(), 0
+    while not os.path.exists('/p/stop'): look(wrong); rounds += 1
+    out.put((rounds, dict(wrong)))
+ctx = mp.get_context('fork'); out = ctx.Queue()
+ps = [ctx.Process(target=work, args=(out,)) for _ in range(6)]
+[x.start() for x in ps]; open('/p/ready', 'w').close()
+got = [out.get() for _ in ps]; [x.join() for x in ps]
+print('listings', sum(r for r, _ in got), 'wrong', [w for _, w in got if w])
+"#,
+    )
+    .unwrap();
+    let (out, rounds) = std::thread::scope(|scope| {
+        let guest = scope.spawn(|| sh(&sb, &format!("python3 /p/list.py {FILES}")));
+        while !p.join("ready").exists() {
+            assert!(!guest.is_finished(), "{:?}", guest.join());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (t, mut rounds) = (Instant::now(), 0);
+        while t.elapsed() < Duration::from_secs(20) {
+            rounds += 1;
+            (0..FILES).for_each(|n| save(n, rounds));
+        }
+        std::fs::write(p.join("stop"), "").unwrap();
+        (guest.join().unwrap(), rounds)
+    });
+    println!("RESULT listed while {rounds} times replaced: {out:?}");
+    assert!(out.contains("wrong []"), "{out}");
+    let last = sh(
+        &sb,
+        "cd /p/d; ls -l >/dev/null; for n in $(seq 0 299); do cat f$n; echo; done",
+    );
+    let want: String = (0..FILES).map(|n| text(n, rounds) + "\n").collect();
+    assert!(last == want, "not the last content of every file");
 }
