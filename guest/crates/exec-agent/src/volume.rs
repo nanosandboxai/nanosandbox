@@ -22,8 +22,14 @@ const LOST_FOUND: &str = "lost+found";
 /// Fill the empty volume `mounted` with what the sandbox has in `below`, the
 /// folder it is mounted over: files, owners, modes, links and extended
 /// attributes. A volume that holds anything is left as it is. `owner` is given
-/// to the volume's root instead of the owner of `below`. Whether it was filled.
-pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io::Result<bool> {
+/// to the volume's root instead of the owner of `below`. What is in a folder of
+/// `keep_out` is not copied. Whether it was filled.
+pub fn fill(
+    mounted: &OwnedFd,
+    below: &OwnedFd,
+    owner: Option<(u32, u32)>,
+    keep_out: &[String],
+) -> io::Result<bool> {
     let to = proc_path(mounted).join(".");
     let root = c_path(&to)?;
     // SAFETY: the strings end with NUL; no buffer is given.
@@ -57,6 +63,7 @@ pub fn fill(mounted: &OwnedFd, below: &OwnedFd, owner: Option<(u32, u32)>) -> io
         dev: meta.dev(),
         linked: HashMap::new(),
         whole: false,
+        leave: keep_out.iter().map(|folder| from.join(folder)).collect(),
     };
     copy.entries(&from, &to)?;
     keep(&from, &to, &meta)?;
@@ -98,6 +105,7 @@ pub fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
         dev: meta.dev(),
         linked: HashMap::new(),
         whole: true,
+        leave: Vec::new(),
     };
     copy.entries(from, to)?;
     keep(from, to, &meta)
@@ -120,6 +128,8 @@ struct Copy {
     linked: HashMap<(u64, u64), PathBuf>,
     /// What cannot be copied is an error, instead of left out.
     whole: bool,
+    /// Folders that are not copied.
+    leave: Vec<PathBuf>,
 }
 
 impl Copy {
@@ -128,6 +138,9 @@ impl Copy {
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             let (from, to) = (entry.path(), to.join(entry.file_name()));
+            if self.leave.contains(&from) {
+                continue;
+            }
             let meta = from.symlink_metadata()?;
             if !meta.is_dir() {
                 self.leaf(&from, &to, &meta).map_err(|e| at(&from, e))?;

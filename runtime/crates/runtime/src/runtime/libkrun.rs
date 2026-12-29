@@ -594,6 +594,12 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
         if m.must_work() {
             obj.insert("volume".into(), true.into());
         }
+        if !m.on_top.is_empty() {
+            obj.insert("on_top".into(), m.on_top.clone().into());
+        }
+        if !m.keep_out.is_empty() {
+            obj.insert("keep_out".into(), m.keep_out.clone().into());
+        }
         arr.push(serde_json::Value::Object(obj));
     }
     serde_json::Value::Array(arr)
@@ -986,6 +992,9 @@ pub fn handle_boot_vm_subprocess() -> ! {
     if config.runtime_mode == "next" && !env.contains_key("COLORFGBG") {
         // Signal a black background so agent UIs that probe it pick dark colours.
         env.insert("COLORFGBG".to_string(), "15;0".to_string());
+    }
+    if let Some((name, folder)) = crate::config::claude_folder_env(&config.mount_specs) {
+        env.entry(name.to_string()).or_insert(folder);
     }
     if !config.dns.is_empty() && !env.contains_key("NANOSANDBOX_DNS") {
         env.insert("NANOSANDBOX_DNS".to_string(), config.dns.join(","));
@@ -4206,6 +4215,8 @@ mod tests {
                 gid: None,
                 volume: None,
                 required: false,
+                on_top: Vec::new(),
+                keep_out: Vec::new(),
             },
             Mount {
                 host_path: std::path::PathBuf::from("/host/data.img"),
@@ -4220,6 +4231,8 @@ mod tests {
                 gid: None,
                 volume: None,
                 required: false,
+                on_top: vec![".agent/talks".into()],
+                keep_out: vec![".agent".into()],
             },
         ];
         // Only the Windows driver asks for a share's root to be given away.
@@ -4271,6 +4284,9 @@ mod tests {
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
+        assert_eq!(parsed[4]["on_top"], serde_json::json!([".agent/talks"]));
+        assert_eq!(parsed[4]["keep_out"], serde_json::json!([".agent"]));
+        assert!(!file.contains_key("on_top") && !file.contains_key("keep_out"));
     }
 
     #[test]

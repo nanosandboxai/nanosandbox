@@ -673,6 +673,10 @@ export class NsbShell extends LitElement {
           @nsb-close=${() => (this.sheet = null)}
           @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}
+          @nsb-open-pane=${(e: CustomEvent<string>) => {
+            this.sheet = null;
+            void this.openTerminal(e.detail);
+          }}
         ></nsb-new-agent>
       </div>`;
     }
@@ -920,6 +924,7 @@ export class NsbShell extends LitElement {
             @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
             @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
             @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
+            @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
             @nsb-panel-sandbox=${(e: CustomEvent<string | null>) => this.onPanelSandbox(e.detail)}
             @nsb-projects-changed=${() => this.onProjectsChanged()}
           ></nsb-workspace>

@@ -11,6 +11,7 @@ pub mod apply;
 pub mod boot_env;
 pub mod capacity;
 pub mod clone_ops;
+pub mod conversations;
 pub mod deploy;
 pub mod disk;
 pub mod doctor;

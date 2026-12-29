@@ -1201,12 +1201,29 @@ and the empty Workspace show it); Settings sits at its bottom.
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain, the Linux CA bundle or the Windows certificate store work), falling back to the bundled Mozilla roots, which Windows also adds unless `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces its store (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
-| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
+| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Kind / Size·quota / Mounted in / Last saved, with Remove, and Browse (reveal the backing folder) or, for a shared volume, a ••• menu ([shared volumes](#shared-volumes)). Kind says where the volume is, *On this device*, and what it is: shared, a disk image or a folder. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Shared* (chosen first; Size in GB, 16 by default, 1 to 1024), *Managed* (the runtime owns the folder) or *My folder* (*Existing folder* without shared volumes; Choose folder; removing the volume leaves that folder in place), Quota (folders; disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
 | Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
 | Skills | The [skill store](#skills-page): Name / Description / Source chip / **Default** switch / *Update* (when a Refresh found a newer catalog version) / *Edit* and *Delete*; **Refresh**, **Catalogs**, **New skill**, **Add skills** and [bulk delete](#bulk-delete). The head says "N skills · M default" |
 | MCP servers | The [MCP store](#mcp-store): Name / Description / Transport chip (Local, Remote) / Source chip / **Default** switch / *Edit* and *Delete*; **Refresh**, **Catalogs…**, **New server**, **Add servers** and [bulk delete](#bulk-delete) |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
+
+### Shared volumes
+
+A [shared volume](decisions/shared-volumes.md) is a disk that the runtime makes and keeps saved versions of. Its row says whose
+home it is (*Home of shop*, the folder in the tooltip), which running sandbox writes to it (*web writes to it*) and when it was last saved.
+`commands/volumes.rs` answers from the helper's `volume_*` verbs and each sandbox's `config.json`; a sandbox is matched by the
+volume's name, because one that only reads has a copy of the disk.
+
+| Action | What it does |
+|---|---|
+| Save a version (`volume_save`) | Saves now, also while a sandbox writes; the version stays until the volume is removed |
+| Versions (`volume_versions`, `volume_restore`) | A side sheet, newest first. **Restore** asks first and is off while a sandbox writes to the volume; the runtime saves the present content before it goes back |
+| Copy (`volume_copy`) | Asks for the name of the new volume (`<name>-copy`) |
+| Remove (`volume_remove`) | Says that the saved versions go too, which sandboxes cannot start without it, and for a home that the next sandbox of the project starts with an empty one |
+
+The actions need the helper's `shared_volumes` capability. With an older helper the page lists the other volumes and a warning
+banner says that shared volumes are missing (the calls answer `Unsupported`).
 
 ### Bulk delete
 
@@ -1228,6 +1245,7 @@ for the controls):
 - Rows in use are left alone and named with the reason: an image any sandbox
   (running or stopped) uses, a volume a running sandbox mounts. When every
   selected row is in use nothing is asked; an info notification says why.
+  The dialog says when saved versions of shared volumes go too.
 - The rows go one after another through single-item commands
   (`sandbox_stop_and_remove`, `image_remove` without force, `volume_remove`,
   `store_delete` with one id): no protocol verb of its own, and a failure never stops
@@ -3685,6 +3703,26 @@ repository in <folder> — the sandbox works in the folder directly".
   no `/add` line at all (Folder, a value with spaces) still shows only its
   note, with Copy off.
 
+#### The project's home
+
+A new sandbox of a project gets the project's [home volume](decisions/shared-volumes.md#home-volumes), which only one sandbox can
+write to. `agent_check` says what it would get (`CreateCheck.home`, `home_volume::check`; nothing is made):
+
+- **Free:** nothing is asked. One line under Project says that the files of the last sandbox are there. The first sandbox of a
+  project has no such line.
+- **In use:** a line names the sandbox that uses it, with **Open** when that one has a pane (the sheet closes, nothing is
+  created). **Home** offers *Start with a copy* (chosen) and *Start with an empty home*. The answer is `NewAgentReq.home_volume`
+  (`auto`, `copy`, `off`); a request saved without it reads as `auto`. The `/add` line cannot say it, and says so.
+
+The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
+
+A create that meets a home in use without an answer (another start was faster, `/add` in the palette, a recreate) stops before
+anything is made, with the error code `HomeInUse`. Its pane then asks the same (`Pane.startup.home_in_use`), under the heading
+*The home of shop is in use*, and one notification points to it. The buttons call `pane_retry` with the answer, which later Retries keep.
+
+A recreated sandbox keeps the home it had. If another sandbox writes to that one by now, its pane asks too
+(`home_volume::create`): with a copy or an empty home, the sandbox's `config.json` is changed to it before it is made again.
+
 #### Checks before Create
 
 Everything the sheet can know is checked before **Create** (which stays off
@@ -3947,6 +3985,17 @@ defensively and give an empty list rather than an error):
 | Cursor | `state/.cursor/chats/<md5(workdir)>/<chat id>/store.db` | folder name · `meta` table `name` (hex JSON) | no |
 | Crush | `<project clone>/.crush/crush.db`, table `sessions` (top level, `message_count` > 0) | `id` · `title` | no |
 
+**In the home volume.** A sandbox that was made with the project's
+[home volume](decisions/shared-volumes.md#conversations-in-sign-ins-out) has these stores there and not in `state/`
+(not OpenCode and Crush). The host cannot read that disk, so the core asks the running sandbox and reads a private copy with the same
+layout (`home_talks.rs`, `nanosb_host::conversations`): only files that changed are copied, the newest first. For the continue
+flag only the newest 40 files are. The project's sandboxes share the store, so:
+
+- a **new** sandbox starts its agent on a new conversation, and the earlier ones of the project are in its list;
+- every later open continues the latest conversation of the project's folder, whichever sandbox had it;
+- while the sandbox does not run, nothing can be listed: "The conversations are in the project's home volume. Start the sandbox to see them." (`SessionList.why`);
+- if a running sandbox does not give them, the agent starts on a new conversation (the reason is in the app's log), and a chosen one can be tried again.
+
 SQLite stores are opened read-only (never written) with a 200 ms busy
 timeout. Conversations without a user message (an agent started and left)
 count for neither the picker nor the continue flag, so an OpenCode database
@@ -3990,7 +4039,8 @@ runtime restart or a dropped terminal), a pane restored after a relaunch and
 are kept) continue the last conversation. Crush keeps its conversations in
 the project clone, so a Recreate, which tears the clone down, starts Crush
 on a new one; Aider never continues one. **Remove** deletes the sandbox
-folder and the conversations in its `state/`; Crush's, in the project
+folder and the conversations in its `state/`; those in the project's home
+volume stay; Crush's, in the project
 clone, go with the clone (a Folder-mode pane's folder is never touched).
 
 Another conversation instead, once: the pane menu's **New conversation**
@@ -4013,7 +4063,7 @@ opens (`resume::resume_by_id`: it matches `^[A-Za-z0-9_.-]{1,128}$` and the
 readers still list it, else the open fails with "That conversation is no
 longer saved in this sandbox." and the request is dropped, never replaced
 by another conversation); `pane_start` checks it before the sandbox
-starts. The next open continues the latest again. The old conversation
+starts, unless the conversations are in the home volume. The next open continues the latest again. The old conversation
 stays on disk, so the agent's own resume picker still lists it.
 
 #### Conversations
@@ -4034,7 +4084,7 @@ store keeps one, and **Resume** at the row's right end (off on the current
 one). It loads with skeleton rows and says "No saved conversations in this
 sandbox yet." when there are none, or "Couldn't read the agent's saved
 conversations. Try again." when its store could not be read (`SessionList.readable`
-false). A conversation the agent has open and not saved yet is the first row
+false), or `SessionList.why` where more is known. A conversation the agent has open and not saved yet is the first row
 ("New conversation", *Current*, "Saved after your first message", no
 Resume), and while the sheet is open its list follows the agent, as the
 panel's does. Resume closes the sheet and reopens the
@@ -4087,7 +4137,8 @@ then `unlinkat` on the last folder), because the guest shares `state/` and
 could swap a folder for a link between the check and the remove. On
 Windows each folder and the file are checked with `symlink_metadata` and
 the file is removed by path: a folder swapped for a junction in between
-would still be followed (the guest's file share can't create one). The
+would still be followed (the guest's file share can't create one). A
+conversation in the home volume is deleted by the sandbox itself, only a file that it listed. The
 delete looks for every file of the id, past the listing's caps (a Codex id
 with more than one rollout). The conversation a running pane has open
 (`Connected` or loading; `SessionList.current`) is refused (`Conflict`), and
@@ -4107,7 +4158,7 @@ is the pane's list again.
 The newest 10 show, then **Show all** / **Show fewer**. Empty with no agent
 running: "No saved conversations yet."; an agent pane that can't open a saved conversation:
 "This agent can't open a saved conversation."; a store or read that failed:
-"Couldn't read the conversations." with **Try again**.
+"Couldn't read the conversations." (or `SessionList.why`) with **Try again**.
 
 ##### When a conversation shows in Sessions
 
@@ -4126,7 +4177,7 @@ write to the list, with the Workspace in view.
 | `/clear` or `/resume` in the agent | no change until the agent writes to the other conversation (usually your next message) | the one left, then the one written | as a message |
 | Switched from the panel or the sheet | the same list | the chosen one | at once |
 | Agent restarted (Restart, Reconnect, Recreate) | the same list | the one it continues, else the *New conversation* row | when its terminal opens again |
-| Sandbox stopped, agent exited | the saved conversations, or "No saved conversations yet." | none | at once |
+| Sandbox stopped, agent exited | the saved conversations, or "No saved conversations yet."; with the conversations in the home volume, that the sandbox has to run | none | at once |
 | Agent that can't list (Aider, Crush in a folder pane) | "This agent can't open a saved conversation." (a shell or headless pane has no section) | none | |
 
 Which conversation is open is decided in Rust
@@ -4173,6 +4224,10 @@ the error shows at the third in a row, or at once on Refresh. The rows, Show
 all, an open Delete dialog and the focused button stay. The list is also
 read on **Refresh**, when the pane starts or stops, and when the pane
 switches conversation (the window event `nsb-pane-conversation-changed`).
+
+No write to a home volume reaches the host. A second thread asks each running sandbox that has its conversations there every
+5 s for the names, sizes and times of its store's files, and sends the same event when they differ. So its list follows
+after up to 5 s. A conversation there has no known creation time.
 
 **What a read costs** (`sessions::ListCache`, one per pane, shared by the
 panel and the sheet, dropped with the pane): only files whose inode, size,
@@ -4278,7 +4333,7 @@ no Reconnect; `pty_open` refuses it with "… was not created, so it has no
 terminal"), the panel's meters subscribe to nothing and the panel reads
 neither changed files nor snapshots. The pane's state view heads it
 **Could not start** and offers **Retry** (always, the primary action;
-`pane_retry`, `commands/agents.rs` `retry_create`), **Show log** and
+`pane_retry`, `commands/agents.rs` `retry_create`; a [home in use](#the-projects-home) is asked about instead), **Show log** and
 **Close pane** (the Kill confirm). Retry removes what the failed create
 left — its own stopped sandbox folder, only when it got as far as its
 supervisor (nothing to save: its clone is already torn down and its work
@@ -5121,7 +5176,8 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   already running, and never restarts it. A helper from before the
   `host_volumes` capability cannot serve volumes without a sandbox, so the
   Volumes view says "The running runtime helper is older than this app…":
-  restart the runtime helper to update it.
+  restart the runtime helper to update it. One without `shared_volumes` has
+  only the volumes on this device, and the view says so.
 - **Provider keys from the shell are not visible on macOS.** An app started
   from Finder/Dock does not inherit the login shell's environment, so
   "pass from environment" in the New sandbox sheet does not see keys exported in

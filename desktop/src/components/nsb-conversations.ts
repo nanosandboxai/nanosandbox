@@ -158,7 +158,7 @@ export class NsbConversations extends LitElement {
         ${[60, 45, 52].map((w) => html`<div class="sk"><nsb-skeleton style="width:${w}%"></nsb-skeleton><nsb-skeleton style="width:25%"></nsb-skeleton></div>`)}
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
-    if (!list.readable) return html`<p class="note" role="alert">Couldn't read the agent's saved conversations. Try again.</p>`;
+    if (!list.readable) return html`<p class="note" role="alert">${list.why ?? "Couldn't read the agent's saved conversations. Try again."}</p>`;
     const unsaved = list.unsaved && !this.stopped;
     if (list.sessions.length === 0 && !unsaved) return html`<p class="note">No saved conversations in this sandbox yet.</p>`;
     const now = Date.now();

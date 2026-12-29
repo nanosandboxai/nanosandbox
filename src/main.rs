@@ -2301,6 +2301,7 @@ mod cli {
                     .mounts
                     .push(nanosb_host::spec::mount_spec_to_mount(volume)?);
             }
+            nanosb_host::home_volume::part_homes(&mut config);
             let client = SupervisorClient::new(sandbox_name);
             nanosb_cli::deploy::prepare_shared_volumes(&mut config, client.sandbox_dir())?;
         }

@@ -31,12 +31,16 @@
 //! Conversion to `runtime_config::Mount` is via `Into<runtime_config::Mount>`.
 
 mod agent_cmd;
+mod agent_files;
 mod config_gen;
+mod home_folders;
 mod mount_planner;
 mod skills_gen;
 
 pub use agent_cmd::{AgentCommand, AgentCommandBuilder};
+pub use agent_files::{agent_files, home_conversations, AgentFiles, Conversations};
 pub use config_gen::{ConfigFile, ConfigGenerator, McpConfigFormat};
+pub use home_folders::{all_conversations, kept_out};
 pub use mount_planner::{
     agent_state_prefixes, merged_config_path, project_mount_point, resolve_agent_config_host_path,
     validate_agent_config, MountPlanner, PlannedFile, PlannedMount, GUEST_HOME,

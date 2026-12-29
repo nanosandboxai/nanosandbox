@@ -556,6 +556,37 @@ pub fn give_below(dir: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
     failed.map_or(Ok(()), Err)
 }
 
+/// The folder at `path` in the folder `dir`, each missing part made for the user `owner`.
+/// The last one is for the user alone: it can be for keys. No link is followed, whoever
+/// made it: a volume can come from another sandbox, where somebody was root.
+pub fn make_dir_in(dir: &OwnedFd, path: &Path, owner: (u32, u32)) -> io::Result<OwnedFd> {
+    let mut at = dir.try_clone()?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        };
+        let mode = if parts.peek().is_none() { 0o700 } else { 0o755 };
+        let next = match open_at(&at, name, 0) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                let n = cstr(name)?;
+                check(unsafe { libc::mkdirat(at.as_raw_fd(), n.as_ptr(), mode) })?;
+                chown_at(&at, name, owner.0, owner.1)?;
+                open_at(&at, name, 0)?
+            }
+            found => found?,
+        };
+        if stat(&next)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(io::Error::other(format!(
+                "{} is no folder, but a link or a file",
+                name.to_string_lossy()
+            )));
+        }
+        at = next;
+    }
+    Ok(at)
+}
+
 /// The entry `name` in `dir`, not following a link.
 pub fn stat_at(dir: &OwnedFd, name: &OsStr) -> io::Result<libc::stat> {
     stat(&open_at(dir, name, 0)?)

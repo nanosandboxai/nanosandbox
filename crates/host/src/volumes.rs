@@ -119,7 +119,7 @@ pub fn shared_error(e: &shared_volumes::Error) -> ProtocolError {
     }
 }
 
-/// Named, dir-backed volume registry.
+/// Registry of named volumes.
 ///
 /// Layout under the root:
 ///
@@ -149,8 +149,9 @@ impl VolumeRegistry {
         &self.root
     }
 
-    /// Create a volume. Only dir-backed volumes are supported; disk-image and
-    /// quota requests return [`VolumeError::Unsupported`].
+    /// Create a volume: a folder, or a disk image if the spec names a format.
+    /// An unknown format, and a new `qcow2` or `vmdk` image, return
+    /// [`VolumeError::Unsupported`].
     ///
     /// The marker directory is claimed with a single `mkdir`, so two
     /// concurrent creates of the same name (the helper and a supervisor share

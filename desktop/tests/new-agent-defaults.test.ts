@@ -956,3 +956,64 @@ describe("agent_check timing", () => {
     expect(el.req.cpus).toBe(4);
   });
 });
+
+describe("the project's home", () => {
+  const used = { volume: "shop", in_use: true, by: "web", has_pane: true };
+  const home = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#home") ?? null;
+  const open = async (h: CreateCheck["home"]) => {
+    check = { errors: [], notes: [], home: h };
+    const el = await mount(defaults(), { project: "/code/shop" });
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.updateComplete;
+    return el;
+  };
+
+  afterEach(() => {
+    check = { errors: [], notes: [] };
+  });
+
+  it("asks_when_another_sandbox_uses_it_with_the_copy_chosen", async () => {
+    const el = await open(used);
+    expect(el.shadowRoot?.querySelector(".home-used")?.textContent).toContain("web is using the home of shop. Only one sandbox can use it at a time.");
+    expect(home(el)?.value).toBe("copy");
+    expect(home(el)?.options.map((o) => o.label)).toEqual(["Start with a copy", "Start with an empty home"]);
+    await el.submit();
+    expect(created.req).toMatchObject({ home_volume: "copy" });
+    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
+    await el.updateComplete;
+    await el.submit();
+    expect(created.req).toMatchObject({ home_volume: "off" });
+  });
+
+  it("another_project_is_asked_about_again", async () => {
+    const el = await open(used);
+    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
+    check = { errors: [], notes: [] };
+    const project = el.shadowRoot?.querySelector<NsbCombobox>("#project");
+    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
+    expect(el.checking, "Create waits for the new project's answer").toBe(true);
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    expect([el.req.home_volume, el.homeAnswer]).toEqual(["auto", "copy"]);
+    await el.updateComplete;
+    expect(home(el)).toBeNull();
+  });
+
+  it("opens_the_sandbox_that_uses_it_instead", async () => {
+    const el = await open(used);
+    const asked: string[] = [];
+    el.addEventListener("nsb-open-pane", (e) => asked.push((e as CustomEvent<string>).detail));
+    el.shadowRoot?.querySelector<HTMLElement>(".home-used nsb-button")?.click();
+    expect(asked).toEqual(["web"]);
+    const none = await open({ ...used, has_pane: false });
+    expect(none.shadowRoot?.querySelector(".home-used nsb-button")).toBeNull();
+  });
+
+  it("asks_nothing_when_it_is_free", async () => {
+    const el = await open({ volume: "shop", in_use: false, by: null, has_pane: false });
+    expect(home(el)).toBeNull();
+    expect(el.shadowRoot?.querySelector(".help.home")?.textContent).toBe("Its home still has the files and tools of your last sandbox there.");
+    expect(el.req.home_volume).toBe("auto");
+    const first = await open(undefined);
+    expect(first.shadowRoot?.querySelector(".help.home")).toBeNull();
+  });
+});

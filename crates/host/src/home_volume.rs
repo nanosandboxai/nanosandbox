@@ -91,6 +91,25 @@ fn is_home(mount: &Mount) -> bool {
     mount.container_path.trim_end_matches('/') == GUEST_HOME
 }
 
+/// Keep sign-ins out of the volumes that a new sandbox of `config` has as a home, whoever
+/// attached them, and the conversations of the agents in ([`sandbox::deploy::kept_out`]).
+/// A disk that is required is such a volume, too: that is how a sandbox in the cloud gets
+/// one. A volume at any other place is the user's own.
+pub fn part_homes(config: &mut SandboxConfig) {
+    let home = config.home.clone().unwrap_or(GUEST_HOME.into());
+    let at_home = |place: &str| {
+        let place = place.trim_end_matches('/');
+        // (Root's own is there with any user.)
+        place == home.trim_end_matches('/') || place == "/root"
+    };
+    // One that is only read gets no sign-in.
+    let homes = config.mounts.iter_mut();
+    for mount in homes.filter(|m| m.must_work() && !m.readonly && at_home(&m.container_path)) {
+        mount.keep_out = sandbox::deploy::kept_out();
+        mount.on_top = sandbox::deploy::all_conversations();
+    }
+}
+
 /// The home volume among the mounts of a sandbox that exists, from its `config.json`.
 pub fn recorded(sandbox_dir: &Path) -> Option<Mount> {
     let text = std::fs::read(sandbox_dir.join("config.json")).ok()?;
@@ -323,6 +342,9 @@ pub fn attach(
     let home = plan(&config.sandbox, config.home_volume, volumes, sandboxes)?;
     let mount = home.as_ref().map(|h| h.mount(volumes));
     config.sandbox.mounts.extend(mount);
+    // Only here: a sandbox from before has its conversations in its own folder, where
+    // these would hide them.
+    part_homes(&mut config.sandbox);
     Ok(home)
 }
 
@@ -632,14 +654,70 @@ mod tests {
         // The claim of the first start is still held.
         assert!(attach(&mut again, &dir, &h.volumes).unwrap().is_none());
         assert_eq!(again.sandbox.mounts.len(), 1);
+        assert!(again.sandbox.mounts[0]
+            .on_top
+            .contains(&".claude/projects".into()));
         assert_eq!(
             again.sandbox.mounts[0].host_path,
             c.sandbox.mounts[0].host_path
         );
+        // One whose conversations are in its own folder keeps them there.
+        let mut before = c.clone();
+        before.sandbox.mounts[0].on_top.clear();
+        record(&before);
+        let mut again = new();
+        assert!(attach(&mut again, &dir, &h.volumes).unwrap().is_none());
+        assert!(again.sandbox.mounts[0].on_top.is_empty());
+        assert!(!crate::conversations::in_home(
+            &dir,
+            sandbox::AgentType::Claude
+        ));
         record(&new());
         let mut old = new();
         assert!(attach(&mut old, &dir, &h.volumes).unwrap().is_none());
         assert!(old.sandbox.mounts.is_empty());
+    }
+
+    /// Of every agent and tool, whichever agent the sandbox runs, and only at the home.
+    #[test]
+    fn no_home_gets_sign_ins() {
+        let h = host();
+        for agent in [None, Some(sandbox::AgentType::Opencode)] {
+            let mut c = sandbox::AgentSandboxConfig {
+                sandbox: config(&h.project),
+                agent_type: agent,
+                ..Default::default()
+            };
+            c.sandbox.user = Some("developer".into());
+            attach(&mut c, &h.sandboxes.join("new"), &h.volumes).unwrap();
+            let home = &c.sandbox.mounts[0];
+            assert_eq!(home.keep_out, sandbox::deploy::kept_out());
+            assert_eq!(home.on_top, sandbox::deploy::all_conversations());
+        }
+        let parted = |place: &str, change: &dyn Fn(&mut Mount, &mut SandboxConfig)| {
+            let mut c = SandboxConfig::default();
+            let mut mount = crate::spec::shared_disk_mount("v", "/v".into(), place, false, &[]);
+            change(&mut mount, &mut c);
+            c.mounts = vec![mount];
+            part_homes(&mut c);
+            assert_eq!(
+                c.mounts[0].keep_out.is_empty(),
+                c.mounts[0].on_top.is_empty()
+            );
+            !c.mounts[0].keep_out.is_empty()
+        };
+        assert!(parted("/home/developer/", &|_, _| {}));
+        assert!(parted("/root", &|_, _| {}));
+        assert!(!parted("/data", &|_, _| {}));
+        assert!(parted("/srv/me", &|_, c| c.home = Some("/srv/me".into())));
+        assert!(!parted(GUEST_HOME, &|m, _| m.readonly = true));
+        // A disk by its path: only one that is required is prepared by the guest.
+        let by_path = |m: &mut Mount| m.volume = None;
+        assert!(!parted(GUEST_HOME, &|m, _| by_path(m)));
+        assert!(parted(GUEST_HOME, &|m, _| {
+            by_path(m);
+            m.required = true;
+        }));
     }
 
     #[test]

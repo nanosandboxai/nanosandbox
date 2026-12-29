@@ -56,7 +56,7 @@ import type { PanelConversationDetail } from "./nsb-sandbox-sessions";
 import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
-import { createFailed, failureCause, newCreateFailures, showsPaused } from "../panes";
+import { asksHome, createFailed, failureCause, newCreateFailures, showsPaused, stateHeadline } from "../panes";
 import "./nsb-pane";
 import "./nsb-ws-tabs";
 import "./nsb-first-run";
@@ -292,10 +292,15 @@ export class NsbWorkspace extends LitElement {
   /**
    * A pushed snapshot. A create that failed since the last one is
    * notified once, in plain words with its fix ("Could not start
-   * claude-4ed436ca"); the pane keeps the failed step and the cause.
+   * claude-4ed436ca"); the pane keeps the failed step and the cause. One
+   * that met a home in use is a question, not a failure.
    */
   applySnapshot(snap: WorkspaceSnapshot): void {
     for (const pane of newCreateFailures(this.snapshot.panes, snap.panes)) {
+      if (asksHome(pane)) {
+        notify({ tone: "warning", title: `${pane.sandbox} is waiting for your choice`, detail: `${stateHeadline(pane)}. Its pane asks how to go on.`, source: "workspace" });
+        continue;
+      }
       notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: failureCause(pane) }, { source: "workspace" });
     }
     this.snapshot = snap;
@@ -884,6 +889,7 @@ export class NsbWorkspace extends LitElement {
             data-id=${p.id}
             .pane=${p}
             .row=${this.sandboxes.find((r) => r.name === p.sandbox) ?? null}
+            ?homePane=${snap.panes.some((o) => o.sandbox === asksHome(p)?.by)}
             ?focused=${p.id === current}
             ?zoomed=${p.id === view.zoomed}
             ?tabbed=${view.layout === "tabs"}

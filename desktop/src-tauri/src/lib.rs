@@ -27,6 +27,7 @@ pub mod fsio;
 pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
+pub mod home_talks;
 pub mod home_volume;
 pub mod import;
 pub mod keys;
@@ -195,6 +196,7 @@ pub fn run() {
             files_watch::spawn(app.handle().clone())?;
             // Live Sessions: the panel reads the list again when the agent saves.
             sessions_watch::spawn(app.handle().clone())?;
+            sessions_watch::spawn_asking(app.handle().clone())?;
             // The MCP sign-in proxy (127.0.0.1, `mcp.broker.port`).
             commands::mcp_auth::start(app.handle(), home.clone());
             persist::start(app.handle(), home, load_warning)?;
@@ -298,6 +300,11 @@ pub fn run() {
             commands::volumes::volume_create,
             commands::volumes::volume_remove,
             commands::volumes::volume_browse,
+            commands::volumes::volume_create_shared,
+            commands::volumes::volume_save,
+            commands::volumes::volume_versions,
+            commands::volumes::volume_restore,
+            commands::volumes::volume_copy,
             commands::images::image_list,
             commands::images::image_pull,
             commands::import::import_preview,

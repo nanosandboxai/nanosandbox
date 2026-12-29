@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use nanosb_client::SandboxClient;
 use nanosb_desktop::commands::pty::{pane_command, pane_request, PaneCommand};
 use nanosb_desktop::commands::workspace::Workspace;
+use nanosb_desktop::error::ApiError;
 use nanosb_desktop::helper_stop::{SignalStopper, Stopper};
 use nanosb_desktop::new_agent::{self, CreateEnv, NewAgentReq};
 use nanosb_desktop::runtime_mgr::{self, RuntimeCfg, RuntimeSource, RuntimeStatus};
@@ -187,7 +188,22 @@ pub fn create(
     seen: &std::sync::Mutex<Vec<String>>,
     req: &NewAgentReq,
 ) -> (String, u32) {
-    create_as(status, ws, state, seen, req, false)
+    created(create_as(status, ws, state, seen, req, false))
+}
+
+/// [`create`], where the create may fail.
+pub fn try_create(
+    status: &RuntimeStatus,
+    ws: &Workspace,
+    state: &Path,
+    req: &NewAgentReq,
+) -> (String, u32, Result<(), ApiError>) {
+    create_as(status, ws, state, &Default::default(), req, false)
+}
+
+fn created((name, pane, made): (String, u32, Result<(), ApiError>)) -> (String, u32) {
+    made.unwrap_or_else(|e| panic!("create {name}: {e:?}"));
+    (name, pane)
 }
 
 /// The create half of a Recreate: on the saved work of the request's branch.
@@ -197,7 +213,7 @@ pub fn recreate(
     state: &Path,
     req: &NewAgentReq,
 ) -> (String, u32) {
-    create_as(status, ws, state, &Default::default(), req, true)
+    created(create_as(status, ws, state, &Default::default(), req, true))
 }
 
 fn create_as(
@@ -207,7 +223,7 @@ fn create_as(
     seen: &std::sync::Mutex<Vec<String>>,
     req: &NewAgentReq,
     resume: bool,
-) -> (String, u32) {
+) -> (String, u32, Result<(), ApiError>) {
     let mut prepared =
         new_agent::prepare(req, &|_| None, &[], false, &new_agent::EnvLayers::default())
             .expect("prepare");
@@ -246,16 +262,18 @@ fn create_as(
         clock: &clock,
     };
     let started = Instant::now();
-    new_agent::run_create(
+    let made = new_agent::run_create(
         &env,
         pane,
         prepared,
         runtime_mgr::supervisor_exe(status),
-        &nanosb_host::agent::create_agent,
-    )
-    .unwrap_or_else(|e| panic!("create {name}: {e:?}"));
-    eprintln!("created {name} in {:.1} s", started.elapsed().as_secs_f64());
-    (name, pane)
+        &nanosb_desktop::home_volume::create,
+    );
+    eprintln!(
+        "create of {name}: {made:?} in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    (name, pane, made)
 }
 
 /// Open the pane's terminal of `name`, type `line`, and wait until the output

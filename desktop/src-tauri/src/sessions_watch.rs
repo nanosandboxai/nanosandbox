@@ -3,7 +3,8 @@
 //!
 //! An agent keeps its conversations in the sandbox's `state/` folder (Crush
 //! in the project clone), which the VM mounts from the host, so its writes
-//! reach the host's change notifications, as in [`crate::files_watch`]. One
+//! reach the host's change notifications, as in [`crate::files_watch`]. (In a home
+//! volume they do not: [`spawn_asking`].) One
 //! thread watches each pane's store folders ([`store_roots`]); a change to a
 //! file a reader of [`crate::sessions`] uses ([`Root::counts`]: never the
 //! agent's caches and logs) marks the pane, and the WebView gets
@@ -20,16 +21,17 @@
 //! says at once that a pane's agent was opened on another conversation.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
+use nanosb_host::conversations::Files;
 use notify::{EventKind, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::pty::PtyPanes;
 use crate::commands::workspace::Workspace;
-use crate::resume::{claude_project_key, md5_hex, omo_session_key, workdir};
+use crate::resume::workdir;
 
 /// Event to the WebView: a pane's conversations, or the one it has open,
 /// may differ (payload: the pane id).
@@ -56,23 +58,6 @@ pub fn report(app: &AppHandle, pane_id: u32) {
     }
 }
 
-/// Which paths under a watched folder hold conversations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Files {
-    /// `<id>.jsonl` in the folder itself, not a sub-agent's `agent-*`.
-    Jsonl,
-    /// `**/rollout-*.jsonl` (Codex).
-    Rollouts,
-    /// Codex's `session_index.jsonl` (the titles).
-    CodexIndex,
-    /// `<project>/chats/*.jsonl` / `.json`, `<project>/.project_root` (Gemini).
-    GeminiChats,
-    /// `<chat>/store.db` with its `-wal`, and a chat folder (Cursor).
-    CursorChats,
-    /// This database and its `-wal` (its `-shm` changes on every read).
-    Database(&'static str),
-}
-
 /// A folder of an agent's conversation store.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Root {
@@ -92,90 +77,31 @@ impl Root {
     }
 }
 
-impl Files {
-    fn recursive(self) -> bool {
-        matches!(
-            self,
-            Files::Rollouts | Files::GeminiChats | Files::CursorChats
-        )
-    }
-
-    /// Whether a change at `rel` (under the folder) can alter the list.
-    pub fn counts(self, rel: &Path) -> bool {
-        let parts: Vec<_> = rel
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(p) => Some(p.to_string_lossy()),
-                _ => None,
-            })
-            .collect();
-        let parts: Vec<&str> = parts.iter().map(|p| p.as_ref()).collect();
-        let db = |name: &str, db: &str| {
-            name.strip_prefix(db)
-                .is_some_and(|r| matches!(r, "" | "-wal"))
-        };
-        match (self, parts.as_slice()) {
-            (Files::Jsonl, [f]) => f.ends_with(".jsonl") && !f.starts_with("agent-"),
-            (Files::Rollouts, [.., f]) => f.starts_with("rollout-") && f.ends_with(".jsonl"),
-            (Files::CodexIndex, [f]) => *f == "session_index.jsonl",
-            (Files::GeminiChats, [_, "chats", f]) => f.ends_with(".jsonl") || f.ends_with(".json"),
-            (Files::GeminiChats, [_, ".project_root"]) => true,
-            (Files::CursorChats, [_]) => true,
-            (Files::CursorChats, [_, f]) => db(f, "store.db"),
-            (Files::Database(name), [f]) => db(f, name),
-            _ => false,
-        }
-    }
-}
-
 /// The folders where `agent` (its `/add` name) keeps the conversations
 /// [`crate::sessions`] reads for the sandbox at `sandbox_dir`; none for an
 /// agent that lists none. `clone_dir`: the folder mounted at the workdir
 /// (Crush). They need not exist yet.
 pub fn store_roots(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> Vec<Root> {
-    let state = sandbox_dir.join("state");
-    let cwd = workdir(sandbox_dir);
-    let at = |rel: PathBuf, files: Files| Root {
-        rel,
-        base: state.clone(),
-        files,
-    };
-    match agent {
-        "claude" | "oh-my-claude" => vec![at(
-            Path::new(".claude/projects").join(claude_project_key(&cwd)),
-            Files::Jsonl,
-        )],
-        "codex" | "oh-my-codex" => vec![
-            at(".codex/sessions".into(), Files::Rollouts),
-            at(".codex".into(), Files::CodexIndex),
-        ],
-        "gemini" => vec![at(".gemini/tmp".into(), Files::GeminiChats)],
-        "oh-my-openagent" => vec![at(
-            Path::new(".omo/agent/sessions").join(omo_session_key(&cwd)),
-            Files::Jsonl,
-        )],
-        "opencode" => vec![at(
-            ".local_share_opencode".into(),
-            Files::Database("opencode.db"),
-        )],
-        "goose" => vec![at(
-            ".local_share_goose/sessions".into(),
-            Files::Database("sessions.db"),
-        )],
-        "cursor" => vec![at(
-            Path::new(".cursor/chats").join(md5_hex(cwd.as_bytes())),
-            Files::CursorChats,
-        )],
-        "crush" => clone_dir
-            .map(|c| Root {
-                base: c.to_path_buf(),
-                rel: ".crush".into(),
-                files: Files::Database("crush.db"),
-            })
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
+    if agent == "crush" {
+        let in_clone = |c: &Path| Root {
+            base: c.to_path_buf(),
+            rel: ".crush".into(),
+            files: Files::Database("crush.db"),
+        };
+        return clone_dir.map(in_clone).into_iter().collect();
     }
+    let Ok(agent) = agent.parse() else {
+        return Vec::new();
+    };
+    let state = sandbox_dir.join("state");
+    nanosb_host::conversations::stores(agent, &workdir(sandbox_dir))
+        .into_iter()
+        .map(|store| Root {
+            base: state.clone(),
+            rel: store.state,
+            files: store.files,
+        })
+        .collect()
 }
 
 /// How often a busy pane of `agent` is reported.
@@ -317,7 +243,7 @@ impl Watched {
         for (path, root) in next {
             let known = self.roots.get(&path).is_some_and(|r| r.1 == root.1);
             if !known {
-                let mode = if root.0.recursive() {
+                let mode = if root.0.depth() > 0 {
                     RecursiveMode::Recursive
                 } else {
                     RecursiveMode::NonRecursive
@@ -465,9 +391,12 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
                 if live.sync_due(now) {
                     live.sync(&mut watcher, wanted(&app.state::<Workspace>()), now);
                     // The listings of panes that are gone.
-                    app.state::<PtyPanes>()
-                        .lists
-                        .retain(|id| live.intervals.contains_key(&id));
+                    let panes = app.state::<PtyPanes>();
+                    panes.lists.retain(|id| live.intervals.contains_key(&id));
+                    let used = app.state::<Workspace>().snapshot().panes;
+                    let used = used.iter().map(|p| nanosb_client::sandbox_dir(&p.sandbox));
+                    let used: HashSet<PathBuf> = used.collect();
+                    panes.copies.retain(|dir| used.contains(dir));
                 }
                 let event = match rx.recv_timeout(TICK) {
                     Ok(Ok(event)) => Some(event),
@@ -482,6 +411,35 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
             }
         })?;
     Ok(())
+}
+
+/// Start the thread that asks the sandboxes with conversations in their home volume
+/// ([`crate::home_talks`]): no change there reaches the watcher.
+pub fn spawn_asking(app: AppHandle) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("sessions-ask".into())
+        .spawn(move || {
+            let mut asked = crate::home_talks::Asked::default();
+            loop {
+                std::thread::sleep(crate::home_talks::ASK_EVERY);
+                let panes = to_ask(app.state::<Workspace>().snapshot().panes);
+                for id in asked.changed(&panes, &crate::home_talks::ask) {
+                    report(&app, id);
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// The panes whose agent runs and has its conversations in the home volume.
+fn to_ask(panes: Vec<crate::store::Pane>) -> Vec<(u32, String, PathBuf)> {
+    panes
+        .into_iter()
+        .filter(|p| p.mode == crate::store::PaneMode::Interactive)
+        .filter(|p| p.status == crate::store::PaneStatus::Connected)
+        .filter_map(|p| Some((p.id, p.agent?, nanosb_client::sandbox_dir(&p.sandbox))))
+        .filter(|(_, agent, dir)| crate::home_talks::in_home_of(agent, dir))
+        .collect()
 }
 
 #[cfg(test)]

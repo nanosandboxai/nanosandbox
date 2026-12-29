@@ -23,6 +23,7 @@ use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::home_volume::{HomeCheck, HomeChoice, HomeInUse};
 use crate::settings_store::CustomKey;
 use crate::startup::StartupProgress;
 use crate::store::{NewPane, PaneMode, PaneStatus};
@@ -87,6 +88,9 @@ pub struct NewAgentReq {
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
+    /// The home of a sandbox with a project. Not expressible in `/add`.
+    #[serde(default)]
+    pub home_volume: HomeChoice,
 }
 
 impl NewAgentReq {
@@ -94,7 +98,8 @@ impl NewAgentReq {
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
     /// the rest of the line. `picks` (the store entries it uses) and `skills`
-    /// (the store skills it uses) have no flag either and are left out. A leading `~/` in the project is expanded (as
+    /// (the store skills it uses) and `home_volume` have no flag either and are left
+    /// out. A leading `~/` in the project is expanded (as
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
     /// written: that returns [`Unrepresentable`] instead of a broken line.
@@ -207,6 +212,7 @@ impl NewAgentReq {
             image,
             tag,
             run_as_root,
+            home_volume: HomeChoice::Auto,
         })
     }
 
@@ -729,6 +735,10 @@ pub struct CreateCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub credentials: Option<CredentialStatus>,
+    /// The project's home volume, once it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub home: Option<HomeCheck>,
 }
 
 /// What running sandboxes leave of the admission budget (`None`: not
@@ -762,12 +772,14 @@ pub struct CheckContext<'a> {
     pub env: &'a [crate::entry_store::Entry],
     pub secrets: &'a [crate::entry_store::Entry],
     pub free: FreeResources,
+    pub volumes: &'a nanosb_host::volumes::VolumeRegistry,
 }
 
 /// The sheet's pre-Create check of `req`: a name in use, a branch another
 /// sandbox is on (or one that exists: a note), an env file that can't be
 /// read, picks that name no entry or one variable twice, and notes when
-/// the vCPUs / memory exceed what running sandboxes leave free.
+/// the vCPUs / memory exceed what running sandboxes leave free; and the home volume
+/// of its project ([`crate::home_volume::check`]).
 pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     let mut out = CreateCheck::default();
     let msg = |field, message| CheckMessage { field, message };
@@ -795,14 +807,15 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     if let Err(m) = crate::entry_store::check_picks(ctx.env, ctx.secrets, &req.picks) {
         out.errors.push(msg(CheckField::Picks, m));
     }
-    let compute = req
-        .agent
-        .parse::<sandbox::AgentType>()
-        .map(sandbox::agent_compute_for)
-        .unwrap_or(sandbox::AgentComputeDefaults {
-            cpus: 2,
-            memory_mb: 2048,
-        });
+    let name = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let name = name.map_or_else(|| generate_name(&req.agent), str::to_string);
+    let dir = nanosb_protocol::dir_of(ctx.sandboxes_root, &name);
+    match crate::home_volume::check(&mut base_config(req, &name), &dir, ctx.volumes, ctx.panes) {
+        Ok(home) => out.home = home,
+        // Create says it.
+        Err(e) => eprintln!("nanosb-desktop: the home volume could not be checked: {e:#}"),
+    }
+    let compute = compute_of(req);
     let cpus = req.cpus.unwrap_or(compute.cpus);
     if let Some(free) = ctx.free.cpus.filter(|&f| cpus > f) {
         out.notes.push(msg(
@@ -945,6 +958,74 @@ pub fn prepare(
 /// How many fresh names [`prepare_with`] tries before it gives up.
 const NAME_TRIES: usize = 16;
 
+/// The default vCPUs and memory of the request's agent.
+fn compute_of(req: &NewAgentReq) -> sandbox::AgentComputeDefaults {
+    req.agent
+        .trim()
+        .parse::<sandbox::AgentType>()
+        .map(sandbox::agent_compute_for)
+        .unwrap_or(sandbox::AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        })
+}
+
+/// The part of the agent config that needs no key or variable: what it runs, on which
+/// project, and in which home.
+fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
+    let agent = req.agent.trim();
+    let image_ref = match (&req.image, &req.tag) {
+        (Some(img), _) => img.clone(),
+        (None, Some(tag)) => format!("{agent}:{tag}"),
+        (None, None) => agent.to_string(),
+    };
+    let compute = compute_of(req);
+    let mut b = sandbox::AgentSandboxConfig::builder()
+        .image(sandbox::normalize_image(&image_ref))
+        .cpus(req.cpus.unwrap_or(compute.cpus))
+        .memory_mb(req.memory_mb.unwrap_or(compute.memory_mb))
+        .run_as_root(req.run_as_root)
+        .name(name)
+        .interactive(!req.headless());
+    if let Some(t) = req.timeout_secs {
+        b = b.timeout_secs(u32::try_from(t).unwrap_or(u32::MAX));
+    }
+    let folder = stays_in_folder(req);
+    // Folder: no clone and so no branch; the folder itself is mounted.
+    let branch = if folder { None } else { req.branch.as_deref() };
+    if let Some(p) = req.project.as_deref().map(expand_home) {
+        b = b.project(&p, branch);
+    }
+    let mut config = b.build();
+    if folder {
+        // `create_agent` skips the clone for a shared workspace, and the
+        // deploy plan then mounts the project path itself read-write.
+        config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
+    }
+    config.agent_type = agent.parse::<sandbox::AgentType>().ok();
+    config.home_volume = req.home_volume.into();
+    // A custom image with no known agent (`/add shell --image alpine`) has no
+    // agent command; without one the deploy plan falls back to Claude's and
+    // the pane fails to spawn `claude`. Its pane runs a login shell instead.
+    if config.agent_type.is_none() && !req.headless() {
+        let (program, args) = crate::commands::pty::DEFAULT_PANE_COMMAND;
+        config.sandbox.command = Some(program.to_string());
+        config.sandbox.command_args = args.iter().map(|a| a.to_string()).collect();
+    }
+    config
+}
+
+/// Whether the sandbox works in the project folder itself. One that is not a git
+/// repository is always worked on in place (as the host's create path does): a copy
+/// would be the only copy of the work, deleted at teardown.
+fn stays_in_folder(req: &NewAgentReq) -> bool {
+    req.works_in_folder()
+        || req
+            .project
+            .as_deref()
+            .is_some_and(|p| nanosb_host::agent::is_plain_folder(&expand_home(p)))
+}
+
 /// The message for a sandbox name already in use ([`name_taken`]).
 pub fn name_taken_message(name: &str) -> String {
     format!("A sandbox named {name} already exists")
@@ -1009,19 +1090,6 @@ pub fn prepare_with(
         return Err(conflict(msg));
     }
 
-    let image_ref = match (&req.image, &req.tag) {
-        (Some(img), _) => img.clone(),
-        (None, Some(tag)) => format!("{agent}:{tag}"),
-        (None, None) => agent.to_string(),
-    };
-    let agent_type = agent.parse::<sandbox::AgentType>().ok();
-    let compute =
-        agent_type
-            .map(sandbox::agent_compute_for)
-            .unwrap_or(sandbox::AgentComputeDefaults {
-                cpus: 2,
-                memory_mb: 2048,
-            });
     let name = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) if taken(n) => return Err(conflict(name_taken_message(n))),
         Some(n) => n.to_string(),
@@ -1032,43 +1100,9 @@ pub fn prepare_with(
     };
     let project = req.project.as_deref().map(expand_home);
 
-    let mut b = sandbox::AgentSandboxConfig::builder()
-        .image(sandbox::normalize_image(&image_ref))
-        .cpus(req.cpus.unwrap_or(compute.cpus))
-        .memory_mb(req.memory_mb.unwrap_or(compute.memory_mb))
-        .run_as_root(req.run_as_root)
-        .name(&name)
-        .interactive(!req.headless());
-    if let Some(t) = req.timeout_secs {
-        b = b.timeout_secs(u32::try_from(t).unwrap_or(u32::MAX));
-    }
-    // A folder that is not a git repository is always worked on in place
-    // (as the host's create path does): a copy would be the only copy of the
-    // work, deleted at teardown.
-    let folder = req.works_in_folder()
-        || project
-            .as_deref()
-            .is_some_and(nanosb_host::agent::is_plain_folder);
-    // Folder: no clone and so no branch; the folder itself is mounted.
+    let folder = stays_in_folder(req);
     let branch = if folder { None } else { req.branch.as_deref() };
-    if let Some(p) = &project {
-        b = b.project(p, branch);
-    }
-    let mut config = b.build();
-    if folder {
-        // `create_agent` skips the clone for a shared workspace, and the
-        // deploy plan then mounts the project path itself read-write.
-        config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
-    }
-    config.agent_type = agent_type;
-    // A custom image with no known agent (`/add shell --image alpine`) has no
-    // agent command; without one the deploy plan falls back to Claude's and
-    // the pane fails to spawn `claude`. Its pane runs a login shell instead.
-    if agent_type.is_none() && !req.headless() {
-        let (program, args) = crate::commands::pty::DEFAULT_PANE_COMMAND;
-        config.sandbox.command = Some(program.to_string());
-        config.sandbox.command_args = args.iter().map(|a| a.to_string()).collect();
-    }
+    let mut config = base_config(req, &name);
     config.model = model.map(str::to_string);
     if req.headless() {
         config.auto_mode = true;
@@ -1389,7 +1423,8 @@ pub struct CreateEnv<'a> {
 /// its start-up steps ([`StartupProgress`]) and walk them with each host
 /// progress report, then [`finish_create`]. A failure shows on the pane as
 /// `Error`, its failing step marked (the host has already stopped a sandbox
-/// that failed after its spawn, and torn its clone down).
+/// that failed after its spawn, and torn its clone down). When the home it would get
+/// is in use, the pane also asks how to go on ([`ApiErrorCode::HomeInUse`]).
 pub fn run_create(
     env: &CreateEnv<'_>,
     pane_id: u32,
@@ -1477,6 +1512,7 @@ pub fn run_create(
     match result {
         Ok(created) => finish_create(env, pane_id, created),
         Err(e) => {
+            let home = HomeInUse::of(&e);
             let msg = spawn_failure(format!("{e:#}"), &exe);
             // Any failed create is a failed create (Retry), before or after
             // its supervisor came up: after, the host already stopped it and
@@ -1489,12 +1525,19 @@ pub fn run_create(
                 ))
                 .read_state()
                 .is_some();
+            let code = match home {
+                Some(used) => {
+                    env.ws.ask_home(pane_id, used);
+                    ApiErrorCode::HomeInUse
+                }
+                None => ApiErrorCode::Internal,
+            };
             let changed = env.ws.fail_startup(pane_id, msg.clone(), (env.clock)());
             env.ws.set_leftover(pane_id, leftover);
             if changed {
                 (env.notify)();
             }
-            Err(ApiError::internal(msg))
+            Err(ApiError::new(code, msg))
         }
     }
 }
@@ -1635,6 +1678,7 @@ pub fn pane_command_hook() -> nanosb_host::agent::BeforeSpawnFn {
 mod tests {
     use super::*;
     use nanosb_commands::{parse, ParseResult};
+    use nanosb_host::volumes::VolumeRegistry;
     use sandbox::deploy::project_mount_point;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -3116,6 +3160,44 @@ mod tests {
         assert!(!h.ws.retry_request(id).unwrap().1.leftover);
     }
 
+    /// Another start was faster, or nobody asked before: the pane asks, and a new try
+    /// takes the question away.
+    #[test]
+    fn a_home_in_use_is_a_question_on_the_pane() {
+        let h = Harness::new();
+        let p = prepared("claude-homeless");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let used = nanosb_host::home_volume::InUse {
+            volume: "shop".into(),
+            by: Some("web".into()),
+        };
+        let asked = || {
+            h.ws.snapshot().panes[0]
+                .startup
+                .clone()
+                .unwrap()
+                .home_in_use
+        };
+        h.run(|env| {
+            let create = |_| Err(used.clone().into());
+            let e = run_create(env, id, p, PathBuf::from("x"), &create).unwrap_err();
+            assert_eq!(e.code, ApiErrorCode::HomeInUse);
+        });
+        assert!(h.ws.create_failed(id));
+        let home = HomeInUse {
+            volume: "shop".into(),
+            by: Some("web".into()),
+        };
+        assert_eq!(asked(), Some(home));
+        let again = prepared("claude-homeless");
+        h.run(|env| {
+            let create = |_| Err(anyhow::anyhow!("no disk space"));
+            let e = run_create(env, id, again, PathBuf::from("x"), &create).unwrap_err();
+            assert_eq!(e.code, ApiErrorCode::Internal);
+        });
+        assert_eq!(asked(), None);
+    }
+
     #[test]
     fn a_failed_boot_marks_its_step_failed() {
         let h = Harness::new();
@@ -3282,12 +3364,14 @@ mod tests {
             .unwrap();
         assert_eq!(err.message, "A sandbox named claude-old already exists");
         // The sheet is told the same before Create.
+        let volumes = VolumeRegistry::with_root("no-volumes".into());
         let ctx = CheckContext {
             sandboxes_root: root.path(),
             panes: &panes,
             env: &[],
             secrets: &[],
             free: FreeResources::default(),
+            volumes: &volumes,
         };
         assert_eq!(
             create_check(&r, &ctx).errors,
@@ -3417,12 +3501,14 @@ mod tests {
             check_new(&r, &panes, None).unwrap_err().message,
             "Branch feat/y is used by sandbox claude-1"
         );
+        let volumes = VolumeRegistry::with_root("no-volumes".into());
         let ctx = CheckContext {
             sandboxes_root: repo.path(),
             panes: &panes,
             env: &[],
             secrets: &[],
             free: FreeResources::default(),
+            volumes: &volumes,
         };
         let check = create_check(&r, &ctx);
         assert_eq!(check.errors[0].field, CheckField::Branch);
@@ -3443,12 +3529,14 @@ mod tests {
     #[test]
     fn the_sheet_check_names_the_env_file_picks_and_free_resources() {
         let dir = tempfile::tempdir().unwrap();
+        let volumes = VolumeRegistry::with_root("no-volumes".into());
         let ctx = |free| CheckContext {
             sandboxes_root: dir.path(),
             panes: &[],
             env: &[],
             secrets: &[],
             free,
+            volumes: &volumes,
         };
         let gone = dir.path().join("gone.env");
         let r = NewAgentReq {

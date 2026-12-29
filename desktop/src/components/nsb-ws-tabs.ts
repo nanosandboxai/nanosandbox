@@ -4,7 +4,7 @@ import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint, withHint } from "../key-hints";
 import type { Pane } from "../ipc/bindings/Pane";
-import { isAttaching, shortId, statusDot } from "../panes";
+import { asksHome, isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
 import { barIcon, barIconStyles } from "./icons";
 
@@ -202,7 +202,7 @@ export class NsbWsTabs extends LitElement {
         (t) => t.pane.id,
         ({ pane, index, paused }) => {
           const on = pane.id === this.active;
-          const dot = paused ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status);
+          const dot = paused || asksHome(pane) ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status);
           return html`<div
             class="tab"
             role="tab"

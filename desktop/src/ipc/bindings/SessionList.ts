@@ -37,6 +37,11 @@ partial: boolean,
  */
 readable: boolean, 
 /**
+ * Why not, where more is known: the conversations are in the home volume, and the
+ * sandbox does not run ([`crate::home_talks`]).
+ */
+why: string | null, 
+/**
  * A conversation can be deleted (`pane_session_delete`): the agent's
  * store keeps one file per conversation ([`can_delete`]).
  */

@@ -40,7 +40,7 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 
 Each project has a home volume. A new sandbox of the project has the files, tools and settings that the last one left in `/home/developer`. Your code is in a folder inside it, `/home/developer/<project>`. You do not have to do anything for this.
 
-When you start a second sandbox while the first one runs, the TUI asks whether it starts with a copy of the home. What changes in a copy stays in the copy. `nanosb apply` cannot ask, so the second sandbox gets an empty home that ends with it. You can say what you want in `sandbox.yml`:
+When you start a second sandbox while the first one runs, the TUI and the desktop app ask whether it starts with a copy of the home. What changes in a copy stays in the copy. `nanosb apply` cannot ask, so the second sandbox gets an empty home that ends with it. You can say what you want in `sandbox.yml`:
 
 ```yaml
 sandboxes:
@@ -52,6 +52,27 @@ sandboxes:
 ```
 
 A sandbox that you made with an earlier version keeps the home it has.
+
+### Conversations and sign-ins
+
+The conversations of your agents are in the home of the project. The next sandbox of the project can go on with them, for example with `claude --resume` or `codex resume`. They stay when you remove a sandbox.
+
+| Agent | Conversations in the home of the project |
+|---|---|
+| Claude Code, Oh My Claude, Codex, Oh My Codex, Gemini CLI, Goose, Cursor, Oh My OpenAgent | Yes |
+| OpenCode | No. They are in one file with its sign-ins, so they stay with the sandbox |
+| Crush | No. They are in the sandbox's copy of your project |
+| Aider | It keeps no conversations |
+
+A volume holds what belongs to the project: files, tools, settings and conversations. It holds no sign-ins. Agents and tools such as `gh`, `aws`, `az`, `gcloud`, `docker`, `kubectl`, `ssh` and `gpg` write their sign-in to the sandbox itself. It is there after a restart, and it is gone when you remove the sandbox. So you sign in again in a new sandbox. This is also true for an agent that you start by hand, and for a volume that you attach at `/home/developer` yourself. A volume at another path is yours: nothing in it is changed.
+
+Some programs keep a password in a single file: `.netrc`, `.npmrc`, `.git-credentials`, `.pypirc`, and the ones of Cargo, RubyGems and Maven. These files are still in the home. `nanosb volume secrets` lists them. It also lists a sign-in that an earlier version wrote into the home: the sandbox does not see it any more, but it is still on the disk.
+
+If the start says that a folder in the volume is a link, attach the volume at another path (`nanosb run --volume <name>:/v`), remove the link, and start again.
+
+Codex cannot archive a conversation in such a home. It says so, and the conversation stays.
+
+A sandbox that you made with an earlier version keeps its conversations where they are.
 
 ## Make a volume larger
 

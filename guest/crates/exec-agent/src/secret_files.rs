@@ -59,12 +59,26 @@ const PATHS: &[&str] = &[
     ".cargo/credentials.toml",
     ".gem/credentials",
     ".m2/settings.xml",
-    // The agents' own sign-ins, which are not meant to be in a volume at all.
+    // The agents' own sign-ins, which are kept out of a home volume. One that is there
+    // from before, or in a volume at another place, is still on the disk.
+    // (`sandbox::deploy::agent_files` names them for each agent.)
     ".claude/.credentials.json",
+    ".claude/.claude.json",
+    ".claude.json",
     ".codex/auth.json",
+    ".codex/.credentials.json",
     ".gemini/oauth_creds.json",
+    ".gemini/gemini-credentials.json",
+    ".gemini/mcp-oauth-tokens.json",
+    ".gemini/a2a-oauth-tokens.json",
     ".config/goose/secrets.yaml",
+    ".config/cursor/auth.json",
     ".local/share/opencode/auth.json",
+    ".local/share/opencode/opencode.db",
+    ".local/share/crush/crush.json",
+    ".config/crush/crush.json",
+    ".aider/oauth-keys.env",
+    ".omo/agent/auth.json",
 ];
 
 /// Any file directly in this folder, but for the names in [`HARMLESS`].
@@ -139,6 +153,8 @@ mod tests {
             "certs/server.key",
             ".docker/config.json",
             ".codex/auth.json",
+            ".claude.json",
+            ".config/cursor/auth.json",
         ] {
             assert!(looks_secret(yes.as_bytes()), "{yes}");
         }

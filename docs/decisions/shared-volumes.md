@@ -58,12 +58,82 @@ folder inside it (`/home/developer/<project>`). So the files, tools and settings
 | Which one | `volume.json` has `"home_of": "<project folder>"`. It is made with the first sandbox, named after the project, 16 GiB (sparse) |
 | Who gets it | A new sandbox that runs an agent (or names a `user`) for a project in a folder of its own. Not one that runs as root, is ephemeral, or has a folder root or a mount at the home |
 | A sandbox that exists | Keeps what it has: its home, or none if an earlier version made it |
-| Two at once | One writer. `/add` in the TUI asks: a copy, an empty home, or not at all. `nanosb apply` cannot ask: the sandbox gets a home that ends with it, and says so. `home_volume: copy` in `sandbox.yml` starts it with a copy, `false` turns the home off |
+| Two at once | One writer. `/add` in the TUI asks: a copy, an empty home, or not at all. The desktop asks in its New sandbox sheet, and on the pane when only the create finds out ([desktop](../desktop.md#the-projects-home)). `nanosb apply` cannot ask: the sandbox gets a home that ends with it, and says so. `home_volume: copy` in `sandbox.yml` starts it with a copy, `false` turns the home off |
 | Between plan and start | The start locks `volumes/.homes/<digest of the project folder>` until the VM holds `disk.lock`, so two starts at the same moment do not get one home. Planning writes nothing |
 | A copy | A volume of its own, `<name> (copy 1)`. It is kept and never merged back. Where the host cannot clone a disk in use, it is made from the newest saved version |
 
-The agents' own folders (`~/.claude`, …) stay mounted over the home from the sandbox's `state/`, so sign-ins and conversations are not
-in the volume yet.
+### Conversations in, sign-ins out
+
+The agents' own folders (`~/.claude`, …) stay mounted over the home from the sandbox's `state/` on the host. On top of them the guest puts the folders with the
+conversations once more, from the volume (`Mount.on_top`). So the project's next sandbox can go on with a conversation, and everything else that an agent
+writes stays on the device: its sign-in, a renewed one, the settings with keys that the host writes for it.
+
+The other way round, the agent's folder in the volume and only its sign-in outside, was rejected. Agents renew a sign-in by renaming a new file over the old one, which a mount on
+a single file does not survive, and a sign-in file that a later version of the agent adds would land in the volume.
+
+One table in the code says it for each agent (`sandbox::deploy::agent_files`). A test fails when an agent of the registry is not in it.
+
+| Agent | In the home volume | Sign-in, never there |
+|---|---|---|
+| Claude Code, Oh My Claude | `.claude/projects`, `file-history`, `plans`, `tasks` | `.claude/.credentials.json`, `.claude/.claude.json` |
+| Codex, Oh My Codex | `.codex/sessions`, `archived_sessions` | `.codex/auth.json`, `.codex/.credentials.json` |
+| Gemini CLI | `.gemini/tmp`, `.gemini/history` | `.gemini/oauth_creds.json`, `gemini-credentials.json`, `mcp-oauth-tokens.json`, `a2a-oauth-tokens.json` |
+| Goose | `.local/share/goose/sessions` | `.config/goose` |
+| Cursor | `.cursor/chats` | `.config/cursor/auth.json` |
+| Oh My OpenAgent | `.omo/agent/sessions` | `.omo/agent/auth.json` |
+| OpenCode | nothing: its sign-ins are in the same database (table `credential`) | `.local/share/opencode/auth.json`, `opencode.db` |
+| Crush | nothing: they are in the project's folder (`.crush`), beside settings that can hold a key | `.local/share/crush/crush.json`, `.config/crush/crush.json` |
+| Aider | nothing: it has no conversations to go back to | `.aider/oauth-keys.env` |
+
+| Rule | How |
+|---|---|
+| Only new sandboxes | `on_top` is written when a sandbox gets its home. One that exists goes on with the conversations in its `state/`; nothing is moved. A copy of a home has the conversations of its source |
+| No links | In the volume the guest follows no link to these folders, whoever made it: another sandbox can have left it. The start fails with the reason |
+| No sign-in by accident | If one of the folders on the host cannot be mounted in such a home, the start fails: the agent would write its sign-in into the volume |
+| Removing a sandbox | Its conversations stay in the home volume. A snapshot does not have them, as nothing of a shared volume |
+| Moving a file between two of the folders | Fails, as between two disks. Codex archives a conversation so: that is refused with an error, and the conversation stays |
+
+### No sign-ins of anything else
+
+**The rule (owner, 2026-12-28):** a volume holds what belongs to the project: files, tools, settings and conversations. It holds no sign-ins.
+
+The folders above are only those of the sandbox's own agent. For all others, a volume that is a home has a list of folders that it does not have (`Mount.keep_out`,
+`sandbox::deploy::kept_out`). At their places the guest mounts folders of the sandbox's own root, before the program starts. What is written there is on the sandbox's root and lives as long:
+it is there after a restart, it ends with the sandbox, and it is never in the volume, a version, a copy or an upload. (An image that is unpacked into a folder, `NANOSB_OCI_ROOTFS=dir`, is a new root at each start.)
+
+| Kept out | |
+|---|---|
+| Every agent of the table, also one that is started by hand in another one's sandbox | All its folders but `.agents` (skills). Its conversations are in the volume, as above |
+| Keys | `.ssh`, `.gnupg` |
+| Clouds | `.aws`, `.azure`, `.config/gcloud` |
+| Containers and clusters | `.docker`, `.kube`, `.terraform.d` |
+| Code hosts | `.config/gh`, `.config/glab-cli` |
+
+| Rule | How |
+|---|---|
+| Which volumes | Every shared volume and every required disk that is written and lies at the home: `/home/developer`, the sandbox's `home`, or `/root`. The host decides it when the sandbox is made, so a caller sets nothing. A volume at any other place is the user's own and stays as it is |
+| Cannot be done | The start fails with the reason: when there is a link or a file at such a place in the volume, or when the root is read-only and does not have the folders. No link is followed |
+| First contents | What the sandbox has in these folders is not copied into an empty volume |
+| Settings beside a sign-in | They end with the sandbox, too: the hosts in `.ssh/config`, the settings of a hand-started agent |
+| Written before | A sign-in that is in a volume already is covered, not removed. It stays on its disk, and `nanosb volume secrets` lists it |
+
+**What is only warned of.** A single file cannot be kept out: programs renew it by renaming a new one over it, which a mount on the file does not survive. `nanosb volume secrets` lists these (V14).
+
+| Stays possible in a home volume | Why |
+|---|---|
+| `.netrc`, `.git-credentials`, `.pypirc`, `.vault-token`, `.htpasswd` | Files in the home. No variable moves them for all the programs that read them |
+| `.npmrc`, `.yarnrc.yml`, `.pgpass`, `.my.cnf` | npm and PostgreSQL have a variable, but these files are also written by hand and by scripts in the home, and then the program would not read them |
+| `.config/git/credentials`, `.cargo/credentials.toml`, `.gem/credentials`, `.m2/settings.xml` | Their folders have settings, installed programs or packages that a project needs |
+| Shell and database histories, `.env` files, keys with a known name in any folder | They belong to the project's work, or can be anywhere |
+| Tools that are not in the table | Nobody told us where they sign in |
+
+Claude Code started by hand would write `.claude.json` into the home. `CLAUDE_CONFIG_DIR` moves it into `.claude`; it is set in such a sandbox unless the caller or the image sets it.
+
+### Reading conversations on the host
+
+The host never reads the disk. The app and the TUI ask the running sandbox, over the channel that commands and files use, and keep a private copy that
+goes with the program (`nanosb_host::conversations`). The answer is not trusted: 2 MiB of names at most, only plain names, no links, 400 files of at most 8 MiB, a database of at most 64 MiB, 512 MiB in all.
+While the sandbox does not run they are not listed. The helper VM below could read a saved version, but its answer is a short text, and starting the sandbox takes about as long.
 
 ## The helper VM
 
@@ -107,4 +177,4 @@ it brings that size back.
 - A caller with its own disks, such as the containerd shim, uses `MountSpec.required` instead of a name: the same rules in the guest and the same lock, without the registry and the versions
   ([spec](../protocol/sandbox-spec.md#a-required-disk)).
 - Every SDK has them on its client, and the CLI as `nanosb volume` and `nanosb run --volume`.
-- Not here yet: the agents' conversations in the volume, and reading the files of a volume without a sandbox.
+- Not here yet: reading the files of a volume without a sandbox.

@@ -664,6 +664,14 @@ pub(crate) async fn shut_down(
         }
     }
 
+    // Suspend when: project is mounted AND /quit (not /destroy). Else fully teardown.
+    let should_suspend = app.project_path.is_some() && !app.destroy_on_quit;
+    if should_suspend {
+        for why in note_home_conversations(app) {
+            eprintln!("{why}");
+        }
+    }
+
     // Stop the supervisor-backed sandboxes first: their agents write to the
     // clones until then. (/quit used to leave the supervisor, its VM and
     // gvproxy running.) The session is saved below, so `nanosb -r` can redeploy.
@@ -710,10 +718,6 @@ pub(crate) async fn shut_down(
             "A /discard did not end: that clone may be reset in part. Try it again in the next session."
         );
     }
-
-    // Determine whether to suspend (preserve session) or fully teardown.
-    // Suspend when: project is mounted AND /quit (not /destroy).
-    let should_suspend = app.project_path.is_some() && !app.destroy_on_quit;
 
     if should_suspend {
         // Suspend session: auto-commit + sync but keep clones alive.
@@ -7602,6 +7606,70 @@ fn detect_agent_session_id_from_state(
     Ok(None)
 }
 
+/// Whether the sandbox at `dir` has the conversations of its agent in its home volume.
+fn in_home(agent_name: &str, dir: &std::path::Path) -> bool {
+    let agent = normalize_agent_name(agent_name).parse();
+    agent.is_ok_and(|agent| nanosb_host::conversations::in_home(dir, agent))
+}
+
+/// Note which conversation each panel had, where only its running sandbox can tell: in the
+/// home volume. For the saved session, so before the sandboxes stop. What the user should
+/// know of those that could not say.
+fn note_home_conversations(app: &mut super::app::App) -> Vec<String> {
+    let mut failed = Vec::new();
+    for panel in &mut app.panels {
+        let Some(name) = panel.supervisor_name() else {
+            continue;
+        };
+        let dir = supervisor_sandbox_dir(name);
+        if panel.selected_agent_session_id.is_some() || !in_home(&panel.agent_name, &dir) {
+            continue;
+        }
+        let guest = nanosb_host::conversations::Running::in_dir(&dir);
+        match guest.and_then(|guest| home_conversation(&panel.agent_name, &dir, &guest)) {
+            Ok(id) => panel.selected_agent_session_id = id,
+            Err(why) => failed.push(format!(
+                "{name}: its last conversation is not known, so a resumed session starts a new \
+                 one ({why}). It is kept in the project's home volume."
+            )),
+        }
+    }
+    failed
+}
+
+/// The id of the last conversation of the agent in the home volume of the sandbox at
+/// `dir`, asked of `guest`, which is that sandbox.
+fn home_conversation(
+    agent_name: &str,
+    dir: &std::path::Path,
+    guest: &dyn nanosb_host::conversations::Guest,
+) -> std::result::Result<Option<String>, String> {
+    use nanosb_host::conversations::{stores, workdir, Copy, Extent};
+    let cwd = workdir(dir);
+    let agent: sandbox::AgentType = normalize_agent_name(agent_name).parse()?;
+    let mut copy = Copy::new(&cwd).map_err(|e| e.to_string())?;
+    copy.update(guest, &stores(agent, &cwd), Extent::Newest)?;
+    detect_agent_session_id_from_state(agent_name, &copy.dir().join("state"))
+}
+
+/// The id of the last conversation in the `state/` of the sandbox `name`, `None` where the
+/// conversations are not there but in its home volume ([`note_home_conversations`]).
+fn conversation_in_state(
+    agent_name: &str,
+    name: &str,
+) -> std::result::Result<Option<String>, String> {
+    if in_home(agent_name, &supervisor_sandbox_dir(name)) {
+        return Ok(None);
+    }
+    let state_root = sandbox_state_dir(name);
+    detect_agent_session_id_from_state(agent_name, &state_root).map_err(|e| {
+        format!(
+            "failed to detect session id for agent '{agent_name}' from '{}': {e}",
+            state_root.display()
+        )
+    })
+}
+
 fn should_resume_panel(had_interaction: bool, selected_agent_session_id: Option<&str>) -> bool {
     had_interaction && selected_agent_session_id.is_some()
 }
@@ -7842,15 +7910,7 @@ pub(crate) fn resume_session(
             // Agent session state lives in the sandbox's dedicated state mounts
             // (`<sandbox_dir>/state`), outside the untrusted workspace clone.
             let _ = clone;
-            let state_root = sandbox_state_dir(&sp.config.sandbox.name);
-            detect_agent_session_id_from_state(&agent_type, &state_root).map_err(|e| {
-                format!(
-                    "failed to detect session id for agent '{}' from '{}': {}",
-                    agent_type,
-                    state_root.display(),
-                    e
-                )
-            })?
+            conversation_in_state(&agent_type, &sp.config.sandbox.name)?
         } else {
             None
         };
@@ -8118,15 +8178,7 @@ fn build_session_from_app(
             } else {
                 // Agent session state lives in the sandbox's dedicated state
                 // mounts, not the untrusted workspace clone.
-                let state_root = sandbox_state_dir(&config.sandbox.name);
-                detect_agent_session_id_from_state(&panel.agent_name, &state_root).map_err(|e| {
-                    format!(
-                        "failed to detect session id for agent '{}' from '{}': {}",
-                        panel.agent_name,
-                        state_root.display(),
-                        e
-                    )
-                })?
+                conversation_in_state(&panel.agent_name, &config.sandbox.name)?
             };
 
         panels.push(SessionPanel {
@@ -8536,6 +8588,35 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&clone_dir);
+    }
+
+    /// Of a sandbox with its conversations in the home volume, the running sandbox is
+    /// asked, and its `state/` is not looked into.
+    #[test]
+    fn test_the_conversation_in_a_home_volume_is_asked_for() {
+        struct Sandbox;
+        impl nanosb_host::conversations::Guest for Sandbox {
+            fn run(&self, script: &str, _: usize) -> Result<String, String> {
+                assert!(script.contains("/.claude/projects/-home-developer-shop'"));
+                let line = |id: &str, at| {
+                    format!("99|{at}|2026-12-28 10:00:00.0 +0000|1|{at}|./{id}.jsonl\n")
+                };
+                let lines = [line("old", 5), line("new", 9)].concat();
+                Ok(format!("STORE\n{lines}END\n"))
+            }
+            fn read(&self, path: &str, _: u64, _: u64) -> Result<Vec<u8>, String> {
+                let id = path.rsplit('/').next().unwrap().trim_end_matches(".jsonl");
+                Ok(format!(r#"{{"type":"user","sessionId":"{id}"}}"#).into())
+            }
+            fn remove(&self, _: &str) -> Result<(), String> {
+                panic!("nothing is removed")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = r#"{"workdir":"/home/developer/shop"}"#;
+        std::fs::write(dir.path().join("config.json"), config).unwrap();
+        let found = home_conversation("claude-code", dir.path(), &Sandbox).unwrap();
+        assert_eq!(found.as_deref(), Some("new"));
     }
 
     #[test]

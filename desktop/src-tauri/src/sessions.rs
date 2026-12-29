@@ -39,6 +39,9 @@
 //! folder (inside it, no link on the way). Database stores (OpenCode,
 //! Crush, Goose, Cursor) and Oh My OpenAgent are never written.
 //!
+//! In a sandbox that has them in its home volume, the same readers read a copy
+//! laid out as `state/` ([`crate::home_talks`]).
+//!
 //! The guest's database files are never opened: a store and its `-wal`
 //! (never its `-shm`, which a reader would write) are copied into a private
 //! temporary folder ([`MAX_DB_BYTES`] at most) and the copy is read, with
@@ -121,6 +124,9 @@ pub struct SessionList {
     pub partial: bool,
     /// The store could be read (`false`: [`Unreadable`]; nothing listed).
     pub readable: bool,
+    /// Why not, where more is known: the conversations are in the home volume, and the
+    /// sandbox does not run ([`crate::home_talks`]).
+    pub why: Option<String>,
     /// A conversation can be deleted (`pane_session_delete`): the agent's
     /// store keeps one file per conversation ([`can_delete`]).
     pub can_delete: bool,
@@ -140,6 +146,7 @@ impl Default for SessionList {
             partial: false,
             supported: false,
             readable: true,
+            why: None,
             can_delete: false,
             in_use: Vec::new(),
         }
@@ -601,7 +608,7 @@ impl DeleteRefused {
 }
 
 /// Delete the saved conversation `id` of `agent` in the sandbox at
-/// `sandbox_dir`: the file(s) the readers list for it, only when
+/// `at`: the file(s) the readers list for it, only when
 ///
 /// - the agent's store keeps one file per conversation ([`can_delete`]);
 /// - the readers' own full listing returns `id` (never a path made up
@@ -613,7 +620,7 @@ impl DeleteRefused {
 /// Every file is checked before any is removed.
 pub fn delete_session(
     agent: &str,
-    sandbox_dir: &Path,
+    at: &mut crate::home_talks::Place<'_>,
     clone_dir: Option<&Path>,
     id: &str,
 ) -> Result<(), DeleteRefused> {
@@ -630,7 +637,7 @@ pub fn delete_session(
         every: true,
         ..UNBOUNDED
     };
-    let listed = read_located(agent, sandbox_dir, clone_dir, q)
+    let listed = read_located(agent, at.dir, clone_dir, q)
         .map_err(|Unreadable| DeleteRefused::Unreadable)?;
     let paths: Vec<PathBuf> = listed
         .into_iter()
@@ -643,7 +650,7 @@ pub fn delete_session(
     if paths.is_empty() {
         return Err(DeleteRefused::NotListed);
     }
-    let state = sandbox_dir.join("state");
+    let state = at.dir.join("state");
     let state_real = state.canonicalize().map_err(|_| DeleteRefused::Outside)?;
     for path in &paths {
         let rel = path
@@ -664,6 +671,10 @@ pub fn delete_session(
         let rel = path
             .strip_prefix(&state)
             .map_err(|_| DeleteRefused::Outside)?;
+        if let Some(removed) = at.remove(rel) {
+            removed.map_err(DeleteRefused::Failed)?;
+            continue;
+        }
         crate::fsio::remove_beneath(&state, rel).map_err(|e| match e {
             crate::fsio::RemoveError::Link | crate::fsio::RemoveError::NotRegular => {
                 DeleteRefused::Link
