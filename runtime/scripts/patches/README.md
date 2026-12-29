@@ -138,6 +138,11 @@ worker thread on every Mac (`7519abbc`), gvproxy's full socket on Linux (`3967bd
 AMD CPU leaves (`b8f21e04`). Off unless called, and we do not: the balloon's "replace" mode,
 the reset exit code.
 
+**Listings on macOS**, old and new, two runs each on an M3 Pro, 20,000 small files in a shared
+folder that the guest has not read for 7 s: `ls -lR` 2.2-2.5 s, now 1.4-1.5 s; `find -size`
+1.3 s, now 1.0-1.1 s; `du -s` 1.1-1.5 s, now 0.9-1.0 s; the first `find` for names alone
+0.17 s, now 0.4-0.6 s, as it brings the attributes along.
+
 **Wrong upstream, corrected in our merge:** `drain_rxq` (`a754795b`) puts the first waiting
 packet back at the end of the queue when the guest has no buffer, so packets change places
 (test `what_waited_for_a_buffer_goes_in_its_order`). `main` had it too (`dc1a18ad`), until
