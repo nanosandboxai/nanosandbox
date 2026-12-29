@@ -124,7 +124,7 @@ Both phases clean the same, in this order:
 | What | Cleaned |
 |---|---|
 | Temp folder | everything but the runner's own `_*` entries and checkout's `git-credentials-*` |
-| `$TMPDIR` | only the folders our scripts make there, by name: `nanosb-ci-bundle.*`, `nanosb-desktop.*`, `guest-test.*`, `nanosb-imgbuild.*`, `nanosb-fwbuild.*`. A new script that uses `mktemp -d` in a job here takes one of these names or adds its own to `OWN_TMP_PREFIXES` |
+| `$TMPDIR` | only the folders our scripts make there, by name: `nanosb-ci-bundle.*`, `nanosb-desktop.*`, `guest-test.*`, `nanosb-imgbuild.*`, `nanosb-fwbuild.*`, `nsb-e2e.*`. A new script that uses `mktemp -d` in a job here takes one of these names or adds its own to `OWN_TMP_PREFIXES` |
 | Checkout | `git clean -ffdx`, submodules too (`target/`, `node_modules`, `dist/`) |
 | Shared caches | emptied only when over their limit (below) |
 

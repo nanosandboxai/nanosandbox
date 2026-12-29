@@ -138,16 +138,19 @@ jobs:
           echo "=== libkrunfw ==="
           ls -lh libkrunfw*.dylib
 
-      # All in the job's temp folder, which the clean-up empties: nothing in
-      # /usr/local or ~/.nanosandbox. Short, as sockets lie in the home.
+      # All in folders that the clean-up empties: nothing in /usr/local or
+      # ~/.nanosandbox. Short, as sockets lie in them. E2E_TMP is in macOS's own
+      # temp folder: a VM's process may write in no other one (its Seatbelt
+      # profile, runtime/crates/runtime/src/runtime/sandbox.rs).
       - name: Folders of this job
         run: |
           rt="$RUNNER_TEMP/rt"
-          mkdir -p "$rt/bin" "$rt/libs" "$rt/guest-bin" "$RUNNER_TEMP/h" "$RUNNER_TEMP/t" "$RUNNER_TEMP/krun"
+          mkdir -p "$rt/bin" "$rt/libs" "$rt/guest-bin" "$RUNNER_TEMP/h" "$RUNNER_TEMP/krun"
           cp runtime/deps/libkrunfw/libkrunfw.5.dylib "$rt/libs/"
           {
             echo "NANOSB_RUNTIME_DIR=$rt"
             echo "NANOSB_HOME=$RUNNER_TEMP/h"
+            echo "E2E_TMP=$(mktemp -d "${TMPDIR:-/tmp}/nsb-e2e.XXXX")"
             echo "LIBKRUN_OUTPUT_DIR=$RUNNER_TEMP/krun"
             echo "LIBKRUN_LIB_DIR=$RUNNER_TEMP/krun"
           } >> "$GITHUB_ENV"
@@ -183,13 +186,13 @@ jobs:
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
           NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
-        run: TMPDIR="$RUNNER_TEMP/t" cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture
+        run: TMPDIR="$E2E_TMP" cargo test -p nanosb-client --test live_conformance -- --ignored --nocapture
 
       - name: Epic 5 live assertions (S1-S9)
         env:
           NANOSB_RUNTIME_BIN: ${{ github.workspace }}/target/release/nanosb-runtime
           NANOSB_TEST_IMAGE: mirror.gcr.io/library/alpine:latest
-        run: TMPDIR="$RUNNER_TEMP/t" cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
+        run: TMPDIR="$E2E_TMP" cargo test -p nanosb-client --test epic5_live -- --ignored --nocapture
 
       # Only this job's own, by path (docs/ci.md).
       - name: End VMs that a failed test left
