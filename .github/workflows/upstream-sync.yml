@@ -5,7 +5,8 @@ name: Upstream Sync
 # Dependencies tracked:
 #   - libkrunfw (git submodule in runtime/deps/libkrunfw/)  → newest v5.* tag of
 #     containers/libkrunfw (6.x has another ABI; the runtime loads libkrunfw.so.5)
-#   - gvproxy (git submodule in runtime/deps/gvproxy/)      → containers/gvisor-tap-vsock
+#   - gvproxy (git submodule in runtime/deps/gvproxy/)      → newest v0.* tag of
+#     containers/gvisor-tap-vsock
 #   - libkrun (our fork, pinned by runtime/scripts/build-libkrun.sh) → an issue for a
 #     v1.19.* tag of containers/libkrun that the fork's nanosandbox branch lacks.
 #     It is merged by hand: a merge without conflicts can still break our changes.
@@ -19,12 +20,6 @@ on:
   schedule:
     - cron: '0 6 * * 1'  # Every Monday 6am UTC
   workflow_dispatch:
-    inputs:
-      force_sync:
-        description: 'Force sync even if no changes detected'
-        required: false
-        default: 'false'
-        type: boolean
 
 permissions:
   contents: write
@@ -55,9 +50,9 @@ jobs:
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
           echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
 
-          if [ "$CURRENT_SHA" != "$UPSTREAM_SHA" ] || [ "${{ inputs.force_sync }}" = "true" ]; then
+          # (The pin can be ahead of the newest tag.)
+          if ! git -C runtime/deps/libkrunfw merge-base --is-ancestor "$UPSTREAM_SHA" "$CURRENT_SHA"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-
             git -C runtime/deps/libkrunfw log --oneline "${CURRENT_SHA}..${UPSTREAM_SHA}" > /tmp/libkrunfw-commits.txt
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -74,21 +69,27 @@ jobs:
           SHORT_SHA="${UPSTREAM_SHA:0:8}"
           BRANCH="upstream-sync/libkrunfw-${SHORT_SHA}"
 
-          if git ls-remote --heads origin "$BRANCH" | grep -q "$BRANCH"; then
-            echo "Branch $BRANCH already exists, skipping"
+          TITLE="Upstream sync: libkrunfw ${LATEST_TAG} (${SHORT_SHA})"
+
+          # Also a closed one: it was looked at. The branch alone is not enough, as
+          # an earlier run may have failed after it pushed the branch.
+          for kind in pr issue; do
+            gh "$kind" list --state all --limit 100 --search "\"$TITLE\" in:title" --json title --jq '.[].title'
+          done > /tmp/libkrunfw-told.txt
+          if grep -Fxq "$TITLE" /tmp/libkrunfw-told.txt; then
+            echo "$TITLE: there is a pull request or an issue already"
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-
-          # Update submodule to latest upstream
-          git -C runtime/deps/libkrunfw checkout --quiet "$UPSTREAM_SHA"
-
-          git add runtime/deps/libkrunfw
-          git commit -m "chore: update libkrunfw submodule to ${SHORT_SHA}"
-          git push origin "$BRANCH"
+          if ! git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -b "$BRANCH"
+            git -C runtime/deps/libkrunfw checkout --quiet "$UPSTREAM_SHA"
+            git add runtime/deps/libkrunfw
+            git commit -m "chore: update libkrunfw submodule to ${LATEST_TAG} (${SHORT_SHA})"
+            git push origin "$BRANCH"
+          fi
 
           COMMITS=$(cat /tmp/libkrunfw-commits.txt)
           cat > /tmp/libkrunfw-body.md <<EOF
@@ -111,7 +112,6 @@ jobs:
           - [ ] VM boot still works (e2e tests)
           - [ ] No breaking ABI changes (ABI_VERSION still compatible)
           EOF
-          TITLE="Upstream sync: libkrunfw ${LATEST_TAG} (${SHORT_SHA})"
           if ! gh pr create --head "$BRANCH" --title "$TITLE" --body-file /tmp/libkrunfw-body.md; then
             echo "::warning::could not open a pull request; opening an issue"
             {
@@ -138,16 +138,16 @@ jobs:
           set -euo pipefail
           CURRENT_SHA=$(git -C runtime/deps/gvproxy rev-parse HEAD)
           LATEST_TAG=$(git ls-remote --tags --refs https://github.com/containers/gvisor-tap-vsock.git 'v0.*' | sed 's#.*/##' | sort -V | tail -1)
-          git -C runtime/deps/gvproxy fetch --quiet https://github.com/containers/gvisor-tap-vsock.git HEAD
+          git -C runtime/deps/gvproxy fetch --quiet https://github.com/containers/gvisor-tap-vsock.git "refs/tags/$LATEST_TAG"
           UPSTREAM_SHA=$(git -C runtime/deps/gvproxy rev-parse 'FETCH_HEAD^{commit}')
 
           echo "current_sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
           echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
 
-          if [ "$CURRENT_SHA" != "$UPSTREAM_SHA" ] || [ "${{ inputs.force_sync }}" = "true" ]; then
+          # (The pin can be ahead of the newest tag.)
+          if ! git -C runtime/deps/gvproxy merge-base --is-ancestor "$UPSTREAM_SHA" "$CURRENT_SHA"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-
             git -C runtime/deps/gvproxy log --oneline "${CURRENT_SHA}..${UPSTREAM_SHA}" > /tmp/gvproxy-commits.txt
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -164,21 +164,27 @@ jobs:
           SHORT_SHA="${UPSTREAM_SHA:0:8}"
           BRANCH="upstream-sync/gvproxy-${SHORT_SHA}"
 
-          if git ls-remote --heads origin "$BRANCH" | grep -q "$BRANCH"; then
-            echo "Branch $BRANCH already exists, skipping"
+          TITLE="Upstream sync: gvproxy ${LATEST_TAG} (${SHORT_SHA})"
+
+          # Also a closed one: it was looked at. The branch alone is not enough, as
+          # an earlier run may have failed after it pushed the branch.
+          for kind in pr issue; do
+            gh "$kind" list --state all --limit 100 --search "\"$TITLE\" in:title" --json title --jq '.[].title'
+          done > /tmp/gvproxy-told.txt
+          if grep -Fxq "$TITLE" /tmp/gvproxy-told.txt; then
+            echo "$TITLE: there is a pull request or an issue already"
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-
-          # Update submodule to latest upstream
-          git -C runtime/deps/gvproxy checkout --quiet "$UPSTREAM_SHA"
-
-          git add runtime/deps/gvproxy
-          git commit -m "chore: update gvproxy submodule to ${SHORT_SHA}"
-          git push origin "$BRANCH"
+          if ! git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -b "$BRANCH"
+            git -C runtime/deps/gvproxy checkout --quiet "$UPSTREAM_SHA"
+            git add runtime/deps/gvproxy
+            git commit -m "chore: update gvproxy submodule to ${LATEST_TAG} (${SHORT_SHA})"
+            git push origin "$BRANCH"
+          fi
 
           COMMITS=$(cat /tmp/gvproxy-commits.txt)
           cat > /tmp/gvproxy-body.md <<EOF
@@ -201,7 +207,6 @@ jobs:
           - [ ] VM networking still works (e2e tests)
           - [ ] No breaking CLI/socket protocol changes
           EOF
-          TITLE="Upstream sync: gvproxy ${LATEST_TAG} (${SHORT_SHA})"
           if ! gh pr create --head "$BRANCH" --title "$TITLE" --body-file /tmp/gvproxy-body.md; then
             echo "::warning::could not open a pull request; opening an issue"
             {
