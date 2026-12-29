@@ -38,6 +38,10 @@ on:
         description: 'Only the tests whose name contains this'
         default: ''
         type: string
+      rounds:
+        description: 'NANOSB_ROUNDS, for the suites that repeat a case'
+        default: ''
+        type: string
       libkrun_sha:
         description: 'A commit of nanosandboxai/libkrun to test instead of the pinned one'
         default: ''
@@ -117,10 +121,12 @@ jobs:
         env:
           SUITES: ${{ inputs.suites || 'supervise_live' }}
           FILTER: ${{ inputs.filter }}
+          ROUNDS: ${{ inputs.rounds }}
           NANOSB_TEST_HUB: mirror.gcr.io
           NANOSB_E2FSCK: /usr/sbin/e2fsck
         run: |
           export PATH="$HOME/.nanosandbox/bin:$HOME/.cargo/bin:$PATH"
+          if [ -n "$ROUNDS" ]; then export NANOSB_ROUNDS="$ROUNDS"; fi
           export NANOSB_CLI="$PWD/target/release/nanosb"
           export NANOSB_RUNTIME_BIN="$PWD/target/release/nanosb-runtime"
           failed=()

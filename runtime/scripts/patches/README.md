@@ -137,7 +137,9 @@ fork moves to 2.0.
 | The sign that the workload ran (`22e30922`), exit code 125 (`ed0f9f8d`) | no | yes | port |
 | Activity records (`be8be873`..`ac1c9923`, about 1,700 lines) | no | yes, but **nothing on `main` uses them yet**: only the monitoring work (#371). They do nothing unless they are switched on | |
 
-Taken as they are, with an effect on us: the guest's clock after the host slept
+Taken as they are, with an effect on us: a guest's discard at the end of a disk no longer
+shortens its file (imago 0.2.6, `05898284`; the runtime still gives the length back at a start,
+as disks from before may be short), the guest's clock after the host slept
 (`4709e93f`; the exec channel sets it too), SME hidden on every vCPU (`06ce8e7f`), the VMM's
 worker thread on every Mac (`7519abbc`), gvproxy's full socket on Linux (`3967bd65`), newer
 AMD CPU leaves (`b8f21e04`). Off unless called, and we do not: the balloon's "replace" mode,

@@ -404,17 +404,30 @@ fn through_cat(socket: &std::path::Path, seed: usize, bytes: usize) {
 #[ignore = "boots a microVM"]
 fn much_input_and_output_at_once_does_not_hang() {
     let d = start_daemon("cat");
-    let sb = sandbox(&d, "cat");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    images::pull_once(&image, |i| client.image_pull(i, |_| ()));
+    // As small as the cloud's: one that has much to do for a little CPU hung most often.
+    let sb = SandboxGuard {
+        client,
+        name: format!("cat{}", std::process::id()),
+    };
+    let spec = SandboxBuilder::new(image).name(&sb.name);
+    sb.client
+        .create_with(spec.cpus(1).memory_mb(256))
+        .expect("create");
     let socket = nanosb_client::sandbox_dir(&sb.name).join("exec.sock");
+    let rounds = std::env::var("NANOSB_ROUNDS").map_or(5, |v| v.parse().unwrap());
     let t = std::time::Instant::now();
-    for round in 0..3 {
-        through_cat(&socket, round, 100 << 20);
+    for round in 0..rounds {
+        through_cat(&socket, round, 100_000_000);
+        println!("round {round} after {:?}", t.elapsed());
     }
     std::thread::scope(|scope| {
         for seed in 0..4 {
             let socket = &socket;
-            scope.spawn(move || through_cat(socket, seed, 50 << 20));
+            scope.spawn(move || through_cat(socket, seed, 50_000_000));
         }
     });
-    println!("500 MB in and out in {:?}", t.elapsed());
+    println!("{rounds} rounds, and 4 at once, in {:?}", t.elapsed());
 }
