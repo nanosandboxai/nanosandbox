@@ -55,7 +55,7 @@ export class NsbToast extends LitElement {
       :host {
         --_bar: var(--_info);
         display: block;
-        width: 320px;
+        width: 360px;
         max-width: 100%;
       }
       :host([hidden]) {
@@ -75,14 +75,13 @@ export class NsbToast extends LitElement {
         grid-template-columns: 16px 1fr auto;
         gap: 2px 10px;
         align-items: start;
-        padding: 10px 10px 10px 12px;
-        background: var(--_bg-elevated);
+        padding: 12px 12px 12px 14px;
+        background: var(--_bg-surface);
         border: 1px solid var(--_border);
-        border-left: 3px solid var(--_bar);
-        border-radius: var(--_r-md);
+        border-radius: 14px;
         box-shadow: var(--_shadow-2);
         color: var(--_text);
-        font: 12px/1.45 var(--_sans);
+        font: var(--_fs-sm)/1.45 var(--_sans);
         opacity: 0;
         transform: translateY(var(--_toast-y));
         transition:
@@ -111,7 +110,7 @@ export class NsbToast extends LitElement {
         -webkit-line-clamp: 2;
         overflow: hidden;
         font-weight: 600;
-        font-size: 12.5px;
+        font-size: var(--_fs-sm);
       }
       .body {
         display: -webkit-box;

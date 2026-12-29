@@ -66,7 +66,7 @@ export class NsbTabs extends LitElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        border-bottom: 1px solid var(--_border-subtle);
+        border-bottom: 1px solid var(--_border);
       }
       [role="tablist"] {
         position: relative;
@@ -88,9 +88,9 @@ export class NsbTabs extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 8px 8px 9px;
+        padding: 10px 12px 11px;
         border-radius: var(--_r-xs) var(--_r-xs) 0 0;
-        font: 12.5px/1.2 var(--_sans);
+        font: 500 var(--_fs-md)/1.2 var(--_sans);
         color: var(--_text-muted);
         cursor: pointer;
         transition: color var(--_fast) var(--_ease);
@@ -102,8 +102,9 @@ export class NsbTabs extends LitElement {
         gap: 2px;
       }
       :host([compact]) [role="tab"] {
-        padding: 8px 6px 9px;
-        gap: 5px;
+        padding: 10px 6px 11px;
+        gap: 4px;
+        font-size: var(--_fs-sm);
       }
       :host([compact]) .actions {
         gap: 0;
@@ -128,7 +129,7 @@ export class NsbTabs extends LitElement {
         pointer-events: none;
       }
       .count {
-        font: 10.5px var(--_mono);
+        font: var(--_fs-micro) var(--_mono);
         color: var(--_text-muted);
       }
       .dot {

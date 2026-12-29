@@ -56,7 +56,7 @@ export class NsbStep extends LitElement {
         grid-template-columns: 16px minmax(0, 1fr);
         column-gap: 10px;
         align-items: start;
-        font: 13px/18px var(--_sans);
+        font: var(--_fs-md)/18px var(--_sans);
         color: var(--_text);
       }
       :host([hidden]) {
@@ -108,7 +108,7 @@ export class NsbStep extends LitElement {
       .detail {
         grid-column: 2;
         color: var(--_text-muted);
-        font: 12px/17px var(--_mono);
+        font: var(--_fs-sm)/17px var(--_mono);
         overflow-wrap: anywhere;
       }
       :host([status="failed"]) .detail,

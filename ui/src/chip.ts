@@ -48,11 +48,11 @@ export class NsbChip extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 0 6px;
+        padding: 1px 8px;
         border: 1px solid var(--_border);
-        border-radius: var(--_r-xs);
+        border-radius: var(--_r-md);
         color: var(--_c);
-        font: 10.5px/16px var(--_mono);
+        font: var(--_fs-xs)/18px var(--_mono);
         white-space: nowrap;
         vertical-align: middle;
       }
@@ -92,7 +92,7 @@ export class NsbChip extends LitElement {
         align-items: center;
         gap: 5px;
         margin: 0;
-        padding: 0 6px;
+        padding: 1px 8px;
         border: 0;
         border-radius: inherit;
         background: none;

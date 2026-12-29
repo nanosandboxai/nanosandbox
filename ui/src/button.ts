@@ -58,20 +58,20 @@ export class NsbButton extends LitElement {
         display: none;
       }
       button {
-        --h: 28px;
+        --h: var(--_h);
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
         width: 100%;
         height: var(--h);
-        padding: 0 10px;
+        padding: 0 18px;
         margin: 0;
         border: 1px solid transparent;
-        border-radius: var(--_r-sm);
+        border-radius: var(--_r-full);
         background: transparent;
         color: var(--_text);
-        font: 500 12px/1 var(--_sans);
+        font: 600 var(--_fs-md)/1 var(--_sans);
         white-space: nowrap;
         cursor: pointer;
         user-select: none;
@@ -81,16 +81,21 @@ export class NsbButton extends LitElement {
           color var(--_fast) var(--_ease);
       }
       :host([size="sm"]) button {
-        --h: 22px;
-        padding: 0 8px;
-        font-size: 11.5px;
-        gap: 5px;
+        --h: var(--_h-sm);
+        padding: 0 13px;
+        font-size: var(--_fs-sm);
+        gap: 6px;
       }
       :host([icon-only]) button {
         width: var(--h);
         padding: 0;
       }
       ::slotted(svg),
+      :host([variant="filled"]) .kbd {
+        border-color: currentColor;
+        color: inherit;
+        opacity: 0.65;
+      }
       .spinner {
         width: 14px;
         height: 14px;
@@ -107,24 +112,23 @@ export class NsbButton extends LitElement {
         color: var(--_on-accent);
       }
       :host([variant="tonal"]) button {
-        background: rgba(var(--_accent-rgb), 0.13);
+        background: var(--_wash);
         color: var(--_accent-ink);
       }
       :host([variant="outline"]) button,
       :host(:not([variant])) button {
-        background: var(--_bg-elevated);
         border-color: var(--_border);
       }
       :host([variant="outline"]) button:hover,
       :host(:not([variant])) button:hover,
       :host([variant="outline"][data-state="hover"]) button {
-        border-color: var(--_border-strong);
+        border-color: var(--_accent);
       }
       :host([variant="ghost"]) button {
         color: var(--_text-subtle);
       }
       :host([variant="text"]) button {
-        padding: 0 6px;
+        padding: 0 10px;
         color: var(--_accent-ink);
       }
       :host([variant="text"]) button:hover,
@@ -132,14 +136,13 @@ export class NsbButton extends LitElement {
         background: rgba(var(--_accent-rgb), 0.1);
       }
       :host([variant="danger"]) button {
-        background: rgba(var(--_err-rgb), 0.1);
-        border-color: rgba(var(--_err-rgb), 0.35);
+        border-color: var(--_err);
         color: var(--_err);
       }
       :host([variant="danger"][solid]) button {
         background: var(--_err);
         border-color: var(--_err);
-        color: #fff;
+        color: var(--_on-err);
       }
       button:disabled {
         opacity: var(--_disabled);
@@ -154,7 +157,7 @@ export class NsbButton extends LitElement {
         border: 1px solid var(--_border);
         border-radius: var(--_r-xs);
         color: var(--_text-muted);
-        font: 11px/14px var(--_mono);
+        font: var(--_fs-xs)/14px var(--_mono);
       }
       .spinner {
         animation: spin 0.9s linear infinite;

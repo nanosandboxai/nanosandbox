@@ -29,7 +29,7 @@ export class NsbStatusDot extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        font: 12.5px/1.45 var(--_sans);
+        font: var(--_fs-sm)/1.45 var(--_sans);
         color: var(--_text-subtle);
         vertical-align: middle;
       }
@@ -49,8 +49,8 @@ export class NsbStatusDot extends LitElement {
       }
       .dot {
         position: relative;
-        width: 7px;
-        height: 7px;
+        width: 8px;
+        height: 8px;
         flex: none;
         border-radius: 50%;
         background: var(--_c);

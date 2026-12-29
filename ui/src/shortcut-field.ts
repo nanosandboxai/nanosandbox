@@ -85,13 +85,13 @@ export class NsbShortcutField extends FormElement {
         flex: 1;
         align-items: center;
         gap: 4px;
-        height: 28px;
-        padding: 0 10px;
+        height: var(--_h);
+        padding: 0 14px;
         border: 1px solid var(--_border);
-        border-radius: var(--_r-sm);
+        border-radius: var(--_r-md);
         background: var(--_bg-input);
         color: var(--_text);
-        font: 12px/1 var(--_sans);
+        font: var(--_fs-md)/1 var(--_sans);
         cursor: pointer;
         outline: none;
       }
@@ -101,7 +101,7 @@ export class NsbShortcutField extends FormElement {
       .f:focus-visible,
       .f[aria-pressed="true"] {
         border-color: var(--_border-focus);
-        box-shadow: 0 0 0 3px rgba(var(--_accent-rgb), 0.14);
+        box-shadow: none;
       }
       :host([disabled]) .f,
       :host(:disabled) .f {
@@ -113,7 +113,7 @@ export class NsbShortcutField extends FormElement {
         border: 1px solid var(--_border-strong);
         border-radius: var(--_r-xs);
         background: var(--_bg-elevated);
-        font: 11px/18px var(--_mono);
+        font: var(--_fs-xs)/18px var(--_mono);
       }
       .m {
         color: var(--_text-muted);

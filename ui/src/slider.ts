@@ -115,7 +115,7 @@ export class NsbSlider extends FormElement {
       output {
         min-width: 46px;
         text-align: right;
-        font: 11.5px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
         color: var(--_text-subtle);
       }
       :host([disabled]) output,

@@ -3,7 +3,7 @@
 The Nanosandbox UI kit: design tokens and small `nsb-*` web components built
 on [Lit](https://lit.dev) only. It is a dependency of the desktop app (`desktop/`); screens migrate onto it
 as they are touched. The web app can install it later. The binding visual and behaviour reference is
-the approved gallery sketch
+the gallery sketch (its content and behaviour; the look is `src/tokens.css`)
 [`desktop/design/sketches/ui-kit.html`](../desktop/design/sketches/ui-kit.html).
 The app-level UI guidelines are in [`docs/desktop-ui.md`](../docs/desktop-ui.md).
 

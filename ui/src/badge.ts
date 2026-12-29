@@ -24,13 +24,13 @@ export class NsbBadge extends LitElement {
       :host {
         display: inline-grid;
         place-items: center;
-        min-width: 15px;
-        height: 14px;
-        padding: 0 4px;
-        border-radius: 7px;
+        min-width: 18px;
+        height: 16px;
+        padding: 0 5px;
+        border-radius: var(--_r-full);
         background: var(--_accent);
         color: var(--_on-accent);
-        font: 600 9px/1 var(--_sans);
+        font: 600 var(--_fs-micro)/1 var(--_mono);
         vertical-align: middle;
         box-sizing: border-box;
       }

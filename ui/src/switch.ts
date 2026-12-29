@@ -41,33 +41,33 @@ export class NsbSwitch extends FormElement {
       }
       .switch {
         position: relative;
-        width: 30px;
-        height: 17px;
+        width: 40px;
+        height: 24px;
         flex: none;
         border-radius: var(--radius-full, 999px);
-        background: var(--_border-strong);
+        background: rgba(var(--_text-rgb), 0.2);
         cursor: pointer;
         transition: background-color var(--_fast) var(--_ease);
       }
       .switch::after {
         content: "";
         position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 13px;
-        height: 13px;
+        top: 3px;
+        left: 3px;
+        width: 18px;
+        height: 18px;
         border-radius: 50%;
-        background: var(--_text-muted);
+        background: #fff;
         transition:
           transform var(--_move-ind) var(--_ease),
           background-color var(--_fast) var(--_ease),
           box-shadow var(--_fast) var(--_ease);
       }
       .switch[aria-checked="true"] {
-        background: rgba(var(--_accent-rgb), 0.6);
+        background: var(--_accent);
       }
       .switch[aria-checked="true"]::after {
-        transform: translateX(13px);
+        transform: translateX(16px);
         background: #fff;
       }
       .switch:hover::after,

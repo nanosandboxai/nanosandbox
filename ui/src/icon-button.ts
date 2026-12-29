@@ -45,7 +45,7 @@ export class NsbIconButton extends LitElement {
         display: none;
       }
       button {
-        --h: 28px;
+        --h: 32px;
         width: var(--h);
         height: var(--h);
         display: inline-grid;
@@ -62,7 +62,7 @@ export class NsbIconButton extends LitElement {
           background-color var(--_fast) var(--_ease);
       }
       :host([size="sm"]) button {
-        --h: 22px;
+        --h: 28px;
       }
       ::slotted(svg) {
         width: 16px;
@@ -83,7 +83,7 @@ export class NsbIconButton extends LitElement {
         border-color: var(--_border);
       }
       :host([selected]) button {
-        background: rgba(var(--_accent-rgb), 0.12);
+        background: var(--_wash);
         color: var(--_text);
       }
       :host([selected]) button::after {

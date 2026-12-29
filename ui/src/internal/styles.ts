@@ -11,41 +11,53 @@ export const tokens = css`
   :host {
     --_accent: var(--accent, #ff6b6b);
     --_accent-rgb: var(--accent-rgb, 255, 107, 107);
-    --_accent-ink: var(--accent-ink, #ff8f8f);
-    --_on-accent: var(--on-accent, #1a0a0c);
-    --_text: var(--text, #f0eded);
-    --_text-subtle: var(--text-subtle, #c9c4d4);
-    --_text-muted: var(--text-muted, #8f8999);
-    --_text-rgb: var(--text-rgb, 240, 237, 237);
-    --_err: var(--err, #f14c4c);
-    --_err-rgb: var(--err-rgb, 241, 76, 76);
-    --_ok: var(--ok, #6ee7b7);
-    --_ok-rgb: var(--ok-rgb, 110, 231, 183);
-    --_warn: var(--warn, #fcd34d);
-    --_warn-rgb: var(--warn-rgb, 252, 211, 77);
-    --_info: var(--accent-2, #8b7bff);
-    --_info-rgb: var(--accent-2-rgb, 139, 123, 255);
-    --_idle: var(--idle, #7a7388);
-    --_bg-surface: var(--bg-surface, #121018);
-    --_bg-elevated: var(--bg-elevated, #1a1722);
-    --_bg-input: var(--bg-input, #1e1c26);
-    --_border: var(--border, rgba(255, 255, 255, 0.08));
-    --_border-strong: var(--border-strong, rgba(255, 255, 255, 0.16));
-    --_border-subtle: var(--border-subtle, rgba(255, 255, 255, 0.05));
-    --_border-focus: var(--border-focus, rgba(255, 107, 107, 0.55));
-    --_focus-ring: var(--focus-ring, rgba(255, 107, 107, 0.75));
-    --_scrim: var(--scrim, rgba(8, 7, 13, 0.72));
-    --_sans: var(--sans, Inter, system-ui, sans-serif);
+    --_accent-ink: var(--accent-ink, #ff6b6b);
+    --_on-accent: var(--on-accent, #000000);
+    --_text: var(--text, #ffffff);
+    --_text-subtle: var(--text-subtle, #b0b0b0);
+    --_text-muted: var(--text-muted, #8f8f8f);
+    --_text-rgb: var(--text-rgb, 255, 255, 255);
+    --_err: var(--err, #ff6b6b);
+    --_err-rgb: var(--err-rgb, 255, 107, 107);
+    --_ok: var(--ok, #28c840);
+    --_ok-rgb: var(--ok-rgb, 40, 200, 64);
+    --_warn: var(--warn, #e3b341);
+    --_warn-rgb: var(--warn-rgb, 227, 179, 65);
+    --_info: var(--accent-2, #8fb4ff);
+    --_info-rgb: var(--accent-2-rgb, 143, 180, 255);
+    --_idle: var(--idle, #8f8f8f);
+    --_bg-app: var(--bg-app, #0a0a0a);
+    --_bg-surface: var(--bg-surface, #131313);
+    --_bg-elevated: var(--bg-elevated, #1f1f1f);
+    --_bg-input: var(--bg-input, #0a0a0a);
+    --_border: var(--border, #282828);
+    --_border-strong: var(--border-strong, #8f8f8f);
+    --_border-subtle: var(--border-subtle, #282828);
+    --_border-focus: var(--border-focus, #ff6b6b);
+    --_focus-ring: var(--focus-ring, #ff6b6b);
+    --_scrim: var(--scrim, rgba(0, 0, 0, 0.45));
+    --_sans: var(--sans, "Space Grotesk Variable", system-ui, sans-serif);
     --_mono: var(--mono, "JetBrains Mono", ui-monospace, monospace);
+    --_fs-micro: var(--fs-micro, 11px);
+    --_fs-xs: var(--fs-xs, 12px);
+    --_fs-sm: var(--fs-sm, 13px);
+    --_fs-md: var(--fs-md, 14px);
+    --_fs-lg: var(--fs-lg, 16px);
+    --_fs-xl: var(--fs-xl, 21px);
+    --_h: var(--control-h, 40px);
+    --_h-sm: var(--control-h-sm, 32px);
+    --_wash: var(--wash, rgba(255, 107, 107, 0.16));
+    --_r-full: var(--radius-full, 999px);
+    --_on-err: var(--on-err, #000000);
     --_control-w: var(--nsb-control-width, 280px);
-    --_r-xs: var(--radius-xs, 4px);
-    --_r-sm: var(--radius-sm, 6px);
-    --_r-md: var(--radius-md, 8px);
-    --_r-lg: var(--radius-lg, 10px);
-    --_r-xl: var(--radius-xl, 12px);
+    --_r-xs: var(--radius-xs, 6px);
+    --_r-sm: var(--radius-sm, 9px);
+    --_r-md: var(--radius-md, 12px);
+    --_r-lg: var(--radius-lg, 18px);
+    --_r-xl: var(--radius-xl, 24px);
     --_shadow-1: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.35));
-    --_shadow-2: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.5));
-    --_shadow-3: var(--shadow-3, 0 24px 60px rgba(0, 0, 0, 0.6));
+    --_shadow-2: var(--shadow-2, 0 18px 50px rgba(0, 0, 0, 0.4));
+    --_shadow-3: var(--shadow-3, 0 24px 80px rgba(0, 0, 0, 0.5));
     --_hover: var(--state-hover, 0.08);
     --_focus: var(--state-focus, 0.1);
     --_pressed: var(--state-pressed, 0.12);
@@ -129,7 +141,7 @@ export const helpText = css`
     display: flex;
     align-items: center;
     gap: 5px;
-    font: 400 11.5px/1.4 var(--_sans);
+    font: 400 var(--_fs-xs)/1.4 var(--_sans);
     color: var(--_text-muted);
   }
   .help.err {
@@ -143,7 +155,7 @@ export const helpText = css`
 
 /**
  * The popover list surface (select list, menu): 4 px padded surface, group
- * labels, 28 px options with an accent-tinted highlight (`.active`), mono
+ * labels, 36 px options with an accent-tinted highlight (`.active`), mono
  * `.meta` on the right, `.kbd` hints. Absolute under its anchor (`.up`:
  * above, `.end`: right-aligned) where the top layer is missing.
  */
@@ -154,13 +166,13 @@ export const listStyles = css`
     left: 0;
     top: calc(100% + 4px);
     overflow-y: auto;
-    padding: 4px;
+    padding: 5px;
     background: var(--_bg-surface);
     border: 1px solid var(--_border);
-    border-radius: var(--_r-md);
+    border-radius: 14px;
     box-shadow: var(--_shadow-2);
     color: var(--_text);
-    font: 12.5px/1.2 var(--_sans);
+    font: var(--_fs-sm)/1.2 var(--_sans);
     outline: none;
   }
   .list.up {
@@ -173,24 +185,22 @@ export const listStyles = css`
   }
   .group {
     padding: 6px 8px 3px;
-    font: 600 10.5px/1.4 var(--_sans);
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
+    font: 600 var(--_fs-micro)/1.4 var(--_sans);
     color: var(--_text-muted);
   }
   .option {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: 5px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: var(--_r-sm);
     color: var(--_text-subtle);
     cursor: pointer;
     white-space: nowrap;
   }
   .option.active {
-    background: rgba(var(--_accent-rgb), 0.1);
+    background: rgba(var(--_text-rgb), 0.07);
     color: var(--_text);
   }
   .option[aria-disabled="true"] {
@@ -200,19 +210,19 @@ export const listStyles = css`
   .meta {
     margin-left: auto;
     padding-left: 16px;
-    font: 11px var(--_mono);
+    font: var(--_fs-xs) var(--_mono);
     color: var(--_text-muted);
   }
   .kbd {
     padding: 0 5px;
     border: 1px solid var(--_border);
     border-radius: var(--_r-xs);
-    font: 11px/16px var(--_mono);
+    font: var(--_fs-xs)/16px var(--_mono);
   }
 `;
 
 /**
- * The 28 px field surface (text field, combobox): the host at
+ * The field surface (text field, combobox): the host at
  * `--nsb-control-width`, the bordered `.field` with hover / focus / error /
  * disabled states (`data-state` forces hover or focus) and its bare `input`.
  */
@@ -232,11 +242,11 @@ export const fieldStyles = css`
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 10px;
+    height: var(--_h);
+    padding: 0 14px;
     min-width: 0;
     border: 1px solid var(--_border);
-    border-radius: var(--_r-sm);
+    border-radius: var(--_r-md);
     background: var(--_bg-input);
     color: var(--_text);
     cursor: text;
@@ -251,7 +261,7 @@ export const fieldStyles = css`
   .field:focus-within,
   :host([data-state="focus"]) .field {
     border-color: var(--_border-focus);
-    box-shadow: 0 0 0 3px rgba(var(--_accent-rgb), 0.14);
+    box-shadow: none;
   }
   :host([error]:not([error=""])) .field {
     border-color: rgba(var(--_err-rgb), 0.6);
@@ -268,13 +278,13 @@ export const fieldStyles = css`
     all: unset;
     flex: 1;
     min-width: 0;
-    font: 12px/1 var(--_sans);
+    font: var(--_fs-md)/1.2 var(--_sans);
     color: var(--_text);
   }
   input::placeholder {
     color: var(--_text-muted);
   }
   :host([mono]) input {
-    font: 11.5px/1 var(--_mono);
+    font: var(--_fs-sm)/1.2 var(--_mono);
   }
 `;

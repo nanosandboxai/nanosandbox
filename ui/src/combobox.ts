@@ -126,7 +126,7 @@ export class NsbCombobox extends KindField {
         text-overflow: ellipsis;
       }
       :host([mono]) .lbl {
-        font: 11.5px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
       }
       mark {
         background: none;
