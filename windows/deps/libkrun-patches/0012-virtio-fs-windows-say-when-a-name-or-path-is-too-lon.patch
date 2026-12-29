@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:12:00 +0100
+Subject: [PATCH] virtio/fs/windows: say when a name or path is too long
+
+A name has at most 255 units of UTF-16, as many as Windows takes, and a path
+must fit the string type of the NT calls. Anything longer is ENAMETOOLONG. That
+is checked in the one place that makes these strings, and before a path goes to
+a Win32 call.
+
+Tests: windows::passthrough, the length-* shares.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 172 +++++++++++++++---
+ 1 file changed, 149 insertions(+), 23 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 247522d..6ab8bab 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -36,11 +36,11 @@ use windows_sys::Wdk::Storage::FileSystem::{
+ };
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+-    ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
+-    HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
+-    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+-    STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_IMPLEMENTED,
+-    STATUS_NOT_SUPPORTED, UNICODE_STRING,
++    ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
++    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW,
++    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
++    STATUS_NO_EAS_ON_FILE, STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY,
++    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
+ };
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+@@ -62,7 +62,8 @@ use super::super::super::bindings::{
+     LINUX_O_TRUNC, LINUX_RENAME_EXCHANGE, LINUX_RENAME_NOREPLACE,
+ };
+ use super::super::super::linux_errno::{
+-    LINUX_EISDIR, LINUX_ELOOP, LINUX_ENOTDIR, LINUX_ESTALE, linux_errno_raw, linux_error,
++    LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR, LINUX_ESTALE, linux_errno_raw,
++    linux_error,
+ };
+ use super::super::filesystem::*;
+ use super::super::fuse;
+@@ -184,6 +185,9 @@ impl Drop for CreatedEntry<'_> {
+     }
+ }
+ 
++/// The longest name of one entry, in units of UTF-16.
++const MAX_NAME_UNITS: usize = 255;
++
+ /// How the host's name of an entry is given to the NT calls: a full path, or one name in an
+ /// open directory, where no folder on the way can lead anywhere else.
+ struct ObjectName {
+@@ -192,11 +196,18 @@ struct ObjectName {
+ }
+ 
+ impl ObjectName {
+-    fn path(path: &Path) -> Self {
+-        Self {
+-            dir: ptr::null_mut(),
+-            name: path_to_nt_wide(path),
++    fn path(path: &Path) -> io::Result<Self> {
++        Self::fitting(ptr::null_mut(), path_to_nt_wide(path))
++    }
++
++    /// A UNICODE_STRING counts bytes, the terminator included, in 16 bits.
++    fn fitting(dir: HANDLE, name: Vec<u16>) -> io::Result<Self> {
++        if name.len() > u16::MAX as usize / 2 {
++            return Err(io::Error::from_raw_os_error(
++                ERROR_FILENAME_EXCED_RANGE as i32,
++            ));
+         }
++        Ok(Self { dir, name })
+     }
+ 
+     fn in_dir(dir: HANDLE, name: &CStr) -> io::Result<Self> {
+@@ -204,16 +215,22 @@ impl ObjectName {
+         // reported as the Windows code that it maps to EINVAL.
+         check_name(name).map_err(|_| io::Error::from_raw_os_error(ERROR_INVALID_NAME as i32))?;
+         let name = cstr_to_path(name);
+-        let name = name.as_os_str().encode_wide().chain(Some(0)).collect();
+-        Ok(Self { dir, name })
++        let name: Vec<u16> = name.as_os_str().encode_wide().chain(Some(0)).collect();
++        if name.len() > MAX_NAME_UNITS + 1 {
++            return Err(io::Error::from_raw_os_error(
++                ERROR_FILENAME_EXCED_RANGE as i32,
++            ));
++        }
++        Self::fitting(dir, name)
+     }
+ 
+     /// Call `call` with the attributes that name the entry, case-sensitively.
+     fn with_attributes<T>(&self, call: impl FnOnce(&OBJECT_ATTRIBUTES) -> T) -> T {
+-        let byte_len = (self.name.len() - 1) * 2; // excluding null terminator
++        // It fits, see `fitting`. Excluding the null terminator.
++        let byte_len = u16::try_from((self.name.len() - 1) * 2).unwrap_or(0);
+         let mut us = UNICODE_STRING {
+-            Length: byte_len as u16,
+-            MaximumLength: (byte_len + 2) as u16,
++            Length: byte_len,
++            MaximumLength: byte_len + 2,
+             Buffer: self.name.as_ptr().cast_mut(),
+         };
+         call(&OBJECT_ATTRIBUTES {
+@@ -512,7 +529,11 @@ fn is_dots(name: &CStr) -> bool {
+ 
+ fn child_path(parent: &Path, name: &CStr) -> io::Result<PathBuf> {
+     check_name(name)?;
+-    Ok(parent.join(cstr_to_path(name)))
++    let name = cstr_to_path(name);
++    if name.as_os_str().encode_wide().count() > MAX_NAME_UNITS {
++        return Err(io::Error::from_raw_os_error(LINUX_ENAMETOOLONG));
++    }
++    Ok(parent.join(name))
+ }
+ 
+ /// Refuse a symlink target that resolves outside the shared directory from a link made `depth`
+@@ -621,12 +642,12 @@ fn get_file_info_by_handle(handle: HANDLE) -> io::Result<FileInfo> {
+ /// Like an open with `FILE_OPEN_REPARSE_POINT`, a reparse point describes itself, not its
+ /// target. `None` when the file system cannot answer by name.
+ fn get_file_info_by_name(path: &Path) -> io::Result<Option<FileInfo>> {
+-    query_information_by_name(&ObjectName::path(path), FileStatInformation)
++    query_information_by_name(&ObjectName::path(path)?, FileStatInformation)
+ }
+ 
+ /// As `get_file_info_by_name`, with the WSL metadata extended attributes.
+ fn get_lx_info_by_name(path: &Path) -> io::Result<Option<FILE_STAT_LX_INFORMATION>> {
+-    get_lx_info(&ObjectName::path(path))
++    get_lx_info(&ObjectName::path(path)?)
+ }
+ 
+ fn get_lx_info(name: &ObjectName) -> io::Result<Option<FILE_STAT_LX_INFORMATION>> {
+@@ -991,8 +1012,10 @@ fn lx_symlink_target(payload: &[u8]) -> io::Result<Vec<u8>> {
+ fn lx_symlink_reparse_buffer(target: &[u8]) -> io::Result<Vec<u8>> {
+     let data_len = 4 + target.len();
+     if REPARSE_HEADER_LEN + data_len > MAXIMUM_REPARSE_DATA_BUFFER_SIZE {
+-        // ERROR_FILENAME_EXCED_RANGE, which callers map to ENAMETOOLONG.
+-        return Err(io::Error::from_raw_os_error(206));
++        // Callers map it to ENAMETOOLONG.
++        return Err(io::Error::from_raw_os_error(
++            ERROR_FILENAME_EXCED_RANGE as i32,
++        ));
+     }
+     let mut buf = Vec::with_capacity(REPARSE_HEADER_LEN + data_len);
+     buf.extend_from_slice(&(IO_REPARSE_TAG_LX_SYMLINK as u32).to_le_bytes());
+@@ -1516,7 +1539,7 @@ fn parse_linux_open_flags(linux_flags: i32, writeback: bool) -> OpenFlags {
+ 
+ /// Open a file by its path.
+ fn open_handle(path: &Path, flags: &OpenFlags) -> io::Result<HANDLE> {
+-    open_named(&ObjectName::path(path), flags).map(|(h, _)| h)
++    open_named(&ObjectName::path(path)?, flags).map(|(h, _)| h)
+ }
+ 
+ /// Open the entry `name` of the directory open as `dir`.
+@@ -2545,8 +2568,9 @@ impl PassthroughFs {
+             }
+             _ => {
+                 // A symlink needs a handle to read its target.
+-                if let Some((info, stored)) =
+-                    query_by_name(&ObjectName::path(&path)).map_err(win_err_to_linux)?
++                if let Some((info, stored)) = ObjectName::path(&path)
++                    .and_then(|name| query_by_name(&name))
++                    .map_err(win_err_to_linux)?
+                     && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                 {
+                     if info.FileId as u64 != data.file_index {
+@@ -6268,6 +6292,108 @@ mod tests {
+         }
+     }
+ 
++    const ENAMETOOLONG: i32 = 36;
++
++    #[test]
++    fn a_name_windows_cannot_hold_is_too_long() {
++        let share = Share::new("length-name");
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let ext = Extensions::default;
++        let file = inside(&fs);
++        // Units of UTF-16 count, of which the last one takes two.
++        for unit in ["n", "\u{e9}", "\u{4e2d}", "\u{1f980}"] {
++            let longest = 255 / unit.encode_utf16().count();
++            let fits = CString::new(unit.repeat(longest)).unwrap();
++            fs.mkdir(CTX, top, &fits, 0o755, 0, ext()).unwrap();
++            let dir = found(&fs, top, &fits);
++            fs.getattr(CTX, dir, None).unwrap();
++            let handle = fs.opendir(CTX, top, 0).unwrap().0.unwrap();
++            let mut listed = false;
++            fs.readdirplus(CTX, top, handle, 4096, 0, |entry, _| {
++                listed |= entry.name == fits.to_bytes();
++                Ok(1)
++            })
++            .unwrap();
++            assert!(listed, "255 of {unit}");
++            fs.rename(CTX, top, &fits, top, c"short", 0).unwrap();
++            fs.rename(CTX, top, c"short", top, &fits, 0).unwrap();
++            fs.rmdir(CTX, top, &fits).unwrap();
++            // The last one is so long that its size in bytes does not fit 16 bits.
++            for count in [longest + 1, 32_768, 33_000] {
++                let name = CString::new(unit.repeat(count)).unwrap();
++                let results = [
++                    errno(fs.lookup(CTX, top, &name)),
++                    errno(fs.create(CTX, top, &name, 0o644, false, 0, 0, ext())),
++                    errno(fs.mkdir(CTX, top, &name, 0o755, 0, ext())),
++                    errno(fs.mknod(CTX, top, &name, S_IFREG as u32, 0, 0, ext())),
++                    errno(fs.symlink(CTX, c"t", top, &name, ext())),
++                    errno(fs.symlink(CTX, c"/t", top, &name, ext())),
++                    errno(fs.link(CTX, file, top, &name)),
++                    errno(fs.unlink(CTX, top, &name)),
++                    errno(fs.rmdir(CTX, top, &name)),
++                    errno(fs.rename(CTX, top, &name, top, c"y", 0)),
++                    errno(fs.rename(CTX, top, c"sub", top, &name, 0)),
++                ];
++                assert_eq!(results, [ENAMETOOLONG; 11], "{count} of {unit}");
++            }
++        }
++        assert_eq!(host_names(&share.root), ["sub"]);
++    }
++
++    #[test]
++    fn a_path_that_does_not_fit_is_too_long() {
++        let long = PathBuf::from(format!("\\\\?\\C:\\{}", "d\\".repeat(20_000)));
++        let too_long = Some(ERROR_FILENAME_EXCED_RANGE as i32);
++        let flags = OpenFlags {
++            desired_access: FILE_READ_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
++            create_options: FILE_SYNCHRONOUS_IO_NONALERT,
++        };
++        assert_eq!(
++            open_handle(&long, &flags).unwrap_err().raw_os_error(),
++            too_long
++        );
++        let info = get_file_info_by_name(&long);
++        assert_eq!(info.err().unwrap().raw_os_error(), too_long);
++        assert_eq!(read_metadata(&long).unwrap_err().raw_os_error(), too_long);
++    }
++
++    /// Folder in folder, further than a path of the host can say.
++    #[test]
++    fn very_deep_folders_can_be_made_and_removed() {
++        let share = Share::new("length-deep");
++        let fs = share.served();
++        let name = CString::new("d".repeat(250)).unwrap();
++        let mut folders = vec![fuse::ROOT_ID];
++        let stopped = loop {
++            let parent = *folders.last().unwrap();
++            match fs.mkdir(CTX, parent, &name, 0o755, 0, Extensions::default()) {
++                Ok(entry) => folders.push(entry.inode),
++                Err(e) => break e.raw_os_error(),
++            }
++            let looked_up = fs.lookup(CTX, parent, &name).unwrap();
++            assert_eq!(Some(&looked_up.inode), folders.last());
++            if folders.len() > 135 {
++                break None;
++            }
++        };
++        let deepest = *folders.last().unwrap();
++        let stat = errno(fs.getattr(CTX, deepest, None));
++        eprintln!(
++            "{} folders, stopped by {stopped:?}, stat of the last: {stat}",
++            folders.len() - 1
++        );
++        assert!(folders.len() > 100);
++        assert!([None, Some(ENAMETOOLONG)].contains(&stopped), "{stopped:?}");
++        assert!([0, ENAMETOOLONG].contains(&stat), "{stat}");
++        folders.pop();
++        while let Some(parent) = folders.pop() {
++            fs.rmdir(CTX, parent, &name).unwrap();
++        }
++        assert_eq!(host_names(&share.root), ["sub"]);
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]

@@ -35,6 +35,7 @@ crates/client/tests/windows_mounts_live.rs	runtime	windows
 crates/client/tests/windows_network_live.rs	runtime	windows	
 crates/client/tests/windows_workspace_live.rs	runtime	windows	
 crates/client/tests/windows_cli_live.rs	runtime	windows	
+windows/crates/nanosb-win-vmm/tests/live.rs	runtime	windows	built with NANOSB_LIVE_VM=1; needs NANOSB_DEPS_DIR and NANOSB_ROOT_IMAGE
 crates/client/tests/conformance_live.rs	sdk	macos,linux,windows	one test over all 41 SDK scenarios against real sandboxes
 sdk/python/tests/test_e2e.py	sdk	macos,linux,windows	smoke test, through ManagedRuntime
 sdk/python/tests/test_live.py	sdk	macos,linux,windows	the shared live corpus (sdk/conformance/live)

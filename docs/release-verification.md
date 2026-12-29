@@ -20,7 +20,9 @@ transcript to the release issue.
   variable `MACOS_RELEASE_JOBS` is `on`. With any other value the release
   publishes without any macOS files (no `nanosb` macOS CLI, no `darwin-arm64`
   bundles, no `.dmg`) and §2, §5 and the macOS half of §8 cannot be
-  checked: use that only while the Mac is down.
+  checked: use that only while the Mac is down. The macOS installer check of
+  pull requests has a variable of its own, `MACOS_CHECKS_ON_GITHUB`
+  ([CI](ci.md), "Which code the Mac mini runs").
 
 ### The macOS runner
 

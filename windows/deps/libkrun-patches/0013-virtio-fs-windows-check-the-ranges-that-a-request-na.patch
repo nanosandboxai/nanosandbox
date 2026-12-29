@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 17:13:00 +0100
+Subject: [PATCH] virtio/fs/windows: check the ranges that a request names
+
+What a request may name:
+
+- setupmapping and removemapping: the part of the window must lie in it, start
+  and end where Windows can map (64 KiB steps), and not be empty. That is
+  checked before an address is computed.
+- read, write and fallocate: no file ends beyond 2^63 - 1. Windows gives the
+  last offsets a meaning of their own, such as the end of the file.
+- lseek from the end: a position before the start of the file is EINVAL.
+- Times before 1601, or too late for Windows' 64-bit times, become the nearest
+  one that it can hold.
+
+Tests: windows::passthrough, the range-* shares.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 200 ++++++++++++++++--
+ 1 file changed, 177 insertions(+), 23 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 6ab8bab..1be5e00 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -62,8 +62,8 @@ use super::super::super::bindings::{
+     LINUX_O_TRUNC, LINUX_RENAME_EXCHANGE, LINUX_RENAME_NOREPLACE,
+ };
+ use super::super::super::linux_errno::{
+-    LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR, LINUX_ESTALE, linux_errno_raw,
+-    linux_error,
++    LINUX_EFBIG, LINUX_EISDIR, LINUX_ELOOP, LINUX_ENAMETOOLONG, LINUX_ENOTDIR, LINUX_ESTALE,
++    linux_errno_raw, linux_error,
+ };
+ use super::super::filesystem::*;
+ use super::super::fuse;
+@@ -578,9 +578,14 @@ fn filetime_to_unix_nsec(ft: u64) -> u32 {
+     (ticks * FILETIME_NSEC_PER_TICK) as u32
+ }
+ 
++/// The nearest time that Windows can hold: from 1601 on. Zero and below mean something else
++/// to the calls that set a time.
+ fn unix_to_filetime(secs: i64, nsec: u32) -> u64 {
+-    let ticks = secs * FILETIME_TICKS_PER_SEC + (nsec as i64) / FILETIME_NSEC_PER_TICK;
+-    (ticks + FILETIME_UNIX_EPOCH_DIFF) as u64
++    let ticks = secs
++        .saturating_mul(FILETIME_TICKS_PER_SEC)
++        .saturating_add((nsec as i64) / FILETIME_NSEC_PER_TICK)
++        .saturating_add(FILETIME_UNIX_EPOCH_DIFF);
++    ticks.max(1) as u64
+ }
+ 
+ type FileInfo = FILE_STAT_INFORMATION;
+@@ -817,6 +822,37 @@ fn version(st: &stat64) -> Version {
+     }
+ }
+ 
++/// Whether a file can have bytes from `offset` on for `len` bytes.
++fn fits_file(offset: u64, len: u64) -> bool {
++    offset
++        .checked_add(len)
++        .is_some_and(|end| end <= i64::MAX as u64)
++}
++
++/// The part of the window for mapped files that a request names, as an address of this
++/// process. It must lie in the window, and start and end where Windows can map.
++fn window_address(
++    host_shm_base: u64,
++    shm_size: u64,
++    moffset: u64,
++    len: u64,
++    granularity: u64,
++) -> io::Result<u64> {
++    let end = moffset.checked_add(len).filter(|end| *end <= shm_size);
++    let aligned = moffset.is_multiple_of(granularity) && len.is_multiple_of(granularity);
++    match end.and_then(|end| host_shm_base.checked_add(end)) {
++        Some(_) if aligned && len != 0 => Ok(host_shm_base + moffset),
++        _ => Err(einval()),
++    }
++}
++
++/// The step in which Windows maps files into memory.
++fn allocation_granularity() -> u64 {
++    let mut sys_info: SYSTEM_INFO = unsafe { mem::zeroed() };
++    unsafe { GetSystemInfo(&mut sys_info) };
++    sys_info.dwAllocationGranularity as u64
++}
++
+ /// The guest's error for one of `open_regular`: a Windows code, or a Linux one inside.
+ fn open_error(e: io::Error) -> io::Error {
+     let linux = e.get_ref().and_then(|e| e.downcast_ref::<io::Error>());
+@@ -3960,6 +3996,9 @@ impl FileSystem for PassthroughFs {
+ 
+         let opened = self.opened(inode, handle)?;
+         let file = borrow_file(opened.file_for(FILE_READ_DATA)?);
++        if !fits_file(offset, size.into()) {
++            return Err(einval());
++        }
+         w.write_from(&file, size as usize, offset)
+     }
+ 
+@@ -3989,6 +4028,9 @@ impl FileSystem for PassthroughFs {
+             r.read_exact(&mut data).map_err(win_err_to_linux)?;
+             // Windows reserves the all-ones byte offset to select EOF during the write.
+             file.seek_write(&data, u64::MAX).map_err(win_err_to_linux)
++        } else if !fits_file(offset, size.into()) {
++            // Windows gives the last offsets a meaning of their own.
++            Err(io::Error::from_raw_os_error(LINUX_EFBIG))
+         } else {
+             r.read_to(&file, size as usize, offset)
+         };
+@@ -4281,9 +4323,10 @@ impl FileSystem for PassthroughFs {
+         let file = borrow_file(opened.file_for(FILE_WRITE_DATA | FILE_APPEND_DATA)?);
+ 
+         // EFBIG - offset+size exceeds the maximum file size.
+-        let target = offset
+-            .checked_add(length)
+-            .ok_or_else(|| io::Error::from_raw_os_error(linux_errno_raw(libc::EFBIG)))?;
++        if !fits_file(offset, length) {
++            return Err(io::Error::from_raw_os_error(LINUX_EFBIG));
++        }
++        let target = offset + length;
+         let current = file.metadata().map_err(win_err_to_linux)?.len();
+         if target > current {
+             file.set_len(target).map_err(win_err_to_linux)?;
+@@ -4311,7 +4354,11 @@ impl FileSystem for PassthroughFs {
+             2 => {
+                 // SEEK_END
+                 let len = file.metadata().map_err(win_err_to_linux)?.len();
+-                Ok((len as i64 + offset as i64) as u64)
++                // The offset is a signed number here.
++                (len as i64)
++                    .checked_add(offset as i64)
++                    .and_then(|position| u64::try_from(position).ok())
++                    .ok_or_else(einval)
+             }
+             3 => Ok(offset), // SEEK_DATA
+             4 => {
+@@ -4341,18 +4388,16 @@ impl FileSystem for PassthroughFs {
+             PAGE_READWRITE,
+         };
+ 
+-        let mut sys_info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+-        unsafe { GetSystemInfo(&mut sys_info) };
+-        let granularity = sys_info.dwAllocationGranularity as u64;
+-
+-        if !foffset.is_multiple_of(granularity) {
+-            error!("foffset {foffset} is not aligned to {granularity}");
+-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
++        // The guest's kernel sends all ones when it has no handle.
++        if handle != u64::MAX {
++            self.opened(inode, handle)?.file_for(ANY_ACCESS)?;
+         }
+-
+-        if (moffset + len) > shm_size {
+-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
++        let granularity = allocation_granularity();
++        if !foffset.is_multiple_of(granularity) || !fits_file(foffset, len) {
++            error!("cannot map {len} bytes from {foffset}, in steps of {granularity}");
++            return Err(einval());
+         }
++        let addr = window_address(host_shm_base, shm_size, moffset, len, granularity)?;
+ 
+         let is_write = (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0;
+         let page_flags = if is_write {
+@@ -4366,7 +4411,6 @@ impl FileSystem for PassthroughFs {
+             FILE_MAP_READ
+         };
+ 
+-        let addr = host_shm_base + moffset;
+         debug!("setupmapping: ino {inode:?} addr={addr:x} len={len}");
+ 
+         // The guest's kernel maps an inode, not one of the files it has open.
+@@ -4430,10 +4474,13 @@ impl FileSystem for PassthroughFs {
+         use windows_sys::Win32::System::Memory::UnmapViewOfFile;
+ 
+         for req in requests {
+-            let addr = host_shm_base + req.moffset;
+-            if (req.moffset + req.len) > shm_size {
+-                return Err(einval());
+-            }
++            let addr = window_address(
++                host_shm_base,
++                shm_size,
++                req.moffset,
++                req.len,
++                allocation_granularity(),
++            )?;
+             debug!("removemapping: addr={addr:x} len={}", req.len);
+ 
+             // Unmap the file view from the guest's DAX window
+@@ -6394,6 +6441,113 @@ mod tests {
+         assert_eq!(host_names(&share.root), ["sub"]);
+     }
+ 
++    const EINVAL: i32 = 22;
++
++    #[test]
++    fn a_mapping_stays_within_the_window() {
++        let share = Share::new("range-map");
++        let fs = share.served();
++        let file = inside(&fs);
++        const SIZE: u64 = 1 << 21;
++        const NO_HANDLE: u64 = u64::MAX;
++        // The window is never touched: each request is refused first.
++        for (base, foffset, len, moffset) in [
++            (0, 0, SIZE + (1 << 16), 0),
++            (0, 0, 1 << 16, SIZE),
++            (0, 0, 1 << 16, u64::MAX - 0xffff),
++            (0, 0, u64::MAX - 0xffff, 1 << 16),
++            (0, 0, 0, 0),
++            (0, 0, 4096, 0),
++            (0, 0, 1 << 16, 4096),
++            (0, 4096, 1 << 16, 0),
++            (0, u64::MAX - 0xffff, 1 << 16, 0),
++            (u64::MAX - 0xffff, 0, 1 << 16, 1 << 16),
++        ] {
++            let result =
++                fs.setupmapping(CTX, file, NO_HANDLE, foffset, len, 0, moffset, base, SIZE);
++            assert_eq!(
++                errno(result),
++                EINVAL,
++                "{base:#x} {foffset:#x} {len:#x} {moffset:#x}"
++            );
++        }
++        for (base, moffset, len) in [
++            (0, SIZE, 1 << 16),
++            (0, u64::MAX - 0xffff, 1 << 16),
++            (0, 1 << 16, u64::MAX - 0xffff),
++            (0, 4096, 1 << 16),
++            (0, 0, 0),
++            (u64::MAX - 0xffff, 1 << 16, 1 << 16),
++        ] {
++            let request = fuse::RemovemappingOne { moffset, len };
++            let result = fs.removemapping(CTX, vec![request], base, SIZE);
++            assert_eq!(errno(result), EINVAL, "{base:#x} {moffset:#x} {len:#x}");
++        }
++    }
++
++    #[test]
++    fn an_offset_no_file_can_have_is_refused() {
++        let share = Share::new("range-offset");
++        let fs = share.served();
++        let file = inside(&fs);
++        let handle = open(&fs, file, libc::O_RDWR).unwrap();
++        let path = share.root.join("sub").join("inside.txt");
++        for offset in [i64::MAX as u64, 1 << 63, u64::MAX - 1, u64::MAX] {
++            let written = fs.write(
++                CTX,
++                file,
++                handle,
++                WriteData(b"xx"),
++                2,
++                offset,
++                None,
++                false,
++                false,
++                0,
++            );
++            assert_eq!(errno(written), LINUX_EFBIG, "{offset:#x}");
++            let mut data = ReadData(Vec::new());
++            let read = fs.read(CTX, file, handle, &mut data, 2, offset, None, 0);
++            assert_eq!(errno(read), EINVAL, "{offset:#x}");
++            assert_eq!(
++                errno(fs.fallocate(CTX, file, handle, 0, offset, 2)),
++                LINUX_EFBIG
++            );
++        }
++        assert_eq!(fs::read(&path).unwrap(), b"shared");
++        // The offset of an append is not used.
++        append(&fs, file, handle, b"!", false).unwrap();
++
++        const END: u32 = 2;
++        let seek = |offset: i64| fs.lseek(CTX, file, handle, offset as u64, END);
++        assert_eq!(seek(0).unwrap(), 7);
++        assert_eq!(seek(-7).unwrap(), 0);
++        for offset in [-8, i64::MIN, i64::MAX] {
++            assert_eq!(errno(seek(offset)), EINVAL, "{offset}");
++        }
++    }
++
++    #[test]
++    fn a_time_windows_cannot_hold_is_the_nearest_it_can() {
++        let share = Share::new("range-time");
++        let fs = share.served();
++        let file = inside(&fs);
++        let set = |secs: i64| {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            (attr.st_mtime, attr.st_atime) = (secs, secs);
++            let valid = SetattrValid::MTIME | SetattrValid::ATIME;
++            fs.setattr(CTX, file, attr, None, valid).unwrap();
++            fs.getattr(CTX, file, None).unwrap().0.st_mtime
++        };
++        // The years 1901 and 1601, and as far as 64 bits of 100 ns go.
++        assert_eq!(set(-2_147_483_648), -2_147_483_648);
++        for secs in [-11_644_473_601, i64::MIN] {
++            assert_eq!(set(secs), -11_644_473_600);
++        }
++        assert_eq!(set(i64::MAX), filetime_to_unix_secs(i64::MAX as u64));
++        assert_eq!(set(1_000_000_000), 1_000_000_000);
++    }
++
+     /// The file has two names, and the host puts another file in the place of the one the
+     /// server saw last. An open by the other name must not reach that one.
+     #[test]
