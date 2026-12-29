@@ -928,7 +928,7 @@ fn panel_spawn_mounts_the_project_clone_not_the_source() {
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()
-        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .find(|m| m.target == sandbox::deploy::project_mount_point(&src))
         .expect("a workspace mount");
     assert_eq!(std::path::PathBuf::from(&ws.host_path), clone);
     assert_ne!(std::path::PathBuf::from(&ws.host_path), src);
@@ -1526,6 +1526,53 @@ async fn add_agent_does_not_show_validation_popup() {
     assert_eq!(app.panels.len(), 1, "the panel should still be created");
 }
 
+/// `/add` for a project whose home volume is in use asks first: a copy, none, or not
+/// at all.
+#[tokio::test]
+async fn add_asks_when_the_home_of_the_project_is_in_use() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    ensure_test_agent_env();
+    // The home that the tests share is set once: not between the claim and the question.
+    ensure_fake_running_supervisor();
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("app");
+    std::fs::create_dir(&project).unwrap();
+    // Another start of the project, which holds its home.
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let mut other = sandbox::AgentSandboxConfig::builder()
+        .name("the-other")
+        .project(&project, None)
+        .agent_type(sandbox::AgentType::Claude)
+        .build();
+    let nowhere = folder.path().join("sandboxes/the-other");
+    let home = nanosb_host::home_volume::attach(&mut other, &nowhere, &volumes);
+    let home = home.unwrap().unwrap();
+    let _claim = home.claim(&volumes).unwrap();
+
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let add = format!("/add claude --project {}", project.display());
+    for (key, panels) in [(KeyCode::Esc, 0), (KeyCode::Char('n'), 1)] {
+        let command = crate::tui::commands::parse_command(&add).unwrap();
+        handle_command(&mut app, command, &tx).await;
+        assert_eq!(app.panels.len(), 0, "nothing starts before the answer");
+        let question = &app.offered_home.as_ref().unwrap().question;
+        assert!(question.contains("in use by the sandbox 'the-other'"));
+        // Any other key: still asked.
+        for (key, asked) in [(KeyCode::Char('x'), true), (key, false)] {
+            crate::tui::run::handle_key_event(&mut app, KeyEvent::from(key), &tx).await;
+            assert_eq!(app.offered_home.is_some(), asked);
+        }
+        assert_eq!(app.panels.len(), panels);
+    }
+    let config = app.panels[0].original_config.as_ref().unwrap();
+    assert_eq!(config.home_volume, sandbox::HomeVolume::Off);
+    assert!(config.sandbox.mounts.is_empty());
+    for start in app.starts.values() {
+        start.task.abort();
+    }
+}
+
 /// `/add --project <folder that is not a git repository>`: the agent works
 /// in the folder directly (no copy that `/kill` would delete), and the TUI
 /// says so in one plain line.
@@ -1590,7 +1637,7 @@ async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
     let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
     let ws = mounts
         .iter()
-        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .find(|m| m.target == sandbox::deploy::project_mount_point(&folder))
         .unwrap();
     assert_eq!(std::path::PathBuf::from(&ws.host_path), folder);
     // The line shows on screen.

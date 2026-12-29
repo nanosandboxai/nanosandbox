@@ -72,6 +72,7 @@ pub async fn import_apply(
         }
         let backend = nanosb_host::apply::SupervisorBackend {
             exe: Some(crate::runtime_mgr::supervisor_exe(&status)),
+            flush: Some(crate::home_volume::flush),
         };
         let file = manifest_path(Path::new(&path))?;
         let configs = load_for_apply(&file, Some(&registry()))?;

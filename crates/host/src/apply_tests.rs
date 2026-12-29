@@ -519,6 +519,17 @@ struct Fake {
 }
 
 impl ApplyBackend for Fake {
+    fn make_home(
+        &self,
+        home: &crate::home_volume::Home,
+        dir: &Path,
+    ) -> anyhow::Result<crate::home_volume::Claim> {
+        self.calls
+            .borrow_mut()
+            .push(format!("home {}", home.volume));
+        let volumes = crate::volumes::VolumeRegistry::with_root(dir.join("volumes"));
+        home.make(&volumes, &|_| None)
+    }
     fn stop(&self, name: &str, _dir: &Path) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("stop {name}"));
         Ok(())
@@ -734,8 +745,10 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }
 
+/// Without a home volume, which has tests of its own.
 fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
     let mut c = config("web");
+    c.home_volume = sandbox::HomeVolume::Off;
     c.sandbox.project = Some(runtime_config::ProjectConfig {
         path: path.to_path_buf(),
         branch: None,
@@ -743,6 +756,66 @@ fn project_config(path: &Path) -> sandbox::AgentSandboxConfig {
         auto_sync: false,
     });
     c
+}
+
+/// A sandbox from before projects had a folder of their own keeps its project at
+/// the guest home, and is not made again. A new one gets the folder.
+#[test]
+fn an_older_sandbox_keeps_its_project_at_the_home() {
+    let root = tempfile::tempdir().unwrap();
+    let (dir, project) = (root.path().join("web"), root.path().join("my-app"));
+    std::fs::create_dir(&project).unwrap();
+    let mut c = project_config(&project);
+    c.sandbox.place_project();
+    let at = |p: &ApplyPlan| {
+        let project = p.rc.project.as_ref().unwrap().mount_point.clone();
+        (project, p.rc.workdir.clone())
+    };
+    let own = "/home/developer/my-app".to_string();
+    #[cfg(unix)]
+    let home_of_agent = "/home/developer".to_string();
+    assert_eq!(
+        at(&plan_apply(&c, &dir, false).unwrap()),
+        (own.clone(), own)
+    );
+
+    // As the older version made it from the same file.
+    let home = "/home/developer".to_string();
+    let mut old = c.clone();
+    old.sandbox.project.as_mut().unwrap().mount_point = home.clone();
+    old.sandbox.workdir = home.clone();
+    let made = plan_apply(&old, &dir, false).unwrap();
+    write_state(&dir, &made.desired_hash, SandboxState::Stopped);
+    std::fs::write(dir.join("config.json"), &made.config_json).unwrap();
+    let p = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(at(&p), (home.clone(), home));
+    assert_eq!(p.action, ApplyAction::Started, "it is not made again");
+    assert!(p.notice.unwrap().contains("it stays there"));
+    assert_eq!(p.desired_hash, made.desired_hash);
+
+    // One of this version, whose project the file names by a link to it.
+    #[cfg(unix)]
+    {
+        let link = root.path().join("the-link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        let new = plan_apply(&c, &root.path().join("new"), false).unwrap();
+        let dir = root.path().join("new");
+        write_state(&dir, &new.desired_hash, SandboxState::Stopped);
+        std::fs::write(dir.join("config.json"), &new.config_json).unwrap();
+        let mut linked = c.clone();
+        linked.sandbox.project.as_mut().unwrap().path = link;
+        linked.sandbox.workdir = home_of_agent.clone();
+        linked.sandbox.place_project();
+        let p = plan_apply(&linked, &dir, false).unwrap();
+        let own = "/home/developer/my-app".to_string();
+        assert_eq!((at(&p), p.notice), ((own.clone(), own), None));
+    }
+
+    // The file names the place: no notice. Another place moves it, as before.
+    assert_eq!(plan_apply(&old, &dir, false).unwrap().notice, None);
+    old.sandbox.project.as_mut().unwrap().mount_point = "/work".into();
+    let moved = plan_apply(&old, &dir, false).unwrap();
+    assert_eq!(moved.action, ApplyAction::Recreated);
 }
 
 /// A stopped sandbox of [`project_config`], as an earlier version made it on

@@ -41,21 +41,37 @@ fn shared_volume_mount(name: &str, spec: &MountSpec) -> Result<Mount, MountError
     let root = nanosb_platform::sys::nanosb_home().join("volumes");
     let volume =
         crate::shared_volumes::SharedVolume::open(&root, name).map_err(MountError::Volume)?;
-    let mut mount = Mount::bind(volume.disk(), &spec.guest_path);
+    Ok(shared_disk_mount(
+        name,
+        volume.disk(),
+        &spec.guest_path,
+        spec.readonly,
+        &spec.options,
+    ))
+}
+
+/// The mount of the disk of the shared volume `name`.
+pub(crate) fn shared_disk_mount(
+    name: &str,
+    disk: std::path::PathBuf,
+    guest_path: &str,
+    readonly: bool,
+    options: &[String],
+) -> Mount {
+    let mut mount = Mount::bind(disk, guest_path);
     mount.disk_image = Some("raw".into());
     mount.fstype = Some("ext4".into());
-    mount.readonly = spec.readonly;
+    mount.readonly = readonly;
     // What is deleted in the guest leaves the file on the host, too. A volume
     // can come from another sandbox, device or user, so a program on it gets
     // no other rights than those of whoever starts it, and it opens no devices.
-    mount.options = spec
-        .options
+    mount.options = options
         .iter()
         .cloned()
         .chain(["discard", "nodev", "nosuid"].map(Into::into))
         .collect();
     mount.volume = Some(name.into());
-    Ok(mount)
+    mount
 }
 
 /// Convert a protocol `MountSpec` into a runtime `Mount`.

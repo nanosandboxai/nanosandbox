@@ -16,6 +16,7 @@ pub mod disk;
 pub mod doctor;
 pub mod forks;
 pub mod gitcmd;
+pub mod home_volume;
 pub mod installations;
 pub mod left_gvproxy;
 pub mod lock;
@@ -26,6 +27,7 @@ pub mod starting;
 pub mod supervisor;
 #[cfg(test)]
 mod test_endpoint;
+pub mod volumes;
 
 /// Serializes the tests that set or read process-global env:
 /// `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` (anything that resolves

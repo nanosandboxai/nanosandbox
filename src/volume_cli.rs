@@ -200,6 +200,7 @@ mod tests {
             quota_bytes: Some(1 << 30),
             used_bytes: 0,
             managed,
+            home_of: None,
         };
         assert_eq!(kind(&v(true, Some("/d"))), "shared");
         assert_eq!(kind(&v(false, Some("/d"))), "disk image");

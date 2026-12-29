@@ -78,7 +78,7 @@ fn shared_volume(registry: &VolumeRegistry, sandboxes_root: &Path, req: &Request
 
 /// Ask the sandboxes that have the disk to write everything to it. What the
 /// user should know when one could not.
-fn flush_users(sandboxes_root: &Path, disk: &Path) -> Option<String> {
+pub fn flush_users(sandboxes_root: &Path, disk: &Path) -> Option<String> {
     nanosb_host::mounts::running_mounts_of(sandboxes_root, disk)
         .into_iter()
         .filter_map(|m| {

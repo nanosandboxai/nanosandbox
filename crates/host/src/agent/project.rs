@@ -890,7 +890,10 @@ mod tests {
         let (plan, _rc) = crate::agent::deploy_plan_for(&config, sandbox_dir.path()).unwrap();
         let ws = &plan.mounts[0];
         assert_eq!(ws.host_path, src.path());
-        assert_eq!(ws.guest_path, sandbox::deploy::GUEST_HOME);
+        assert_eq!(
+            ws.guest_path,
+            sandbox::deploy::project_mount_point(src.path())
+        );
         assert!(!ws.readonly);
     }
 
@@ -934,7 +937,7 @@ mod tests {
             crate::agent::deploy_plan_with_clone(&agent_config(src), sandbox_dir.path(), Some(&pm))
                 .unwrap();
         let ws = plan.mounts[0].clone();
-        assert_eq!(ws.guest_path, sandbox::deploy::GUEST_HOME);
+        assert_eq!(ws.guest_path, sandbox::deploy::project_mount_point(src));
         assert!(!ws.readonly);
         check(&ws.host_path);
         let _ = pm.teardown();

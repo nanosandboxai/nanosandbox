@@ -401,6 +401,7 @@ mod tests {
             quota_bytes: image.map(|_| 10 << 30),
             used_bytes: 12,
             managed: false,
+            home_of: None,
         }
     }
 

@@ -27,6 +27,7 @@ pub mod fsio;
 pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
+pub mod home_volume;
 pub mod import;
 pub mod keys;
 pub mod launch;

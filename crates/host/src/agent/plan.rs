@@ -241,6 +241,14 @@ pub fn resolved_or_default(config: &sandbox::AgentSandboxConfig) -> sandbox::Res
         })
 }
 
+/// Whether the sandbox runs an agent, as the user `developer` unless it says otherwise.
+pub(crate) fn has_agent(config: &sandbox::AgentSandboxConfig) -> bool {
+    config.agent_type.is_some()
+        || config.agent.is_some()
+        || config.prompt.is_some()
+        || config.auto_mode
+}
+
 fn deploy_plan_with_workspace(
     config: &sandbox::AgentSandboxConfig,
     sandbox_dir: &std::path::Path,
@@ -265,10 +273,7 @@ fn deploy_plan_with_workspace(
         rc.vsock_socket = Some(sandbox_dir.join("exec.sock").to_string_lossy().into_owned());
         rc.vsock_port = Some(crate::deploy::EXEC_VSOCK_PORT);
     }
-    let has_agent = config.agent_type.is_some()
-        || config.agent.is_some()
-        || config.prompt.is_some()
-        || config.auto_mode;
+    let has_agent = has_agent(config);
     if has_agent && rc.user.is_none() && !rc.run_as_root {
         rc.user = Some("developer".to_string());
         if rc.home.is_none() {

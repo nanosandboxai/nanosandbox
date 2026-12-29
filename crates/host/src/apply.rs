@@ -15,6 +15,7 @@ use std::time::Duration;
 use crate::deploy::{
     extract_boot_env, Origin, Spawned, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS,
 };
+use crate::home_volume;
 use crate::starting::StartClaim;
 use crate::supervisor::client::{Life, SupervisorClient};
 use crate::supervisor::SandboxState;
@@ -463,6 +464,8 @@ pub struct ApplyPlan {
     old_project: Option<PathBuf>,
     /// The apply will do nothing but say `notice`: it would lose work.
     pub refused: bool,
+    /// The home volume that a new sandbox gets.
+    home: Option<home_volume::Home>,
 }
 
 impl ApplyPlan {
@@ -626,6 +629,25 @@ fn plan_apply_in(
     windows: bool,
     proc: &Path,
 ) -> anyhow::Result<ApplyPlan> {
+    let mut config = config.clone();
+    let kept = crate::agent::keep_place(sandbox_dir, &mut config.sandbox);
+    let volumes = crate::volumes::VolumeRegistry::new();
+    let (home, homeless) = match home_volume::attach(&mut config, sandbox_dir, &volumes) {
+        Ok(home) => (home, None),
+        // A file with several agents for one project has always worked, and nobody can
+        // be asked: the others start as they did before there were homes.
+        Err(e) => {
+            let used = e.downcast::<home_volume::InUse>()?;
+            (
+                None,
+                Some(format!(
+                    "{used}: this sandbox gets a home that ends with it. Write `home_volume: copy` to start it with a copy, or `home_volume: false` to have it so without this notice."
+                )),
+            )
+        }
+    };
+    let homeless = homeless.or_else(|| home.as_ref().and_then(|h| h.notice()));
+    let config = &config;
     let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     // The records are asked in their own words.
     let config_dir = config.config_dir.as_deref();
@@ -768,7 +790,7 @@ fn plan_apply_in(
         .then(|| crate::supervisor::disk_swap::larger_than(sandbox_dir, rc.disk_quota_mb))
         .flatten()
         .map(|(has, given)| crate::supervisor::disk_swap::keeps_its_size(sandbox_dir, has, given));
-    let notice: Vec<_> = [notice, elsewhere, of_old_run, too_large]
+    let notice: Vec<_> = [notice, kept, homeless, elsewhere, of_old_run, too_large]
         .into_iter()
         .flatten()
         .collect();
@@ -791,6 +813,7 @@ fn plan_apply_in(
         only_folder,
         old_project,
         refused,
+        home,
     })
 }
 
@@ -807,6 +830,9 @@ pub trait ApplyBackend {
     /// Claim the start of the sandbox in `dir` ([`crate::starting`]), `stopped`
     /// by this apply a moment ago.
     fn claim(&self, dir: &Path, stopped: bool) -> anyhow::Result<StartClaim>;
+    /// Make the home volume of the new sandbox in `dir`, and claim it for its start.
+    fn make_home(&self, home: &home_volume::Home, dir: &Path)
+        -> anyhow::Result<home_volume::Claim>;
     /// Spawn the supervisor.
     fn spawn(&self, sp: &SupervisorSpawn, starting: &StartClaim) -> anyhow::Result<Spawned>;
     /// Wait until the sandbox whose supervisor was `spawned` reports `Running`.
@@ -822,9 +848,19 @@ pub trait ApplyBackend {
 #[derive(Debug, Clone, Default)]
 pub struct SupervisorBackend {
     pub exe: Option<PathBuf>,
+    /// For a copy of a home volume that is in use.
+    pub flush: Option<home_volume::Flush>,
 }
 
 impl ApplyBackend for SupervisorBackend {
+    fn make_home(
+        &self,
+        home: &home_volume::Home,
+        dir: &Path,
+    ) -> anyhow::Result<home_volume::Claim> {
+        home_volume::make(home, dir, self.flush)
+    }
+
     fn stop(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
         let client = SupervisorClient::at(dir.to_path_buf());
         client.stop(true).map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -960,8 +996,19 @@ fn apply_planned_on(
     if p.action != ApplyAction::Started {
         backend.materialize(&starting, &p.plan).map_err(fail)?;
     }
+    // Held until it runs.
+    let home = p.home.as_ref();
+    let home = home
+        .map(|home| backend.make_home(home, &p.sandbox_dir))
+        .transpose()
+        .map_err(fail)?;
     // No VM runs now (stopped above, or never started).
-    crate::deploy::materialize_docker(&p.rc, &starting, &p.docker).map_err(fail)?;
+    if let Err(e) = crate::deploy::materialize_docker(&p.rc, &starting, &p.docker) {
+        if let Some(home) = home {
+            home.give_up();
+        }
+        return Err(fail(e));
+    }
     // From whatever folder it is started again.
     let manifest = std::path::absolute(manifest_path)
         .map(|p| p.to_string_lossy().into_owned())
@@ -977,7 +1024,17 @@ fn apply_planned_on(
         origin_json: origin.to_json(),
         timeout_secs: p.rc.timeout_secs,
     };
-    let spawned = backend.spawn(&sp, &starting).map_err(fail)?;
+    // (Once it was spawned its record names the home, and the next apply starts it with
+    // that.)
+    let spawned = match backend.spawn(&sp, &starting) {
+        Ok(spawned) => spawned,
+        Err(e) => {
+            if let Some(home) = home {
+                home.give_up();
+            }
+            return Err(fail(e));
+        }
+    };
     let pid = spawned.pid;
     match backend.wait_running(&p.name, &p.sandbox_dir, &spawned) {
         Ok(()) => Ok(Some(pid)),
