@@ -1882,13 +1882,15 @@ mod tests {
         let counter = moved.clone();
         let client = ExecClient::new("/nonexistent/exec.sock");
         let done = client.while_moving(
-            Duration::from_millis(100),
-            Duration::from_secs(10),
+            // Less than the work takes in all, and far more than one step: a busy
+            // machine can sleep twice as long as it was asked to.
+            Duration::from_secs(1),
+            Duration::from_secs(30),
             || moved.load(Ordering::SeqCst),
             &|| false,
             move |_| {
-                for _ in 0..6 {
-                    std::thread::sleep(Duration::from_millis(50));
+                for _ in 0..15 {
+                    std::thread::sleep(Duration::from_millis(100));
                     counter.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok(7)
