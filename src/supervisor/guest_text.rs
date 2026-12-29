@@ -2,6 +2,8 @@
 //! a notification: notices of the boot, the VM's last log lines, the Docker
 //! status. A guest may write anything there, so it is cleaned once, here.
 
+use runtime::config::one_line;
+
 /// Longest text kept, in characters.
 pub const MAX_CHARS: usize = 300;
 /// Most notices kept of one boot.
@@ -9,18 +11,15 @@ pub const MAX_NOTICES: usize = 20;
 /// Most bytes read of a file the guest wrote.
 pub const MAX_BYTES: usize = 64 * 1024;
 
-/// `text` as one plain line: no control characters (escape sequences, line
-/// breaks), none that change the direction of what follows, at most
-/// [`MAX_CHARS`] characters. The joiners U+200C and U+200D stay: Persian, Indic
-/// scripts and combined emoji need them.
+/// `text` as one plain line ([`one_line`]) of at most [`MAX_CHARS`] characters.
 pub fn clean(text: &str) -> String {
-    clean_to(text, MAX_CHARS)
+    one_line(text, MAX_CHARS)
 }
 
 /// [`clean`] for a line whose end says the most, as the cause of an error does: a long
 /// one loses its middle.
 pub fn clean_middle(text: &str) -> String {
-    let line = clean_to(text, usize::MAX);
+    let line = one_line(text, usize::MAX);
     let long = line.chars().count();
     if long <= MAX_CHARS {
         return line;
@@ -29,30 +28,6 @@ pub fn clean_middle(text: &str) -> String {
     let start: String = line.chars().take(MAX_CHARS - end).collect();
     let rest: String = line.chars().skip(long - end).collect();
     format!("{}…{rest}", start.trim_end())
-}
-
-fn clean_to(text: &str, most: usize) -> String {
-    let mut out = String::new();
-    let mut kept = 0;
-    for c in text.chars() {
-        let c = if is_unsafe(c) { ' ' } else { c };
-        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
-            continue;
-        }
-        if kept == most {
-            out.push('…');
-            break;
-        }
-        out.push(c);
-        kept += 1;
-    }
-    out.trim_end().to_string()
-}
-
-fn is_unsafe(c: char) -> bool {
-    c.is_control()
-        || c.is_whitespace()
-        || matches!(c, '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 /// A file the guest wrote, read over its exec channel; `None` when it is not

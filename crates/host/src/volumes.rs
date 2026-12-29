@@ -106,8 +106,12 @@ pub fn shared_error(e: &shared_volumes::Error) -> ProtocolError {
     let text = e.to_string();
     match e {
         E::NotFound(_) | E::NoCheckpoint { .. } => ProtocolError::not_found(text),
-        E::NotShared(_) | E::Size(_) | E::NotLarger { .. } => ProtocolError::bad_request(text),
-        E::InUse(_) | E::StopFirst(_) | E::NoVersion(_) => ProtocolError::invalid_state(text),
+        E::NotShared(_) | E::Size(_) | E::NotLarger { .. } | E::NoReason => {
+            ProtocolError::bad_request(text)
+        }
+        E::InUse(_) | E::Held { .. } | E::Kept { .. } | E::StopFirst(_) | E::NoVersion(_) => {
+            ProtocolError::invalid_state(text)
+        }
         E::Helper { .. } | E::Io(..) => ProtocolError::io(text),
     }
 }

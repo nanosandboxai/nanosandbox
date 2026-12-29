@@ -278,17 +278,9 @@ fn secrets_are_listed_and_nothing_is_changed() {
     h.nothing_left();
 }
 
-/// The helper of this process, for what the command line does not have.
-fn clean(h: &Host, disk: &Path) -> Result<Vec<String>, String> {
-    std::env::set_var("NANOSB_BINARY_PATH", cli_bin());
-    let registry =
-        nanosb_cli::supervisor::volumes::VolumeRegistry::with_root(h.dir.join("volumes"));
-    nanosb_cli::volume_helper::clean_copy(&registry, disk).map(|found| found.paths)
-}
-
 #[test]
 #[ignore = "boots microVMs"]
-fn what_was_deleted_is_not_in_a_clean_copy() {
+fn what_was_deleted_is_not_in_an_export() {
     let h = Host::start("c");
     h.done(&["create", "v", "--size", "256m"]);
     let one = h.sandbox("one", &[at_v("v")]);
@@ -306,10 +298,36 @@ fn what_was_deleted_is_not_in_a_clean_copy() {
     end(&one, true);
     let disk = h.disk("v");
     assert!(count(&disk, marker) > 0, "the test has nothing to clean");
-    let copy = h.dir.join("copy.raw");
-    nanosb_platform::sparse::copy_sparse(&disk, &copy).unwrap();
-    assert_eq!(clean(&h, &copy).unwrap(), [".env"]);
+    let versions = h.done(&["versions", "v", "--format", "json"]);
+    let versions: serde_json::Value = serde_json::from_str(&versions).unwrap();
+    let version = versions[0]["id"].as_str().unwrap();
+    let out = h.dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let copy = out.join("copy.raw");
+    let file = copy.to_str().unwrap();
+    let made = h.done(&[
+        "export",
+        "v",
+        file,
+        "--version",
+        version,
+        "--format",
+        "json",
+    ]);
+    let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+    assert_eq!(made["secrets"]["paths"], serde_json::json!([".env"]));
+    assert_eq!(made["version"], version);
+    assert_eq!(made["disk_bytes"], 256 * MIB);
+    let meta = std::fs::metadata(&copy).unwrap();
+    assert_eq!((meta.mode() & 0o777, meta.len()), (0o600, 256 * MIB));
     assert_eq!(count(&copy, marker), 0, "the marker is still there");
+    // It replaces no file, and leaves none that is not whole.
+    let said = h.refused(&["export", "v", file]);
+    assert!(said.contains("copy.raw"), "{said}");
+    let other = out.join("other.raw");
+    h.refused(&["export", "v", other.to_str().unwrap(), "--version", "none"]);
+    let left = std::fs::read_dir(&out).unwrap().count();
+    assert_eq!(left, 1, "something else is left beside the export");
     let bytes = |p: &Path| nanosb_platform::sparse::data_bytes(p).unwrap();
     assert!(
         bytes(&copy) + 40 * MIB < bytes(&disk),
@@ -365,13 +383,72 @@ fn a_damaged_disk_is_refused_and_left_as_it_is() {
             );
             assert!(same(&before, &disk), "{name} {args:?}: changed");
         }
-        let copy = h.dir.join("copy.raw");
-        nanosb_platform::sparse::copy_sparse(&disk, &copy).unwrap();
-        let e = clean(&h, &copy).unwrap_err();
-        eprintln!("{name}: {e}");
+        // What cannot be cleaned is not exported.
+        let out = h.dir.join(format!("out-{name}"));
+        std::fs::create_dir(&out).unwrap();
+        let e = h.refused(&["export", name, out.join("copy.raw").to_str().unwrap()]);
+        assert!(
+            e.contains("cannot be used") || e.contains("is damaged"),
+            "{name}: {e}"
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{name}");
     }
     assert_eq!(h.done(&["secrets", "good"]).matches(".env").count(), 1);
     h.nothing_left();
+}
+
+/// A sandbox and a hold that come at the same moment: one of them gets the volume.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_sandbox_and_a_hold_do_not_both_get_a_volume() {
+    let h = Host::start("h");
+    h.done(&["create", "v", "--size", "64m"]);
+    let (mut started, mut held) = (0, 0);
+    for round in 0..8 {
+        // Around the moment at which the VM takes the lock.
+        let hold = h.volume(&["hold", "v", "--reason", "moved"]);
+        let wait = Duration::from_millis(round * 60);
+        let hold = std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            let mut hold = hold;
+            hold.output().unwrap()
+        });
+        let one = SandboxBuilder::new(image())
+            .cpus(1)
+            .memory_mb(512)
+            .name("one")
+            .mount_spec(at_v("v"));
+        let one = h.client.create_with(one);
+        let hold = hold.join().unwrap();
+        match (&one, hold.status.success()) {
+            (Ok(one), false) => {
+                assert!(said(&hold).contains("is in use"), "{}", said(&hold));
+                sh(one, "echo x >> /v/f");
+                started += 1;
+            }
+            (Err(e), true) => {
+                let e = e.to_string();
+                assert!(e.contains("is held") && e.contains(": moved"), "{e}");
+                held += 1;
+            }
+            (one, _) => panic!("{}: {}, {}", round, one.is_ok(), said(&hold)),
+        }
+        if let Ok(one) = &one {
+            end(one, false);
+        }
+        // (It can be gone already.)
+        let _ = h.client.sandbox("one").remove(true);
+        h.done(&["release", "v"]);
+    }
+    eprintln!("{started} sandboxes started, {held} holds");
+    assert!(started > 0, "no sandbox ever got it");
+
+    // A hold outlives the helper, and readers go on.
+    h.done(&["hold", "v", "--reason", "moved"]);
+    assert!(h.done(&["ls"]).contains("Volume 'v' is held: moved"));
+    let reads = h.sandbox("two", &[MountSpec::volume("v", "/v", true)]);
+    assert!(sh(&reads, "cat /v/f").starts_with('x'));
+    end(&reads, false);
 }
 
 #[test]

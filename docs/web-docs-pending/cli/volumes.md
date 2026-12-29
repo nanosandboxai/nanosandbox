@@ -26,6 +26,9 @@ What the sandbox writes to `/home/developer` is now in the volume. The first tim
 | `nanosb volume copy <name> <new-name> [--size 16g]` | Makes a new volume with the same content. `--size` is for a volume that is a folder or a disk image |
 | `nanosb volume grow <name> <size>` | Makes the volume's disk larger, for example `32g`. The content stays |
 | `nanosb volume secrets <name>` | Lists the files that look like secrets |
+| `nanosb volume hold <name> --reason <text> [--only remove]` | Keeps sandboxes from writing to the volume until it is released, or only keeps it from being removed |
+| `nanosb volume release <name> [--only write\|remove]` | Ends a hold |
+| `nanosb volume export <name> <file> [--version <id>]` | Writes the disk of the volume to a new file |
 | `nanosb volume rm <name>` | Removes a volume with its versions |
 
 `nanosb run --volume <name>:/path` attaches a volume. Add `:ro` to only read it. The option can be given more than once.
@@ -90,6 +93,20 @@ On Windows, you cannot copy a folder this way yet.
 
 A second sandbox that wants to write to the volume does not start, and says so. It can attach the volume with `:ro`, or use a copy. With `:ro` it sees the content as it was when
 the sandbox was created: the volume itself when nobody writes to it, else the newest saved version.
+
+## Hold a volume
+
+`nanosb volume hold home --reason "backup until Friday"` keeps the volume as it is. A sandbox that wants to write to it does not start, and shows your reason. You cannot restore, grow or remove the volume either. You can still attach it with `:ro`, save it and copy it. The hold stays after a restart of your device.
+
+You cannot hold a volume while a sandbox writes to it. Stop the sandbox first.
+
+With `--only remove` the volume is only kept from being removed. Sandboxes use it as before, and you can set this at any time.
+
+`nanosb volume ls` shows which volumes are held, and why. `nanosb volume release home` ends the hold, whoever set it. The one who set it relies on nothing changing in the volume, so read the reason first.
+
+## Export a volume
+
+`nanosb volume export home home.raw` writes the disk of the volume to a new file, an ext4 disk image that only you can read. What was deleted in the volume is not in the file. The command lists the files in it that look like secrets, as `nanosb volume secrets` does: they are in the file. With `--version <id>` you get a saved version. The volume stays as it is, and a file that exists is not replaced.
 
 ## Saved versions
 
