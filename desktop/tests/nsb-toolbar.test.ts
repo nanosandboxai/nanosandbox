@@ -31,8 +31,8 @@ function row(name: string, project: string | null): SandboxRow {
 async function mountBar(): Promise<InstanceType<typeof NsbTitlebar>> {
   const bar = document.createElement("nsb-titlebar");
   bar.pill = { path: `${CODE}/nanosandbox`, name: "nanosandbox", branch: "main" };
-  bar.recent = [`${CODE}/nanosandbox`, `${CODE}/cloud`, `${CODE}/nanosandbox-shim`].map((path, i) => ({ path, last_used_ms: 1000 - i }));
-  bar.sandboxes = [row("a", `${CODE}/nanosandbox`), row("b", `${CODE}/nanosandbox`), row("c", `${CODE}/nanosandbox`), row("d", `${CODE}/cloud`)];
+  bar.recent = [`${CODE}/nanosandbox`, `${CODE}/webshop`, `${CODE}/docs-site`].map((path, i) => ({ path, last_used_ms: 1000 - i }));
+  bar.sandboxes = [row("a", `${CODE}/nanosandbox`), row("b", `${CODE}/nanosandbox`), row("c", `${CODE}/nanosandbox`), row("d", `${CODE}/webshop`)];
   document.body.append(bar);
   await bar.updateComplete;
   return bar;
@@ -62,7 +62,7 @@ describe("toolbar", () => {
     noticeStore.reset();
     stubIpc({
       project_pills: (args) =>
-        (args.paths as string[]).map((path) => ({ path, name: path.split("/").pop() ?? path, branch: path.endsWith("/cloud") ? "dev" : path.endsWith("shim") ? null : "main" }))
+        (args.paths as string[]).map((path) => ({ path, name: path.split("/").pop() ?? path, branch: path.endsWith("/webshop") ? "dev" : path.endsWith("docs-site") ? null : "main" }))
     });
   });
   afterEach(() => {
@@ -91,7 +91,7 @@ describe("toolbar", () => {
     bar.addEventListener("nsb-select-project", (e) => picked.push((e as CustomEvent<string | null>).detail));
     const menu = await openMenu(bar);
     expect(ipcCalls.filter((c) => c.startsWith("project_"))).toEqual(["project_pills"]);
-    expect(rows(menu)).toEqual(["All projects4 sandboxes", "nanosandbox⎇ main · 3", "cloud⎇ dev · 1", "nanosandbox-shim—", "Open folder⌘O"]);
+    expect(rows(menu)).toEqual(["All projects4 sandboxes", "nanosandbox⎇ main · 3", "webshop⎇ dev · 1", "docs-site—", "Open folder⌘O"]);
     expect(menu.shadowRoot?.querySelector(".gl")?.textContent).toBe("Recent");
     // The selected project is marked; focus starts in the filter.
     expect(menu.shadowRoot?.querySelector(".it.on")?.textContent).toContain("nanosandbox");
@@ -99,18 +99,18 @@ describe("toolbar", () => {
     const field = menu.shadowRoot?.querySelector("nsb-text-field");
     const input = field?.shadowRoot?.querySelector("input");
     expect(menu.shadowRoot?.activeElement).toBe(field);
-    // ↓ from the selected row → cloud; Tab stays inside (next row); ⇧Tab back; Enter picks.
+    // ↓ from the selected row → webshop; Tab stays inside (next row); ⇧Tab back; Enter picks.
     key(input, "ArrowDown");
     await menu.updateComplete;
-    expect(menu.shadowRoot?.querySelector(".it.act")?.textContent).toContain("cloud");
+    expect(menu.shadowRoot?.querySelector(".it.act")?.textContent).toContain("webshop");
     key(input, "Tab");
     await menu.updateComplete;
-    expect(menu.shadowRoot?.querySelector(".it.act")?.textContent).toContain("nanosandbox-shim");
+    expect(menu.shadowRoot?.querySelector(".it.act")?.textContent).toContain("docs-site");
     key(input, "Tab", true);
     await menu.updateComplete;
     key(input, "Enter");
     await bar.updateComplete;
-    expect(picked).toEqual([`${CODE}/cloud`]);
+    expect(picked).toEqual([`${CODE}/webshop`]);
     expect(bar.shadowRoot?.querySelector("nsb-project-menu")).toBeNull();
   });
 
@@ -119,10 +119,10 @@ describe("toolbar", () => {
     let menu = await openMenu(bar);
     const input = menu.shadowRoot?.querySelector("nsb-text-field")?.shadowRoot?.querySelector("input");
     if (!input) throw new Error("no filter");
-    input.value = "CLO";
+    input.value = "WEBS";
     input.dispatchEvent(new Event("input"));
     await menu.updateComplete;
-    expect(rows(menu)).toEqual(["All projects4 sandboxes", "cloud⎇ dev · 1", "Open folder⌘O"]);
+    expect(rows(menu)).toEqual(["All projects4 sandboxes", "webshop⎇ dev · 1", "Open folder⌘O"]);
     // ↑ from the first row wraps to Open folder
     const opened: string[] = [];
     bar.addEventListener("nsb-open-folder", () => opened.push("open"));

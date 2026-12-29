@@ -101,7 +101,7 @@ export function stubCommand(input: string, paneId: number | null, sandbox: strin
         columns: ["#", "Project", "Path", "Last used"],
         rows: [
           ["1", "nanosandbox", PROJECT, "2m ago"],
-          ["2", "cloud", "~/devdone-labs/cloud", "3h ago"]
+          ["2", "webshop", "~/devdone-labs/webshop", "3h ago"]
         ],
         note: cmd === "/project" ? "Use /project <n|path> to switch." : null
       };

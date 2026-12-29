@@ -17,10 +17,10 @@ export const STUB_FOLDER = "/Users/me/code/new-project";
 /** What a file picker picks. */
 export const STUB_FILES = ["/Users/me/notes.md"];
 
-/** The sketch's project menu: nanosandbox ⎇ main, cloud ⎇ dev, nanosandbox-shim (no branch). */
+/** The sketch's project menu: nanosandbox ⎇ main, webshop ⎇ dev, docs-site (no branch). */
 function pill(path: string): ProjectPill {
   const name = path.replace(/\/+$/, "").split("/").pop() ?? path;
-  const branch = path === STUB_FOLDER || name === "nanosandbox-shim" ? null : name === "cloud" ? "dev" : "main";
+  const branch = path === STUB_FOLDER || name === "docs-site" ? null : name === "webshop" ? "dev" : "main";
   return { path, name, branch };
 }
 

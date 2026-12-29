@@ -14,8 +14,8 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   await expect(menu.getByRole("menuitem")).toHaveText([
     /All projects\s*6 sandboxes/,
     /nanosandbox\s*⎇ main · 4/,
-    /cloud\s*⎇ dev/,
-    /nanosandbox-shim\s*—/,
+    /webshop\s*⎇ dev/,
+    /docs-site\s*—/,
     new RegExp(`Open folder\\s*${literally(await hintOf(page, "O"))}`)
   ]);
   await menu.getByRole("menuitem", { name: /Open folder/ }).click();

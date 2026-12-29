@@ -643,9 +643,9 @@ test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", as
   await expect(sheet.locator(".help.setup")).toHaveCount(0);
   // A project with one: its last sandbox's ticks, said under Project.
   const project = sheet.locator("nsb-combobox#project").locator("input");
-  await project.fill("~/devdone-labs/cloud");
+  await project.fill("~/devdone-labs/webshop");
   await project.press("Enter");
-  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in cloud.");
+  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in webshop.");
   await expect(box("sql-conventions")).toHaveAttribute("checked", "");
   await expect(box("release-notes")).not.toHaveAttribute("checked", "");
   // Back to a project with none: the defaults again.

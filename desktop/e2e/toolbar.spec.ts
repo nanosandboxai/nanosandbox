@@ -36,7 +36,7 @@ test("project_menu_keyboard_and_split_menu_import", async ({ page }) => {
   await bar.locator(".proj").click();
   const menu = bar.getByRole("menu", { name: "Projects" });
   await expect(menu.getByLabel("Filter projects")).toBeFocused();
-  await page.keyboard.type("cl");
+  await page.keyboard.type("webs");
   await expect(menu.getByRole("menuitem")).toHaveCount(3);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();

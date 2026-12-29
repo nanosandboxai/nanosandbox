@@ -64,7 +64,7 @@ describe("create pr", () => {
 describe("project setup", () => {
   it("names_the_project_by_its_folder", () => {
     expect(projectName("/Users/me/devdone-labs/nanosandbox/")).toBe("nanosandbox");
-    expect(projectName("~/cloud")).toBe("cloud");
-    expect(setupHelp("cloud")).toBe("Skills, MCP servers, secrets and variables start as in your last sandbox in cloud.");
+    expect(projectName("~/webshop")).toBe("webshop");
+    expect(setupHelp("webshop")).toBe("Skills, MCP servers, secrets and variables start as in your last sandbox in webshop.");
   });
 });

@@ -829,8 +829,8 @@ function projectStatus(project: string): string {
 function recentEntries(now: number): RecentProjectEntry[] {
   return [
     { path: PROJECT, last_used_ms: now - 2 * HOUR },
-    { path: "~/devdone-labs/cloud", last_used_ms: now - 26 * HOUR },
-    { path: "~/devdone-labs/nanosandbox-shim", last_used_ms: now - 74 * HOUR }
+    { path: "~/devdone-labs/webshop", last_used_ms: now - 26 * HOUR },
+    { path: "~/devdone-labs/docs-site", last_used_ms: now - 74 * HOUR }
   ];
 }
 
@@ -1762,8 +1762,8 @@ class StubBackend {
       case "project_status":
         return projectStatus(String(args.project));
       case "project_setup_get":
-        // ~/devdone-labs/cloud's last sandbox used sql-conventions and left out the default release-notes.
-        return args.project === "~/devdone-labs/cloud"
+        // ~/devdone-labs/webshop's last sandbox used sql-conventions and left out the default release-notes.
+        return args.project === "~/devdone-labs/webshop"
           ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, saved_ms: 0 }
           : null;
       case "agent_check":
