@@ -1,7 +1,13 @@
 # Visual parity with the sketches
 
-`../sketches/index.html` is the binding visual spec for the desktop app. Each
-pair here is the sketch screen next to the built app, both at 1180×720:
+**The app pictures (`*-app.png`) show the app in its present look; the sketch
+pictures are older.** `../sketches/index.html` says what a screen holds and
+does; its colours, type, shapes, toolbar, rail and status bar are superseded
+(`docs/desktop-ui.md`, *The look*), and so are the notes below about them. Each
+pair here is the sketch screen next to the built app, both at 1180×720. The
+Artifacts screens have no sketch: `artifacts-app.png`,
+`artifacts-light-app.png` and `panel-artifacts-app.png`
+(`-g artifacts` in `e2e/parity.spec.ts`).
 
 | Screen | Sketch | App |
 |--------|--------|-----|
@@ -388,7 +394,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the stub's names are unique, so the captures have none). |
 | Sandbox panel, Sessions (3f, 3g, 3k) | the *Current* chip in the accent ink, as the Conversations sheet's (1f) | the kit's `nsb-chip tone="info"`, as the Conversations sheet in the app | One chip for *Current* in both places (see the 1f row). |
 | Sandbox panel, Sessions (screens 1, 1b, 3d, the panel variant C) | the older panel without the Sessions section (`ws-sketch.png`, `ws-tabs-sketch.png`, `panel-sketch.png`, `panel-env-sketch.png`) | the claude pane's panel starts with Sessions (four stub conversations) above Skills (`ws-tabs-app.png`, `panel-app.png`, `panel-narrow-app.png`, `panel-env-app.png`, `toolbar-*-app.png` re-captured) | Sketches 3f–3k are the binding drawing of the panel's sections; the overview screens were not redrawn for it. |
-| Sandbox panel | Upload | Upload (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress (`nsb-progress`) shows above the actions bar, the result is a notification. |
+| Sandbox panel | Upload in the actions bar | the Artifacts section has *Upload* and *Choose* | The files a sandbox was given are listed there (`docs/desktop.md`, *Artifacts*). |
 | Rail badge, status bar, Sandboxes subtitle | 5 running | 4 running | The sketch's rows have 4 running, 1 starting, 1 exited; its "5 running" counts the starting one. The app counts `running` rows only and shows "· 1 starting" separately. |
 | Status bar | RAM with meter | same | Host CPU usage and admission headroom are left out of both (no runtime verb reports them; `app_bootstrap` has core count and memory only) until the runtime does. RAM is real. |
 | Status bar runtime chip | `● Running` (static) | `● Running` as the kit's ghost `nsb-button` (sm) | Same look; in the app the chip (dot + Starting / Running / Restarting / Needs attention) is the kit button (its hover layer, focus ring and states), in the bar's mono type and text colour, and opens Settings → Runtime & storage. All captures were re-taken for it (Task 42 and its fix). |

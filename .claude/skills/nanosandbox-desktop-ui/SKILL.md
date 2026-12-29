@@ -10,8 +10,13 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 
 ## 1. Sketch first
 
-- `desktop/design/sketches/index.html` is the binding visual spec for the app;
-  `desktop/design/sketches/ui-kit.html` is the binding reference for the kit.
+- **The look** (docs/desktop-ui.md, *The look*): tokens in
+  `ui/src/tokens.css`, Space Grotesk + JetBrains Mono, floating panels, pill
+  buttons, a title line per page.
+- `desktop/design/sketches/index.html` says what each screen holds and does,
+  `desktop/design/sketches/ui-kit.html` the same for the kit. They predate the
+  look: for colours, type, shapes and placement the tokens and the app pictures
+  in `desktop/design/parity/` win.
 - Change the sketch first and get it approved, then change the app or kit.
 - A UI change re-captures the affected pairs in `desktop/design/parity/` and
   keeps that README's "Remaining differences" list current.
@@ -66,7 +71,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
   tooltip: `rowWarning()` (`desktop/src/components/row-warning.ts`), never a
   cut-off reason line.
 - `nsb-toast` something finished or failed, out of the way; in the app only through `notify()` (section 6a).
-- `nsb-banner` a problem with the app itself, under the title bar.
+- `nsb-banner` a problem with the app itself, under the top strip.
 - `nsb-progress` work under way; determinate when known.
 - `nsb-step` one row of a step list (the startup screen); rows in a `role="list"`, a fix or command box slotted under it.
 - `nsb-skeleton` first loads over 300 ms, shaped like the content.
@@ -187,7 +192,7 @@ placeholders ("Filter projects…") and in-progress or status text
 ## 5. Tokens and theming
 
 - Colours, spacing, radii, shadows and motion come only from tokens
-  (`ui/src/tokens.css`, app `desktop/src/styles/tokens.css`). No hard-coded hex,
+  (`ui/src/tokens.css`). No hard-coded hex,
   px durations or easings in components.
 - Kit components read tokens through private `--_*` names with dark fallbacks;
   keep that pattern.

@@ -6,11 +6,36 @@ project skill
 keep the two in agreement. Architecture and runtime notes are in
 [`desktop.md`](desktop.md); the kit's API is in [`ui/README.md`](../ui/README.md).
 
+## The look
+
+The values, icons and robots are in this repository, and nothing is read from
+elsewhere at build time.
+
+- **Tokens**: `ui/src/tokens.css` is the one place for colours, type, sizes
+  and radii, dark and light. The app has no
+  token file of its own.
+- **Type**: Space Grotesk for the UI, JetBrains Mono for names, ids, paths
+  and keys. Titles of a page are large and sit on the title line.
+- **Surfaces**: the page is the darkest layer; panels (the menu, a table, the
+  terminal, the sandbox panel) lie on it with a 1 px line and a large radius.
+  Buttons are pills, fields and lists have a medium radius.
+- **Colour**: coral is for the one main action, the current item and focus.
+  States are green, amber and red, always with a word.
+- **Layout**: a thin top strip (window controls, search, bell), the menu as a
+  floating panel at the left, then the page: title line, filters, content.
+  Details open in a panel over the page's right side; a form is a dialog or a
+  sheet.
+- **Tables** have their bulk actions on the title line and pages at the foot
+  (`pager.ts`).
+
 ## Sketch first
 
-`desktop/design/sketches/index.html` is the binding visual spec for the app and
-`desktop/design/sketches/ui-kit.html` the binding reference for the kit. Change
-the sketch first, get it approved, then change the app or kit. A UI change
+`desktop/design/sketches/index.html` says what each screen of the app holds and
+does, and `desktop/design/sketches/ui-kit.html` the same for the kit. They were
+drawn before the app took its present look: where colours, type, shapes or the
+place of the menu, the toolbar and the details differ, *The look* and the app
+pictures in `desktop/design/parity/` win. Change the sketch first for a new
+screen or flow, get it approved, then change the app or kit. A UI change
 re-captures the affected pairs in `desktop/design/parity/` and keeps that
 folder's list of remaining differences current.
 
@@ -56,7 +81,7 @@ and defining a tag twice throws.
 | `nsb-status-dot` | A sandbox's state next to its name. |
 | `nsb-tooltip` | Naming an icon button (label + shortcut), or the reason behind a list row's warning icon (`wrap`; `rowWarning()` in `desktop/src/components/row-warning.ts`, never a cut-off reason line); never interactive content. |
 | `nsb-toast` | Something finished or failed, out of the way. In the app only through `notify()` (see Notifications). |
-| `nsb-banner` | A problem with the app itself, under the title bar. |
+| `nsb-banner` | A problem with the app itself, under the top strip. |
 | `nsb-progress` | Work under way; determinate when known. |
 | `nsb-step` | One row of a step list (the startup screen): status icon, label, one line of detail, a bar while it copies; the fix slotted under it. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
@@ -64,7 +89,7 @@ and defining a tag twice throws.
 | `nsb-menu` | Row actions and overflow lists anchored to a button. |
 | `nsb-sheet` | Forms and detail needing more room than a dialog. |
 | `nsb-tabs` | Views of one thing (Overview / Logs / Files). |
-| `nsb-nav-list` / `nsb-nav-item` | Places in the app: main rail, Settings sidebar. |
+| `nsb-nav-list` / `nsb-nav-item` | A list of places in a sheet or a side column. |
 | `nsb-table` | Records with columns, selection and row actions. |
 
 ## The row rule
@@ -262,7 +287,7 @@ line.
 ## Tokens and theming
 
 Colours, spacing, radii, shadows and motion come only from tokens
-(`ui/src/tokens.css`; app `desktop/src/styles/tokens.css`). No hard-coded hex in
+(`ui/src/tokens.css`). No hard-coded hex in
 components. Check dark and light for every change.
 
 ## Motion
