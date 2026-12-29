@@ -1,7 +1,7 @@
 # Draft upstream PR: init: report the exit code when the root is a block device
 
-> **Historical.** Written when the Windows backend was a repository of its own
-> (`nanosanbox-win`). Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> **Historical.** Written when the Windows backend was a repository of its own.
+> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](../README.md).
 
 Patch: [`deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch`](../../../windows/deps/libkrun-patches/0004-init-report-the-exit-code-when-the-root-is-a-block-d.patch)
@@ -35,5 +35,5 @@ overlay, `set_root_disk_remount("/dev/vda", Some("ext4"), None)`, workload
 `/bin/sh -c 'exit 7'`. Before: VMM exit code 0. After: 7.
 
 Tested on Windows 11 (WHP backend) with an Alpine ext4 root: `exit 0/1/7/255`
-and `kill -9 $$` (137) reach the VMM's exit code; see nanosanbox-win
-`crates/nanosb-win-vmm/tests/live.rs` (`guest_exit_code_is_the_vm_exit_code`).
+and `kill -9 $$` (137) reach the VMM's exit code; see
+`windows/crates/nanosb-win-vmm/tests/live.rs` (`guest_exit_code_is_the_vm_exit_code`).

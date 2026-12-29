@@ -3928,7 +3928,7 @@ continue-latest flag where that agent takes it (`resume::resume_args`):
 | Cursor | `cursor-agent --continue …` | `cursor-agent --resume <id> …` |
 | Crush | `crush --continue …` (Git-repo panes only) | `crush --session <id> …` (Git-repo panes only) |
 | Oh My OpenAgent | `omo -c …` | `omo --session <id> …` |
-| Oh My Codex | `omx --direct resume --last …` (omx drops `--direct` and passes the rest to codex) | `omx --direct resume <id> …` |
+| Oh My Codex | `omx --direct resume <id of the newest conversation> …` (omx drops `--direct` and passes the rest to codex; since 0.31 it refuses `--last` without its own log of the conversation, which its hooks write). Only when the conversations can't be read: `resume --last` | `omx --direct resume <id> …` |
 | Oh My Claude | `omc launch --continue …` | `omc launch --resume <id> …` |
 | Aider | none: it keeps no session (only a chat history file) | none |
 
@@ -5063,10 +5063,12 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **Conversation resume not run against real agents.** The store paths, the
   continue flags and the no-session behaviour were read from the agents'
   sources (goose 1.57 `session list`, gemini-cli 0.70's project registry,
-  omo's session manager, omx 0.22.15) and docs. OpenCode is detected by its
-  database file only (it starts fresh when there is none to continue); a
-  Goose pane only says it may continue (goose's own check decides). A
-  resume that fails at start falls back to a new conversation once.
+  omo's session manager) and docs. Oh My Codex 0.31.7 with Codex 0.180 was run
+  against a stand-in model: it resumes by id and refuses `--last`. OpenCode is
+  detected by its database file only (it starts fresh when there is none to
+  continue); a Goose pane only says it may continue (goose's own check
+  decides). A resume that fails at start falls back to a new conversation
+  once.
 
 - **No downgrade after the move to the stores.** Once a launch has moved
   earlier variables into Secrets and Environment

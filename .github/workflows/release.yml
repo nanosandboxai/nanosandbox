@@ -68,7 +68,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -169,7 +169,7 @@ jobs:
             cargo_target: aarch64-unknown-linux-gnu
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -198,7 +198,7 @@ jobs:
           go-version: '1.27'
 
       - name: Download kernel bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: kernel-bundles
           path: .
@@ -234,7 +234,7 @@ jobs:
           cargo zigbuild --release -p nanosb-cli --bin nanosb-runtime --no-default-features --features runtime-host --target ${{ matrix.rust_target }}
 
       - name: Download exec-agent artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: exec-agent
           path: artifacts/exec-agent
@@ -320,7 +320,7 @@ jobs:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -364,7 +364,7 @@ jobs:
           echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
 
       - name: Download kernel bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: kernel-bundles
           path: .
@@ -392,7 +392,7 @@ jobs:
           GOWORK=off CGO_ENABLED=0 go build -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
 
       - name: Download exec-agent artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: exec-agent
           path: artifacts/exec-agent
@@ -499,7 +499,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -569,7 +569,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -646,7 +646,7 @@ jobs:
       HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -798,7 +798,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.101.0
@@ -847,7 +847,7 @@ jobs:
       - build-exec-agent
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
       - name: Clean the runner (before the job)
@@ -874,13 +874,13 @@ jobs:
         run: bash runtime/scripts/build-libkrun.sh
 
       - name: Download runtime artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-darwin-arm64
           path: artifacts/release-darwin-arm64
 
       - name: Download exec-agent artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: exec-agent
           path: artifacts/exec-agent
@@ -946,7 +946,7 @@ jobs:
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
       - name: Clean the runner (before the job)
@@ -985,7 +985,7 @@ jobs:
           npm --prefix desktop ci
 
       - name: Download runtime artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-darwin-arm64
           path: artifacts/runtime
@@ -1159,7 +1159,7 @@ jobs:
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Tauri system dependencies
         run: |
@@ -1198,7 +1198,7 @@ jobs:
           npm --prefix desktop ci
 
       - name: Download runtime artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-linux-amd64
           path: artifacts/runtime
@@ -1275,7 +1275,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.101.0
@@ -1306,7 +1306,7 @@ jobs:
           npm --prefix desktop ci
 
       - name: Download runtime artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-windows-amd64
           path: artifacts/runtime
@@ -1373,9 +1373,6 @@ jobs:
     uses: ./.github/workflows/release-windows.yml
     permissions:
       contents: read
-      # Downloads deps-windows-amd64.zip from a workflow run
-      # (WIN_DEPS_RUN_ID in release-windows.yml).
-      actions: read
     with:
       # Empty: the tag's version (refs/tags/vX.Y.Z), else VERSION.
       version: ${{ github.event.inputs.version }}
@@ -1414,10 +1411,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout (for scripts and config)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -1521,10 +1518,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout (for the installer scripts and the icon)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download desktop artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
           path: artifacts
@@ -1607,7 +1604,7 @@ jobs:
       MANIFEST_RELEASE: desktop-stable
     steps:
       - name: Checkout (for the manifest script and the public key)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Decide
         id: plan
@@ -1634,7 +1631,7 @@ jobs:
 
       - name: Download desktop artifacts
         if: steps.plan.outputs.go == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
           path: artifacts

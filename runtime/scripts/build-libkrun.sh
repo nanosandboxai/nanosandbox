@@ -149,7 +149,7 @@ if [ -z "${LIBCLANG_PATH:-}" ]; then
             export LIBCLANG_PATH="$llvm_prefix/lib"
         else
             # Fall back to the newest llvm dir that actually ships libclang.so.
-            libclang=$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib \
+            libclang=$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib64 /usr/local/lib \
                 -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1 || true)
             if [ -n "$libclang" ]; then
                 export LIBCLANG_PATH="$(dirname "$libclang")"
