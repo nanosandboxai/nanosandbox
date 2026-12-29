@@ -1,0 +1,5 @@
+# Byte-exact build inputs: their SHA-256 is recorded in BUILDINFO.txt and the
+# release notes, so a Windows checkout (core.autocrlf) must not rewrite them.
+*.patch     -text
+*.sh        text eol=lf
+*.env       text eol=lf

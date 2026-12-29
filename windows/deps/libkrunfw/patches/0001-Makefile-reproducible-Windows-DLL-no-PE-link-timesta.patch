@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosb <nanosb@invalid>
+Date: Sat, 12 Dec 2026 00:02:20 +0100
+Subject: [PATCH] Makefile: reproducible Windows DLL (no PE link timestamp)
+
+binutils ld stamps the PE header with the link time by default, so two
+builds of the same sources differ. --no-insert-timestamp writes 0.
+---
+ Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Makefile b/Makefile
+index cbbb2b8..29edeb4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -198,7 +198,7 @@ endif
+ 
+ $(KRUNFW_BINARY_$(OS)): $(KERNEL_C_BUNDLE) $(QBOOT_C_BUNDLE) $(INITRD_C_BUNDLE)
+ ifeq ($(OS),Windows)
+-	$(CC) -shared -DABI_VERSION=$(ABI_VERSION) -O2 -o $@ $(KERNEL_C_BUNDLE) $(QBOOT_C_BUNDLE) $(INITRD_C_BUNDLE) -Wl,--kill-at -Wl,--nxcompat
++	$(CC) -shared -DABI_VERSION=$(ABI_VERSION) -O2 -o $@ $(KERNEL_C_BUNDLE) $(QBOOT_C_BUNDLE) $(INITRD_C_BUNDLE) -Wl,--kill-at -Wl,--nxcompat -Wl,--no-insert-timestamp
+ else
+ 	$(CC) -fPIC -DABI_VERSION=$(ABI_VERSION) -shared $(SONAME_$(OS)) -o $@ $(KERNEL_C_BUNDLE) $(QBOOT_C_BUNDLE) $(INITRD_C_BUNDLE)
+ ifeq ($(OS),Linux)
+-- 
+2.50.1 (Apple Git-155)
+

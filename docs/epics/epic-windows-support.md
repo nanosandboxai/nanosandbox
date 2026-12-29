@@ -2,17 +2,18 @@
 
 Status: draft
 Date: 2026-12-11
-Roadmap and design live in the `nanosanbox-win` repo: `docs/roadmap.md`,
-`docs/windows-runtime-analysis-and-design.md`. Issues for that repo (test
-infrastructure, WHP spike, dependency builds, the `nanosb-win-*` and
-`nanosb-ext4` crates, installer) are in its `docs/epics/nanosanbox-win-epics.md`.
+Roadmap and design: [`docs/windows/roadmap.md`](../windows/roadmap.md),
+[`docs/windows/windows-runtime-analysis-and-design.md`](../windows/windows-runtime-analysis-and-design.md).
+The other half of the issues (test infrastructure, WHP spike, dependency builds,
+the `nanosb-win-*` crates, installer) was in a repository of its own, now
+`windows/`: [`docs/windows/epics.md`](../windows/epics.md).
 
 Target: Windows 11 x64 only; native WHP microVM per sandbox; no admin at run
 time; protocol v1.0.0 unchanged; one engine (libkrun) on all platforms.
 
-Dependency rule: this repo depends on `nanosanbox-win` crates by git tag, only
-under `[target.'cfg(windows)'.dependencies]`. Those crates never depend on this
-workspace; the `impl VmDriver` adapter lives here.
+Dependency rule: the workspace depends on the crates in `windows/crates/` only
+under `[target.'cfg(windows)'.dependencies]`. Those crates never depend on another
+workspace crate; the `impl VmDriver` adapter lives here.
 
 Conventions: title `WIN-<n> — <title>`; labels `windows`, `P1`/`P2`/`P3`, epic
 label.

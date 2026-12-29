@@ -1,0 +1,882 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nanosandbox <nanosandbox@localhost>
+Date: Mon, 21 Dec 2026 12:00:00 +0100
+Subject: [PATCH] virtio/fs(windows): give files without a stored owner the
+ share's owner
+
+Symptom: a guest that runs its workload as uid 1000 gives a share to that
+user once, at boot. A file a Windows program adds or replaces afterwards
+(a new file, `git checkout`, an editor that saves by rename, cmd's `>`)
+belongs to root in the guest, 0644, and the user gets EACCES until the
+next boot.
+
+Root cause: the owner of an entry is kept in its $LXUID and $LXGID
+extended attributes, which only the guest writes. An entry without them
+is reported as 0:0.
+
+Fix: report a missing uid or gid as the one of the shared directory. The
+server reads the directory's owner once, when it starts, and from then on
+only a chown by its own guest changes it, so
+- a chown of the shared directory also works on a volume that cannot store
+  it, for as long as the server runs,
+- two servers of one directory do not change each other's default.
+Each id is looked up on its own, and an explicit 0 stays 0: what root
+creates in the guest remains root's. An entry whose metadata cannot be
+read, a mount point, and an entry on another volume behind one are 0:0 as
+before. Default modes (0755 and 0644) do not change, nor does a share
+whose directory is root's.
+
+As the default owner differs between servers and can change:
+- a chmod to a setuid or setgid mode also stores the owner the file has
+  then, so it is never setuid to somebody else,
+- a stored setuid (setgid) bit without a stored uid (gid) is not reported.
+Directories are left out: setgid gives no identity there.
+
+A volume without extended attributes was recognised by
+ERROR_EAS_NOT_SUPPORTED alone. Microsoft's FAT driver refuses the request
+with STATUS_INVALID_DEVICE_REQUEST, that is ERROR_INVALID_FUNCTION, which
+made every create on it fail; both count now.
+
+The guest must hand the shared directory itself to its user at every
+boot. One that skips a directory owned by an earlier uid leaves the files
+without a stored owner with that uid too: ship this with such a guest.
+
+The guest caches attributes for up to attr_timeout (5 s), which a chown of
+the shared directory does not cut short. Until then an entry already
+looked up shows its old owner, a call only the owner may make (chmod,
+utimes) can fail with EPERM, and the old owner keeps access. The new owner
+is refused no access: Linux reads the attributes again before it returns
+EACCES.
+
+Tests: the *_owner* and *setuid* tests of windows::passthrough. EA_FAULT
+stands in for volumes without extended attributes and for failed reads
+and writes, which a test cannot make on NTFS.
+---
+ .../src/virtio/fs/windows/passthrough.rs      | 628 +++++++++++++++++-
+ 1 file changed, 597 insertions(+), 31 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index 7597e09..2c519dc 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -35,8 +35,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
+ };
+ use windows_sys::Win32::Foundation::{
+     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+-    ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+-    INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
++    ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
++    HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
+     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+     STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_IMPLEMENTED,
+     STATUS_NOT_SUPPORTED, UNICODE_STRING,
+@@ -240,15 +240,21 @@ struct InodeData {
+ 
+ impl InodeData {
+     /// The stored owner and mode of this entry, whose ChangeTime is `change_time`, calling
+-    /// `read` when it has to be read from the host.
+-    fn override_stat(&self, change_time: i64, read: impl FnOnce() -> OverrideStat) -> OverrideStat {
++    /// `read` when it has to be read from the host. A failure to read is not kept.
++    fn override_stat(
++        &self,
++        change_time: i64,
++        read: impl FnOnce() -> io::Result<OverrideStat>,
++    ) -> OverrideStat {
+         let mut cached = self.override_stat.lock().unwrap();
+         if let Some((cached_at, value)) = *cached
+             && cached_at == change_time
+         {
+             return value;
+         }
+-        let value = read();
++        let Ok(value) = read() else {
++            return UNREADABLE_STAT;
++        };
+         // Writing metadata moves ChangeTime only to the next timestamp tick, so a change
+         // made in the tick this was read in would go unnoticed: keep only what was read
+         // once ChangeTime had settled.
+@@ -464,6 +470,10 @@ type FileInfo = FILE_STAT_INFORMATION;
+ /// `(uid, gid, mode)` as stored for an entry.
+ type OverrideStat = (Option<u32>, Option<u32>, Option<u32>);
+ 
++/// What an entry whose stored owner and mode cannot be read has: it is root's, as what is
++/// stored may say so.
++const UNREADABLE_STAT: OverrideStat = (Some(0), Some(0), None);
++
+ /// What a caller already knows of an entry's stored ownership and mode.
+ #[derive(Clone, Copy)]
+ enum Stored {
+@@ -519,18 +529,22 @@ fn get_file_info_by_name(path: &Path) -> io::Result<Option<FileInfo>> {
+ 
+ /// As `get_file_info_by_name`, with the WSL metadata extended attributes.
+ fn get_lx_info_by_name(path: &Path) -> io::Result<Option<FILE_STAT_LX_INFORMATION>> {
++    #[cfg(test)]
++    if let Some(fault) = tests::EA_FAULT.get().on_read() {
++        return fault.map(|()| None);
++    }
+     query_information_by_name(path, FileStatLxInformation)
+ }
+ 
+ /// `path`'s attributes and the ownership and mode its WSL metadata extended attributes hold,
+ /// queried by name. `None` when the file system cannot answer by name.
+-fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, Option<OverrideStat>)>> {
+-    let lx = match get_lx_info_by_name(path) {
+-        Ok(lx) => lx,
++fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, OverrideStat)>> {
++    let (lx, otherwise) = match get_lx_info_by_name(path) {
++        Ok(lx) => (lx, OverrideStat::default()),
+         // A missing name is the common failure and the plain query would only repeat it;
+         // any other may be the file system refusing just this information class.
+         Err(e) if is_missing(&e) => return Err(e),
+-        Err(_) => None,
++        Err(_) => (None, UNREADABLE_STAT),
+     };
+     if let Some(lx) = lx {
+         let info = FileInfo {
+@@ -546,9 +560,9 @@ fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, Option<OverrideSta
+             NumberOfLinks: lx.NumberOfLinks,
+             EffectiveAccess: lx.EffectiveAccess,
+         };
+-        return Ok(Some((info, lx_metadata(&lx))));
++        return Ok(Some((info, lx_metadata(&lx).unwrap_or_default())));
+     }
+-    Ok(get_file_info_by_name(path)?.map(|info| (info, None)))
++    Ok(get_file_info_by_name(path)?.map(|info| (info, otherwise)))
+ }
+ 
+ fn is_missing(e: &io::Error) -> bool {
+@@ -889,12 +903,9 @@ fn lx_metadata(lx: &FILE_STAT_LX_INFORMATION) -> Option<OverrideStat> {
+ 
+ /// The ownership and mode stored for the entry at `path` in its WSL metadata extended
+ /// attributes.
+-fn read_metadata(path: &Path) -> OverrideStat {
+-    get_lx_info_by_name(path)
+-        .ok()
+-        .flatten()
+-        .and_then(|lx| lx_metadata(&lx))
+-        .unwrap_or((None, None, None))
++fn read_metadata(path: &Path) -> io::Result<OverrideStat> {
++    let lx = get_lx_info_by_name(path)?;
++    Ok(lx.and_then(|lx| lx_metadata(&lx)).unwrap_or_default())
+ }
+ 
+ /// The extended attributes holding the parts of `stat` that are set.
+@@ -983,6 +994,10 @@ impl EaBuffer {
+ /// `FILE_WRITE_EA` access. An empty value deletes the attribute.
+ fn set_eas(handle: HANDLE, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
+     debug_assert!(!eas.is_empty());
++    #[cfg(test)]
++    if let Some(fault) = tests::EA_FAULT.get().on_write() {
++        return Err(fault);
++    }
+     // A FILE_FULL_EA_INFORMATION list: each entry is NextEntryOffset, Flags, EaNameLength,
+     // EaValueLength, the NUL-terminated name and the value, padded to 4 bytes but the last.
+     let mut buf = EaBuffer::with_len(0);
+@@ -1123,6 +1138,14 @@ fn write_eas(path: &Path, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
+     set_eas(open_for_ea(path, FILE_WRITE_EA)?.as_raw(), eas)
+ }
+ 
++/// Whether setting extended attributes failed because the volume has none. A file system
++/// that knows of them says ERROR_EAS_NOT_SUPPORTED; FAT refuses the whole request, which is
++/// ERROR_INVALID_FUNCTION.
++fn eas_unsupported(e: &io::Error) -> bool {
++    matches!(e.raw_os_error(), Some(code)
++        if code == ERROR_EAS_NOT_SUPPORTED as i32 || code == ERROR_INVALID_FUNCTION as i32)
++}
++
+ /// Delete `security.capability` from the entry at `path`.
+ fn drop_capability(path: &Path) -> io::Result<()> {
+     write_eas(path, &[(KRUN_CAP_EA, &[] as &[u8])])
+@@ -1211,7 +1234,7 @@ fn write_new_metadata(
+     match result {
+         // A volume without extended attributes stores nothing, and the create still
+         // succeeds with no stored metadata.
+-        Err(e) if e.raw_os_error() == Some(ERROR_EAS_NOT_SUPPORTED as i32) => Ok(()),
++        Err(e) if eas_unsupported(&e) => Ok(()),
+         result => result.map_err(win_err_to_linux),
+     }
+ }
+@@ -1232,6 +1255,26 @@ fn clear_suid_sgid(mode: u32) -> u32 {
+     new_mode
+ }
+ 
++/// Whether running a file of `mode` takes its owner's or group's identity.
++fn sets_id(mode: u32) -> bool {
++    mode & libc::S_IFMT as u32 != libc::S_IFDIR as u32 && mode & (S_ISUID | S_ISGID) != 0
++}
++
++/// `reported` without the setuid bit when no uid is `stored`, and without setgid when no
++/// gid is: such a file would run as whoever the shared directory belongs to.
++fn without_unowned_set_id(reported: OverrideStat, stored: OverrideStat) -> OverrideStat {
++    let (uid, gid, mode) = reported;
++    let mode = mode.map(|mode| match sets_id(mode) {
++        true => {
++            let uid_bit = if stored.0.is_none() { S_ISUID } else { 0 };
++            let gid_bit = if stored.1.is_none() { S_ISGID } else { 0 };
++            mode & !(uid_bit | gid_bit)
++        }
++        false => mode,
++    });
++    (uid, gid, mode)
++}
++
+ /// Whether a name names the `security.capability` this backend keeps apart from the packed
+ /// xattrs. Linux xattr names are case-sensitive.
+ fn is_reserved_xattr(name: &[u8]) -> bool {
+@@ -1642,6 +1685,11 @@ pub struct PassthroughFs {
+     root_handle: RwLock<HANDLE>,
+     /// File IDs only resolve on this volume.
+     root_volume_serial: u32,
++    /// The uid and gid of the shared directory, which an entry with no stored owner of its
++    /// own takes: read from the host once, then changed only by this server's guest. The
++    /// host may be unable to store it (a volume without extended attributes), and another
++    /// server sharing the directory may store its own.
++    root_owner: RwLock<(u32, u32)>,
+ 
+     writeback: AtomicBool,
+     announce_submounts: AtomicBool,
+@@ -1665,6 +1713,11 @@ impl PassthroughFs {
+                 return Err(e);
+             }
+         };
++        let (uid, gid, _) =
++            read_metadata(&verbatim(Path::new(&cfg.root_dir))).unwrap_or_else(|e| {
++                warn!("read the owner of the shared directory, taken as root: {e}");
++                OverrideStat::default()
++            });
+ 
+         Ok(PassthroughFs {
+             inodes: RwLock::new(MultikeyBTreeMap::new()),
+@@ -1673,6 +1726,7 @@ impl PassthroughFs {
+             dir_caches: RwLock::new(BTreeMap::new()),
+             root_handle: RwLock::new(root_handle),
+             root_volume_serial,
++            root_owner: RwLock::new((uid.unwrap_or(0), gid.unwrap_or(0))),
+             writeback: AtomicBool::new(false),
+             announce_submounts: AtomicBool::new(false),
+             cfg,
+@@ -1726,6 +1780,25 @@ impl PassthroughFs {
+         }
+     }
+ 
++    /// `stored` with the owner `data` is reported to have: a uid or gid the host has no
++    /// value for is the shared directory's, so an entry a host program adds or replaces
++    /// belongs to whom the guest gave the share. A mount point the host made, and an entry
++    /// on another volume behind one, does not take it and is root's.
++    fn with_owner(&self, data: &InodeData, stored: OverrideStat) -> OverrideStat {
++        let (uid, gid, mode) = stored;
++        let (root_uid, root_gid) = *self.root_owner.read().unwrap();
++        if data.inode == fuse::ROOT_ID {
++            return (Some(root_uid), Some(root_gid), mode);
++        }
++        let (default_uid, default_gid) =
++            if data.volume_serial == self.root_volume_serial && !data.is_mount_point {
++                (root_uid, root_gid)
++            } else {
++                (0, 0)
++            };
++        (uid.or(Some(default_uid)), gid.or(Some(default_gid)), mode)
++    }
++
+     /// The attributes of `data`, from `info` queried on `handle`, or by name when there is no
+     /// handle.
+     fn attr_of(
+@@ -1737,12 +1810,15 @@ impl PassthroughFs {
+         stored: Stored,
+     ) -> stat64 {
+         let override_stat = match self.cfg.semantics {
+-            PermissionSemantics::LinuxComplete => Some(match stored {
+-                Stored::Known(stat) => stat,
+-                Stored::Unknown => {
+-                    data.override_stat(info.ChangeTime, || read_metadata(&data.get_path()))
+-                }
+-            }),
++            PermissionSemantics::LinuxComplete => {
++                let stat = match stored {
++                    Stored::Known(stat) => stat,
++                    Stored::Unknown => {
++                        data.override_stat(info.ChangeTime, || read_metadata(&data.get_path()))
++                    }
++                };
++                Some(without_unowned_set_id(self.with_owner(data, stat), stat))
++            }
+             PermissionSemantics::LinuxSimplified
+             | PermissionSemantics::LinuxSimplifiedFixedOwner => None,
+         };
+@@ -1767,7 +1843,7 @@ impl PassthroughFs {
+ 
+         let path = data.get_path();
+         let mut values = vec![(KRUN_CAP_EA, Vec::new())];
+-        if let (_, _, Some(mode)) = read_metadata(&path) {
++        if let Ok((_, _, Some(mode))) = read_metadata(&path) {
+             let new_mode = clear_suid_sgid(mode);
+             if new_mode != mode {
+                 values.push((b"$LXMOD".as_slice(), new_mode.to_le_bytes().to_vec()));
+@@ -1776,7 +1852,7 @@ impl PassthroughFs {
+         // A volume without extended attributes stores no privileges to drop; treating the
+         // failure as success keeps every later write from retrying it.
+         if let Err(e) = write_eas(&path, &ea_pairs(&values))
+-            && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
++            && !eas_unsupported(&e)
+         {
+             error!("drop privileges for inode {}: {e}", data.inode);
+             data.privs_dropped.store(false, Ordering::Relaxed);
+@@ -1826,7 +1902,7 @@ impl PassthroughFs {
+                 &info,
+                 parent_data.volume_serial,
+                 None,
+-                Stored::Known(stored.unwrap_or_default()),
++                Stored::Known(stored),
+             );
+         }
+ 
+@@ -1993,7 +2069,7 @@ impl PassthroughFs {
+                 if let Some((info, stored)) = query_by_name(&path).map_err(win_err_to_linux)?
+                     && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                 {
+-                    let stored = Stored::Known(stored.unwrap_or_default());
++                    let stored = Stored::Known(stored);
+                     let stat = self.attr_of(ctx, &data, &info, None, stored);
+                     return Ok((stat, self.cfg.attr_timeout));
+                 }
+@@ -2654,7 +2730,8 @@ impl FileSystem for PassthroughFs {
+                     || needs_suid_clear
+                 {
+                     // Single read to inspect current state
+-                    let (mut current_uid, mut current_gid, mut current_mode) = read_metadata(&path);
++                    let (mut current_uid, mut current_gid, mut current_mode) =
++                        read_metadata(&path).unwrap_or_default();
+ 
+                     let mut override_changed = false;
+ 
+@@ -2687,16 +2764,40 @@ impl FileSystem for PassthroughFs {
+                     }
+ 
+                     if override_changed {
++                        // A setuid or setgid file keeps the owner it was given that mode
++                        // under, whatever becomes of the shared directory's.
++                        if current_mode.is_some_and(sets_id) {
++                            let (uid, gid, _) =
++                                self.with_owner(&data, (current_uid, current_gid, None));
++                            (current_uid, current_gid) = (uid, gid);
++                        }
+                         let mut values =
+                             lx_metadata_values((current_uid, current_gid, current_mode));
+                         if needs_suid_clear {
+                             values.push((KRUN_CAP_EA, Vec::new()));
+                         }
+-                        write_eas(&path, &ea_pairs(&values)).map_err(win_err_to_linux)?;
++                        let written = write_eas(&path, &ea_pairs(&values));
++                        // `root_owner` holds the shared directory's owner where the host
++                        // cannot; a mode would be lost.
++                        let kept_in_memory = inode == fuse::ROOT_ID
++                            && !valid.contains(SetattrValid::MODE)
++                            && written.as_ref().is_err_and(eas_unsupported);
++                        if !kept_in_memory {
++                            written.map_err(win_err_to_linux)?;
++                        }
+                         data.privs_dropped.store(false, Ordering::Relaxed);
++                        if inode == fuse::ROOT_ID {
++                            let mut owner = self.root_owner.write().unwrap();
++                            if uid_change {
++                                owner.0 = attr.st_uid;
++                            }
++                            if gid_change {
++                                owner.1 = attr.st_gid;
++                            }
++                        }
+                     } else if needs_suid_clear
+                         && let Err(e) = drop_capability(&path)
+-                        && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
++                        && !eas_unsupported(&e)
+                     {
+                         return Err(win_err_to_linux(e));
+                     }
+@@ -3736,6 +3837,7 @@ impl FileSystem for PassthroughFs {
+ 
+ #[cfg(test)]
+ mod tests {
++    use std::cell::Cell;
+     use std::env;
+     use std::ffi::CString;
+     use std::os::windows::fs::FileExt;
+@@ -3744,8 +3846,43 @@ mod tests {
+ 
+     use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+ 
++    use super::super::super::read_only::PassthroughFsRo;
+     use super::*;
+ 
++    /// How extended attributes fail, with the Win32 error code.
++    #[derive(Clone, Copy)]
++    pub(super) enum EaFault {
++        None,
++        /// The volume has none: a write fails, and a read finds nothing.
++        Unsupported(u32),
++        Read(u32),
++        Write(u32),
++    }
++
++    impl EaFault {
++        pub(super) fn on_read(self) -> Option<io::Result<()>> {
++            match self {
++                Self::Unsupported(_) => Some(Ok(())),
++                Self::Read(code) => Some(Err(io::Error::from_raw_os_error(code as i32))),
++                Self::None | Self::Write(_) => None,
++            }
++        }
++
++        pub(super) fn on_write(self) -> Option<io::Error> {
++            match self {
++                Self::Unsupported(code) | Self::Write(code) => {
++                    Some(io::Error::from_raw_os_error(code as i32))
++                }
++                Self::None | Self::Read(_) => None,
++            }
++        }
++    }
++
++    thread_local! {
++        /// The fault this thread's calls meet.
++        pub(super) static EA_FAULT: Cell<EaFault> = const { Cell::new(EaFault::None) };
++    }
++
+     const CTX: Context = Context {
+         uid: 0,
+         gid: 0,
+@@ -4760,6 +4897,435 @@ mod tests {
+         );
+     }
+ 
++    fn owner(st: &stat64) -> (u32, u32) {
++        (st.st_uid, st.st_gid)
++    }
++
++    /// The owner `fs` reports for entry `name` of `parent`.
++    fn owner_of(fs: &PassthroughFs, parent: Inode, name: &CStr) -> (u32, u32) {
++        owner(&fs.lookup(CTX, parent, name).unwrap().attr)
++    }
++
++    /// `chown uid:gid inode` as the guest's root, `None` leaving an id as it is.
++    fn chown(
++        fs: &PassthroughFs,
++        inode: Inode,
++        uid: Option<u32>,
++        gid: Option<u32>,
++    ) -> io::Result<(u32, u32)> {
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        let mut valid = SetattrValid::empty();
++        if let Some(uid) = uid {
++            attr.st_uid = uid;
++            valid |= SetattrValid::UID;
++        }
++        if let Some(gid) = gid {
++            attr.st_gid = gid;
++            valid |= SetattrValid::GID;
++        }
++        fs.setattr(CTX, inode, attr, None, valid)
++            .map(|(st, _)| owner(&st))
++    }
++
++    #[test]
++    fn an_entry_without_a_stored_owner_takes_the_shares() {
++        let share = Share::new("owner-default");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let fs = share.served();
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap();
++        assert_eq!(owner(&sub.attr), (1000, 1001));
++        assert_eq!(sub.attr.st_mode, libc::S_IFDIR as u32 | 0o755);
++        let sub = sub.inode;
++
++        // What the guest wrote stays its own until a host program replaces the file.
++        let path = share.root.join("sub").join("inside.txt");
++        write_lx_metadata(&path, (Some(7), Some(8), None)).unwrap();
++        assert_eq!(owner_of(&fs, sub, c"inside.txt"), (7, 8));
++        let saved = share.root.join("saved.tmp");
++        fs::write(&saved, b"saved").unwrap();
++        fs::rename(&saved, &path).unwrap();
++        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap();
++        assert_eq!(owner(&file.attr), (1000, 1001));
++        assert_eq!(file.attr.st_mode, S_IFREG as u32 | 0o644);
++
++        // The same through an open handle, and for the check the server makes itself.
++        let (handle, _) = fs.open(CTX, file.inode, false, 0).unwrap();
++        let (st, _) = fs.getattr(CTX, file.inode, handle).unwrap();
++        assert_eq!(owner(&st), (1000, 1001));
++        fs.release(CTX, file.inode, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++        fs.access(USER, file.inode, 2).unwrap();
++        let other = Context {
++            uid: 1002,
++            gid: 1002,
++            pid: 0,
++        };
++        refused(
++            fs.access(other, file.inode, 2),
++            eacces(),
++            "another user may write",
++        );
++        // Reporting an owner stores none.
++        assert_eq!(stored_lx(&path), None);
++    }
++
++    #[test]
++    fn a_missing_uid_or_gid_is_taken_from_the_share_alone() {
++        let share = Share::new("owner-fields");
++        write_lx_metadata(
++            &share.root,
++            (Some(1000), Some(1001), Some(libc::S_IFDIR as u32 | 0o700)),
++        )
++        .unwrap();
++        let mode = S_IFREG as u32 | 0o600;
++        for (name, stored) in [
++            ("mode", (None, None, Some(mode))),
++            ("uid", (Some(7), None, None)),
++            ("gid", (None, Some(8), None)),
++            ("root", (Some(0), Some(0), None)),
++        ] {
++            let path = share.root.join(name);
++            fs::write(&path, b"").unwrap();
++            write_lx_metadata(&path, stored).unwrap();
++        }
++        let fs = share.served();
++        let attr = |name| fs.lookup(CTX, fuse::ROOT_ID, name).unwrap().attr;
++
++        assert_eq!(owner(&attr(c"mode")), (1000, 1001));
++        assert_eq!(attr(c"mode").st_mode, mode);
++        assert_eq!(owner(&attr(c"uid")), (7, 1001));
++        assert_eq!(owner(&attr(c"gid")), (1000, 8));
++        assert_eq!(owner(&attr(c"root")), (0, 0));
++        // The share's mode is its own.
++        assert_eq!(attr(c"uid").st_mode, S_IFREG as u32 | 0o644);
++    }
++
++    #[test]
++    fn a_chown_of_the_share_changes_the_default_owner() {
++        let share = Share::new("owner-chown");
++        let fs = share.served();
++        let file = inside(&fs);
++        let path = share.root.join("sub").join("inside.txt");
++        // Settled, so the server keeps what it read of the file's metadata.
++        set_change_time(&path, filetime_now() - 3600 * SETTLED_CHANGE_TIME);
++        let (handle, _) = fs.open(CTX, file, false, 0).unwrap();
++        let seen = || {
++            let by_handle = owner(&fs.getattr(CTX, file, handle).unwrap().0);
++            let root = owner(&fs.getattr(CTX, fuse::ROOT_ID, None).unwrap().0);
++            assert_eq!(by_handle, root);
++            root
++        };
++        assert_eq!(seen(), (0, 0));
++
++        assert_eq!(
++            chown(&fs, fuse::ROOT_ID, Some(1000), Some(1001)).unwrap(),
++            (1000, 1001)
++        );
++        assert_eq!(seen(), (1000, 1001));
++        assert_eq!(stored_lx(&share.root), Some((Some(1000), Some(1001), None)));
++
++        chown(&fs, fuse::ROOT_ID, Some(1002), None).unwrap();
++        assert_eq!(seen(), (1002, 1001));
++        chown(&fs, fuse::ROOT_ID, Some(UID_MAX), Some(1003)).unwrap();
++        assert_eq!(seen(), (1002, 1003));
++
++        // A chown of any other entry is that entry's alone.
++        chown(&fs, file, Some(7), Some(8)).unwrap();
++        assert_eq!(owner_of(&fs, fuse::ROOT_ID, c"sub"), (1002, 1003));
++
++        fs.release(CTX, file, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++        // The next server starts from what the host stored.
++        assert_eq!(
++            owner_of(&share.served(), fuse::ROOT_ID, c"sub"),
++            (1002, 1003)
++        );
++    }
++
++    #[test]
++    fn entries_the_guests_root_makes_stay_roots() {
++        let share = Share::new("owner-root-made");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        let ext = Extensions::default;
++
++        fs.create(
++            CTX,
++            top,
++            c"file",
++            0o644,
++            false,
++            LINUX_O_CREAT as u32,
++            0,
++            ext(),
++        )
++        .unwrap();
++        fs.mkdir(CTX, top, c"dir", 0o755, 0, ext()).unwrap();
++        fs.mknod(CTX, top, c"node", S_IFREG as u32 | 0o644, 0, 0, ext())
++            .unwrap();
++        fs.symlink(CTX, c"/etc/passwd", top, c"link", ext())
++            .unwrap();
++        let made = fs.lookup(CTX, top, c"file").unwrap().inode;
++        fs.link(CTX, made, top, c"hard").unwrap();
++        for name in [c"file", c"dir", c"node", c"link", c"hard"] {
++            assert_eq!(owner_of(&fs, top, name), (0, 0), "{name:?}");
++            let path = share.root.join(name.to_str().unwrap());
++            let stored = stored_lx(&path).unwrap();
++            assert_eq!((stored.0, stored.1), (Some(0), Some(0)), "{name:?}");
++        }
++
++        // As on Linux, a link has the owner of the file, not of who made the link.
++        let host = inside(&fs);
++        fs.link(CTX, host, top, c"hard-host").unwrap();
++        assert_eq!(owner_of(&fs, top, c"hard-host"), (1000, 1001));
++    }
++
++    #[test]
++    fn servers_of_one_directory_keep_their_own_default_owner() {
++        let share = Share::new("owner-two-servers");
++        let first = share.served();
++        let second = share.served();
++        let reported = |fs: &PassthroughFs| {
++            (
++                owner(&fs.getattr(CTX, fuse::ROOT_ID, None).unwrap().0),
++                owner_of(fs, fuse::ROOT_ID, c"sub"),
++            )
++        };
++
++        chown(&first, fuse::ROOT_ID, Some(1000), Some(1001)).unwrap();
++        assert_eq!(reported(&first), ((1000, 1001), (1000, 1001)));
++        assert_eq!(reported(&second), ((0, 0), (0, 0)));
++
++        chown(&second, fuse::ROOT_ID, Some(2000), Some(2001)).unwrap();
++        assert_eq!(reported(&first), ((1000, 1001), (1000, 1001)));
++        assert_eq!(reported(&second), ((2000, 2001), (2000, 2001)));
++
++        // An owner stored on an entry itself is seen by both.
++        let sub = first.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++        chown(&first, sub, Some(1000), Some(1001)).unwrap();
++        assert_eq!(reported(&second), ((2000, 2001), (1000, 1001)));
++    }
++
++    fn keeps_the_shares_owner_in_memory(tag: &str, code: u32) {
++        let share = Share::new(tag);
++        EA_FAULT.set(EaFault::Unsupported(code));
++        let fs = share.served();
++        let top = fuse::ROOT_ID;
++        assert_eq!(owner_of(&fs, top, c"sub"), (0, 0));
++
++        assert_eq!(
++            chown(&fs, top, Some(1000), Some(1001)).unwrap(),
++            (1000, 1001)
++        );
++        let (root, _) = fs.getattr(CTX, top, None).unwrap();
++        assert_eq!(owner(&root), (1000, 1001));
++        assert_eq!(owner_of(&fs, top, c"sub"), (1000, 1001));
++
++        // Nothing else can be kept: a mode and another entry's owner are refused.
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        attr.st_mode = libc::S_IFDIR as u32 | 0o700;
++        attr.st_uid = 7;
++        assert!(
++            fs.setattr(CTX, top, attr, None, SetattrValid::MODE | SetattrValid::UID)
++                .is_err()
++        );
++        let sub = fs.lookup(CTX, top, c"sub").unwrap().inode;
++        assert!(chown(&fs, sub, Some(7), Some(8)).is_err());
++        assert_eq!(owner_of(&fs, top, c"sub"), (1000, 1001));
++
++        // A new entry succeeds, and then has the share's owner whoever made it.
++        for (ctx, name) in [(USER, c"users"), (CTX, c"roots")] {
++            fs.mkdir(ctx, top, name, 0o755, 0, Extensions::default())
++                .unwrap();
++            assert_eq!(owner_of(&fs, top, name), (1000, 1001), "{name:?}");
++        }
++        let flags = LINUX_O_CREAT as u32;
++        let (made, handle, _) = fs
++            .create(
++                USER,
++                top,
++                c"file",
++                0o644,
++                false,
++                flags,
++                0,
++                Extensions::default(),
++            )
++            .unwrap();
++        // So does a truncation, which has no privileges to drop.
++        let empty: stat64 = unsafe { mem::zeroed() };
++        fs.setattr(USER, made.inode, empty, None, SetattrValid::SIZE)
++            .unwrap();
++        fs.release(CTX, made.inode, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++
++        // Nothing was stored, so the next server starts over.
++        assert_eq!(owner_of(&share.served(), top, c"sub"), (0, 0));
++        EA_FAULT.set(EaFault::None);
++        assert_eq!(stored_lx(&share.root), None);
++    }
++
++    #[test]
++    fn a_volume_without_extended_attributes_keeps_the_shares_owner_in_memory() {
++        keeps_the_shares_owner_in_memory("owner-no-eas", ERROR_EAS_NOT_SUPPORTED);
++    }
++
++    /// FAT completes a request to set extended attributes as one it does not know.
++    #[test]
++    fn a_volume_that_refuses_extended_attributes_as_fat_does_keeps_the_owner_too() {
++        keeps_the_shares_owner_in_memory("owner-fat", ERROR_INVALID_FUNCTION);
++    }
++
++    #[test]
++    fn a_chown_of_the_share_that_fails_changes_nothing() {
++        let share = Share::new("owner-chown-fails");
++        let fs = share.served();
++        EA_FAULT.set(EaFault::Write(ERROR_ACCESS_DENIED));
++        assert!(chown(&fs, fuse::ROOT_ID, Some(1000), Some(1001)).is_err());
++        EA_FAULT.set(EaFault::None);
++        assert_eq!(owner_of(&fs, fuse::ROOT_ID, c"sub"), (0, 0));
++        let (root, _) = fs.getattr(CTX, fuse::ROOT_ID, None).unwrap();
++        assert_eq!(owner(&root), (0, 0));
++    }
++
++    #[test]
++    fn an_entry_whose_stored_owner_cannot_be_read_is_roots() {
++        let share = Share::new("owner-unreadable");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let fs = share.served();
++        let file = inside(&fs);
++        let path = share.root.join("sub").join("inside.txt");
++        set_change_time(&path, filetime_now() - 3600 * SETTLED_CHANGE_TIME);
++        let (handle, _) = fs.open(CTX, file, false, 0).unwrap();
++        let by_handle = || owner(&fs.getattr(CTX, file, handle).unwrap().0);
++
++        EA_FAULT.set(EaFault::Read(ERROR_ACCESS_DENIED));
++        assert_eq!(owner_of(&fs, fuse::ROOT_ID, c"sub"), (0, 0));
++        assert_eq!(by_handle(), (0, 0));
++        EA_FAULT.set(EaFault::None);
++        // The failure is not remembered.
++        assert_eq!(owner_of(&fs, fuse::ROOT_ID, c"sub"), (1000, 1001));
++        assert_eq!(by_handle(), (1000, 1001));
++        fs.release(CTX, file, 0, handle.unwrap(), false, false, None)
++            .unwrap();
++    }
++
++    #[test]
++    fn a_setuid_file_keeps_the_owner_it_was_made_setuid_under() {
++        let share = Share::new("owner-setuid");
++        let fs = share.served();
++        let other = share.served();
++        let file = inside(&fs);
++        let path = share.root.join("sub").join("inside.txt");
++        let chmod = |mode: u32| {
++            let mut attr: stat64 = unsafe { mem::zeroed() };
++            attr.st_mode = S_IFREG as u32 | mode;
++            fs.setattr(USER, file, attr, None, SetattrValid::MODE)
++                .unwrap()
++                .0
++        };
++        chown(&fs, fuse::ROOT_ID, Some(1000), Some(1001)).unwrap();
++
++        // A plain mode leaves the owner to the share.
++        chmod(0o755);
++        assert_eq!(
++            stored_lx(&path),
++            Some((None, None, Some(S_IFREG as u32 | 0o755)))
++        );
++        for mode in [0o4755, 0o2755] {
++            write_eas(&path, &[(b"$LXUID", &[]), (b"$LXGID", &[])]).unwrap();
++            let made = chmod(mode);
++            assert_eq!(owner(&made), (1000, 1001));
++            assert_eq!(made.st_mode, S_IFREG as u32 | mode);
++
++            // Neither another server's default nor a chown of the share alone moves it.
++            chown(&fs, fuse::ROOT_ID, Some(0), Some(0)).unwrap();
++            for fs in [&fs, &other] {
++                let inode = inside(fs);
++                let (st, _) = fs.getattr(CTX, inode, None).unwrap();
++                assert_eq!(owner(&st), (1000, 1001), "{mode:o}");
++                assert_eq!(st.st_mode, S_IFREG as u32 | mode);
++            }
++            chown(&fs, fuse::ROOT_ID, Some(1000), Some(1001)).unwrap();
++        }
++    }
++
++    #[test]
++    fn a_stored_setuid_mode_without_an_owner_is_not_reported() {
++        let share = Share::new("owner-setuid-stored");
++        let path = share.root.join("sub").join("inside.txt");
++        let dir = libc::S_IFDIR as u32;
++        write_lx_metadata(&share.root.join("sub"), (None, None, Some(dir | 0o2775))).unwrap();
++        let fs = share.served();
++        let file = inside(&fs);
++        for (stored, reported) in [
++            ((None, None), 0o755),
++            ((Some(0), None), 0o4755),
++            ((None, Some(0)), 0o2755),
++            ((Some(0), Some(0)), 0o6755),
++        ] {
++            write_eas(&path, &[(b"$LXUID", &[]), (b"$LXGID", &[])]).unwrap();
++            let mode = Some(S_IFREG as u32 | 0o6755);
++            write_lx_metadata(&path, (stored.0, stored.1, mode)).unwrap();
++            assert_eq!(permissions(&fs, file), reported, "{stored:?}");
++        }
++        // On a directory setgid is no identity.
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap();
++        assert_eq!(sub.attr.st_mode, dir | 0o2775);
++    }
++
++    #[test]
++    fn a_junction_does_not_take_the_shares_owner() {
++        let share = Share::new("owner-junction");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let beside = share.base.join("beside");
++        fs::create_dir(&beside).unwrap();
++        fs::write(beside.join("file"), b"").unwrap();
++        let made = process::Command::new("cmd")
++            .args(["/c", "mklink", "/J"])
++            .args([share.root.join("jump"), beside])
++            .output()
++            .unwrap();
++        assert!(made.status.success(), "{made:?}");
++        let fs = share.served();
++        let jump = fs.lookup(CTX, fuse::ROOT_ID, c"jump").unwrap();
++        assert_eq!(owner(&jump.attr), (0, 0));
++        // What is behind it on the same volume does, as the guest's boot gives it too.
++        assert_eq!(owner_of(&fs, jump.inode, c"file"), (1000, 1001));
++    }
++
++    #[test]
++    fn an_entry_on_another_volume_does_not_take_the_shares_owner() {
++        let share = Share::new("owner-volume");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let mut fs = share.served();
++        // Entries take their volume from the root's inode, which keeps the real serial.
++        fs.root_volume_serial ^= 1;
++        assert_eq!(owner_of(&fs, fuse::ROOT_ID, c"sub"), (0, 0));
++    }
++
++    #[test]
++    fn a_read_only_share_reports_the_stored_owner_and_refuses_a_chown() {
++        let share = Share::new("owner-read-only");
++        write_lx_metadata(&share.root, (Some(1000), Some(1001), None)).unwrap();
++        let cfg = Config {
++            root_dir: share.root.to_str().unwrap().to_owned(),
++            ..Default::default()
++        };
++        let fs = PassthroughFsRo::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
++        fs.init(FsOptions::empty()).unwrap();
++        let mut attr: stat64 = unsafe { mem::zeroed() };
++        attr.st_uid = 7;
++        refused(
++            fs.setattr(CTX, fuse::ROOT_ID, attr, None, SetattrValid::UID),
++            crate::virtio::linux_errno::erofs(),
++            "a read-only share was given away",
++        );
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap();
++        assert_eq!(owner(&sub.attr), (1000, 1001));
++    }
++
+     #[test]
+     fn a_symlinks_metadata_stays_on_the_link() {
+         let share = Share::new("lx-symlink");

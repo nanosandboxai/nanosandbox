@@ -116,8 +116,9 @@ trap cleanup EXIT
 
 # ─── Version + download ──────────────────────────────────────────────────────
 
-# Newest stable product release; SDK releases (`sdk-*`) share the repository
-# and are skipped. Falls back to the newest non-SDK prerelease.
+# Newest stable product release: a tag of `v` and a digit. Other releases share
+# the repository (`sdk-v*`, `windows-deps-v*`, `desktop-stable`). Falls back to
+# the newest product prerelease.
 resolve_latest_tag() {
     local tag
     tag="$(
@@ -129,7 +130,7 @@ resolve_latest_tag() {
             | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
             || true
     )"
-    if [[ -n "$tag" && "$tag" != sdk-* ]]; then
+    if [[ "$tag" =~ ^v[0-9] ]]; then
         printf '%s\n' "$tag"
         return 0
     fi
@@ -140,7 +141,7 @@ resolve_latest_tag() {
         2>/dev/null \
         | grep '"tag_name":' \
         | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
-        | grep -v '^sdk-' \
+        | grep -E '^v[0-9]' \
         | head -n 1 \
         || true
 }

@@ -45,7 +45,9 @@ sha() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
-SANDBOX="$(mktemp -d)"
+# A name that the clean-up of the Mac mini knows (scripts/ci/clean-runner.py):
+# macOS ignores TMPDIR for a bare `mktemp -d`.
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/nanosb-desktop.test.XXXXXX")"
 cleanup() { [ -n "${SANDBOX:-}" ] && [ -d "$SANDBOX" ] && rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 

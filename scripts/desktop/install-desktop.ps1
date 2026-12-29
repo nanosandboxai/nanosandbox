@@ -34,7 +34,7 @@
   Environment variables (each also a parameter):
     NANOSB_VERSION            -Version     release to install, with or without a
                                            leading v (default: the latest product
-                                           release; sdk-* releases are skipped)
+                                           release; other releases are skipped)
     RELEASE_REPO              -Repo        GitHub repository
                                            (default: nanosandboxai/nanosandbox)
     NANOSB_DESKTOP_ASSET      -Asset       a local setup.exe used instead of
@@ -90,11 +90,12 @@ function Get-ReleaseAssetUrl([string]$repo, [string]$tag, [string]$name) {
   return "https://github.com/$repo/releases/download/$tag/$name"
 }
 
-# The newest product release from tags listed newest first: sdk-* releases
-# share the repository and are skipped. '' when there is none.
+# The newest product release (a tag of v and a digit) from tags listed newest
+# first: sdk-v*, windows-deps-v* and desktop-stable share the repository.
+# '' when there is none.
 function Select-ProductTag([string[]]$tags) {
   foreach ($t in @($tags)) {
-    if ($t -and -not $t.StartsWith('sdk-')) { return $t }
+    if ($t -match '^v[0-9]') { return $t }
   }
   return ''
 }
