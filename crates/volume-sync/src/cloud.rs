@@ -80,13 +80,13 @@ impl Net {
             }
             e => Error::Unreachable(format!("{place} cannot be reached: {e}")),
         };
-        let answer = self.agent.run(request).map_err(&failed)?;
+        let answer = self.agent.run(request).map_err(failed)?;
         let (head, mut body) = answer.into_parts();
         let body = body.with_config().limit(limit).read_to_vec();
         Ok((
             head.status,
             head.headers,
-            Zeroizing::new(body.map_err(&failed)?),
+            Zeroizing::new(body.map_err(failed)?),
         ))
     }
 }
