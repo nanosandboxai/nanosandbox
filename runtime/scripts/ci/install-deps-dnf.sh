@@ -21,7 +21,8 @@ dnf install -y \
     cpio \
     patch \
     clang-devel \
-    glibc-static
+    glibc-static \
+    perl-core
 
 # Install Rust via rustup (Fedora's distro rust is too old for libkrun deps)
 if ! command -v rustc >/dev/null 2>&1; then
