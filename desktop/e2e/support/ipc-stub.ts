@@ -53,6 +53,7 @@ import { channelId } from "./channel";
 import type { DrawerTab } from "../../src/drawer";
 import type { NsbShell } from "../../src/components/nsb-shell";
 import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
+import type { HomeChoice } from "../../src/ipc/bindings/HomeChoice";
 import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
@@ -93,6 +94,10 @@ declare global {
     __NSB_RETRIES__?: number[];
     /** `store_save` calls (kind and input), in order. */
     __NSB_STORE_SAVES__?: { kind: string; input: EntryInput }[];
+    /** The project of a new sandbox has a home volume; `by` uses it now (null: it is free). */
+    __NSB_HOME__?: { by: string | null };
+    /** The answers `pane_retry` got about a home in use, in order. */
+    __NSB_HOME_ANSWERS__?: (HomeChoice | null)[];
     /** `agent_create` requests, in order (the sheet's picks: ids, never a value). */
     __NSB_CREATE_REQS__?: NewAgentReq[];
     /**
@@ -201,6 +206,7 @@ export type StubScreen =
   | "vol-empty"
   | "vol-new"
   | "vol-old"
+  | "vol-unshared"
   | "img"
   | "img-pull"
   | "img-nocap"
@@ -223,6 +229,7 @@ const SCREENS: readonly StubScreen[] = [
   "vol-empty",
   "vol-new",
   "vol-old",
+  "vol-unshared",
   "img",
   "img-pull",
   "img-nocap",
@@ -258,7 +265,7 @@ const BOOTSTRAP: AppBootstrap = {
     helper_socket: "~/.nanosandbox/desktop/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
-    capabilities: ["lifecycle", "pause", "restart", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
+    capabilities: ["lifecycle", "pause", "restart", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "shared_volumes", "secrets", "snapshots", "fs_write_relay"],
     source: "SpawnedBundled",
     compatible: true,
     runtime_exe: "nanosb-runtime",
@@ -1004,8 +1011,9 @@ class StubBackend {
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
     this.pages = new PagesStub(PROJECT, BOOTSTRAP);
-    // `vol-empty` / `vol-new`: no volume yet; `vol-old`: a helper from before `host_volumes`.
-    const mode = screen === "vol-old" ? "old" : screen === "vol-empty" || screen === "vol-new" ? "empty" : "sketch";
+    // `vol-empty` / `vol-new`: no volume yet; `vol-old`: a helper from before `host_volumes`;
+    // `vol-unshared`: one from before `shared_volumes`, which has only the others.
+    const mode = screen === "vol-old" ? "old" : screen === "vol-empty" || screen === "vol-new" ? "empty" : screen === "vol-unshared" ? "unshared" : "sketch";
     this.volumes = new VolumesStub(running, mode);
   }
 
@@ -1035,9 +1043,23 @@ class StubBackend {
     // `stub/fail-once`: the create fails at Guest boot (after its spawn);
     // a Retry (`pane_retry`) then creates it again in the same pane.
     const failAt = req.model === "stub/fail-once" ? ids.indexOf("guest") : -1;
+    // The home it would get is in use and nobody asked (`home_volume::create`).
+    const by = window.__NSB_HOME__?.by;
+    if (by && req.project !== null && req.home_volume === "auto") {
+      this.retryable.set(id, req);
+      void this.meetHomeInUse(id, at(0), by);
+      return id;
+    }
     if (failAt >= 0) this.retryable.set(id, req);
     void this.walk(id, ids, at, loading, failAt, 250);
     return id;
+  }
+
+  private async meetHomeInUse(id: number, startup: StartupProgress, by: string): Promise<void> {
+    await delay(250);
+    this.creating.delete(id);
+    const msg = `the home volume 'nanosandbox' of this project is in use by the sandbox '${by}', and only one can write to it`;
+    await this.updatePane(id, { status: { kind: "Error", msg }, startup: { ...startup, home_in_use: { volume: "nanosandbox", by } } });
   }
 
   /**
@@ -1076,7 +1098,11 @@ class StubBackend {
         store_problem: null
       };
     }
-    return { errors, notes, credentials };
+    const used = req.project !== null ? window.__NSB_HOME__ : undefined;
+    const inUse = used?.by != null;
+    const answer: CreateCheck = { errors, notes, credentials };
+    if (used) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
+    return answer;
   }
 
   /** Walk pane `id` through `ids` from the second step; at `failAt` (≥ 0) the create fails there instead. */
@@ -1102,7 +1128,7 @@ class StubBackend {
   }
 
   /** `pane_retry`: a failed create of the stub is created again in its pane (and succeeds). */
-  private retry(id: number): null {
+  private retry(id: number, home: HomeChoice | null): null {
     const p = this.snap.panes.find((x) => x.id === id);
     const req = this.retryable.get(id);
     if (!p || p.status.kind !== "Error" || !p.startup || !req) {
@@ -1110,6 +1136,7 @@ class StubBackend {
     }
     this.retryable.delete(id);
     (window.__NSB_RETRIES__ ??= []).push(id);
+    if (p.startup.home_in_use) (window.__NSB_HOME_ANSWERS__ ??= []).push(home);
     const folder = req.project !== null && req.project_mode === "folder";
     const ids = createStepIds(req.project !== null && !folder, req.headless_prompt === null);
     const at = (i: number) => startupAt(ids, i, Date.now());
@@ -1543,7 +1570,9 @@ class StubBackend {
         // other screen) is a runtime without it, like the sketch's screen 6.
         return this.screen === "img" || this.screen === "img-pull"
           ? { ...BOOTSTRAP, runtime: { ...BOOTSTRAP.runtime, capabilities: [...BOOTSTRAP.runtime.capabilities, "images"] } }
-          : BOOTSTRAP;
+          : this.screen === "vol-unshared"
+            ? { ...BOOTSTRAP, runtime: { ...BOOTSTRAP.runtime, capabilities: BOOTSTRAP.runtime.capabilities.filter((c) => c !== "shared_volumes") } }
+            : BOOTSTRAP;
       case "sandboxes_list":
         return { revision: this.revision, rows: this.rows } satisfies SandboxList;
       case "workspace_snapshot":
@@ -1623,7 +1652,7 @@ class StubBackend {
       case "pane_session_delete":
         return this.deleteSession(id, args.sessionId);
       case "pane_retry":
-        return this.retry(id);
+        return this.retry(id, (args.home ?? null) as HomeChoice | null);
       case "pane_look_now":
         return null;
       case "pane_changed_files":
@@ -1803,7 +1832,7 @@ export function installStub(value: string): StubScreen | null {
 /** Put the mounted shell into the sketch screen's state. */
 export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
-  if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old") shell.view = "volumes";
+  if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old" || screen === "vol-unshared") shell.view = "volumes";
   if (screen === "img" || screen === "img-pull" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "env") shell.view = "environment";

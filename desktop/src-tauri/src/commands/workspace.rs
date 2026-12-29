@@ -949,6 +949,15 @@ impl Workspace {
         }
     }
 
+    /// Pane `id`'s create stopped because the home it would get is in use: it asks
+    /// how to go on, until the next try.
+    pub fn ask_home(&self, id: u32, used: crate::home_volume::HomeInUse) {
+        let mut inner = self.lock();
+        if let Some(sp) = inner.store.get_mut(id).and_then(|p| p.startup.as_mut()) {
+            sp.home_in_use = Some(used);
+        }
+    }
+
     /// A Start failed ([`crate::commands::start`]): pane `id` is `Stopped`
     /// again (failed, `reason`), its active start-up step marked failed at
     /// `now_ms` and kept.

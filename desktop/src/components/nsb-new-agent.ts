@@ -45,7 +45,9 @@ import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
 import {
   BRANCH_PLACEHOLDER,
   FOLDER_HELP,
+  HOME_ANSWERS,
   HEADLESS_HELP,
+  type HomeAnswer,
   type TimeoutUnit,
   UNIT_SECS,
   addLineLeavesOut,
@@ -57,6 +59,9 @@ import {
   SOURCE_TEXT,
   droppedPicksNote,
   emptyRequest,
+  homeAnswerHelp,
+  homeInUse,
+  homeKept,
   knownPicks,
   missingKeysMessage,
   missingSecretMessage,
@@ -114,7 +119,8 @@ export interface CreatedDetail {
  * server checks it at once (its row then ends in Connect or Add token);
  * Create never waits for a check, and afterwards one notification names
  * the servers still waiting for the user.
- * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
+ * Fires `nsb-close`, `nsb-created` (detail: {@link CreatedDetail}) and
+ * `nsb-open-pane` (detail: the sandbox that uses the project's home).
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
@@ -144,8 +150,12 @@ export class NsbNewAgent extends LitElement {
     skills: { state: true },
     mcpServers: { state: true },
     setupFrom: { state: true },
-    files: { state: true }
+    files: { state: true },
+    homeAnswer: { state: true }
   };
+
+  /** What to do when another sandbox uses the project's home; asked only then. */
+  homeAnswer: HomeAnswer = "copy";
 
   /** The runtime files sandboxes need that are missing (`runtime_files`): Create waits for them. */
   files: RuntimeFiles | null = null;
@@ -409,6 +419,7 @@ export class NsbNewAgent extends LitElement {
       ...this.initial
     };
     this.modeTouched = this.initial.project_mode !== undefined;
+    this.homeAnswer = this.req.home_volume === "off" ? "off" : "copy";
     this.typed.clear();
     this.resourcesOpen = false;
     // Headless sends no permission level; a prefilled one is the Interactive choice.
@@ -525,7 +536,9 @@ export class NsbNewAgent extends LitElement {
     else if ("project" in patch) this.modeTouched = false;
     // A new model or mode changes the credentials that apply: the last answer is stale.
     const modeChanged = "headless_prompt" in patch && (patch.headless_prompt === null) !== (this.req.headless_prompt === null);
-    if ("model" in patch || modeChanged) this.markChecking();
+    // And another project has another home.
+    if ("model" in patch || "project" in patch || modeChanged) this.markChecking();
+    if ("project" in patch) this.homeAnswer = "copy";
     this.req = { ...this.req, ...patch };
     this.error = null;
     this.refresh(patch);
@@ -565,8 +578,8 @@ export class NsbNewAgent extends LitElement {
   }
 
   /**
-   * The last `agent_check` answer no longer fits (another agent, model or
-   * mode): drop it, so the Credentials row says Checking… and Create waits
+   * The last `agent_check` answer no longer fits (another agent, model,
+   * project or mode): drop it, so the Credentials row says Checking… and Create waits
    * instead of showing the previous answer; an answer still on its way is
    * ignored.
    */
@@ -591,6 +604,7 @@ export class NsbNewAgent extends LitElement {
       if (seq === this.checkSeq) {
         this.check = check;
         this.checking = false;
+        this.syncHome();
       }
     } catch (err) {
       clearTimeout(timer);
@@ -598,9 +612,48 @@ export class NsbNewAgent extends LitElement {
       if (seq === this.checkSeq) {
         this.check = { errors: [], notes: [] };
         this.checking = false;
+        this.syncHome();
       }
       console.warn(`nanosb: agent_check failed: ${toApiError(err).message}`);
     }
+  }
+
+  /** The request says what the sheet shows: the answer while the home is in use, else nothing special. */
+  private syncHome(): void {
+    const home_volume = this.check.home?.in_use ? this.homeAnswer : "auto";
+    if (home_volume !== this.req.home_volume) this.req = { ...this.req, home_volume };
+  }
+
+  private setHome(answer: HomeAnswer): void {
+    this.homeAnswer = answer;
+    this.syncHome();
+  }
+
+  /** The project's home: a question while another sandbox uses it, else at most one line. */
+  private renderHome() {
+    const home = this.check.home;
+    const kept = homeKept(home);
+    if (!this.req.project || !home) return nothing;
+    if (!home.in_use) return html`<p class="help home">${kept}</p>`;
+    const by = home.by;
+    return html`<p class="help home-used" role="note">
+        <span>${homeInUse(projectName(this.req.project), by)}</span>
+        ${by && home.has_pane ? html`<nsb-button size="sm" variant="outline" @click=${() => this.openInstead(by)}>Open ${by}</nsb-button>` : nothing}
+      </p>
+      ${this.lab("Home", "home")}
+      <nsb-segmented
+        id="home"
+        label="Home"
+        .options=${HOME_ANSWERS}
+        .value=${this.homeAnswer}
+        @change=${(e: Event) => this.setHome(eventValue(e) === "off" ? "off" : "copy")}
+      ></nsb-segmented>
+      <p class="help">${homeAnswerHelp(this.homeAnswer)}</p>`;
+  }
+
+  /** Open the sandbox that uses the home, and create nothing. */
+  private openInstead(sandbox: string): void {
+    this.dispatchEvent(new CustomEvent<string>("nsb-open-pane", { detail: sandbox, bubbles: true, composed: true }));
   }
 
   /**
@@ -955,7 +1008,7 @@ export class NsbNewAgent extends LitElement {
           <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
         </div>
         ${this.setupFrom ? html`<p class="help setup">${setupHelp(this.setupFrom)}</p>` : nothing}
-        ${r.project ? this.renderProjectMode() : nothing}
+        ${this.renderHome()} ${r.project ? this.renderProjectMode() : nothing}
         ${folder
           ? nothing
           : html`${this.lab("Branch", "branch")}

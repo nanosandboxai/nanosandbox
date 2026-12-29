@@ -80,13 +80,14 @@ test("volumes_bulk_delete_skips_volumes_running_sandboxes_mount", async ({ page 
   await view.getByRole("row", { name: /scratch/ }).waitFor();
   await view.getByRole("table").getByRole("row").nth(1).focus();
   await page.keyboard.press("ControlOrMeta+a");
-  await expect(view.getByRole("group", { name: "Selection" })).toContainText("3 selected");
+  await expect(view.getByRole("group", { name: "Selection" })).toContainText("5 selected");
   await view.getByRole("group", { name: "Selection" }).getByRole("button", { name: "Delete" }).click();
   const host = view.locator("nsb-dialog.confirm");
-  await expect(page.getByRole("alertdialog", { name: "Delete 1 volume?" })).toBeVisible();
-  await expect(host).toContainText("Skipped: pg-data (mounted in running pg-test) and npm-cache (mounted in running web-preview).");
+  await expect(page.getByRole("alertdialog", { name: "Delete 2 volumes?" })).toBeVisible();
+  await expect(host).toContainText("Saved versions of shared volumes are deleted too.");
+  await expect(host).toContainText("Skipped: pg-data (mounted in running pg-test), npm-cache (mounted in running web-preview)");
   await host.getByRole("button", { name: "Delete" }).click();
-  await expect(toasts(page).first()).toContainText("1 volume removed, 2 skipped");
+  await expect(toasts(page).first()).toContainText("2 volumes removed, 3 skipped");
   await expect(view.getByRole("row", { name: /scratch/ })).toHaveCount(0);
 });
 

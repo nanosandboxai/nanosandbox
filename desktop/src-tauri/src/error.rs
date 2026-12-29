@@ -29,6 +29,9 @@ pub enum ApiErrorCode {
     /// never brings what git ignores: nothing was removed. The app says what
     /// was saved and offers Remove anyway.
     SavedWork,
+    /// Another sandbox writes to the home volume a new one would get, and only one
+    /// can. The app offers a copy or an empty home.
+    HomeInUse,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
     /// What the app sent can't be used (a value of the wrong form, text an

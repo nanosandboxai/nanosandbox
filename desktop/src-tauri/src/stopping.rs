@@ -38,12 +38,10 @@ fn step(id: &str, label: &str) -> StartupStep {
 
 /// The steps of a stop, Stopping the VM active at `now_ms`.
 pub fn for_stop(now_ms: u64) -> StartupProgress {
-    let mut p = StartupProgress {
-        steps: vec![
-            step(VM_STOP, "Stopping the VM"),
-            step(CLEANUP, "Cleaning up"),
-        ],
-    };
+    let mut p = StartupProgress::of(vec![
+        step(VM_STOP, "Stopping the VM"),
+        step(CLEANUP, "Cleaning up"),
+    ]);
     p.advance(VM_STOP, None, None, now_ms);
     p
 }
@@ -68,7 +66,7 @@ pub fn for_restart(now_ms: u64, from_stopped: bool) -> StartupProgress {
     );
     steps.push(step(ATTACH, ATTACH_STEP));
     let first = steps[0].id.clone();
-    let mut p = StartupProgress { steps };
+    let mut p = StartupProgress::of(steps);
     p.advance(&first, None, None, now_ms);
     p
 }

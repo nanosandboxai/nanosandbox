@@ -1,12 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NsbButton } from "@nanosandbox/ui/button";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
+import type { NsbMenu } from "@nanosandbox/ui/menu";
+import type { NsbSegmented } from "@nanosandbox/ui/segmented";
+import type { NsbSheet } from "@nanosandbox/ui/sheet";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
+import type { VolumeVersion } from "../src/ipc/bindings/VolumeVersion";
+
+const ON_DEVICE = { home_of: null, written_by: null, saved_at_ms: null, versions_error: null };
 
 const VOLUMES: VolumeRow[] = [
-  { name: "pg-data", backing: "disk-image · ext4", host_path: "/v/pg.img", used_bytes: 1.8 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3, mounted_in: ["pg-test:/var/lib/postgresql"] },
-  { name: "scratch", backing: "dir", host_path: "/v/scratch", used_bytes: 12 * 1024 ** 2, quota_bytes: null, mounted_in: [] }
+  { ...ON_DEVICE, name: "pg-data", kind: "disk_image", backing: "disk-image · ext4", host_path: "/v/pg.img", used_bytes: 1.8 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3, mounted_in: ["pg-test:/var/lib/postgresql"] },
+  { ...ON_DEVICE, name: "scratch", kind: "folder", backing: "dir", host_path: "/v/scratch", used_bytes: 12 * 1024 ** 2, quota_bytes: null, mounted_in: [] }
+];
+
+/** The home of a project, which web writes to, and a volume nobody has. */
+const SHARED: VolumeRow[] = [
+  { ...VOLUMES[0], name: "docs", kind: "shared", mounted_in: [] },
+  { ...VOLUMES[0], name: "shop", kind: "shared", home_of: "/code/shop", mounted_in: ["web:/home/developer"], written_by: "web", saved_at_ms: Date.now() - 2 * 3_600_000 }
 ];
 
 const OLD_HELPER =
@@ -20,7 +33,9 @@ const ipc = vi.hoisted(() => ({
   removeError: null as unknown,
   /** Resolves a held volume_list / volume_create. */
   gate: null as Promise<void> | null,
-  picked: null as string | null
+  picked: null as string | null,
+  versions: [] as VolumeVersion[],
+  restoreError: null as unknown
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -32,8 +47,30 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
+  const on = { home_of: null, written_by: null, saved_at_ms: null, versions_error: null };
   return {
     ...real,
+    volumeCreateShared: async (name: string, size: number) => {
+      ipc.calls.push(["volumeCreateShared", name, size]);
+    },
+    volumeSave: async (name: string): Promise<VolumeVersion> => {
+      ipc.calls.push(["volumeSave", name]);
+      if (ipc.gate) await ipc.gate;
+      const v = { id: "new", saved_at_ms: Date.now(), kept: true, notice: null };
+      ipc.versions = [v, ...ipc.versions];
+      return v;
+    },
+    volumeVersions: async (name: string) => {
+      ipc.calls.push(["volumeVersions", name]);
+      return ipc.versions;
+    },
+    volumeRestore: async (name: string, version: string) => {
+      ipc.calls.push(["volumeRestore", name, version]);
+      if (ipc.restoreError) throw ipc.restoreError;
+    },
+    volumeCopy: async (name: string, to: string) => {
+      ipc.calls.push(["volumeCopy", name, to]);
+    },
     volumeList: async () => {
       ipc.calls.push(["volumeList"]);
       if (ipc.gate) await ipc.gate;
@@ -44,7 +81,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.calls.push(["volumeCreate", name, quota, dir]);
       if (ipc.gate) await ipc.gate;
       if (ipc.createError) throw ipc.createError;
-      const row: VolumeRow = { name, backing: "dir", host_path: dir ?? `/v/${name}`, used_bytes: 0, quota_bytes: null, mounted_in: [] };
+      const row: VolumeRow = { ...on, name, kind: "folder", backing: "dir", host_path: dir ?? `/v/${name}`, used_bytes: 0, quota_bytes: null, mounted_in: [] };
       ipc.rows = [...ipc.rows, row];
       return row;
     },
@@ -64,7 +101,8 @@ const drawerLib = await import("../src/drawer");
 const { noticeStore } = await import("../src/notices");
 type El = InstanceType<typeof lib.NsbVolumes>;
 
-const ALL = ["lifecycle", "volumes", "host_volumes"];
+const UNSHARED = ["lifecycle", "volumes", "host_volumes"];
+const ALL = [...UNSHARED, "shared_volumes"];
 
 async function settle(el: El): Promise<void> {
   for (let i = 0; i < 3; i++) {
@@ -91,6 +129,11 @@ function reset(rows: VolumeRow[] = VOLUMES): void {
   ipc.removeError = null;
   ipc.gate = null;
   ipc.picked = null;
+  ipc.restoreError = null;
+  ipc.versions = [
+    { id: "c2", saved_at_ms: Date.now() - 2 * 3_600_000, kept: false, notice: "The last changes may be missing." },
+    { id: "c1", saved_at_ms: Date.now() - 26 * 3_600_000, kept: true, notice: null }
+  ];
 }
 
 async function mount(rows: VolumeRow[] = VOLUMES, caps: string[] = ALL): Promise<El> {
@@ -151,7 +194,9 @@ describe("nsb-volumes page states", () => {
   it("renders_the_table_with_icon_actions_and_the_count_after_a_read", async () => {
     const el = await mount();
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
-    expect(head).toEqual(["", "Name", "Backing", "Size / quota", "Mounted in", ""]);
+    expect(head).toEqual(["", "Name", "Kind", "Size / quota", "Mounted in", "Last saved", ""]);
+    const kinds = [...(el.shadowRoot?.querySelectorAll("tbody td:nth-child(3)") ?? [])].map((t) => t.textContent);
+    expect(kinds).toEqual(["On this device · disk image · ext4", "On this device · folder"]);
     expect(q(el, ".sub")?.textContent).toBe("2 volumes · 1.8 GB");
     const actions = [...(el.shadowRoot?.querySelectorAll("tbody nsb-icon-button") ?? [])].map((b) => b.getAttribute("label"));
     expect(actions).toEqual(["Browse pg-data", "Remove pg-data", "Browse scratch", "Remove scratch"]);
@@ -165,7 +210,7 @@ describe("nsb-volumes page states", () => {
   it("shows_the_empty_state_with_create_volume", async () => {
     const el = await mount([]);
     expect(text(el)).toContain("No volumes yet");
-    expect(text(el)).toContain("A volume is a named folder");
+    expect(text(el)).toContain("A volume keeps files on this device");
     expect(q(el, ".sub")?.textContent).toBe("0 volumes · 0 MB");
     expect(q(el, "table")).toBeNull();
     expect(q(el, "nsb-banner")).toBeNull();
@@ -261,6 +306,8 @@ describe("Create volume dialog", () => {
     el.openCreate();
     await settle(el);
     await typeName(el, "cache");
+    el.patchForm({ backing: "managed" });
+    await settle(el);
     ipc.calls = [];
     kitButton(createDialog(el), "Create").click();
     await settle(el);
@@ -298,7 +345,7 @@ describe("Create volume dialog", () => {
   });
 
   it("shows_quota_disabled_as_not_supported", async () => {
-    const el = await mount();
+    const el = await mount(VOLUMES, UNSHARED);
     el.openCreate();
     await settle(el);
     const quota = createDialog(el)?.querySelector<NsbTextField>('nsb-text-field[type="number"]');
@@ -311,6 +358,7 @@ describe("Create volume dialog", () => {
     el.openCreate();
     await settle(el);
     await typeName(el, "cache");
+    el.patchForm({ backing: "managed" });
     let open = (): void => undefined;
     ipc.gate = new Promise<void>((r) => (open = r));
     const first = el.submitCreate();
@@ -335,6 +383,7 @@ describe("Create volume dialog", () => {
     el.openCreate();
     await settle(el);
     await typeName(el, "half");
+    el.patchForm({ backing: "managed" });
     ipc.createError = { code: "Conflict", message: "an incomplete volume 'half' exists; remove it" };
     await el.submitCreate();
     await settle(el);
@@ -342,6 +391,142 @@ describe("Create volume dialog", () => {
     expect(createDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("An incomplete volume 'half' exists; remove it.");
     expect(q(el, "nsb-banner")).toBeNull();
     expect(noticeStore.items).toEqual([]);
+  });
+});
+
+describe("shared volumes", () => {
+  const menu = (el: El, name: string) => q<NsbMenu>(el, `nsb-menu[label="Actions for ${name}"]`);
+  const pick = async (el: El, name: string, value: string) => {
+    menu(el, name)?.dispatchEvent(new CustomEvent("select", { detail: { value } }));
+    await settle(el);
+  };
+  const sheet = (el: El) => q<NsbSheet>(el, "nsb-sheet");
+  const copyDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.copy");
+
+  it("says_whose_home_it_is_who_writes_and_when_it_was_saved", async () => {
+    const el = await mount(SHARED);
+    const [docs, shop] = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])];
+    const cells = (tr: Element) => [...tr.querySelectorAll("td")].slice(1, 6).map((t) => (t.textContent ?? "").trim());
+    expect(cells(docs)).toEqual(["docs", "On this device · shared", "1.8 GB / 10 GB", "—", "never"]);
+    expect(cells(shop)).toEqual(["shopHome of shop", "On this device · shared", "1.8 GB / 10 GB", "web:/home/developerweb writes to it", "2h ago"]);
+    expect(shop.querySelector(".more")?.getAttribute("title")).toBe("/code/shop");
+    expect(menu(el, "shop")?.items.map((i) => "label" in i && i.label)).toEqual(["Save a version", "Versions", "Copy"]);
+    // Its disk is nothing to browse.
+    expect(q(el, 'nsb-icon-button[label="Browse shop"]')).toBeNull();
+  });
+
+  it("an_older_helper_shows_the_others_and_says_what_is_missing", async () => {
+    const el = await mount(VOLUMES, UNSHARED);
+    expect(q<HTMLElement & { tone: string }>(el, "nsb-banner")?.tone).toBe("warning");
+    expect(q(el, "nsb-banner")?.textContent).toBe(lib.NO_SHARED_TEXT);
+    expect(el.shadowRoot?.querySelectorAll("tbody tr").length).toBe(2);
+    el.openCreate();
+    await settle(el);
+    expect(createDialog(el)?.querySelector<NsbSegmented>("nsb-segmented")?.options.map((o) => o.label)).toEqual(["Managed", "Existing folder"]);
+    expect(el.form?.backing).toBe("managed");
+  });
+
+  it("creates_one_of_the_chosen_size", async () => {
+    const el = await mount();
+    el.openCreate();
+    await settle(el);
+    await typeName(el, "data");
+    const size = createDialog(el)?.querySelector<NsbTextField>('nsb-row[label="Size"] nsb-text-field');
+    expect(size?.value).toBe("16");
+    el.patchForm({ size: "2000" });
+    await settle(el);
+    await el.submitCreate();
+    expect(ipc.calls.some((c) => c[0] === "volumeCreateShared")).toBe(false);
+    el.patchForm({ size: "8" });
+    await settle(el);
+    kitButton(createDialog(el), "Create").click();
+    await settle(el);
+    expect(ipc.calls).toContainEqual(["volumeCreateShared", "data", 8]);
+    expect(noticeStore.items[0]).toMatchObject({ title: "Volume data created", detail: "Shared, 8 GB" });
+  });
+
+  it("saves_a_version_once_and_says_so", async () => {
+    const el = await mount(SHARED);
+    let open = (): void => undefined;
+    ipc.gate = new Promise<void>((r) => (open = r));
+    await pick(el, "shop", "save");
+    expect(text(el)).toContain("Saving…");
+    expect(menu(el, "shop")?.items[0]).toMatchObject({ disabled: true });
+    await el.save("shop");
+    open();
+    await settle(el);
+    await settle(el);
+    expect(ipc.calls.filter((c) => c[0] === "volumeSave")).toEqual([["volumeSave", "shop"]]);
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Version of shop saved" });
+    expect(text(el)).not.toContain("Saving…");
+  });
+
+  it("lists_versions_and_restores_only_a_free_volume", async () => {
+    const el = await mount(SHARED);
+    await pick(el, "shop", "versions");
+    expect(sheet(el)?.open).toBe(true);
+    expect(sheet(el)?.textContent).toContain("web writes to this volume. Stop it to restore a version.");
+    expect(sheet(el)?.textContent).toContain("The last changes may be missing.");
+    const restore = () => [...(sheet(el)?.querySelectorAll<NsbButton>(".version nsb-button") ?? [])];
+    expect(restore().map((b) => b.disabled)).toEqual([true, true]);
+
+    await pick(el, "docs", "versions");
+    expect(restore().map((b) => b.disabled)).toEqual([false, false]);
+    restore()[1].click();
+    await settle(el);
+    expect(removeDialog(el)?.heading).toBe("Restore docs?");
+    expect(removeDialog(el)?.textContent).toContain("What it holds now is saved as a version first");
+    expect(ipc.calls.some((c) => c[0] === "volumeRestore")).toBe(false);
+    // Somebody started a sandbox with it meanwhile.
+    ipc.restoreError = { code: "Conflict", message: "volume 'docs' is in use by another sandbox" };
+    await el.confirmed();
+    await settle(el);
+    expect(removeDialog(el)?.querySelector('[role="alert"]')?.textContent).toContain("in use by another sandbox");
+    ipc.restoreError = null;
+    ipc.calls = [];
+    await el.confirmed();
+    await settle(el);
+    expect(ipc.calls).toEqual([["volumeRestore", "docs", "c1"], ["volumeList"], ["volumeVersions", "docs"]]);
+    expect(noticeStore.items[0]?.title).toBe("Volume docs restored");
+  });
+
+  it("copies_under_a_free_name", async () => {
+    expect(lib.copyName("My-App (copy 1)", [])).toBe("My-App-copy-1-copy");
+    expect(lib.copyName("docs", [{ ...SHARED[0], name: "docs-copy" }])).toBe("docs-copy-2");
+    const el = await mount(SHARED);
+    await pick(el, "docs", "copy");
+    const field = copyDialog(el)?.querySelector<NsbTextField>("nsb-text-field");
+    expect([copyDialog(el)?.heading, field?.value]).toEqual(["Copy docs", "docs-copy"]);
+    field?.dispatchEvent(new CustomEvent("input", { detail: { value: "shop" } }));
+    await settle(el);
+    expect(field?.error).toBe("A volume named shop already exists");
+    await el.submitCopy();
+    expect(ipc.calls.some((c) => c[0] === "volumeCopy")).toBe(false);
+    field?.dispatchEvent(new CustomEvent("input", { detail: { value: "docs-2" } }));
+    await settle(el);
+    kitButton(copyDialog(el), "Copy").click();
+    await settle(el);
+    expect(ipc.calls).toContainEqual(["volumeCopy", "docs", "docs-2"]);
+    expect(copyDialog(el)?.open).toBe(false);
+  });
+
+  it("remove_says_what_goes_with_it", async () => {
+    expect(lib.removeBody(SHARED[1])).toBe(
+      "Its files and all its saved versions are deleted. web cannot start without it. The next sandbox of shop starts with a new, empty home. This cannot be undone."
+    );
+    expect(lib.removeBody(SHARED[0])).toBe("Its files and all its saved versions are deleted. This cannot be undone.");
+    const el = await mount(SHARED);
+    el.picked = ["docs"];
+    await settle(el);
+    el.requestBulkDelete();
+    await settle(el);
+    expect(removeDialog(el)?.textContent).toContain("Saved versions of shared volumes are deleted too.");
+  });
+
+  it("says_when_the_versions_cannot_be_read", async () => {
+    const el = await mount([{ ...SHARED[0], versions_error: "io: disk error" }]);
+    const cell = q<HTMLElement>(el, "tbody td:nth-child(6)");
+    expect([cell?.textContent, cell?.title]).toEqual(["unknown", "io: disk error"]);
   });
 });
 

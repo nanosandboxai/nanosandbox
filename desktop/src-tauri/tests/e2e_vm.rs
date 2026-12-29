@@ -49,6 +49,10 @@
 //! saves the user's text, in a Folder sandbox and through the guest's save
 //! script in a sandbox with no project (Alpine BusyBox, Debian dash).
 //!
+//! One more covers the project's home volume: a second sandbox while the first writes to
+//! it stops with a question, starts with a copy, and the Volumes page's actions (list,
+//! save, versions, restore, copy, remove) work on the real volumes.
+//!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
 //! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
@@ -107,7 +111,7 @@ use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
 use vm_common::{
     create, create_shell, file_url, for_git, helper, hub, listed, recreate, run_and_expect,
-    shell_command, type_and_expect, wait_for, KillOnDrop,
+    shell_command, try_create, type_and_expect, wait_for, KillOnDrop,
 };
 
 const MARKER: &str = "nanosb-e2e-42";
@@ -1463,6 +1467,164 @@ fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
     eprintln!("supervisor {sup} killed: {forced:?}");
     let gone = nanosb_platform::process::ProcessHandle::open(vm).is_err();
     assert!(gone && down(&name), "its VM {vm} still runs");
+}
+
+/// The second sandbox of a project meets the home of the first: the user is asked, a copy
+/// has the files, and the Volumes page works on the real volumes.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_home_in_use_is_a_question_and_a_copy_has_its_files() {
+    use nanosb_desktop::commands::volumes as page;
+    use nanosb_desktop::error::ApiErrorCode;
+    use nanosb_desktop::home_volume::{HomeChoice, HomeInUse};
+
+    let status = helper();
+    let caps = status.capabilities.clone();
+    let socket = status.helper_socket.clone();
+    let client = nanosb_client::SandboxClient::connect(&socket).unwrap();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let state = tempfile::tempdir().unwrap();
+    // A name no other volume here has.
+    let volume = format!("home-e2e-{}", std::process::id());
+    let project = state.path().canonicalize().unwrap().join(&volume);
+    std::fs::create_dir(&project).unwrap();
+    let ws = Workspace::default();
+    let req = |home_volume| NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(project.clone()),
+        image: Some(hub("alpine:latest")),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        home_volume,
+        ..NewAgentReq::default()
+    };
+    let row = |name: &str| {
+        let rows = page::list(&client, &caps, &root).expect("the list");
+        rows.into_iter().find(|r| r.name == name)
+    };
+    let guard = |name: &str| KillOnDrop {
+        name: name.into(),
+        socket: socket.clone(),
+    };
+    let ask = |name: &str, line: &str, end: &str| {
+        run_and_expect(name, shell_command(), Some(line), "shell", |s| {
+            s.contains(end)
+        })
+    };
+
+    let (first, _) = create(
+        &status,
+        &ws,
+        state.path(),
+        &Mutex::default(),
+        &req(HomeChoice::Auto),
+    );
+    let first_guard = guard(&first);
+    ask(
+        &first,
+        "echo one > ~/kept; sync; echo did-$((6*7))",
+        "did-42",
+    );
+    let shown = row(&volume).expect("the home volume");
+    assert_eq!(shown.written_by.as_deref(), Some(first.as_str()));
+    assert_eq!(shown.home_of, project.to_str().map(str::to_string));
+    assert_eq!(shown.saved_at_ms, None);
+
+    // Nobody said what to do: nothing is made, and the pane asks.
+    let (second, pane, made) = try_create(&status, &ws, state.path(), &req(HomeChoice::Auto));
+    assert_eq!(made.unwrap_err().code, ApiErrorCode::HomeInUse);
+    let panes = ws.snapshot().panes;
+    let asked = panes.iter().find(|p| p.id == pane).unwrap();
+    let home = asked.startup.as_ref().unwrap().home_in_use.clone();
+    let by = Some(first.clone());
+    let used = HomeInUse {
+        volume: volume.clone(),
+        by,
+    };
+    assert_eq!(home, Some(used));
+    assert!(!nanosb_client::sandbox_dir(&second)
+        .join("config.json")
+        .exists());
+
+    // Where a disk in use cannot be cloned, the copy is made of a saved version, and that
+    // needs the sandbox stopped.
+    let clones = page::save(&client, &caps, &volume).is_ok();
+    if clones {
+        assert!(row(&volume).unwrap().saved_at_ms.is_some());
+        let kept = &page::versions(&client, &caps, &volume).unwrap()[0];
+        assert!(kept.kept);
+        let refused = page::restore(&client, &caps, &volume, &kept.id).unwrap_err();
+        assert_eq!(refused.code, ApiErrorCode::Conflict, "{refused:?}");
+
+        let (copy, _) = create(
+            &status,
+            &ws,
+            state.path(),
+            &Mutex::default(),
+            &req(HomeChoice::Copy),
+        );
+        let _copy_guard = guard(&copy);
+        let out = ask(
+            &copy,
+            "cat ~/kept; echo two > ~/kept; sync; echo did-$((6*7))",
+            "did-42",
+        );
+        assert!(out.contains("one"), "{out:?}");
+        let its = row(&format!("{volume} (copy 1)")).expect("the copy");
+        assert_eq!(its.written_by, Some(copy));
+        assert_eq!(its.home_of, None);
+    } else {
+        eprintln!("this disk cannot be cloned while it is in use: no copy of it is tried");
+    }
+    // An empty home is not a volume.
+    let (empty, _) = create(
+        &status,
+        &ws,
+        state.path(),
+        &Mutex::default(),
+        &req(HomeChoice::Off),
+    );
+    let empty_guard = guard(&empty);
+    let out = ask(&empty, "ls ~/kept; echo did-$((6*7))", "did-42");
+    assert!(out.contains("No such file"), "{out:?}");
+    drop(empty_guard);
+
+    // The first one ends: a version is saved, and what changed since comes back with it.
+    ask(
+        &first,
+        "echo three > ~/kept; sync; echo did-$((6*7))",
+        "did-42",
+    );
+    client.sandbox(first.clone()).stop(false).unwrap();
+    let ended = nanosb_host::supervisor::client::SupervisorClient::new(&first)
+        .wait_down(Duration::from_secs(60));
+    assert!(ended, "{first} still runs");
+    drop(first_guard);
+    let versions = page::versions(&client, &caps, &volume).unwrap();
+    assert!(!versions[0].kept, "saved at the stop: {versions:?}");
+    if let Some(earlier) = versions.iter().find(|v| v.kept) {
+        page::restore(&client, &caps, &volume, &earlier.id).unwrap();
+        let (again, _) = create(
+            &status,
+            &ws,
+            state.path(),
+            &Mutex::default(),
+            &req(HomeChoice::Auto),
+        );
+        let _again_guard = guard(&again);
+        let out = ask(&again, "cat ~/kept; echo did-$((6*7))", "did-42");
+        assert!(out.contains("one"), "{out:?}");
+    }
+
+    let other = format!("{volume}-copy");
+    page::copy(&client, &caps, &volume, &other).unwrap();
+    for name in [volume.clone(), format!("{volume} (copy 1)"), other] {
+        if row(&name).is_some() {
+            page::remove(&client, &caps, &name).unwrap();
+        }
+        assert_eq!(row(&name), None);
+    }
 }
 
 /// The host folder mounted at `target` in the sandbox at `dir`.

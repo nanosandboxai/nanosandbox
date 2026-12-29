@@ -186,6 +186,8 @@ export const RULES = {
   scrollback: { kind: "integer", min: SCROLLBACK.min, max: SCROLLBACK.max, step: 1000 } satisfies FieldRules,
   /** Volume quota (GB), integer ≥ 1 (the field is off in this build). */
   quotaGb: { kind: "integer", min: 1 } satisfies FieldRules,
+  /** The size of a shared volume's disk (GB): the runtime takes at most 1 TB. */
+  volumeSizeGb: { kind: "integer", min: 1, max: 1024, required: true } satisfies FieldRules,
   /** Sandbox / volume name. */
   name: { kind: "name", maxlength: NAME_MAX, validate: nameError } satisfies FieldRules,
   /** A secret's or a provider key's value: ≤ 32 KiB, no NUL. */

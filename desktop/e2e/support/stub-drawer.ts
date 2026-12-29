@@ -11,6 +11,7 @@ import type { LastRun } from "../../src/ipc/bindings/LastRun";
 import type { SandboxDetails } from "../../src/ipc/bindings/SandboxDetails";
 import type { SnapshotRow } from "../../src/ipc/bindings/SnapshotRow";
 import type { VolumeRow } from "../../src/ipc/bindings/VolumeRow";
+import type { VolumeVersion } from "../../src/ipc/bindings/VolumeVersion";
 import type { ImagePullEvent } from "../../src/ipc/bindings/ImagePullEvent";
 import type { ImageRow } from "../../src/ipc/bindings/ImageRow";
 
@@ -116,11 +117,41 @@ export const SNAPSHOTS: SnapshotRow[] = [
 ];
 
 
+/** What only a shared volume has. */
+const ON_DEVICE = { home_of: null, written_by: null, saved_at_ms: null, versions_error: null } as const;
+
+const sharedRow = (name: string, used: number, gb: number): VolumeRow => ({
+  ...ON_DEVICE,
+  name,
+  kind: "shared",
+  backing: "disk-image · ext4",
+  host_path: `~/.nanosandbox/volumes/${name}/disk.raw`,
+  used_bytes: used,
+  quota_bytes: gb * GIB,
+  mounted_in: []
+});
+
 export const VOLUMES: VolumeRow[] = [
-  { name: "pg-data", backing: "disk-image · ext4", host_path: "~/.nanosandbox/volumes/pg-data/disk.raw", used_bytes: 1.8 * GIB, quota_bytes: 10 * GIB, mounted_in: ["pg-test:/var/lib/postgresql"] },
-  { name: "npm-cache", backing: "dir", host_path: "~/.nanosandbox/volumes/npm-cache/data", used_bytes: 290 * MIB, quota_bytes: null, mounted_in: ["web-preview:/root/.npm"] },
-  { name: "scratch", backing: "dir", host_path: "~/.nanosandbox/volumes/scratch/data", used_bytes: 12 * MIB, quota_bytes: null, mounted_in: [] }
+  { ...ON_DEVICE, name: "pg-data", kind: "disk_image", backing: "disk-image · ext4", host_path: "~/.nanosandbox/volumes/pg-data/disk.raw", used_bytes: 1.8 * GIB, quota_bytes: 10 * GIB, mounted_in: ["pg-test:/var/lib/postgresql"] },
+  { ...ON_DEVICE, name: "npm-cache", kind: "folder", backing: "dir", host_path: "~/.nanosandbox/volumes/npm-cache/data", used_bytes: 290 * MIB, quota_bytes: null, mounted_in: ["web-preview:/root/.npm"] },
+  { ...ON_DEVICE, name: "scratch", kind: "folder", backing: "dir", host_path: "~/.nanosandbox/volumes/scratch/data", used_bytes: 12 * MIB, quota_bytes: null, mounted_in: [] },
+  { ...sharedRow("nanosandbox", 3.4 * GIB, 16), home_of: "/Users/me/devdone-labs/nanosandbox", mounted_in: ["claude-a3f9c1:/home/developer"], written_by: "claude-a3f9c1" },
+  sharedRow("datasets", 640 * MIB, 32)
 ];
+
+/** The versions of the stub's shared volumes, newest first. */
+const versions = (): Map<string, VolumeVersion[]> =>
+  new Map([
+    [
+      "nanosandbox",
+      [
+        { id: "c3", saved_at_ms: Date.now() - 2 * 3_600_000, kept: false, notice: null },
+        { id: "c2", saved_at_ms: Date.now() - 26 * 3_600_000, kept: true, notice: null },
+        { id: "c1", saved_at_ms: Date.now() - 3 * 86_400_000, kept: false, notice: "The last changes may be missing: the sandbox did not answer." }
+      ]
+    ],
+    ["datasets", [{ id: "d1", saved_at_ms: Date.now() - 6 * 86_400_000, kept: true, notice: null }]]
+  ]);
 
 /** volumes.rs `OLD_HELPER`: every volume call of a helper from before `host_volumes`. */
 export const OLD_HELPER =
@@ -130,16 +161,25 @@ export const OLD_HELPER =
  * The host's volumes, stateful: create adds a row (managed or on an existing
  * folder), remove drops one but refuses a volume a running sandbox mounts
  * (like the helper). `empty` starts with none; `old` is a helper from before
- * `host_volumes`, so every call fails with {@link OLD_HELPER}.
+ * `host_volumes`, so every call fails with {@link OLD_HELPER}. Shared volumes can
+ * be saved, copied and, while no sandbox writes to one, restored.
  */
 export class VolumesStub {
   private rows: VolumeRow[];
+  private readonly versions = versions();
 
   constructor(
     private readonly running: readonly string[],
-    private readonly mode: "sketch" | "empty" | "old"
+    private readonly mode: "sketch" | "empty" | "old" | "unshared"
   ) {
-    this.rows = mode === "empty" ? [] : [...VOLUMES];
+    this.rows = mode === "empty" ? [] : VOLUMES.filter((v) => mode !== "unshared" || v.kind !== "shared");
+  }
+
+  private save(name: string): VolumeVersion {
+    const saved = this.versions.get(name) ?? [];
+    const v: VolumeVersion = { id: `m${saved.length + 1}`, saved_at_ms: Date.now(), kept: true, notice: null };
+    this.versions.set(name, [v, ...saved]);
+    return v;
   }
 
   /** Answer the volume commands; `undefined` for any other. */
@@ -149,11 +189,15 @@ export class VolumesStub {
     const name = String(args.name);
     switch (cmd) {
       case "volume_list":
-        return this.rows;
+        return this.rows.map((r) => ({
+          ...r,
+          written_by: r.written_by !== null && this.running.includes(r.written_by) ? r.written_by : null,
+          saved_at_ms: this.versions.get(r.name)?.[0]?.saved_at_ms ?? null
+        }));
       case "volume_create": {
         if (this.rows.some((r) => r.name === name)) throw { code: "Conflict", message: `volume '${name}' already exists` };
         const dir = typeof args.dir === "string" ? args.dir : null;
-        const row: VolumeRow = { name, backing: "dir", host_path: dir ?? `~/.nanosandbox/volumes/${name}/data`, used_bytes: 0, quota_bytes: null, mounted_in: [] };
+        const row: VolumeRow = { ...ON_DEVICE, name, kind: "folder", backing: "dir", host_path: dir ?? `~/.nanosandbox/volumes/${name}/data`, used_bytes: 0, quota_bytes: null, mounted_in: [] };
         this.rows = [...this.rows, row];
         return row;
       }
@@ -161,6 +205,24 @@ export class VolumesStub {
         const users = (this.rows.find((r) => r.name === name)?.mounted_in ?? []).map((m) => m.split(":")[0]).filter((s) => this.running.includes(s));
         if (users.length > 0) throw { code: "Conflict", message: `volume '${name}' is mounted by running sandbox(es): ${users.join(", ")}; stop them first` };
         this.rows = this.rows.filter((r) => r.name !== name);
+        return null;
+      }
+      case "volume_create_shared":
+      case "volume_copy": {
+        const made = cmd === "volume_copy" ? String(args.newName) : name;
+        if (this.rows.some((r) => r.name === made)) throw { code: "Conflict", message: `volume '${made}' already exists` };
+        const from = this.rows.find((r) => cmd === "volume_copy" && r.name === name);
+        this.rows = [...this.rows, sharedRow(made, from?.used_bytes ?? 0, from?.quota_bytes ? from.quota_bytes / GIB : Number(args.sizeGb))];
+        return null;
+      }
+      case "volume_versions":
+        return this.versions.get(name) ?? [];
+      case "volume_save":
+        return this.save(name);
+      case "volume_restore": {
+        const by = this.rows.find((r) => r.name === name)?.written_by;
+        if (by && this.running.includes(by)) throw { code: "Conflict", message: `volume '${name}' is in use by another sandbox. Only one can write to it: stop that one first, attach it read-only, or use a copy` };
+        this.save(name);
         return null;
       }
       case "volume_browse":

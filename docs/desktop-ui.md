@@ -193,6 +193,7 @@ form uses it; the backend checks the same values again in
 | Memory (GB) | decimal (a `,` is the separator), step 0.5, 0.5 … the host's RAM; a saved or agent value off the step or above the RAM is adjusted, with a note under the field |
 | Timeout (s) | integer ≥ 1 (blank = none) |
 | Scrollback | integer 1,000 … 100,000 |
+| Shared volume size (GB) | integer 1 … 1,024 |
 | Sandbox / volume name | `name` kind, 1–63, not `.` / `..`, starts with a letter or digit |
 | Secret name | `env-name` kind, at most 63 |
 | Branch | `git-ref` kind + the `git check-ref-format` subset (no `..`, `//`, `@{`, leading `-`, a part starting with `.` or ending in `.lock`) |
