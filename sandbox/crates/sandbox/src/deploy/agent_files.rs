@@ -174,8 +174,8 @@ mod tests {
         }
     }
 
-    /// An agent that is started by hand in another one's sandbox writes its sign-in into
-    /// the home. The user is warned of it before the volume leaves the device.
+    /// A sign-in that is in a volume from before it was kept out is still on its disk. The
+    /// user is warned of it before the volume leaves the device.
     #[test]
     fn a_sign_in_in_a_volume_is_among_the_secrets_that_are_listed() {
         let rules = repo("guest/crates/exec-agent/src/secret_files.rs");

@@ -59,8 +59,8 @@ const PATHS: &[&str] = &[
     ".cargo/credentials.toml",
     ".gem/credentials",
     ".m2/settings.xml",
-    // The agents' own sign-ins, which are not meant to be in a volume at all: an agent
-    // that was started by hand, in the sandbox of another one, writes them there.
+    // The agents' own sign-ins, which are kept out of a home volume. One that is there
+    // from before, or in a volume at another place, is still on the disk.
     // (`sandbox::deploy::agent_files` names them for each agent.)
     ".claude/.credentials.json",
     ".claude/.claude.json",

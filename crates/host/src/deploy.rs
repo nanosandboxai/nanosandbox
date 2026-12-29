@@ -1896,6 +1896,7 @@ pub fn add_docker_data_mount(
             volume: None,
             required: false,
             on_top: Vec::new(),
+            keep_out: Vec::new(),
         });
     }
     Ok(())

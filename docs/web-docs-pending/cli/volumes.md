@@ -58,7 +58,11 @@ The conversations of your agents are in the home of the project. The next sandbo
 | Crush | No. They are in the sandbox's copy of your project |
 | Aider | It keeps no conversations |
 
-Your sign-ins are never in the home of the project. Each sandbox keeps them in its own folder on your device. If you start another agent by hand inside a sandbox, sign in there only if you accept that its sign-in is in the home; `nanosb volume secrets` shows it.
+A volume holds what belongs to the project: files, tools, settings and conversations. It holds no sign-ins. Agents and tools such as `gh`, `aws`, `az`, `gcloud`, `docker`, `kubectl`, `ssh` and `gpg` write their sign-in to the sandbox itself. It is there after a restart, and it is gone when you remove the sandbox. So you sign in again in a new sandbox. This is also true for an agent that you start by hand, and for a volume that you attach at `/home/developer` yourself. A volume at another path is yours: nothing in it is changed.
+
+Some programs keep a password in a single file: `.netrc`, `.npmrc`, `.git-credentials`, `.pypirc`, and the ones of Cargo, RubyGems and Maven. These files are still in the home. `nanosb volume secrets` lists them. It also lists a sign-in that an earlier version wrote into the home: the sandbox does not see it any more, but it is still on the disk.
+
+If the start says that a folder in the volume is a link, attach the volume at another path (`nanosb run --volume <name>:/v`), remove the link, and start again.
 
 Codex cannot archive a conversation in such a home. It says so, and the conversation stays.
 

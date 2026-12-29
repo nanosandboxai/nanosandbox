@@ -106,6 +106,8 @@ Without `required`, a disk image that cannot be locked or mounted gives a notice
 - **Before the program.** The disk is mounted before the first instruction of the sandbox's program, whatever the root is. If it cannot be mounted, the program does not run, and
   `failure` in `state.json` has the reason. A read-only ext4 disk that was not closed cleanly is refused, not mounted without its journal.
 - **In the guest it is like a [shared volume](../decisions/shared-volumes.md).** An empty disk gets what the sandbox has at the mount point. A disk over the user's home must belong to that user.
+- **At the home it gets no sign-ins.** A required disk that is written and lies at `/home/developer`, at the spec's `home` or at `/root` does not have the folders in which agents and known tools
+  sign in: at their places are folders of the sandbox's root ([which](../decisions/shared-volumes.md#no-sign-ins-of-anything-else)). The runtime does it by itself.
 - **On the host it is not one.** It is not looked for in `$NANOSB_HOME/volumes`, and no version is saved at the stop. The disk of a shared volume is refused: attach that by name.
 
 It must be formatted already, with the file system in `fstype`. It cannot lie over `/` or the guest agent (`/agent`). `options` are taken as given: pass `nodev` and `nosuid` for a disk that others have written, and `discard`

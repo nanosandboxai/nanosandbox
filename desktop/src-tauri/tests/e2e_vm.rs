@@ -1783,6 +1783,16 @@ fn each_agent_keeps_conversations_and_no_sign_in_in_the_home_volume() {
         files_with(&state, &new, &mut on_host);
         assert_eq!(on_host.len(), files.sign_ins.len(), "{agent}: {on_host:?}");
 
+        // Every agent and tool of the tables, started by hand here. What the own agent
+        // has is in its folder on the host.
+        let by_hand = format!(
+            "for d in {}; do echo {token}-hand > ~/$d/by-hand || exit 1; done; \
+             for d in {}; do echo {talk}-hand-{agent} > ~/$d/by-hand || exit 1; done; sync",
+            sandbox::deploy::kept_out().join(" "),
+            sandbox::deploy::all_conversations().join(" "),
+        );
+        t.run(&one, &by_hand);
+
         let Conversations::InHome(folders) = files.conversations else {
             t.stop(&one);
             continue;
@@ -1804,6 +1814,10 @@ fn each_agent_keeps_conversations_and_no_sign_in_in_the_home_volume() {
             let there = t.run(&two, &format!("cat ~/{folder}/sub/file"));
             assert_eq!(there.trim(), format!("{talk}-{agent}-{n}"));
         }
+        let hand = format!("grep -rl {talk}-hand-{agent} ~ | wc -l");
+        let hand = t.run(&two, &hand);
+        let all = sandbox::deploy::all_conversations().len();
+        assert_eq!(hand.trim(), all.to_string(), "{agent}");
         let found = t.run(&two, &format!("grep -rl {token} ~ 2>/dev/null || true"));
         assert_eq!(found, "", "{agent}: the sign-in of the first sandbox");
         t.stop(&two);
@@ -1847,6 +1861,7 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
     use nanosb_desktop::home_volume::HomeChoice;
     use nanosb_host::conversations::{in_home, Extent, NOT_RUNNING};
 
+    const CLAUDE: sandbox::AgentType = sandbox::AgentType::Claude;
     let t = Talks::new("talks-app");
     let copies = Copies::default();
     let dir = |s: &KillOnDrop| nanosb_client::sandbox_dir(&s.name);
@@ -1871,7 +1886,7 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
     };
 
     let one = t.sandbox("claude", HomeChoice::Auto);
-    assert!(in_home(&dir(&one)));
+    assert!(in_home(&dir(&one), CLAUDE));
     assert_eq!(list(&one), Ok(vec![]));
     let before = ask("claude", &dir(&one)).unwrap();
     talk(&one, "aaaa-1", "fix the login");
@@ -1935,7 +1950,7 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
     nanosb_desktop::commands::snapshots::fork(&client, &caps, &snap.id, &fork.name).unwrap();
     for sandbox in [&one, &fork] {
         runs(sandbox);
-        assert!(in_home(&dir(sandbox)), "{}", sandbox.name);
+        assert!(in_home(&dir(sandbox), CLAUDE), "{}", sandbox.name);
         assert_eq!(list(sandbox), Ok(vec!["fix the login".into()]));
         t.stop(sandbox);
     }
@@ -1951,7 +1966,9 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let mut strip = |config: &mut serde_json::Value| {
             for mount in config["mounts"].as_array_mut().unwrap() {
-                found += usize::from(mount.as_object_mut().unwrap().remove("on_top").is_some());
+                let mount = mount.as_object_mut().unwrap();
+                mount.remove("keep_out");
+                found += usize::from(mount.remove("on_top").is_some());
             }
         };
         match json["config_json"].as_str().map(str::to_string) {
@@ -1966,7 +1983,7 @@ fn conversations_in_a_home_volume_are_read_through_the_sandbox() {
     }
     assert_eq!(found, 2, "both files said where the conversations are");
     runs(&old);
-    assert!(!in_home(&dir(&old)));
+    assert!(!in_home(&dir(&old), CLAUDE));
     talk(&old, "eeee-5", "from before");
     assert_eq!(list(&old), Ok(vec!["from before".into()]));
     t.stop(&old);
