@@ -9,7 +9,7 @@ use nanosb_protocol::exec_v2::{self, kind, DetachPolicy, SessionInfo};
 use serde_json::{json, Value};
 
 use crate::serve::serve;
-use crate::session::{SessionRegistry, EXITED_RETENTION};
+use crate::session::{SessionRegistry, EXITED_RETENTION, MAX_SESSIONS};
 
 fn leaked_registry() -> &'static SessionRegistry {
     Box::leak(Box::new(SessionRegistry::new()))
@@ -384,6 +384,144 @@ fn reap_idle_sessions() {
     assert!(reg.info(&info.id).is_none());
 }
 
+/// Attach `h` to the session `id` from its current offset on.
+fn attach_now(h: &mut Host, reg: &SessionRegistry, id: &str) {
+    h.upgrade();
+    let since = reg.info(id).unwrap().offset;
+    h.v2_json(kind::SESSION_ATTACH, &json!({"id": id, "since": since}));
+    let (_, early) = h.v2_until(kind::SESSION_INFO);
+    h.early.extend_from_slice(&early);
+}
+
+/// Every frame that `h` has sent has been handled (they are, one by one).
+fn settle(h: &mut Host) {
+    h.v2_send(kind::SESSION_LIST, &[]);
+    while h.v2_recv().expect("frame").kind != kind::SESSION_LIST_RESP {}
+}
+
+#[test]
+fn a_session_takes_input_only_from_its_attached_client() {
+    for tty in [true, false] {
+        let reg = leaked_registry();
+        let mut a = Host::connect(reg);
+        a.upgrade();
+        // (A new size interrupts `read`.)
+        let script = "echo ready; while read x || [ -t 0 ]; do echo got-$x; [ \"$x\" = size ] && stty size; done; echo ended; sleep 30";
+        let mut request = sh(script);
+        request["tty"] = tty.into();
+        (request["cols"], request["rows"]) = (80.into(), 24.into());
+        a.v2_json(kind::SESSION_OPEN, &json!({ "request": request }));
+        let (f, early) = a.v2_until(kind::SESSION_INFO);
+        a.early.extend_from_slice(&early);
+        let info: SessionInfo = serde_json::from_slice(&f.payload).unwrap();
+        a.v2_until_output(b"ready");
+        a.v2_send(kind::STDIN, b"one\n");
+        a.v2_until_output(b"got-one");
+
+        let mut b = Host::connect(reg);
+        attach_now(&mut b, reg, &info.id);
+        // The older client is still connected; nothing it sends gets through.
+        a.v2_send(kind::STDIN, b"stale\n");
+        a.v2_json(kind::RESIZE, &json!({"cols": 11, "rows": 7}));
+        a.v2_json(kind::SIGNAL, &json!({"signal": libc::SIGKILL}));
+        a.v2_send(kind::STDIN_CLOSE, &[]);
+        a.v2_send(kind::KILL, &[]);
+        settle(&mut a);
+        assert!(alive(info.pid), "tty: {tty}");
+        // Nor does its end take the session from the newer one.
+        a.v2_send(kind::SESSION_DETACH, &[]);
+        settle(&mut a);
+        assert!(reg.info(&info.id).unwrap().attached);
+
+        b.v2_send(kind::STDIN, b"two\n");
+        let mut seen = b.v2_until_output(b"got-two");
+        if tty {
+            b.v2_send(kind::STDIN, b"size\n");
+            seen.extend(b.v2_until_output(b"24 80"));
+            b.v2_json(kind::RESIZE, &json!({"cols": 90, "rows": 30}));
+            b.v2_send(kind::STDIN, b"size\n");
+            b.v2_until_output(b"30 90");
+        } else {
+            b.v2_send(kind::STDIN_CLOSE, &[]);
+            b.v2_until_output(b"ended");
+        }
+        let seen = String::from_utf8(seen).unwrap();
+        assert!(!seen.contains("stale"), "tty: {tty}: {seen}");
+        b.v2_send(kind::KILL, &[]);
+        assert!(wait_until(Duration::from_secs(3), || !alive(info.pid)));
+    }
+}
+
+/// Input that the program has not taken yet waits only as long as its client is
+/// the attached one.
+#[test]
+fn input_that_waits_ends_with_its_attachment() {
+    for tty in [true, false] {
+        let reg = leaked_registry();
+        let mut a = Host::connect(reg);
+        a.upgrade();
+        let mut request = sh("stty raw -echo 2>/dev/null; echo ready; exec sleep 300");
+        request["tty"] = tty.into();
+        a.v2_json(kind::SESSION_OPEN, &json!({ "request": request }));
+        let (f, early) = a.v2_until(kind::SESSION_INFO);
+        a.early.extend_from_slice(&early);
+        let info: SessionInfo = serde_json::from_slice(&f.payload).unwrap();
+        a.v2_until_output(b"ready");
+        // More than the terminal or the pipe holds.
+        a.v2_send(kind::STDIN, &vec![b'x'; 1 << 20]);
+        a.v2_send(kind::KILL, &[]);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(alive(info.pid), "tty: {tty}: the input waits");
+
+        let mut b = Host::connect(reg);
+        attach_now(&mut b, reg, &info.id);
+        settle(&mut a);
+        assert!(alive(info.pid), "tty: {tty}: the KILL came too late");
+        b.v2_send(kind::KILL, &[]);
+        assert!(wait_until(Duration::from_secs(3), || !alive(info.pid)));
+    }
+}
+
+/// Clients that attach at the same moment: exactly one can type.
+#[test]
+fn of_many_that_attach_at_once_one_can_type() {
+    const CLIENTS: usize = 50;
+    let reg = leaked_registry();
+    let mut opener = Host::connect(reg);
+    let info = open_session(
+        &mut opener,
+        "stty -echo; echo ready; while read x; do echo got-$x; done",
+        DetachPolicy::default(),
+    );
+    opener.v2_until_output(b"ready");
+    let start = std::sync::Barrier::new(CLIENTS);
+    let all_attached = std::sync::Barrier::new(CLIENTS);
+    std::thread::scope(|scope| {
+        for n in 0..CLIENTS {
+            let (start, all_attached, id) = (&start, &all_attached, &info.id);
+            scope.spawn(move || {
+                let mut h = Host::connect(reg);
+                h.upgrade();
+                start.wait();
+                h.v2_json(kind::SESSION_ATTACH, &json!({"id": id, "since": 0}));
+                h.v2_until(kind::SESSION_INFO);
+                settle(&mut h);
+                all_attached.wait();
+                h.v2_send(kind::STDIN, format!("client{n}\n").as_bytes());
+                settle(&mut h);
+            });
+        }
+    });
+    let mut last = Host::connect(reg);
+    last.upgrade();
+    last.v2_json(kind::SESSION_ATTACH, &json!({"id": info.id, "since": 0}));
+    last.v2_until(kind::SESSION_INFO);
+    last.v2_send(kind::STDIN, b"end\n");
+    let seen = String::from_utf8(last.v2_until_output(b"got-end")).unwrap();
+    assert_eq!(seen.matches("got-client").count(), 1, "{seen}");
+    reg.close(&info.id).unwrap();
+}
+
 /// A time that comes long after the handshake waited while the guest was paused. (The
 /// time of this computer is told: nothing is set.)
 #[test]
@@ -399,6 +537,108 @@ fn a_time_that_comes_late_is_said_to_be_late() {
         let (f, _) = a.v2_until(kind::CLOCK_CHECKED);
         let done: exec_v2::ClockChecked = serde_json::from_slice(&f.payload).unwrap();
         assert_eq!((done.late, done.set), (late, false), "{done:?}");
+    }
+}
+
+/// Try to open a session: its info, or the error and the exit code.
+fn try_open(h: &mut Host, cmd: &str) -> Result<SessionInfo, (String, i64)> {
+    h.upgrade();
+    h.v2_json(kind::SESSION_OPEN, &json!({ "request": sh(cmd) }));
+    let mut error = None;
+    loop {
+        let f = h.v2_recv().expect("frame");
+        let said = |f: &exec_v2::Frame| serde_json::from_slice::<Value>(&f.payload).unwrap();
+        match f.kind {
+            kind::SESSION_INFO => return Ok(serde_json::from_slice(&f.payload).unwrap()),
+            kind::ERROR => error = Some(said(&f)["message"].as_str().unwrap().to_string()),
+            // (Of a session that ends at once, before its info.)
+            kind::EXIT if error.is_none() => {}
+            kind::EXIT => return Err((error.unwrap(), said(&f)["code"].as_i64().unwrap())),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn only_so_many_sessions_are_open_at_once() {
+    let reg = leaked_registry();
+    // More than there may be, all at the same moment.
+    let start = &std::sync::Barrier::new(MAX_SESSIONS + 5);
+    let opened: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..MAX_SESSIONS + 5)
+            .map(|_| {
+                scope.spawn(move || {
+                    let mut h = Host::connect(reg);
+                    start.wait();
+                    let opened = try_open(&mut h, "exec sleep 300");
+                    (h, opened)
+                })
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let refused: Vec<_> = opened.iter().filter_map(|(_, o)| o.clone().err()).collect();
+    assert_eq!((refused.len(), reg.list().len()), (5, MAX_SESSIONS));
+    for (error, code) in refused {
+        assert!(error.contains("too many sessions: 16"), "{error}");
+        assert_eq!(code, 127);
+    }
+    // Plain commands are not sessions.
+    let mut plain = Host::connect(reg);
+    plain.v1_send(&sh("echo hi"));
+    assert_eq!(plain.v1_collect(), ("hi\n".to_string(), 0));
+    // A closed one makes room.
+    let ids: Vec<_> = reg.list().into_iter().map(|s| s.id).collect();
+    reg.close(&ids[0]).unwrap();
+    let mut h = Host::connect(reg);
+    try_open(&mut h, "exec sleep 300").unwrap();
+    // A start that fails keeps none.
+    reg.close(&ids[1]).unwrap();
+    let mut h = Host::connect(reg);
+    h.upgrade();
+    let request = json!({"command": "/none/such"});
+    h.v2_json(kind::SESSION_OPEN, &json!({ "request": request }));
+    while h.v2_recv().expect("frame").kind != kind::EXIT {}
+    let mut h = Host::connect(reg);
+    try_open(&mut h, "exec sleep 300").unwrap();
+    for s in reg.list() {
+        reg.close(&s.id).unwrap();
+    }
+}
+
+#[test]
+fn exited_sessions_make_room_the_oldest_first() {
+    let reg = leaked_registry();
+    let mut hosts = Vec::new();
+    let mut open = |cmd: &str| {
+        let mut h = Host::connect(reg);
+        let info = try_open(&mut h, cmd).unwrap();
+        hosts.push(h);
+        info.id
+    };
+    let ended = |id: &str| {
+        let exited = || reg.info(id).unwrap().exited.is_some();
+        assert!(wait_until(Duration::from_secs(3), exited));
+    };
+    // The one that was opened first exits last.
+    let late = open("read x");
+    let early = open("exit 3");
+    ended(&early);
+    let running: Vec<_> = (2..MAX_SESSIONS).map(|_| open("exec sleep 300")).collect();
+    let mut h = Host::connect(reg);
+    h.upgrade();
+    h.v2_json(kind::SESSION_ATTACH, &json!({"id": late, "since": 0}));
+    h.v2_until(kind::SESSION_INFO);
+    h.v2_send(kind::STDIN_CLOSE, &[]);
+    ended(&late);
+
+    open("exec sleep 300");
+    assert!(reg.info(&early).is_none() && reg.info(&late).is_some());
+    open("exec sleep 300");
+    assert!(reg.info(&late).is_none());
+    assert!(running.iter().all(|id| reg.info(id).is_some()));
+    for s in reg.list() {
+        reg.close(&s.id).unwrap();
     }
 }
 

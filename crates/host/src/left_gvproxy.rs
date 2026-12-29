@@ -30,13 +30,15 @@ fn row(line: &str) -> Option<(i32, i32, &str)> {
     Some((pid.parse().ok()?, parent.parse().ok()?, command.trim()))
 }
 
-/// `<path>/gvproxy --listen-vfkit unixgram:///tmp/nanosb-<id>-vfkit.sock -listen
-/// unix:///tmp/nanosb-<id>-control.sock …`, with one id, a UUID.
+/// `<path>/gvproxy --listen-vfkit unixgram:///tmp/nanosb-<id>/vfkit.sock -listen
+/// unix:///tmp/nanosb-<id>/control.sock …`, with one id, a UUID. Up to v0.4.0 it was
+/// `nanosb-<id>-vfkit.sock` and `nanosb-<id>-control.sock`.
 fn is_ours(command: &str) -> bool {
     let id = || {
         let (program, args) = command.split_once(" --listen-vfkit unixgram:///tmp/nanosb-")?;
-        let (id, rest) = args.split_once("-vfkit.sock ")?;
-        let control = format!("-listen unix:///tmp/nanosb-{id}-control.sock");
+        let (before, rest) = args.split_once("vfkit.sock ")?;
+        let id = before.strip_suffix(['/', '-'])?;
+        let control = format!("-listen unix:///tmp/nanosb-{before}control.sock");
         (program.ends_with("/gvproxy") && rest.starts_with(&control)).then_some(id)
     };
     let uuid = |id: &str| {
@@ -55,11 +57,16 @@ mod tests {
     fn only_a_sandboxs_gvproxy_without_an_owner_is_a_left_one() {
         const ID: &str = "5e3ab8d0-6c51-4a0e-9a57-0d2f1c3b4a59";
         let ours = |id: &str, control: &str| {
-            format!("/My Home/bin/gvproxy --listen-vfkit unixgram:///tmp/nanosb-{id}-vfkit.sock -listen unix:///tmp/nanosb-{control}-control.sock -ssh-port -1 --notification unix:///tmp/nanosb-{id}-notify.sock")
+            format!("/My Home/bin/gvproxy --listen-vfkit unixgram:///tmp/nanosb-{id}/vfkit.sock -listen unix:///tmp/nanosb-{control}/control.sock -ssh-port -1 --notification unix:///tmp/nanosb-{id}/notify.sock")
         };
         let list = [
             "    1     0 /sbin/launchd".to_string(),
             format!("  100     1 {}", ours(ID, ID)),
+            // Of v0.4.0.
+            format!(
+                "  101     1 {}",
+                ours(ID, ID).replace("/vfkit.", "-vfkit.").replace("/control.", "-control.")
+            ),
             // Its supervisor runs.
             "  200     1 /h/bin/nanosb __supervise web {}".to_string(),
             format!("  201   200 {}", ours(ID, ID)),
@@ -74,6 +81,6 @@ mod tests {
             "  404     1 grep gvproxy".to_string(),
             "garbage".to_string(),
         ];
-        assert_eq!(in_list(&list.join("\n")), [100, 301]);
+        assert_eq!(in_list(&list.join("\n")), [100, 101, 301]);
     }
 }

@@ -22,6 +22,10 @@ use tracing::{debug, info, warn};
 
 /// Guest IP address assigned by gvproxy DHCP.
 pub const GUEST_IP: &str = super::DEFAULT_GUEST_IP;
+/// Where gvproxy answers DNS queries.
+pub const GATEWAY_IP: &str = "192.168.127.1";
+/// How long gvproxy has for making its socket.
+const READY: Duration = Duration::from_secs(5);
 
 /// Build the JSON body for a gvproxy `/services/forwarder/expose` request.
 fn forward_body(host_port: u16, remote_host: &str, guest_port: u16, protocol: &str) -> String {
@@ -43,8 +47,41 @@ pub struct GvproxyInstance {
     control_socket_path: PathBuf,
     /// Path to the notification socket (for VM readiness events).
     notification_socket_path: PathBuf,
+    /// The folder of the three, removed once gvproxy has ended.
+    _dir: SocketDir,
     /// The sandbox's ports are published.
     pub(super) published: bool,
+}
+
+/// The folder of a gvproxy's sockets, which only this user can enter. Dropped, it is
+/// removed.
+struct SocketDir(PathBuf);
+
+impl SocketDir {
+    /// `/tmp/nanosb-<sandbox_id>`: below `/tmp`, as a socket's path may have 103
+    /// bytes on macOS and a sandbox's own folder can be longer than that. One that a
+    /// killed run left is replaced; another user's is an error.
+    fn new(sandbox_id: &str) -> Result<Self, String> {
+        let path = PathBuf::from(format!("/tmp/nanosb-{sandbox_id}"));
+        let failed = |e: std::io::Error| format!("gvproxy's folder {}: {e}", path.display());
+        match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // (An error when anything is there again.)
+        builder.create(&path).map_err(failed)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            debug!("Failed to remove {}: {}", self.0.display(), e);
+        }
+    }
 }
 
 impl GvproxyInstance {
@@ -237,7 +274,7 @@ impl GvproxyInstance {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Stop the gvproxy process and clean up socket files.
+    /// Stop the gvproxy process.
     ///
     /// Sends SIGTERM first for graceful shutdown, then escalates to SIGKILL
     /// after a timeout. Uses non-blocking waits to avoid hanging in Drop.
@@ -290,19 +327,6 @@ impl GvproxyInstance {
                         debug!("Failed to wait for gvproxy after SIGKILL: {}", e);
                         break;
                     }
-                }
-            }
-        }
-
-        // Clean up socket files
-        for path in [
-            &self.socket_path,
-            &self.control_socket_path,
-            &self.notification_socket_path,
-        ] {
-            if path.exists() {
-                if let Err(e) = std::fs::remove_file(path) {
-                    debug!("Failed to remove gvproxy socket {}: {}", path.display(), e);
                 }
             }
         }
@@ -385,27 +409,32 @@ impl GvproxyManager {
 
     /// Start a gvproxy instance for the given sandbox.
     ///
-    /// Creates a unique Unix datagram socket at `/tmp/nanosb-{sandbox_id}-vfkit.sock`
-    /// and a control socket at `/tmp/nanosb-{sandbox_id}-control.sock` for the
-    /// HTTP API (port forwarding, DNS zones, etc.).
-    pub fn start(sandbox_id: &str) -> Result<GvproxyInstance, String> {
-        let binary = Self::find_binary().ok_or_else(|| "gvproxy binary not found".to_string())?;
+    /// It makes a Unix datagram socket `vfkit.sock` for the VM and `control.sock`
+    /// for the HTTP API (port forwarding, DNS zones, etc.) in its [`SocketDir`].
+    ///
+    /// `limits` are the arguments that limit where the guest's traffic may go
+    /// (`outbound::gvproxy_args`). With any, a gvproxy that does not know them or is
+    /// not ready in time is an error.
+    pub fn start(sandbox_id: &str, limits: &[String]) -> Result<GvproxyInstance, String> {
+        let binary = Self::find_binary().ok_or_else(|| match limits {
+            [] => "gvproxy binary not found".to_string(),
+            _ => "gvproxy binary not found, and nothing else can enforce the sandbox's \
+                  network.scope (or NANOSB_OUTBOUND_DENY)"
+                .to_string(),
+        })?;
+        Self::start_binary(&binary, sandbox_id, limits, READY)
+    }
 
-        let socket_path = PathBuf::from(format!("/tmp/nanosb-{}-vfkit.sock", sandbox_id));
-        let control_socket_path = PathBuf::from(format!("/tmp/nanosb-{}-control.sock", sandbox_id));
-        let notification_socket_path =
-            PathBuf::from(format!("/tmp/nanosb-{}-notify.sock", sandbox_id));
-
-        // Clean up any stale sockets from a previous run
-        for path in [
-            &socket_path,
-            &control_socket_path,
-            &notification_socket_path,
-        ] {
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+    fn start_binary(
+        binary: &Path,
+        sandbox_id: &str,
+        limits: &[String],
+        timeout: Duration,
+    ) -> Result<GvproxyInstance, String> {
+        let dir = SocketDir::new(sandbox_id)?;
+        let socket_path = dir.0.join("vfkit.sock");
+        let control_socket_path = dir.0.join("control.sock");
+        let notification_socket_path = dir.0.join("notify.sock");
 
         let socket_uri = format!("unixgram://{}", socket_path.display());
         let control_uri = format!("unix://{}", control_socket_path.display());
@@ -421,8 +450,9 @@ impl GvproxyManager {
         // gvproxy forwards host 127.0.0.1:<ssh-port> to guest :22 by default.
         // Nothing uses it (the terminal runs over the vsock exec channel), and
         // it is one more way into the guest, so it is disabled (TTY-9 #297).
-        let mut cmd = Command::new(&binary);
+        let mut cmd = Command::new(binary);
         cmd.args(gvproxy_args(&socket_uri, &control_uri))
+            .args(limits)
             .arg("--notification")
             .arg(&notification_uri)
             .stdout(std::process::Stdio::null())
@@ -436,25 +466,19 @@ impl GvproxyManager {
             });
         }
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn gvproxy: {}", e))?;
 
         info!("gvproxy started (pid: {})", child.id());
         // It does not look for the end of this process, as the VM does.
-        let sockets = [
-            &*socket_path,
-            &*control_socket_path,
-            &*notification_socket_path,
-        ];
-        let heir = nanosb_platform::limited::Heir::new(child.id(), &sockets);
+        let heir = nanosb_platform::limited::Heir::new(child.id(), &[&dir.0]);
         if heir.is_none() {
             warn!("gvproxy will not end by itself if this process is killed");
         }
 
         // Wait for the socket to appear (gvproxy needs a moment to create it)
         let start = Instant::now();
-        let timeout = Duration::from_secs(5);
         let poll_interval = Duration::from_millis(50);
 
         while start.elapsed() < timeout {
@@ -466,8 +490,13 @@ impl GvproxyManager {
                     socket_path,
                     control_socket_path,
                     notification_socket_path,
+                    _dir: dir,
                     published: false,
                 });
+            }
+            // One that ended makes none.
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
             }
             std::thread::sleep(poll_interval);
         }
@@ -479,6 +508,7 @@ impl GvproxyManager {
             socket_path: socket_path.clone(),
             control_socket_path,
             notification_socket_path,
+            _dir: dir,
             published: false,
         };
 
@@ -494,11 +524,25 @@ impl GvproxyManager {
                 } else {
                     String::new()
                 };
+                // (Go's flag package says this, and lists all flags after it.)
+                let unknown = stderr
+                    .lines()
+                    .find(|l| l.starts_with("flag provided but not defined"));
+                if let (false, Some(unknown)) = (limits.is_empty(), unknown) {
+                    return Err(format!(
+                        "{} can't limit outbound traffic, which the sandbox's network.scope \
+                         (or NANOSB_OUTBOUND_DENY) needs: {unknown}",
+                        binary.display()
+                    ));
+                }
                 Err(format!(
                     "gvproxy exited early with status {} (stderr: {})",
                     status,
                     stderr.trim()
                 ))
+            }
+            Ok(None) if !limits.is_empty() => {
+                Err(format!("gvproxy's socket was not ready after {timeout:?}"))
             }
             Ok(None) => {
                 // Still running but socket not created
@@ -564,6 +608,74 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_sockets_folder_is_for_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        // As long as an id is.
+        let id = format!("5e3ab8d0-6c51-4a0e-9a57-{:012x}", std::process::id());
+        let left = PathBuf::from(format!("/tmp/nanosb-{id}"));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(left.join("vfkit.sock"), "").unwrap();
+
+        let dir = SocketDir::new(&id).unwrap();
+        assert_eq!(dir.0, left);
+        let mode = std::fs::metadata(&left).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0);
+        assert!(left.join("control.sock").as_os_str().len() <= 103);
+        drop(dir);
+        assert!(!left.exists());
+
+        // Another user's, or here a file's place, is not taken.
+        let e = SocketDir::new("none/such").err().expect("no folder");
+        assert!(e.contains("/tmp/nanosb-none/such"), "{e}");
+    }
+
+    /// A program in gvproxy's place, which runs `script`.
+    fn fake(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("gvproxy");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn limits_that_gvproxy_does_not_enforce_fail_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = ["-outbound-deny".to_string(), "10.0.0.0/8".to_string()];
+        let start = |script: &str, name: &str, limits: &[String], timeout: Duration| {
+            let binary = fake(dir.path(), script);
+            let id = format!("test-{name}-{}", std::process::id());
+            let got = GvproxyManager::start_binary(&binary, &id, limits, timeout);
+            let got = got.map(|mut g| g.is_alive());
+            assert!(!Path::new(&format!("/tmp/nanosb-{id}")).exists());
+            got
+        };
+        let (short, long) = (Duration::from_millis(300), Duration::from_secs(20));
+        // As a gvproxy without the flags does.
+        let old =
+            "echo 'flag provided but not defined: -outbound-deny' >&2; echo Usage >&2; exit 1";
+        let e = start(old, "old", &limits, long).unwrap_err();
+        assert!(e.contains("can't limit outbound traffic"), "{e}");
+        assert!(e.contains("-outbound-deny") && !e.contains("Usage"), "{e}");
+        // Not ready in time.
+        let e = start("exec sleep 30", "slow", &limits, short).unwrap_err();
+        assert!(e.contains("not ready after 300ms"), "{e}");
+        // Without limits it goes on, as ever.
+        assert_eq!(start("exec sleep 30", "any", &[], short), Ok(true));
+        // It gets the limits.
+        let args = dir.path().join("args");
+        let ready = format!(
+            "echo \"$@\" >'{}'; : >\"${{2#unixgram://}}\"; exec sleep 30",
+            args.display()
+        );
+        assert_eq!(start(&ready, "ready", &limits, long), Ok(true));
+        let args = std::fs::read_to_string(args).unwrap();
+        assert!(args.contains(" -outbound-deny 10.0.0.0/8 "), "{args}");
+    }
 
     #[test]
     fn forward_body_defaults_to_guest_ip() {

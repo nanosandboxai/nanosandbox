@@ -557,6 +557,13 @@ pub fn timeout_reason(lines: &[String], cap: Duration, ran: bool) -> Reason {
     say_damaged(reason, lines)
 }
 
+/// The reason of a start whose exec socket others may be able to open.
+pub fn unrestricted_reason(why: std::io::ErrorKind) -> Reason {
+    Reason::plain(format!(
+        "the sandbox's exec.sock could not be restricted to its owner: {why}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

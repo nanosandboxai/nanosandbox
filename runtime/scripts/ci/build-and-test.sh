@@ -19,10 +19,8 @@ echo "==> [2/6] Building upstream libkrun..."
 bash "$SCRIPT_DIR/../build-libkrun.sh"
 
 echo "==> [3/6] Building gvproxy..."
-cd "$ROOT_DIR/deps/gvproxy"
 if command -v go &>/dev/null; then
-    CGO_ENABLED=0 go build -ldflags="-s -w" -o gvproxy ./cmd/gvproxy
-    echo "gvproxy built: $(ls -la gvproxy)"
+    "$SCRIPT_DIR/../build-gvproxy.sh" "$ROOT_DIR/deps/gvproxy/gvproxy"
 else
     echo "Go not available — skipping gvproxy build"
 fi

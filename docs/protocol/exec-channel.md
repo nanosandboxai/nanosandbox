@@ -233,11 +233,19 @@ A **session** (`SESSION_OPEN`) outlives its connection:
   every byte after `since` that is still in the ring, then the exit code if the
   process already exited, then live output. While the replay is sent, live
   output is held back, so nothing is duplicated or reordered.
+- **One client at a time.** A session takes input only from the client attached to
+  it. Once another connection has attached, the older one gets no more output, and
+  the `STDIN`, `STDIN_CLOSE`, `RESIZE`, `SIGNAL` and `KILL` (without an `id`) that
+  it still sends are ignored, the rest of a `STDIN` that waited for the program
+  too. `SESSION_CLOSE` names its session, so any connection may send it.
 - **Detach policy.** `{"mode":"keep_running","idle_limit_secs":N}` kills the
   process after N seconds detached (0 = never). `{"mode":"kill_after","grace_secs":N}`
   kills it N seconds after the last detach. A reaper runs every second.
 - **Exited sessions.** A session that has exited and is detached is forgotten
   after 5 minutes.
+- **Limit.** An agent has at most 16 sessions. A `SESSION_OPEN` beyond that forgets
+  the session that exited first, or, when all of them still run, is answered with
+  `ERROR` ("too many sessions") and `EXIT` 127, as any command that cannot start.
 - **Process groups.** A tty session's process group is killed as a whole, so no
   orphan keeps the PTY open.
 

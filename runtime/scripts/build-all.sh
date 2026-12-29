@@ -61,13 +61,7 @@ build_libkrun() {
 
 build_gvproxy() {
     echo "==> Building gvproxy..."
-    if [ ! -f "$ROOT_DIR/deps/gvproxy/go.mod" ]; then
-        echo "ERROR: gvproxy submodule not initialized. Run: git submodule update --init --recursive"
-        exit 1
-    fi
-    cd "$ROOT_DIR/deps/gvproxy"
-    CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BUILD_DIR/bin/gvproxy" ./cmd/gvproxy
-    echo "==> gvproxy built → $BUILD_DIR/bin/gvproxy"
+    "$ROOT_DIR/scripts/build-gvproxy.sh" "$BUILD_DIR/bin/gvproxy"
 }
 
 build_runtime() {

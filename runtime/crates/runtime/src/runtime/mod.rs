@@ -16,6 +16,8 @@ pub mod driver;
 mod file_mounts;
 #[cfg(any(windows, test))]
 pub(crate) mod net_dir;
+#[cfg(any(unix, test))]
+mod outbound;
 #[cfg(any(windows, test))]
 mod own_folders;
 mod root_mark;

@@ -283,7 +283,7 @@ fn lock(
     let until = std::time::Instant::now() + within;
     loop {
         if create {
-            std::fs::create_dir_all(dir)?;
+            nanosb_platform::sys::create_private_dir(dir)?;
         }
         match nanosb_platform::sys::try_lock_exclusive(&path) {
             Ok(Some(lock)) if is_at(&lock, &path) => return Ok(Ok(Lock(lock))),
