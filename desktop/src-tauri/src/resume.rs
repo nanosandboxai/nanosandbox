@@ -471,9 +471,8 @@ pub fn resume_args(
     // OMX 0.31 takes `--last` only for a conversation in its own log, which
     // its hooks write, and exits without one; an id it hands to codex.
     if agent == "oh-my-codex" {
-        let read = crate::sessions::read_sessions_touched(agent, sandbox_dir, clone_dir, None);
-        if let Some(newest) = read.ok().and_then(|(list, _)| list.into_iter().next()) {
-            return resume_by_id_command(agent, cmd, &newest.id);
+        if let Ok(newest) = crate::sessions::newest_interactive(agent, sandbox_dir, clone_dir) {
+            return resume_by_id_command(agent, cmd, &newest?.id);
         }
     }
     has_conversation(agent, sandbox_dir, clone_dir).then_some(resumed)
@@ -1404,6 +1403,36 @@ mod tests {
             resume_args("oh-my-codex", &pane, d, None),
             Some(ins(&pane, 1, &["resume", "newest"]))
         );
+        // As `resume --last`: not what `exec` or a sub-agent wrote last.
+        for (name, source) in [
+            ("15", r#""exec""#),
+            (
+                "16",
+                r#"{"subagent":{"thread_spawn":{"parent_thread_id":"newest"}}}"#,
+            ),
+        ] {
+            let text = CODEX_ROLLOUT.replace(
+                r#""id":"abc""#,
+                &format!(r#""id":"helper-{name}","source":{source}"#),
+            );
+            write(
+                &d.join(format!(
+                    "state/.codex/sessions/2026/12/{name}/rollout-{name}.jsonl"
+                )),
+                &text,
+            );
+        }
+        assert_eq!(
+            resume_args("oh-my-codex", &pane, d, None),
+            Some(ins(&pane, 1, &["resume", "newest"]))
+        );
+        let only = tempfile::tempdir().unwrap();
+        let helper = CODEX_ROLLOUT.replace(r#""id":"abc""#, r#""id":"abc","source":"exec""#);
+        write(
+            &only.path().join("state/.codex/sessions/rollout-1.jsonl"),
+            &helper,
+        );
+        assert_eq!(resume_args("oh-my-codex", &pane, only.path(), None), None);
         // Codex itself has no such log.
         let codex = pane_of("codex", Permissions::AllowAll, None);
         assert_eq!(
