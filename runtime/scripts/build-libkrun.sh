@@ -48,7 +48,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #     cgroup (KRUN_MONITOR_CGROUPS)
 # Base upstream tag: v1.19.8.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="bcfe8bf09447f03529d83c13ed14030dca95faaf"
+LIBKRUN_SHA="fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
