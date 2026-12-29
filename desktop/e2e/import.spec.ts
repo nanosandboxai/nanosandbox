@@ -58,7 +58,7 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
 
 test("palette_opens_the_import_sheet", async ({ page }) => {
   await openScreen(page, "sb");
-  await page.getByRole("button", { name: /Search sandboxes, files, \/commands/ }).click();
+  await page.getByRole("button", { name: /Search sandboxes, files and commands/ }).click();
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("textbox").fill("import");
   await palette.getByRole("option", { name: /Import sandbox\.yml/ }).click();

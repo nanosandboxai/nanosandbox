@@ -111,8 +111,6 @@ export class PagesStub {
       case "app_quit":
         (window.__NSB_WINDOW_CALLS__ ??= []).push("app_quit");
         return null;
-      case "fs_upload_workspace":
-        return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], "/home/developer/.uploads");
       default: {
         const win = /^plugin:window\|(.+)$/.exec(cmd)?.[1];
         if (win === undefined || !WINDOW_COMMANDS.has(win)) return undefined;

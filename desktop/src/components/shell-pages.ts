@@ -6,6 +6,7 @@ import type { ViewKey } from "./nsb-rail";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
 import "./nsb-sandboxes";
 import "./nsb-volumes";
+import "./nsb-artifacts";
 import "./nsb-images";
 import "./nsb-secrets";
 import "./nsb-environment";
@@ -46,6 +47,8 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
       return html`<nsb-images .capabilities=${ctx.capabilities}></nsb-images>`;
     case "volumes":
       return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
+    case "artifacts":
+      return html`<nsb-artifacts .sandboxes=${ctx.sandboxes}></nsb-artifacts>`;
     case "secrets":
       return html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
     case "environment":

@@ -1,10 +1,11 @@
 import { css } from "lit";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { barIconStyles } from "./icons";
 
 /** The New sandbox sheet's styles (sketch screen 3 `#new`). */
 export const newAgentStyles = css`
   ${boxSizing}
+  ${buttonStyles}
   ${barIconStyles}
   /*
    * At most the scrim's height (less a margin): the fields scroll inside, the
@@ -16,16 +17,16 @@ export const newAgentStyles = css`
   :host {
     display: flex;
     flex-direction: column;
-    width: 640px;
+    width: 680px;
     max-width: calc(100vw - 32px);
     max-height: max(calc(100% - 24px), 520px);
     background: var(--bg-surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-3);
     overflow: hidden;
     color: var(--text);
-    font: 13px/1.45 var(--sans);
+    font: var(--fs-md)/1.45 var(--sans);
   }
   [role="dialog"] {
     display: flex;
@@ -43,24 +44,18 @@ export const newAgentStyles = css`
   }
   header {
     flex: none;
-    padding: 16px 18px 8px;
+    padding: 18px 16px 12px 24px;
     gap: 10px;
     display: flex;
     align-items: center;
   }
   h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-xl);
     font-weight: 600;
+    letter-spacing: -0.03em;
   }
-  .kbd {
-    font: 11px var(--mono);
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--text-muted);
-  }
-  header .kbd {
+  header nsb-icon-button {
     margin-left: auto;
   }
   /* "All agents (N)" / "Fewer agents": only when the catalog has more than four. */
@@ -72,17 +67,20 @@ export const newAgentStyles = css`
     border: 0;
     background: transparent;
     color: var(--text-muted);
-    font: 11.5px var(--sans);
+    font: 500 var(--fs-sm) var(--sans);
     cursor: pointer;
-    padding: 2px 0;
+    padding: 4px 6px;
   }
-  header .more + .kbd {
+  header .more:hover {
+    color: var(--text);
+  }
+  header .more + nsb-icon-button {
     margin-left: 0;
   }
   /* The form's titled groups, top to bottom: Agent, Project, Run, Resources, Credentials, Secrets & variables. */
   .grp {
-    padding: 12px 18px 4px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 18px 24px 8px;
+    border-top: 1px solid var(--border);
   }
   .grp:first-child {
     padding-top: 0;
@@ -92,10 +90,9 @@ export const newAgentStyles = css`
     padding-bottom: 8px;
   }
   .grp > h4 {
-    margin: 0 0 8px;
-    font-size: 12px;
+    margin: 0 0 12px;
+    font-size: var(--fs-md);
     font-weight: 600;
-    color: var(--text-subtle);
   }
   .grp > .creds,
   .grp > nsb-entry-picker {
@@ -108,7 +105,7 @@ export const newAgentStyles = css`
     justify-content: space-between;
     gap: 12px;
     padding-bottom: 8px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--text-subtle);
   }
   .rsum nsb-button {
@@ -121,33 +118,48 @@ export const newAgentStyles = css`
     margin-bottom: 10px;
   }
   .ag {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 9px;
+    min-width: 0;
+    padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px;
-    background: var(--bg-elevated);
-    text-align: left;
+    border-radius: var(--radius-md);
+    background: transparent;
     color: var(--text);
     font: inherit;
+    text-align: left;
     cursor: pointer;
-    min-width: 0;
+  }
+  .ag:hover {
+    border-color: var(--border-strong);
   }
   .ag.on {
-    border-color: var(--border-focus);
-    background: rgba(var(--accent-rgb), 0.07);
+    border-color: var(--accent);
+    background: var(--wash);
+  }
+  .ag:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .ag nsb-agent-icon {
+    --agent-icon: 26px;
+  }
+  .ag b,
+  .ag span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ag b {
-    display: block;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
   .ag span {
-    display: block;
-    line-height: 18.85px;
-    font-size: 11px;
+    grid-column: 1 / -1;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .form {
     display: grid;
@@ -155,7 +167,7 @@ export const newAgentStyles = css`
     gap: 10px 14px;
     padding: 0 0 8px;
     align-items: center;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .form[hidden] {
     display: none;
@@ -193,7 +205,7 @@ export const newAgentStyles = css`
   .form > .help {
     grid-column: 2;
     margin: -4px 0 0;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
   /* Who uses the project's home, with Open at the right end of the line. */
@@ -210,7 +222,7 @@ export const newAgentStyles = css`
   }
   .grp > .help {
     margin: 0 0 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
   .muted {
@@ -220,7 +232,7 @@ export const newAgentStyles = css`
     margin-left: 6px;
     white-space: nowrap;
     color: var(--text-muted);
-    font: 11.5px var(--sans);
+    font: var(--fs-xs) var(--sans);
   }
   /* Timeout: the number and its unit share the field column. */
   .form > .unit {
@@ -242,7 +254,7 @@ export const newAgentStyles = css`
   .cmdline .left-out {
     clear: both;
     margin: 4px 0 0;
-    font: 11.5px var(--sans);
+    font: var(--fs-xs) var(--sans);
     color: var(--text-muted);
   }
   .chips {
@@ -265,7 +277,7 @@ export const newAgentStyles = css`
   }
   .creds.missing {
     padding: 6px 6px 6px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: rgba(var(--err-rgb), 0.1);
   }
   /* The message takes the room left of Open Provider keys (wrapping there), so the button stays on its line, centred on it, at the right end. */
@@ -273,16 +285,16 @@ export const newAgentStyles = css`
     flex: 1 1 0;
     min-width: 0;
     color: var(--err);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
   .cmdline {
     flex: none;
-    margin: 12px 18px 0;
-    padding: 8px 10px;
+    margin: 12px 24px 0;
+    padding: 10px 14px;
     border: 1px dashed var(--border);
-    border-radius: 6px;
-    font: 11.5px/1.45 var(--mono);
+    border-radius: var(--radius-sm);
+    font: var(--fs-xs)/1.45 var(--mono);
     color: var(--text-muted);
     overflow-wrap: break-word;
   }
@@ -320,9 +332,9 @@ export const newAgentStyles = css`
     flex: none;
     max-height: 72px;
     overflow: auto;
-    margin: 10px 18px 0;
+    margin: 10px 24px 0;
     color: var(--err);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
   }
   .error p {
@@ -331,35 +343,10 @@ export const newAgentStyles = css`
   footer {
     flex: none;
     display: flex;
-    gap: 8px;
+    gap: 10px;
     justify-content: flex-end;
-    padding: 14px 18px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 16px 24px;
+    border-top: 1px solid var(--border);
     margin-top: 14px;
-  }
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text);
-    border-radius: 6px;
-    padding: 5px 10px;
-    font: 500 12px var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #1a0a0c;
-  }
-  .btn.ghost {
-    background: transparent;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: default;
   }
 `;

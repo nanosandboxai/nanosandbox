@@ -1,26 +1,24 @@
 // The Settings page's sections and its "Find a setting" index (Variant A of
 // desktop/design/sketches/settings-variants.html). Pure: no DOM, no IPC.
 import { html, type TemplateResult } from "lit";
-import type { IconName } from "./components/icons";
 
 export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "shortcuts" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
   title: string;
-  group: "Sandboxes" | "System" | "App";
-  /** The nav item's stroke icon (the rail's look, see `components/icons.ts`). */
-  icon: IconName;
+  /** What the title line's switch says. */
+  short: string;
 }
 
-/** The sub-navigation, in order. */
+/** The sections, in the order the switch shows them. */
 export const SECTIONS: readonly SectionInfo[] = [
-  { key: "defaults", title: "Sandboxes", group: "Sandboxes", icon: "box" },
-  { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
-  { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
-  { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
-  { key: "shortcuts", title: "Keyboard shortcuts", group: "System", icon: "keyboard" },
-  { key: "about", title: "About", group: "App", icon: "info" }
+  { key: "defaults", title: "Sandboxes", short: "Sandboxes" },
+  { key: "keys", title: "Provider keys", short: "Provider keys" },
+  { key: "storage", title: "Runtime & storage", short: "Runtime" },
+  { key: "terminal", title: "Terminal & appearance", short: "Terminal" },
+  { key: "shortcuts", title: "Keyboard shortcuts", short: "Shortcuts" },
+  { key: "about", title: "About", short: "About" }
 ];
 
 export function isSection(value: string): value is SettingsSection {

@@ -5,6 +5,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
+import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
@@ -15,6 +16,7 @@ import type { ProjectSetup } from "../ipc/bindings/ProjectSetup";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
+import "./nsb-agent-icon";
 import { modHeld, shortcut } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
@@ -31,6 +33,8 @@ import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import "./nsb-entry-picker";
 import "./nsb-skill-picker";
+import "./nsb-artifact-picker";
+import type { ArtifactPicks } from "../ipc/bindings/ArtifactPicks";
 import "./nsb-mcp-picker";
 import { mcpList } from "../ipc/mcp";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
@@ -140,6 +144,7 @@ export class NsbNewAgent extends LitElement {
     commandNote: { state: true },
     projectInfo: { state: true },
     projectProblem: { state: true },
+    artifactsProblem: { state: true },
     check: { state: true },
     droppedPicks: { state: true },
     envStatus: { state: true },
@@ -201,6 +206,8 @@ export class NsbNewAgent extends LitElement {
   projectInfo: string | null = null;
   /** Why the project folder can't be used ("" when it can): `project_status`'s refusal. */
   projectProblem = "";
+  /** Files picked under Artifacts that can't be used ("" when all can). */
+  artifactsProblem = "";
   /** The core's pre-Create check (`agent_check`): errors block Create, notes do not. */
   check: CreateCheck = { errors: [], notes: [] };
   /** How many prefilled picks named entries the stores no longer have (removed, said under the picker). */
@@ -317,6 +324,19 @@ export class NsbNewAgent extends LitElement {
       }}
       @nsb-mcp-added=${() => void this.loadMcp()}
     ></nsb-mcp-picker>`;
+  }
+
+  /** The Artifacts group: files of the library, and files only for this sandbox, sent as `artifacts`. */
+  private renderArtifacts() {
+    return html`<nsb-artifact-picker
+      .picks=${this.req.artifacts}
+      .project=${this.req.project}
+      .note=${this.req.headless_prompt === null ? "" : "A headless agent starts at once, so it may begin before its files are there."}
+      @change=${(e: CustomEvent<ArtifactPicks>) => {
+        if (e.target === e.currentTarget && e.detail && "files" in e.detail) this.set({ artifacts: e.detail });
+      }}
+      @problem=${(e: CustomEvent<string>) => (this.artifactsProblem = e.detail)}
+    ></nsb-artifact-picker>`;
   }
 
   /** The Skills group: the skill picker (as the sandbox panel's), its picks sent as `skills`. */
@@ -470,7 +490,7 @@ export class NsbNewAgent extends LitElement {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
     // A branch or name in use shows under its own field.
     const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
-    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), ...core].filter((m) => m !== "");
+    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
   }
 
   /** Why the project folder can't be used (missing, the home folder, a clone, unreadable). */
@@ -879,7 +899,7 @@ export class NsbNewAgent extends LitElement {
           aria-checked=${a.name === this.req.agent}
           @click=${() => this.chooseAgent(a.name)}
         >
-          <b>${a.label}</b><span>${agentSubtitle(a)}</span>
+          <nsb-agent-icon agent=${a.name}></nsb-agent-icon><b>${a.label}</b><span>${agentSubtitle(a)}</span>
         </button>`
       )}
     </div>`;
@@ -1156,7 +1176,8 @@ export class NsbNewAgent extends LitElement {
       html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
     )}
     <section class="grp skills">${this.renderSkills()}</section>
-    <section class="grp mcp">${this.renderMcp()}</section>`;
+    <section class="grp mcp">${this.renderMcp()}</section>
+    <section class="grp artifacts">${this.renderArtifacts()}</section>`;
   }
 
   render() {
@@ -1173,7 +1194,7 @@ export class NsbNewAgent extends LitElement {
         ${this.catalog.length > 4
           ? html`<button class="more" @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? html`Fewer agents${barIcon("chevUp", "i chev")}` : html`All agents (${this.catalog.length})${barIcon("chev", "i chev")}`}</button>`
           : nothing}
-        <span class="kbd">esc</span>
+        <nsb-icon-button label="Close" title="Close (Esc)" @click=${() => this.close()}>${barIcon("x")}</nsb-icon-button>
       </header>
       <div class="body">${this.renderForm()}</div>
       ${this.commandNote === null
@@ -1183,7 +1204,7 @@ export class NsbNewAgent extends LitElement {
       ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}
       ${blockers.length > 0 && !this.error ? html`<div class="error blockers" role="alert">${blockers.map((m) => html`<p>${m}</p>`)}</div>` : nothing}
       <footer>
-        <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
+        <button class="btn" @click=${() => this.close()}>Cancel</button>
         <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null || this.checking} title=${invalid[0] ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
           ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
         </button>

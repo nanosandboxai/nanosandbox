@@ -8,7 +8,7 @@ test("slash_k_lists_kill", async ({ page }) => {
   const claude = page.locator('nsb-pane[aria-label^="claude"]');
   await expect(claude.locator(".xterm")).toBeVisible();
   await expect(claude.locator(".ph .chip.state")).toHaveCount(0);
-  await page.getByRole("button", { name: /Search sandboxes, files, \/commands/ }).click();
+  await page.getByRole("button", { name: /Search sandboxes, files and commands/ }).click();
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
   await palette.getByRole("textbox").fill("/k");

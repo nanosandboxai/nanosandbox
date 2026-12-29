@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint } from "../key-hints";
 import logoUrl from "../assets/logo.svg";
@@ -24,7 +24,7 @@ function splitPath(path: string): [string, string] {
 }
 
 /**
- * The empty Workspace (sketch screen 6 `#first`): the Nanosandbox logo, "No agents
+ * The empty Workspace : the Nanosandbox logo, "No agents
  * running", New sandbox / Browse sandboxes, recent projects (hidden when
  * none). Runtime facts live in Settings → Runtime & storage. Fires `nsb-navigate` (detail:
  * ViewKey) from Browse sandboxes, and `nsb-new-agent` (detail: the sheet's
@@ -43,6 +43,7 @@ export class NsbFirstRun extends LitElement {
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
+    ${buttonStyles}
     :host {
       flex: 1;
       display: grid;
@@ -54,14 +55,16 @@ export class NsbFirstRun extends LitElement {
     }
     .logo {
       display: block;
-      width: 56px;
-      height: 56px;
+      width: 96px;
+      height: 96px;
       margin: 0 auto;
     }
     h3 {
       color: var(--text);
-      font-size: 15px;
-      margin: 10px 0 4px;
+      font-size: var(--fs-title);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      margin: 14px 0 6px;
     }
     .cta {
       display: flex;
@@ -69,50 +72,29 @@ export class NsbFirstRun extends LitElement {
       justify-content: center;
       margin: 16px 0 22px;
     }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .btn.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #1a0a0c;
-    }
-    .btn:disabled {
-      cursor: default;
-    }
     .more {
       text-align: left;
-      width: 420px;
+      width: 480px;
       max-width: 100%;
       margin: 0 auto;
     }
     .label {
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 6px;
+      font-size: var(--fs-sm);
+      margin: 0 4px 8px;
     }
     .list {
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
       overflow: hidden;
     }
     .it {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 7px 14px;
-      font-size: 13px;
+      min-height: 46px;
+      padding: 7px 18px;
+      font-size: var(--fs-md);
     }
     button.it {
       width: 100%;
@@ -125,13 +107,13 @@ export class NsbFirstRun extends LitElement {
       cursor: pointer;
     }
     button.it:hover {
-      background: rgba(var(--accent-rgb), 0.06);
+      background: rgba(var(--text-rgb), 0.04);
     }
     .it + .it {
       border-top: 1px solid var(--border-subtle);
     }
     .it code {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       color: var(--text);
       min-width: 180px;
     }
@@ -173,7 +155,7 @@ export class NsbFirstRun extends LitElement {
 
   render() {
     return html`<div>
-      <img class="logo" src=${logoUrl} alt="Nanosandbox" width="56" height="56" />
+      <img class="logo" src=${logoUrl} alt="Nanosandbox" width="96" height="96" />
       <h3>No sandbox running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">

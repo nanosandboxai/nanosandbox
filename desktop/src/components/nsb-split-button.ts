@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint, withHint } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
@@ -12,12 +12,10 @@ export const SPLIT_ITEMS = [
 ] as const;
 
 /**
- * The toolbar's split primary button (Variant A): the icon-only plus
- * (tooltip and accessible name "New sandbox") fires
- * `nsb-new-agent`; the chevron opens a menu of New sandbox (⌘N) and Import
- * sandbox.yml (`nsb-import`). The menu takes ↑/↓ (Tab stays inside),
- * Enter and Esc, and closes on an outside click. `joined`: the right end of
- * the toolbar's command group (square left edge, full group height).
+ * New sandbox, in the title line of the Workspace and the Sandboxes page:
+ * the button fires `nsb-new-agent`; its chevron opens a menu of New sandbox
+ * (⌘N) and Import sandbox.yml (`nsb-import`). The menu takes ↑/↓ (Tab stays
+ * inside), Enter and Esc, and closes on an outside click.
  */
 export class NsbSplitButton extends LitElement {
   /** Re-render when the shortcuts change (the hints are read at render time). */
@@ -33,6 +31,7 @@ export class NsbSplitButton extends LitElement {
   static styles = [
     toolbarStyles,
     barIconStyles,
+    buttonStyles,
     css`
       ${boxSizing}
       :host {
@@ -41,25 +40,19 @@ export class NsbSplitButton extends LitElement {
         flex: none;
       }
       .btn.main {
-        border-radius: 7px 0 0 7px;
+        gap: 7px;
+        padding: 0 12px 0 15px;
+        border-right: 0;
+        border-radius: var(--radius-full) 0 0 var(--radius-full);
       }
       .btn.more {
-        border-radius: 0 7px 7px 0;
-        border-left: 1px solid rgba(0, 0, 0, 0.25);
-        padding: 5px 7px;
-      }
-      :host([joined]) {
-        align-self: stretch;
-      }
-      :host([joined]) .btn.main {
-        border-radius: 0;
-      }
-      :host([joined]) .btn.more {
-        border-radius: 0 8px 8px 0;
+        padding: 0 13px 0 10px;
+        border-left: 1px solid rgba(var(--on-accent-rgb), 0.22);
+        border-radius: 0 var(--radius-full) var(--radius-full) 0;
       }
       .menu {
         right: 0;
-        width: 240px;
+        width: 250px;
       }
     `
   ];
@@ -121,12 +114,12 @@ export class NsbSplitButton extends LitElement {
 
   render() {
     return html`<button
-        class="btn primary main icon"
+        class="btn primary main"
         title=${withHint("New sandbox", keyHint("new-sandbox", shortcut("N")))}
         aria-label="New sandbox"
         @click=${() => this.fire("nsb-new-agent")}
       >
-        ${barIcon("plus")}</button
+        ${barIcon("plus")}New sandbox</button
       ><button
         class="btn primary more"
         title="More ways to create a sandbox"

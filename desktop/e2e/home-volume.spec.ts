@@ -12,7 +12,7 @@ const setHome = (page: Page, by: string | null) =>
 async function openSheet(page: Page, by: string | null) {
   await openScreen(page, "ws-grid");
   await setHome(page, by);
-  await page.locator("nsb-toolbar, nsb-titlebar").getByRole("button", { name: "New sandbox" }).first().click();
+  await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet.getByRole("button", { name: /Create & open terminal/ })).toBeEnabled();
   return sheet;

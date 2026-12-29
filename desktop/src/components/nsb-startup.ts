@@ -70,13 +70,13 @@ export class NsbStartup extends LitElement {
       }
       h1 {
         margin: 0;
-        font-size: 17px;
+        font-size: var(--fs-xl);
         font-weight: 600;
       }
       .sub {
         margin-top: 2px;
         color: var(--text-muted);
-        font: 12px/18px var(--mono);
+        font: var(--fs-sm)/18px var(--mono);
       }
       .steps {
         display: flex;
@@ -84,13 +84,13 @@ export class NsbStartup extends LitElement {
         gap: 14px;
         padding: 16px 18px;
         border: 1px solid var(--border);
-        border-radius: 10px;
+        border-radius: var(--radius-lg);
         background: var(--bg-surface);
       }
       .fix {
         margin-top: 6px;
         color: var(--text-subtle);
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .cmd {
         margin-top: 6px;
@@ -98,10 +98,10 @@ export class NsbStartup extends LitElement {
         align-items: center;
         gap: 8px;
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: var(--bg-input);
         padding: 4px 4px 4px 10px;
-        font: 12px/20px var(--mono);
+        font: var(--fs-sm)/20px var(--mono);
       }
       .cmd code {
         flex: 1;
@@ -123,11 +123,11 @@ export class NsbStartup extends LitElement {
         max-height: 150px;
         overflow: auto;
         border: 1px solid var(--border-subtle);
-        border-radius: 8px;
+        border-radius: var(--radius-md);
         background: var(--bg-term);
         padding: 10px 12px;
         color: var(--text-muted);
-        font: 11.5px/17px var(--mono);
+        font: var(--fs-xs)/17px var(--mono);
         white-space: pre-wrap;
       }
     `

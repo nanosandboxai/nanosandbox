@@ -3,7 +3,7 @@
 // outside src/, is bundled by e2e/support/global-setup.ts and injected with
 // `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
 // `window.__TAURI_INTERNALS__` before the app boots. Screens:
-// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|skills|mcp|import (plus a
+// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|artifacts|skills|mcp|import (plus a
 // drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
 // fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -47,6 +47,7 @@ import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { DISK_SAVED, SettingsStub } from "./stub-settings";
 import { McpStub } from "./stub-mcp";
+import { ArtifactsStub } from "./stub-artifacts";
 import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
@@ -216,6 +217,7 @@ export type StubScreen =
   | "secrets"
   | "env"
   | "settings"
+  | "artifacts"
   | "skills"
   | "mcp"
   | "import";
@@ -239,6 +241,7 @@ const SCREENS: readonly StubScreen[] = [
   "secrets",
   "env",
   "settings",
+  "artifacts",
   "skills",
   "mcp",
   "import"
@@ -965,7 +968,7 @@ function stubDrawerWidth(set?: number): number {
 /** Session key standing in for workspace.json's `sandboxes_drawer_width`. */
 const SB_DRAWER_WIDTH_KEY = "nsb-stub.sandboxes_drawer_width";
 
-/** The Sandboxes drawer width the stub has saved (440 by default); with `set`, save it clamped to 420–720 as the core does. */
+/** The Sandboxes drawer width the stub has saved (480 by default); with `set`, save it clamped to 420–720 as the core does. */
 function stubSandboxesDrawerWidth(set?: number): number {
   if (set !== undefined) {
     const width = Math.min(720, Math.max(420, Math.round(set)));
@@ -974,7 +977,7 @@ function stubSandboxesDrawerWidth(set?: number): number {
     return width;
   }
   const saved = Number(window.sessionStorage.getItem(SB_DRAWER_WIDTH_KEY));
-  return saved > 0 ? saved : 440;
+  return saved > 0 ? saved : 480;
 }
 
 class StubBackend {
@@ -986,6 +989,7 @@ class StubBackend {
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
+  private readonly artifacts = new ArtifactsStub();
   private readonly skills = new SkillsStub();
   private readonly mcp = new McpStub();
   private readonly updates = new UpdateStub(BOOTSTRAP.runtime.app_version);
@@ -1789,6 +1793,8 @@ class StubBackend {
         }
         const setting = this.settings.handle(cmd, args);
         if (setting !== undefined) return setting;
+        const artifact = this.artifacts.handle(cmd, args);
+        if (artifact !== undefined) return artifact;
         const skill = this.skills.handle(cmd, args);
         if (skill !== undefined) return skill;
         const mcp = this.mcp.handle(cmd, args);
@@ -1830,17 +1836,19 @@ export function installStub(value: string): StubScreen | null {
 }
 
 /** Put the mounted shell into the sketch screen's state. */
-export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
+export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab | null = null): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
   if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old" || screen === "vol-unshared") shell.view = "volumes";
   if (screen === "img" || screen === "img-pull" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "env") shell.view = "environment";
   if (screen === "settings") shell.view = "settings";
+  if (screen === "artifacts") shell.view = "artifacts";
   if (screen === "skills") shell.view = "skills";
   if (screen === "mcp") shell.view = "mcp";
   await shell.updateComplete;
-  if (screen === "sb") {
+  // The panel lies over the table, so it opens only where a tab is asked for.
+  if (screen === "sb" && tab !== null) {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
     if (table) {
       table.selected = "claude-a3f9c1";

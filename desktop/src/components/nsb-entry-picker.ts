@@ -76,7 +76,7 @@ export class NsbEntryPicker extends LitElement {
       :host {
         display: block;
         min-width: 0;
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .picker {
         display: flex;
@@ -94,7 +94,7 @@ export class NsbEntryPicker extends LitElement {
       }
       .gh h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
@@ -126,7 +126,7 @@ export class NsbEntryPicker extends LitElement {
         padding: 4px 8px;
         border-bottom: 1px solid var(--border-subtle);
         text-align: left;
-        font-size: 11px;
+        font-size: var(--fs-xs);
         font-weight: 500;
         color: var(--text-muted);
         white-space: nowrap;
@@ -167,11 +167,11 @@ export class NsbEntryPicker extends LitElement {
       td.hint {
         padding: 0 8px 6px 32px;
         color: var(--accent-2);
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         white-space: normal;
       }
       .mono {
-        font: 11.5px var(--mono);
+        font: var(--fs-xs) var(--mono);
         color: var(--text);
       }
       nsb-chip {
@@ -198,7 +198,7 @@ export class NsbEntryPicker extends LitElement {
       .empty {
         padding: 6px 0 8px;
         color: var(--text-muted);
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       /* The Env file row, its own line under the groups. */
       .file {
@@ -219,17 +219,17 @@ export class NsbEntryPicker extends LitElement {
       }
       .file .label {
         color: var(--text-subtle);
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .file .help {
         color: var(--text-muted);
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       .file .help.path {
-        font: 11.5px var(--mono);
+        font: var(--fs-xs) var(--mono);
       }
       .file nsb-button {
         flex: none;
@@ -237,8 +237,8 @@ export class NsbEntryPicker extends LitElement {
       .file-error {
         margin-top: 6px;
         padding: 6px 10px;
-        border-radius: 6px;
-        font-size: 12px;
+        border-radius: var(--radius-sm);
+        font-size: var(--fs-sm);
         background: rgba(var(--err-rgb), 0.1);
         color: var(--err);
         overflow-wrap: anywhere;

@@ -88,19 +88,17 @@ export class NsbSandboxOverview extends LitElement {
       flex-direction: column;
       gap: 10px;
       min-width: 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .cap {
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
+      font-size: var(--fs-micro);
       color: var(--text-muted);
       font-weight: 600;
     }
     .box {
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: var(--bg-elevated);
     }
     .mx {
@@ -115,11 +113,11 @@ export class NsbSandboxOverview extends LitElement {
       border-left: 1px solid var(--border-subtle);
     }
     .k {
-      font-size: 11px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     .v {
-      font-size: 13px;
+      font-size: var(--fs-md);
       font-weight: 600;
       white-space: nowrap;
       color: var(--text);
@@ -128,7 +126,7 @@ export class NsbSandboxOverview extends LitElement {
     }
     .v small {
       font-weight: 400;
-      font-size: 11px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     nsb-sparkline {
@@ -182,7 +180,7 @@ export class NsbSandboxOverview extends LitElement {
       overflow: visible;
     }
     .mono {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     .cpy {
       display: inline-flex;
@@ -192,7 +190,7 @@ export class NsbSandboxOverview extends LitElement {
       margin-left: -4px;
       padding: 0 4px;
       border: 0;
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       background: transparent;
       color: inherit;
       cursor: pointer;
@@ -239,7 +237,7 @@ export class NsbSandboxOverview extends LitElement {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       gap: 3px 10px;
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     .labels span:nth-child(odd) {
       color: var(--text-muted);
@@ -254,15 +252,15 @@ export class NsbSandboxOverview extends LitElement {
     }
     .lgh .m {
       margin-left: auto;
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-muted);
     }
     .logs {
       margin-top: 6px;
-      font: 11px/1.55 var(--mono);
+      font: var(--fs-xs)/1.55 var(--mono);
       background: var(--bg-term);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 8px 10px;
       color: var(--text-subtle);
       white-space: pre;
@@ -273,7 +271,7 @@ export class NsbSandboxOverview extends LitElement {
     }
     .logs.none {
       white-space: normal;
-      font: 12px var(--sans);
+      font: var(--fs-sm) var(--sans);
       color: var(--text-muted);
       display: flex;
       align-items: center;

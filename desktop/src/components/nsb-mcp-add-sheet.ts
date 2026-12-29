@@ -147,7 +147,7 @@ export class NsbMcpAddSheet extends LitElement {
         padding: 8px 0 4px;
       }
       .note {
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
         padding: 8px 0 0;
       }
@@ -176,18 +176,18 @@ export class NsbMcpAddSheet extends LitElement {
         gap: 2px;
       }
       .item .nm {
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
         color: var(--text);
       }
       .item .sub {
-        font: 11px var(--mono);
+        font: var(--fs-xs) var(--mono);
         color: var(--text-muted);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .item .d {
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
         overflow: hidden;
@@ -209,7 +209,7 @@ export class NsbMcpAddSheet extends LitElement {
         padding: 24px 0;
         text-align: center;
         color: var(--text-muted);
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .loading {
         display: flex;

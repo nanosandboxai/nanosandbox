@@ -88,21 +88,19 @@ describe("windows caption buttons", () => {
     expect(resizeListeners.length).toBe(0);
   });
 
-  it("titlebar_puts_the_controls_at_the_right_end_and_drops_the_separator", async () => {
+  it("titlebar_puts_the_controls_at_the_right_end", async () => {
     const bar = await mount("nsb-titlebar");
-    const kids = [...(bar.shadowRoot?.children ?? [])].map((c) => c.localName);
+    const kids = [...(bar.shadowRoot?.querySelectorAll(".side > *") ?? [])].map((c) => c.localName);
     expect(kids[kids.length - 1]).toBe("nsb-window-controls");
     expect(kids[0]).not.toBe("nsb-window-controls");
-    expect(bar.shadowRoot?.querySelector(".sep")).toBeNull();
   });
 
   it("titlebar_keeps_the_dots_at_the_start_elsewhere", async () => {
     for (const p of ["mac", "linux"] as const) {
       setPlatform(p);
       const bar = await mount("nsb-titlebar");
-      const kids = [...(bar.shadowRoot?.children ?? [])].map((c) => c.localName);
+      const kids = [...(bar.shadowRoot?.querySelectorAll(".side > *") ?? [])].map((c) => c.localName);
       expect(kids[0]).toBe("nsb-window-controls");
-      expect(bar.shadowRoot?.querySelector(".sep")).not.toBeNull();
       expect(kids).not.toContain("nsb-window-controls-end");
       expect(bar.shadowRoot?.querySelectorAll("nsb-window-controls").length).toBe(1);
       bar.remove();

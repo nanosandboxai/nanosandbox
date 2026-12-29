@@ -4,7 +4,7 @@ import type { DrawerTab } from "../../src/drawer";
 import { STUB_BUNDLE, type StubConfig } from "./config";
 import type { StubScreen } from "./ipc-stub";
 
-/** Load the app with the stub serving `screen` (and, on `sb`, the drawer's `tab`). */
+/** Load the app with the stub serving `screen` (on `sb` with `tab`: claude's panel is open on it). */
 export async function openScreen(page: Page, screen: StubScreen, tab: DrawerTab | null = null): Promise<void> {
   const config: StubConfig = { screen, tab };
   await page.addInitScript((c: StubConfig) => {

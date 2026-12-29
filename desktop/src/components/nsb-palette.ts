@@ -48,19 +48,19 @@ export class NsbPalette extends LitElement {
       max-width: calc(100vw - 32px);
       background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-3);
       overflow: hidden;
       color: var(--text);
-      font: 13px/1.45 var(--sans);
+      font: var(--fs-md)/1.45 var(--sans);
     }
     .q {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 12px 14px;
+      padding: 16px 20px;
       border-bottom: 1px solid var(--border);
-      font: 14px var(--mono);
+      font: var(--fs-md) var(--mono);
     }
     .caret {
       color: var(--accent);
@@ -79,7 +79,7 @@ export class NsbPalette extends LitElement {
       box-shadow: none;
     }
     .q nsb-text-field::part(input) {
-      font: 14px var(--mono);
+      font: var(--fs-md) var(--mono);
       color: var(--text);
       caret-color: var(--text);
     }
@@ -88,35 +88,35 @@ export class NsbPalette extends LitElement {
       overflow: auto;
     }
     .grp {
-      padding: 6px 0;
+      padding: 8px;
     }
     .grp.goto {
-      border-top: 1px solid var(--border-subtle);
+      border-top: 1px solid var(--border);
     }
     .gl {
-      padding: 4px 14px;
-      font-size: 11px;
+      padding: 6px 12px;
+      font-size: var(--fs-sm);
+      font-weight: 500;
       color: var(--text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
     }
     .it {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 7px 14px;
-      font-size: 13px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      font-size: var(--fs-md);
       cursor: pointer;
     }
     .it.on {
-      background: rgba(var(--accent-rgb), 0.1);
+      background: var(--wash);
     }
     .it[aria-disabled="true"] {
       opacity: 0.5;
       cursor: default;
     }
     .it code {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       color: var(--text);
       min-width: 180px;
     }
@@ -125,17 +125,17 @@ export class NsbPalette extends LitElement {
     }
     .kbd {
       margin-left: auto;
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       padding: 0 5px;
       border: 1px solid var(--border);
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       color: var(--text-muted);
     }
     .empty,
     .error {
-      padding: 12px 14px;
+      padding: 16px 20px;
       color: var(--text-muted);
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
     }
     .error {
       color: var(--err);

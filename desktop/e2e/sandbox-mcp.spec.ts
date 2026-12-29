@@ -183,7 +183,7 @@ test("the_proxy_not_running_turns_connect_off", async ({ page }) => {
 });
 
 test("the_sandboxes_drawer_has_an_mcp_tab", async ({ page }) => {
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "MCP" }).click();
   const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-mcp");
   await expect(tab.locator("nsb-mcp-picker .it[data-id]")).toHaveCount(4);

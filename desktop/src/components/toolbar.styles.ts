@@ -1,43 +1,17 @@
 import { css } from "lit";
 
 /**
- * The toolbar's shared pieces (Variant A of design/sketches/toolbar-variants.html):
- * `.btn` / `.btn.primary` / `.btn.icon`, `.kbd`, and the popover `.menu` with
- * its `.q` filter row, `.it` rows (`.on` selected, `.act` keyboard-active),
- * `.d` right-hand detail and `.gl` group label. `.backdrop` catches outside
+ * The menus' shared pieces: `.kbd`, and the popover `.menu` with its `.q`
+ * filter row, `.it` rows (`.on` selected, `.act` keyboard-active), `.d`
+ * right-hand detail and `.gl` group label. `.backdrop` catches outside
  * clicks.
  */
 export const toolbarStyles = css`
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text);
-    border-radius: 7px;
-    padding: 5px 10px;
-    font: 500 12px/1.45 var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #1a0a0c;
-  }
-  .btn.icon {
-    padding: 5px 7px;
-  }
-  .btn:focus-visible {
-    outline: 1px solid var(--border-focus);
-    outline-offset: 1px;
-  }
   .kbd {
-    font: 10.5px var(--mono);
+    font: var(--fs-micro) var(--mono);
     padding: 0 5px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     color: var(--text-muted);
   }
   .backdrop {
@@ -47,16 +21,16 @@ export const toolbarStyles = css`
   }
   .menu {
     position: absolute;
-    top: 36px;
+    top: calc(100% + 6px);
     z-index: 2;
     width: 300px;
     padding: 6px;
-    background: var(--bg-surface);
+    background: var(--bg-app);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-2);
     color: var(--text);
-    font: 13px/1.45 var(--sans);
+    font: var(--fs-md)/1.45 var(--sans);
     text-align: left;
   }
   .menu .q {
@@ -83,19 +57,20 @@ export const toolbarStyles = css`
     box-shadow: none;
   }
   .menu .q nsb-text-field::part(input) {
-    font: 13px/1.45 var(--sans);
+    font: var(--fs-md)/1.45 var(--sans);
   }
   .menu .it {
     display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 6px 8px;
+    min-height: 38px;
+    padding: 6px 10px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text);
-    font: 12.5px/1.45 var(--sans);
+    font: var(--fs-sm)/1.45 var(--sans);
     text-align: left;
     cursor: pointer;
     white-space: nowrap;
@@ -103,11 +78,11 @@ export const toolbarStyles = css`
   .menu .it:hover,
   .menu .it.act,
   .menu .it:focus-visible {
-    background: var(--bg-elevated);
+    background: rgba(var(--text-rgb), 0.07);
     outline: 0;
   }
   .menu .it.on {
-    background: rgba(var(--accent-rgb), 0.1);
+    background: var(--wash);
   }
   .menu .it .n {
     overflow: hidden;
@@ -116,16 +91,14 @@ export const toolbarStyles = css`
   .menu .it .d {
     margin-left: auto;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .menu .it.sepd {
     border-top: 1px solid var(--border-subtle);
     margin-top: 4px;
   }
   .menu .gl {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     padding: 6px 8px 2px;
   }

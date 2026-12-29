@@ -187,10 +187,10 @@ describe("nsb-ws-drawer", () => {
     }
   });
 
-  it("orders_the_sections_sessions_skills_mcp_servers_then_changes", async () => {
+  it("orders_the_sections_sessions_skills_mcp_servers_artifacts_then_changes", async () => {
     const el = await mount();
     const body = root(el).querySelector(".body")!;
-    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files chgs"]);
+    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "nsb-sandbox-artifacts.artifacts", "section.files chgs"]);
     const sessions = body.querySelector<HTMLElement & { paneId: number; paneName: string; agent: string }>("nsb-sandbox-sessions")!;
     expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
     const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
@@ -394,7 +394,6 @@ describe("nsb-ws-drawer", () => {
     // No Shell: the terminal is beside the panel.
     expect(labels()).toEqual([
       ["Diff", "", false],
-      ["Upload", "", false],
       ["Env", "", false]
     ]);
     expect(r.querySelectorAll(".bar nsb-tooltip")).toHaveLength(0);
@@ -402,13 +401,11 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     expect(labels()).toEqual([
       ["", "Diff", true],
-      ["", "Upload", true],
       ["", "Env", true]
     ]);
     const tips = [...r.querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].map((t) => t.text);
     expect(tips).toEqual([
       "Show the diff of this sandbox's work",
-      "Upload host files into claude-3cf31efa:/home/developer/.uploads",
       "Environment variables of claude-3cf31efa"
     ]);
     // Every bar button carries an SVG icon.
@@ -424,10 +421,10 @@ describe("nsb-ws-drawer", () => {
     const bar = [...r.querySelectorAll<HTMLElement>(".bar nsb-button")];
     bar[0]?.click();
     await vi.waitFor(() => expect(seen).toEqual([{ text: "M\tsrc/lib.rs", error: false }]));
-    bar[2]?.click();
+    bar[1]?.click();
     await el.updateComplete;
     expect(el.sheet).toBe("env");
-    expect(bar).toHaveLength(3);
+    expect(bar).toHaveLength(2);
   });
 
   it("a_sandbox_whose_files_end_with_its_run_is_said_so_first", async () => {

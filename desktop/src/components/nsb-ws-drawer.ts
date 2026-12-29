@@ -6,17 +6,15 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { RepoChanges } from "../ipc/bindings/RepoChanges";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import "./nsb-agent-icon";
 import "./nsb-sandbox-mcp";
 import type { NsbSandboxMcp } from "./nsb-sandbox-mcp";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import type { UploadProgress } from "../ipc/bindings/UploadProgress";
 import {
-  fsUploadWorkspace,
   onPaneFiles,
-  onUpload,
   paneChangedFiles,
   paneDiff,
   sandboxAction,
@@ -24,7 +22,7 @@ import {
 } from "../ipc/client";
 import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, cpuTitle, duration, memTitle } from "../format";
-import { fileSize, percent, uploadBlocked } from "../drawer";
+import { uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
 import { blocked, busyReason, isStopped, type Control, endsWith, restartConfirm, restartEnds, snapshotLost, snapshotted } from "../sandboxes";
@@ -47,6 +45,9 @@ import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
 import { endsNote } from "./nsb-ends-note";
 import "./nsb-sandbox-sessions";
+import "./nsb-artifact-dialog";
+import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
+import "./nsb-sandbox-artifacts";
 import "./nsb-sandbox-skills";
 import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
 import "./nsb-branch-changes";
@@ -75,13 +76,6 @@ export interface PanelActionDetail {
   action: "kill";
   id: number;
 }
-
-/**
- * Where the drawer's Upload puts files: the TUI's uploads folder. The Rust
- * `commands::ws_upload::UPLOAD_DIR` is the source (it creates the folder
- * first); a test keeps this copy equal to it.
- */
-export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 
 /** Below this panel width the actions bar shows icons only (with tooltips). */
 export const NARROW_PANEL = 300;
@@ -182,9 +176,9 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *   to load N changes?" (Later / Restart now); a stopped one a
  *   notification. Applied but not restarted: "Restart to load changes"
  *   with Restart.
- * - **Actions bar:** Diff (the workspace output), Upload (into
- *   [`WORKSPACE_UPLOAD_DEST`], the Files tab's upload rules, progress
- *   here), Env (the Env sheet: `nsb-panel-env`, the sandbox picker on what
+ * - **Artifacts:** `nsb-sandbox-artifacts`, the files the sandbox was given
+ *   (from the library or only here); an output has Keep in library.
+ * - **Actions bar:** Diff (the workspace output), Env (the Env sheet: `nsb-panel-env`, the sandbox picker on what
  *   it uses from the Secrets and Environment stores). Under
  *   [`NARROW_PANEL`] px: icons only, with tooltips.
  *
@@ -214,7 +208,6 @@ export class NsbWsDrawer extends LitElement {
     restartAsk: { state: true },
     sheet: { state: true },
     confirm: { state: true },
-    upload: { state: true },
     screen: { state: true },
     prFor: { state: true },
     pushing: { state: true },
@@ -257,8 +250,6 @@ export class NsbWsDrawer extends LitElement {
   sheet: PanelSheet | null = null;
   /** A destructive action waiting for its OK (Stop, a snapshot's Restore or delete). */
   confirm: Confirm | null = null;
-  /** The upload this drawer started, while it runs. */
-  upload: UploadProgress | null = null;
   /** The panel's body, or the Changes screen of the branch of a repository (sketch 3i). */
   screen: "panel" | { repo: string } = "panel";
   /** The Create PR dialog (sketch 3j) is open for this. */
@@ -280,18 +271,12 @@ export class NsbWsDrawer extends LitElement {
   private loadedStatus: Pane["status"]["kind"] | null = null;
   /** Bumped by every changed-files load: a preview answer from before it is dropped. */
   private filesGen = 0;
-  private unlistenUpload: UnlistenFn | null = null;
   private unlistenFiles: UnlistenFn | null = null;
-  /** Progress that arrived before `fs_upload` returned its id (latest per id). */
-  private readonly early = new Map<number, UploadProgress>();
-  /** An `fs_upload` call is in flight (its id is not known yet). */
-  private starting = false;
 
   static styles = wsDrawerStyles;
 
   connectedCallback(): void {
     super.connectedCallback();
-    void this.listenUploads();
     void this.listenFiles();
     void homeDir()
       .then((h) => (this.home = h))
@@ -318,8 +303,6 @@ export class NsbWsDrawer extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.unlistenUpload?.();
-    this.unlistenUpload = null;
     this.unlistenFiles?.();
     this.unlistenFiles = null;
     this.unlistenSave?.();
@@ -360,77 +343,14 @@ export class NsbWsDrawer extends LitElement {
     return this.capabilities.includes(cap);
   }
 
-  // ── upload ──────────────────────────────────────────────────────────────
-
-  private async listenUploads(): Promise<void> {
-    try {
-      const un = await onUpload((p) => this.onProgress(p));
-      if (this.isConnected) this.unlistenUpload = un;
-      else un();
-    } catch (err) {
-      console.warn(`nanosb: upload progress unavailable: ${toApiError(err).message}`);
-    }
-  }
-
-  private onProgress(p: UploadProgress): void {
-    if (!this.upload || p.upload_id !== this.upload.upload_id) {
-      // Possibly ours, before its id is known.
-      if (this.starting) this.early.set(p.upload_id, p);
-      return;
-    }
-    if (!p.done) {
-      this.upload = p;
-      return;
-    }
-    this.upload = null;
-    const skipped = p.skipped.length > 0 ? `Skipped ${p.skipped.length}: ${p.skipped.join(", ")}.` : undefined;
-    if (p.error) notifyError(`Upload to ${p.sandbox} failed`, { code: "Internal", message: p.error }, { source: "workspace-drawer" });
-    else notify({ tone: "success", title: `Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}`, detail: skipped, source: "workspace-drawer" });
-  }
-
   /** Why the sandbox can't be restarted or recreated now: the app acts on it. */
   private acting(): string | null {
     return this.row ? busyReason(this.row) : null;
   }
 
-  /** Why Upload is off: the runtime can't, or the guest doesn't answer now (paused, stopping, not running). */
-  private uploadOff(): string | null {
+  /** Why no file can be put into the sandbox: the runtime can't, or the guest doesn't answer now (paused, stopping, not running). */
+  private filesOff(): string | null {
     return uploadBlocked(this.capabilities) ?? (this.row ? blocked("guest", this.row) : null);
-  }
-
-  /** Upload host paths into the focused pane's sandbox. */
-  async uploadPaths(paths: string[]): Promise<void> {
-    const pane = this.pane;
-    if (!pane || paths.length === 0) return;
-    const why = this.uploadOff();
-    if (why) {
-      notify({ tone: "warning", title: "Upload unavailable", detail: why, source: "workspace-drawer" });
-      return;
-    }
-    this.starting = true;
-    try {
-      const h = await fsUploadWorkspace(pane.sandbox, paths);
-      this.starting = false;
-      this.upload = { upload_id: h.upload_id, sandbox: pane.sandbox, file: "", sent: 0, total: 0, done: false, error: null, skipped: [] };
-      const seen = this.early.get(h.upload_id);
-      this.early.clear();
-      if (seen) this.onProgress(seen);
-    } catch (err) {
-      notifyError(`Upload to ${pane.sandbox} failed`, err, { source: "workspace-drawer" });
-    } finally {
-      this.starting = false;
-      this.early.clear();
-    }
-  }
-
-  private async pickUpload(): Promise<void> {
-    try {
-      const picked = await openDialog({ multiple: true, directory: false, title: `Upload into ${WORKSPACE_UPLOAD_DEST}` });
-      if (picked === null) return;
-      await this.uploadPaths(Array.isArray(picked) ? picked : [picked]);
-    } catch (err) {
-      notifyError("Could not choose files to upload", err, { source: "workspace-drawer" });
-    }
   }
 
   // ── loading ─────────────────────────────────────────────────────────────
@@ -550,6 +470,13 @@ export class NsbWsDrawer extends LitElement {
   }
 
   /** Show `path` of `repo` beside the panel (a second click closes it). */
+  /** An output's Keep in library. */
+  private async keepOutput(o: OutputFile): Promise<void> {
+    const pane = this.pane;
+    if (!pane) return;
+    await this.renderRoot.querySelector<NsbArtifactDialog>("nsb-artifact-dialog.keep")?.openKeep(pane.sandbox, o.path, { pane: pane.id, repo: o.repo });
+  }
+
   private openOne(repo: string, path: string): void {
     this.dispatchEvent(new CustomEvent<OpenFileDetail>("nsb-open-file", { detail: { repo, path, reference: null }, bubbles: true, composed: true }));
   }
@@ -843,7 +770,8 @@ export class NsbWsDrawer extends LitElement {
     const up = this.uptime();
     const project = pane.project?.split("/").pop() ?? null;
     return html`<section class="summary" aria-label="Summary">
-      <div class="line">
+      <div class="line top">
+        <nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>
         <nsb-status-dot tone=${panelTone(pane, this.row)} label=${this.row?.state ?? pane.status.kind.toLowerCase()}></nsb-status-dot>
         <span class="name" title=${pane.sandbox}>${name}</span>
         ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
@@ -881,9 +809,13 @@ export class NsbWsDrawer extends LitElement {
   private renderOutput(o: OutputFile, all: readonly OutputFile[]) {
     const on = this.openFile?.repo === o.repo && this.openFile.path === o.path && this.openFile.reference === null;
     const { name, folder } = outputName(o.path, all);
-    return html`<button class="outf ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${o.repo} data-path=${o.path} title=${o.path} @click=${() => this.openOne(o.repo, o.path)}>
-      ${barIcon("file")}<span class="nm">${name}</span>${folder ? html`<span class="in">${folder}</span>` : nothing}
-    </button>`;
+    const off = this.filesOff();
+    return html`<div class="outr">
+      <button class="outf ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${o.repo} data-path=${o.path} title=${o.path} @click=${() => this.openOne(o.repo, o.path)}>
+        ${barIcon("file")}<span class="nm">${name}</span>${folder ? html`<span class="in">${folder}</span>` : nothing}
+      </button>
+      <nsb-icon-button size="sm" label="Keep ${name} in the library" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => void this.keepOutput(o)}>${barIcon("bookmark")}</nsb-icon-button>
+    </div>`;
   }
 
   /** A repository's actions: Open PR #n, else Create PR, with the menu of the rest. */
@@ -1031,7 +963,7 @@ export class NsbWsDrawer extends LitElement {
   private renderFiles() {
     if (this.filesError) {
       return html`<section class="files chgs" aria-label="Changes">
-        <nsb-disclosure heading="Changes" .count=${0} persist="panel.changes">
+        <nsb-disclosure quiet heading="Changes" .count=${0} persist="panel.changes">${kitIcon("pr", "icon")}
           <nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>
           <p class="note">${this.filesError}</p>
         </nsb-disclosure>
@@ -1048,7 +980,7 @@ export class NsbWsDrawer extends LitElement {
       return html`
         ${outputs.length > 0 || guests.length > 0 || lone
           ? html`<section class="files outs" aria-label="Outputs">
-              <nsb-disclosure heading="Outputs" .count=${outputs.length} persist="panel.outputs">
+              <nsb-disclosure quiet heading="Outputs" .count=${outputs.length} persist="panel.outputs">${kitIcon("file", "icon")}
                 ${refresh("outputs")} ${guests.map((g) => this.renderGuest(g))}
                 ${outputs.length > 0 ? this.renderOutputs(outputs) : lone ? html`<p class="note">${FOLDER_NO_CHANGES}</p>` : nothing}
                 ${cut ? html`<p class="note why">${cut}</p>` : nothing}
@@ -1058,7 +990,7 @@ export class NsbWsDrawer extends LitElement {
           : nothing}
         ${changes.length > 0
           ? html`<section class="files chgs" aria-label="Changes">
-              <nsb-disclosure heading="Changes" .count=${changes.length} persist="panel.changes">
+              <nsb-disclosure quiet heading="Changes" .count=${changes.length} persist="panel.changes">${kitIcon("pr", "icon")}
                 ${refresh("changes")} ${changes.map((g) => this.renderChange(g))}
               </nsb-disclosure>
             </section>`
@@ -1068,7 +1000,7 @@ export class NsbWsDrawer extends LitElement {
     }
     if (this.files.length === 0) return html`<section class="files"><p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p></section>`;
     // Before the start of a clone is known: the files, not shown one by one yet.
-    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure heading="Changes" .count=${this.files.length} persist="panel.changes"><nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button><div class="list">
+    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure quiet heading="Changes" .count=${this.files.length} persist="panel.changes">${kitIcon("pr", "icon")}<nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button><div class="list">
       ${this.files.map((f) => {
         const { add, del } = counts(f);
         return html`<div class="file plain">
@@ -1078,16 +1010,6 @@ export class NsbWsDrawer extends LitElement {
         </div>`;
       })}
     </div></nsb-disclosure></section>`;
-  }
-
-  private renderUpload() {
-    const u = this.upload;
-    if (!u) return nothing;
-    const pct = percent(u.sent, u.total);
-    return html`<div class="upload">
-      <p class="note" role="status">Uploading ${u.file.split("/").pop() || "files"} ${pct}%</p>
-      <nsb-progress .value=${pct} label="Uploading"></nsb-progress>
-    </div>`;
   }
 
   private renderAction(icon: BarIconName, label: string, title: string, run: () => void, disabled = false) {
@@ -1100,12 +1022,10 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private renderBar(pane: Pane) {
-    const why = this.uploadOff();
     return html`<div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
       ${pane.folder
         ? this.renderAction("diff", "Diff", "Works directly in the folder: no clone to diff", () => undefined, true)
         : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
-      ${this.renderAction("upload", "Upload", why ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || why !== null)}
       ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
     </div>`;
   }
@@ -1225,10 +1145,22 @@ export class NsbWsDrawer extends LitElement {
           ? nothing
           : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>
               <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`}
+        ${createFailed(pane)
+          ? nothing
+          : html`<nsb-sandbox-artifacts
+              class="artifacts"
+              .sandbox=${pane.sandbox}
+              .blocked=${this.filesOff()}
+              ?prompt=${pane.mode !== "Headless"}
+              ?narrow=${this.width < NARROW_PANEL}
+              .active=${this.active && this.screen === "panel"}
+              @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
+            ></nsb-sandbox-artifacts>`}
         ${this.renderFiles()}
       </div>
-      ${this.renderChanges(pane)} ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
+      ${this.renderChanges(pane)} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
       ${this.renderRestart()} ${this.renderReplace()}
+      <nsb-artifact-dialog class="keep"></nsb-artifact-dialog>
       <nsb-pr-dialog
         .paneId=${pane.id}
         .repo=${this.prFor?.repo ?? ""}

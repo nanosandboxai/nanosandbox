@@ -149,18 +149,20 @@ function concat(chunks: Uint8Array[]): Uint8Array {
 /** xterm colours from the current theme tokens (sketch `.term`). */
 function xtermTheme(el: Element): ITheme {
   const css = getComputedStyle(el);
-  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  // Unset (no token sheet, as in a unit test): xterm's own colour.
+  const v = (name: string) => css.getPropertyValue(name).trim() || undefined;
+  const rgb = v("--accent-2-rgb");
   return {
-    background: v("--bg-term", "#0c0b11"),
-    foreground: v("--term-fg", "#d7d3de"),
-    cursor: v("--text", "#f0eded"),
-    cursorAccent: v("--bg-term", "#0c0b11"),
-    selectionBackground: "#8b7bff55",
-    red: v("--err", "#f14c4c"),
-    green: v("--ok", "#6ee7b7"),
-    yellow: v("--warn", "#fcd34d"),
-    magenta: v("--accent-2", "#8b7bff"),
-    brightBlack: v("--text-muted", "#8f8999")
+    background: v("--bg-term"),
+    foreground: v("--term-fg"),
+    cursor: v("--text"),
+    cursorAccent: v("--bg-term"),
+    selectionBackground: rgb && `rgba(${rgb}, 0.35)`,
+    red: v("--err"),
+    green: v("--ok"),
+    yellow: v("--warn"),
+    magenta: v("--accent-2"),
+    brightBlack: v("--text-muted")
   };
 }
 
@@ -529,6 +531,11 @@ export class NsbTerminal extends LitElement {
       return;
     }
     this.sendInput(bytes);
+  }
+
+  /** Text sent now reaches the session (it is attached and not paused). */
+  get ready(): boolean {
+    return this.opened && !this.exited && !this.closed && !this.paused;
   }
 
   /** Send keystrokes/text to the session (also used for a palette line that is not a /command). */

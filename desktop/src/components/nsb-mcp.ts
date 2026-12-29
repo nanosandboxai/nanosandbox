@@ -2,7 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { mcpCatalog, mcpCatalogs, mcpDelete, mcpList, mcpSetDefault, mcpUsage } from "../ipc/mcp";
 import type { McpCatalogEntry } from "../ipc/bindings/McpCatalogEntry";
 import type { McpDeleteResult } from "../ipc/bindings/McpDeleteResult";
@@ -86,10 +88,14 @@ export class NsbMcp extends LitElement {
   switching: string[] = [];
   refreshing = false;
 
+  private readonly pages = new Pager(this, "mcp");
+
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     ${barIconStyles}
     ${rowActionStyles}
     :host {
@@ -100,40 +106,18 @@ export class NsbMcp extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      align-items: center;
-      gap: 8px;
+    /* A long catalog name is cut, not drawn over the switch. */
+    td.src nsb-chip {
+      display: inline-block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .notice {
-      margin: 0 16px 10px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
-    table {
-      table-layout: fixed;
+      margin: 0;
     }
     td:nth-child(n + 2):nth-child(-n + 3) {
       overflow: hidden;
@@ -141,13 +125,10 @@ export class NsbMcp extends LitElement {
       white-space: nowrap;
     }
     td.name {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
     }
     td.desc {
       color: var(--text-subtle);
-    }
-    .rowact {
-      gap: 2px;
     }
     /* Connection: the status and its action, left-aligned so the rows line up. */
     td.conn {
@@ -156,20 +137,6 @@ export class NsbMcp extends LitElement {
     /* It fits at the window's minimum width (900 px); larger text wraps the action under its status instead of clipping it. */
     td.conn .act {
       flex-wrap: wrap;
-    }
-    .blank {
-      padding: 56px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-    }
-    .blank p {
-      margin: 0 auto 14px;
-      max-width: 440px;
-    }
-    .blank .acts {
-      display: inline-flex;
-      gap: 8px;
     }
   `;
 
@@ -414,7 +381,7 @@ export class NsbMcp extends LitElement {
       <td class="name" title=${s.name}>${s.name}</td>
       <td class="desc" title=${desc}>${desc}</td>
       <td class="transport"><nsb-chip title=${transportSummary(s.transport)}>${transportLabel(s.transport)}</nsb-chip></td>
-      <td class="src"><nsb-chip tone=${chip.removed ? "warn" : "neutral"} title=${chip.removed ? "Its catalog was removed" : ""}>${chip.label}</nsb-chip></td>
+      <td class="src"><nsb-chip tone=${chip.removed ? "warn" : "neutral"} title=${chip.removed ? "Its catalog was removed" : chip.label}>${chip.label}</nsb-chip></td>
       <td>
         <nsb-switch
           label="Default for all sandboxes: ${s.name}"
@@ -446,14 +413,15 @@ export class NsbMcp extends LitElement {
   private renderBody() {
     if (!this.loaded || this.error !== null) return nothing;
     if (this.servers.length === 0) {
-      return html`<div class="blank">
+      return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <p>${MCP_EMPTY}</p>
         <span class="acts">${this.renderActions()}</span>
       </div>`;
     }
-    const ids = this.servers.map((s) => s.id);
+    const shown = this.pages.rows(this.servers);
+    const ids = shown.map((s) => s.id);
     return html`<table aria-label="MCP servers" @keydown=${(ev: KeyboardEvent) => tableKeydown(ev, ids, this.setPicked)}>
-      <colgroup>${MCP_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${MCP_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead>
         <tr>
           <th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "MCP servers")}</th>
@@ -467,7 +435,7 @@ export class NsbMcp extends LitElement {
         </tr>
       </thead>
       <tbody>
-        ${this.servers.map((s) => this.renderRow(s))}
+        ${shown.map((s) => this.renderRow(s))}
       </tbody>
     </table>`;
   }
@@ -484,7 +452,7 @@ export class NsbMcp extends LitElement {
         </div>
       </div>
       ${this.error !== null ? html`<div class="notice" role="alert">Could not load the MCP servers: ${this.error}</div>` : nothing}
-      <div class="tablewrap">${this.renderBody()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderBody()}</div>${this.pages.render()}</section>
       <nsb-mcp-add-sheet mode="store" @nsb-mcp-added=${() => void this.load()}></nsb-mcp-add-sheet>
       <nsb-mcp-dialog class="editor" @nsb-mcp-saved=${() => void this.load()}></nsb-mcp-dialog>
       <nsb-mcp-catalogs @nsb-mcp-catalogs-changed=${() => void this.load()}></nsb-mcp-catalogs>

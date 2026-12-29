@@ -25,11 +25,12 @@ const DOT = { ok: "", idle: "i", warn: "w", err: "e" } as const;
 
 
 /**
- * 24 px status bar (sketch `.status`): the runtime chip (a dot and Starting /
- * Running / Restarting / Needs attention; a click opens Settings → Runtime &
- * storage), runtime/protocol, running/starting counts; right: the host's
- * RAM with a mini meter. Host CPU usage and admission headroom are left out
- * until the runtime reports them (never a placeholder).
+ * The foot of the menu: the runtime chip (a dot and Starting / Running /
+ * Restarting / Needs attention; a click opens Settings → Runtime &
+ * storage), runtime/protocol, running/starting counts and the host's RAM
+ * with a meter. In the slim menu only the dot shows. Host CPU usage and
+ * admission headroom are left out until the runtime reports them (never a
+ * placeholder).
  */
 export class NsbStatusbar extends LitElement {
   static properties = {
@@ -37,7 +38,8 @@ export class NsbStatusbar extends LitElement {
     error: { attribute: false },
     runtimeState: { attribute: false },
     running: { type: Number },
-    starting: { type: Number }
+    starting: { type: Number },
+    slim: { type: Boolean, reflect: true }
   };
 
   bootstrap: AppBootstrap | null = null;
@@ -48,49 +50,52 @@ export class NsbStatusbar extends LitElement {
   running: number | null = null;
   /** Starting sandboxes (shown when > 0). */
   starting = 0;
+  /** The menu is slim: only the runtime's dot shows (the rest is its tooltip). */
+  slim = false;
 
   static styles = css`
     ${boxSizing}
     :host {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      height: 24px;
-      padding: 0 12px;
-      border-top: 1px solid var(--border-subtle);
-      background: #0d0c11;
+      display: grid;
+      gap: 5px;
+      padding: 7px 12px 9px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
       color: var(--text-muted);
-      font: 11px var(--mono);
-      white-space: nowrap;
-      overflow: hidden;
+      font: var(--fs-xs)/1.4 var(--sans);
+      min-width: 0;
     }
     .runtime {
-      display: inline-flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .r {
-      margin-left: auto;
       display: flex;
-      gap: 16px;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
     }
-    /* The kit's ghost button (states, focus ring, hover layer); the bar is
-       dark in both themes, so the button takes the bar's text colour and
-       the bar's mono type. */
+    .v {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--fs-micro);
+    }
+    /* The kit's ghost button (states, focus ring, hover layer), flush with the card's text. */
     nsb-button.rt {
-      --text-subtle: var(--text-muted);
+      flex: none;
       margin-left: -8px;
+    }
+    nsb-button.rt::part(control) {
+      min-height: 24px;
+      height: 24px;
+      padding: 0 8px;
+      font-size: var(--fs-xs);
     }
     nsb-button.rt.e {
       --text-subtle: var(--err);
     }
-    nsb-button.rt::part(control) {
-      font: 11px var(--mono);
-    }
     .dot {
       flex: none;
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       display: inline-block;
       background: var(--ok);
@@ -104,20 +109,34 @@ export class NsbStatusbar extends LitElement {
     .dot.i {
       background: var(--idle);
     }
+    .ram {
+      display: grid;
+      gap: 5px;
+      font-variant-numeric: tabular-nums;
+    }
     .meter {
-      display: inline-block;
-      width: 46px;
+      display: block;
       height: 4px;
-      border-radius: 2px;
+      border-radius: var(--radius-full);
       background: var(--border);
-      vertical-align: middle;
-      margin-left: 4px;
       overflow: hidden;
     }
     .meter i {
       display: block;
       height: 100%;
-      background: var(--text-subtle);
+      border-radius: inherit;
+      background: var(--accent);
+    }
+    :host([slim]) {
+      justify-items: center;
+      padding: 0;
+      border: 0;
+    }
+    :host([slim]) :is(.v, .count, .ram, .word) {
+      display: none;
+    }
+    :host([slim]) nsb-button.rt {
+      margin: 0;
     }
   `;
 
@@ -125,25 +144,25 @@ export class NsbStatusbar extends LitElement {
   private renderVersion() {
     const rt = this.bootstrap?.runtime;
     if (!rt) return nothing;
-    return html`<span>runtime ${rt.runtime_version} · protocol ${majorMinor(rt.protocol_version)}</span>`;
+    return html`<span class="v">runtime ${rt.runtime_version} · protocol ${majorMinor(rt.protocol_version)}</span>`;
   }
 
   private renderMemory(host: HostCapacityDto) {
     const total = host.memory_total_bytes;
     if (total === null || total <= 0) return nothing;
     const avail = host.memory_available_bytes;
-    if (avail === null) return html`<span>RAM ${gibShort(total)} GB</span>`;
+    if (avail === null) return html`<span class="ram">RAM ${gibShort(total)} GB</span>`;
     const used = Math.max(0, total - avail);
     const pct = Math.round((used / total) * 100);
-    return html`<span
-      >RAM ${gibShort(used)}/${gibShort(total)} GB<span class="meter"><i style="width:${pct}%"></i></span
-    ></span>`;
+    return html`<span class="ram"><span>RAM ${gibShort(used)}/${gibShort(total)} GB</span><span class="meter"><i style="width:${pct}%"></i></span></span>`;
   }
 
   render() {
     const state = connectionState(this.bootstrap, this.error, this.runtimeState);
     const chip = runtimeChip(this.runtimeState, state);
     const host = this.bootstrap?.host;
+    const rt = this.bootstrap?.runtime;
+    const title = this.slim && rt ? `${chip.label} · runtime ${rt.runtime_version}. Open Runtime & storage` : "Open Runtime & storage";
     return html`
       <span class="runtime">
         <nsb-button
@@ -151,19 +170,17 @@ export class NsbStatusbar extends LitElement {
           variant="ghost"
           size="sm"
           data-runtime=${state}
-          title="Open Runtime & storage"
+          title=${title}
           label=${`Runtime: ${chip.label}. Open Runtime & storage`}
           @click=${() => openSettings("storage")}
-          ><span slot="icon" class="dot ${DOT[chip.tone]}"></span>${chip.label}</nsb-button
+          ><span slot="icon" class="dot ${DOT[chip.tone]}"></span><span class="word">${chip.label}</span></nsb-button
         >
         ${this.renderVersion()}
       </span>
       ${this.running === null
         ? nothing
-        : html`<span>${this.running} running${this.starting > 0 ? ` · ${this.starting} starting` : ""}</span>`}
-      <span class="r">
-        ${host ? this.renderMemory(host) : nothing}
-      </span>
+        : html`<span class="count">${this.running} running${this.starting > 0 ? ` · ${this.starting} starting` : ""}</span>`}
+      ${host ? this.renderMemory(host) : nothing}
     `;
   }
 }

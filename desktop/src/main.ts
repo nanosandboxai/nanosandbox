@@ -1,9 +1,7 @@
 import "./styles/fonts.css";
-// The kit's tokens first: they are a superset of the app's, so they fill the
-// names the app lacks (--border-strong, --focus-ring, --accent-ink, motion,
-// radii, spacing) while the app's own values still win for shared names.
+// Every colour, size and radius of the kit and the app; then the page's base rules.
 import "@nanosandbox/ui/tokens.css";
-import "./styles/tokens.css";
+import "./styles/base.css";
 import { initTheme, migrateLegacyTheme } from "./theme";
 import { followSavedSettings, loadSettings } from "./settings";
 
@@ -18,9 +16,7 @@ async function loadFonts(): Promise<void> {
     await Promise.all([
       document.fonts.load('12px "JetBrains Mono"'),
       document.fonts.load('500 12px "JetBrains Mono"'),
-      document.fonts.load("13px Inter"),
-      document.fonts.load("500 13px Inter"),
-      document.fonts.load("600 13px Inter")
+      document.fonts.load('14px "Space Grotesk Variable"')
     ]);
   } catch (err) {
     console.warn(`nanosb: could not load the bundled fonts, using fallbacks: ${String(err)}`);

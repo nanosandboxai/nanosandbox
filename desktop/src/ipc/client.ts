@@ -574,11 +574,6 @@ export function fsUpload(sandbox: string, hostPaths: string[], dest: string): Pr
   return call<UploadHandle>("fs_upload", { sandbox, hostPaths, dest });
 }
 
-/** The Workspace drawer's upload: into the sandbox's uploads folder (created first). */
-export function fsUploadWorkspace(sandbox: string, hostPaths: string[]): Promise<UploadHandle> {
-  return call<UploadHandle>("fs_upload_workspace", { sandbox, hostPaths });
-}
-
 export async function onUpload(cb: (p: UploadProgress) => void): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen<UploadProgress>(UPLOAD_EVENT, (event) => cb(event.payload));
@@ -722,7 +717,7 @@ export function settingsReveal(which: SettingsPath): Promise<void> {
   return call<void>("settings_reveal", { which });
 }
 
-/** The title bar's selected project (saved in workspace.json), or null for all. */
+/** The title line's selected project (saved in workspace.json), or null for all. */
 export function projectCurrent(): Promise<ProjectPill | null> {
   return call<ProjectPill | null>("project_current");
 }

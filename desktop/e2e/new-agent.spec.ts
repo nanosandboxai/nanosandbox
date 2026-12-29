@@ -362,7 +362,7 @@ test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
     expect(Math.abs(box.x - title.x), `${g} checkbox vs title`).toBeLessThanOrEqual(1);
     expect(Math.abs(table.x - title.x), `${g} table vs title`).toBeLessThanOrEqual(1);
     const size = await picker.locator(`${g} thead th`).nth(1).evaluate((el) => getComputedStyle(el).fontSize);
-    expect(size).toBe("11px");
+    expect(size).toBe("12px");
   }
   const file = picker.locator(".picker > .file");
   await expect(file.locator(".label")).toHaveText("Env file");
@@ -575,6 +575,7 @@ test("credentials_row_and_no_environment_group", async ({ page }) => {
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-settings-keys")).toBeVisible();
   // The next New sandbox comes back with what was typed.
+  await page.locator("nsb-rail").getByRole("button", { name: "Workspace" }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   await expect(sheet.getByRole("radio", { name: /Goose/ })).toHaveAttribute("aria-checked", "true");
   await expect(sheet.getByRole("textbox", { name: "Prompt" })).toHaveValue("fix the tests");

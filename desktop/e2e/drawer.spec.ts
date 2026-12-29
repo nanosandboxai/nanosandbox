@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openScreen } from "./support/app";
 
 test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   const drawer = page.locator("nsb-sandbox-drawer");
   await expect(drawer.getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
   // Overview: Recent logs are real lines (the runtime's last 20).
@@ -124,7 +124,7 @@ test("volumes_list_with_no_running_sandbox", async ({ page }) => {
 // fits beside the drawer: no sideways scroll, every row action in view.
 test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
   const fit = await page.locator("nsb-sandboxes").evaluate((el) => {
     const root = el.shadowRoot;

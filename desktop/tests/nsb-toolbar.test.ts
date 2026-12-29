@@ -15,7 +15,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => ({
   startupNotices: async () => []
 }));
 
-const { NsbTitlebar, menuItems } = await import("../src/components/nsb-titlebar");
+await import("../src/components/nsb-titlebar");
+await import("../src/components/nsb-split-button");
+const { NsbProjectSwitch, menuItems } = await import("../src/components/nsb-project-switch");
 const { filterProjects, projectDetail, sandboxesLabel } = await import("../src/components/nsb-project-menu");
 const { navIndex } = await import("../src/components/toolbar.styles");
 const { noticeStore } = await import("../src/notices");
@@ -28,8 +30,16 @@ function row(name: string, project: string | null): SandboxRow {
   return { name, image: "img", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project, branch: null, labels: {}, started_at_ms: 0 };
 }
 
-async function mountBar(): Promise<InstanceType<typeof NsbTitlebar>> {
+async function mountBar() {
   const bar = document.createElement("nsb-titlebar");
+  document.body.append(bar);
+  await bar.updateComplete;
+  return bar;
+}
+
+/** The Workspace's project button with its menu. */
+async function mountSwitch(): Promise<InstanceType<typeof NsbProjectSwitch>> {
+  const bar = document.createElement("nsb-project-switch");
   bar.pill = { path: `${CODE}/nanosandbox`, name: "nanosandbox", branch: "main" };
   bar.recent = [`${CODE}/nanosandbox`, `${CODE}/webshop`, `${CODE}/docs-site`].map((path, i) => ({ path, last_used_ms: 1000 - i }));
   bar.sandboxes = [row("a", `${CODE}/nanosandbox`), row("b", `${CODE}/nanosandbox`), row("c", `${CODE}/nanosandbox`), row("d", `${CODE}/webshop`)];
@@ -38,7 +48,7 @@ async function mountBar(): Promise<InstanceType<typeof NsbTitlebar>> {
   return bar;
 }
 
-async function openMenu(bar: InstanceType<typeof NsbTitlebar>): Promise<Lit> {
+async function openMenu(bar: InstanceType<typeof NsbProjectSwitch>): Promise<Lit> {
   await bar.toggleMenu();
   await bar.updateComplete;
   const menu = bar.shadowRoot?.querySelector<Lit>("nsb-project-menu");
@@ -73,20 +83,21 @@ describe("toolbar", () => {
   it("lays_out_the_bar_in_the_sketch_order", async () => {
     const bar = await mountBar();
     const parts = [...(bar.shadowRoot?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className || c.tagName.toLowerCase());
-    expect(parts).toEqual(["nsb-window-controls", "sep", "drag", "cmd", "drag", "nsb-notifications"]);
-    // Project │ search │ New sandbox are one joined group.
-    const group = [...(bar.shadowRoot?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
-    expect(group).toEqual(["pop", "search", "nsb-split-button"]);
-    expect(bar.shadowRoot?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
-    // Empty space and separators drag the window; controls do not.
+    expect(parts).toEqual(["side", "search", "side"]);
+    const side = (i: number) => [...(bar.shadowRoot?.querySelectorAll(".side")[i]?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
+    expect([side(0), side(1)]).toEqual([
+      ["nsb-window-controls", "drag"],
+      ["drag", "nsb-notifications"]
+    ]);
+    // Empty space drags the window; controls do not.
     const drag = [...(bar.shadowRoot?.querySelectorAll("[data-tauri-drag-region]") ?? [])].map((e) => e.className);
-    expect(drag).toEqual(["sep", "drag", "drag"]);
+    expect(drag).toEqual(["drag", "drag"]);
     const search = bar.shadowRoot?.querySelector(".search");
     expect(search?.querySelector(".kbd")?.textContent).toBe("⌘K");
   });
 
   it("project_menu_lists_counts_branches_and_navigates_by_keyboard", async () => {
-    const bar = await mountBar();
+    const bar = await mountSwitch();
     const picked: (string | null)[] = [];
     bar.addEventListener("nsb-select-project", (e) => picked.push((e as CustomEvent<string | null>).detail));
     const menu = await openMenu(bar);
@@ -115,7 +126,7 @@ describe("toolbar", () => {
   });
 
   it("project_menu_filters_and_closes_on_escape_or_outside_click", async () => {
-    const bar = await mountBar();
+    const bar = await mountSwitch();
     let menu = await openMenu(bar);
     const input = menu.shadowRoot?.querySelector("nsb-text-field")?.shadowRoot?.querySelector("input");
     if (!input) throw new Error("no filter");
@@ -145,16 +156,15 @@ describe("toolbar", () => {
   });
 
   it("split_button_opens_new_sandbox_or_import", async () => {
-    const bar = await mountBar();
+    const split = document.createElement("nsb-split-button");
+    document.body.append(split);
+    await split.updateComplete;
     const fired: string[] = [];
-    for (const name of ["nsb-new-agent", "nsb-import"]) bar.addEventListener(name, () => fired.push(name));
-    const split = bar.shadowRoot?.querySelector<Lit>("nsb-split-button");
-    const root = split?.shadowRoot;
+    for (const name of ["nsb-new-agent", "nsb-import"]) split.addEventListener(name, () => fired.push(name));
+    const root = split.shadowRoot;
     root?.querySelector<HTMLButtonElement>(".btn.main")?.click();
-    // Icon only: the ＋ carries the name for screen readers and the tooltip.
     const main = root?.querySelector(".btn.main");
-    expect(main?.textContent?.trim()).toBe("");
-    expect(main?.getAttribute("aria-label")).toBe("New sandbox");
+    expect(main?.textContent?.trim()).toBe("New sandbox");
     expect(main?.querySelector("svg")).not.toBeNull();
     const more = root?.querySelector<HTMLButtonElement>(".btn.more");
     more?.click();
@@ -167,7 +177,7 @@ describe("toolbar", () => {
     key(items()[0], "ArrowDown");
     expect(root?.activeElement).toBe(items()[1]);
     items()[1]?.click();
-    await split?.updateComplete;
+    await split.updateComplete;
     expect(root?.querySelector('[role="menu"]')).toBeNull();
     more?.click();
     await vi.waitFor(() => expect(items().length).toBe(2));
@@ -177,7 +187,7 @@ describe("toolbar", () => {
     more?.click();
     await vi.waitFor(() => expect(root?.activeElement).toBe(items()[0]));
     key(items()[0], "Escape");
-    await split?.updateComplete;
+    await split.updateComplete;
     expect(root?.querySelector('[role="menu"]')).toBeNull();
     await vi.waitFor(() => expect(root?.activeElement).toBe(more));
   });

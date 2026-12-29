@@ -169,10 +169,10 @@ export class NsbMcpDialog extends LitElement {
       .warn {
         margin: 0 0 6px;
         padding: 6px 10px;
-        border-radius: 6px;
-        background: rgba(252, 211, 77, 0.08);
+        border-radius: var(--radius-sm);
+        background: rgba(var(--warn-rgb), 0.08);
         color: var(--warn);
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       .notice.in-form {
         margin-top: 8px;
@@ -201,11 +201,11 @@ export class NsbMcpDialog extends LitElement {
       }
       .note {
         grid-column: 1 / -1;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
       }
       .grid .err {
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--err);
       }
       .result {

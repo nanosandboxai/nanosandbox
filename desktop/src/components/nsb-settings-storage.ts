@@ -71,11 +71,11 @@ export function pathRows(s: SettingsSnapshot): PathRow[] {
 
 /** Disk-usage bar colours per `/disk` directory (the sketch's legend). */
 export const CATEGORY_COLOR: Record<string, string> = {
-  images: "#8b7bff",
-  sandboxes: "#ff6b6b",
-  clones: "#6ee7b7",
-  sessions: "#fcd34d",
-  bundles: "#8f8999"
+  images: "var(--accent-2)",
+  sandboxes: "var(--accent)",
+  clones: "var(--ok)",
+  sessions: "var(--warn)",
+  bundles: "var(--text-muted)"
 };
 
 /** `sandboxes` → `Sandboxes`. */
@@ -159,7 +159,7 @@ export class NsbSettingsStorage extends LitElement {
     settingsStyles,
     css`
       .total {
-        font-size: 20px;
+        font-size: var(--fs-xl);
         font-weight: 600;
       }
       .bar {
@@ -179,7 +179,7 @@ export class NsbSettingsStorage extends LitElement {
         display: flex;
         flex-wrap: wrap;
         gap: 6px 14px;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         margin-top: 8px;
       }
@@ -202,9 +202,9 @@ export class NsbSettingsStorage extends LitElement {
         max-height: 180px;
         overflow: auto;
         border: 1px solid var(--border);
-        border-radius: 8px;
+        border-radius: var(--radius-md);
         background: var(--bg-elevated);
-        font: 11.5px/1.6 var(--mono);
+        font: var(--fs-xs)/1.6 var(--mono);
         color: var(--text-subtle);
         overflow-wrap: anywhere;
       }
@@ -421,9 +421,9 @@ export class NsbSettingsStorage extends LitElement {
       ${u
         ? html`<div class="total">${bytes(total)}</div>
             <div class="bar" role="img" aria-label="Disk usage by directory">
-              ${u.categories.map((c) => html`<i style="width:${total > 0 ? (100 * c.bytes) / total : 0}%;background:${CATEGORY_COLOR[c.label] ?? "#8f8999"}"></i>`)}
+              ${u.categories.map((c) => html`<i style="width:${total > 0 ? (100 * c.bytes) / total : 0}%;background:${CATEGORY_COLOR[c.label] ?? "var(--text-muted)"}"></i>`)}
             </div>
-            <div class="legend">${u.categories.map((c) => html`<span style="--c:${CATEGORY_COLOR[c.label] ?? "#8f8999"}">${title(c.label)} ${bytes(c.bytes)}</span>`)}</div>`
+            <div class="legend">${u.categories.map((c) => html`<span style="--c:${CATEGORY_COLOR[c.label] ?? "var(--text-muted)"}">${title(c.label)} ${bytes(c.bytes)}</span>`)}</div>`
         : html`<div class="muted">Measuring…</div>`}
       ${findRow(
         "storage",

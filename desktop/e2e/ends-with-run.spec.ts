@@ -24,8 +24,9 @@ test("a_stop_says_which_files_end_and_how_to_copy_them", async ({ page }) => {
   const ask = page.getByRole("alertdialog", { name: `Stop ${OLD}?` });
   // (The table's rows have no Stop: the drawer has.)
   const stop = async (name: string) => {
-    await view.getByRole("row", { name: new RegExp(name) }).click();
+    // The open panel lies over the table.
     const drawer = view.locator("nsb-sandbox-drawer");
+    if (!(await drawer.isVisible())) await view.getByRole("row", { name: new RegExp(name) }).click();
     await expect(drawer).toContainText(name);
     await drawer.getByRole("button", { name: /^Stop/ }).click();
   };
@@ -52,6 +53,7 @@ test("a_stop_says_which_files_end_and_how_to_copy_them", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.__NSB_ROW_STATES__ ?? [])).toContain(`${OLD}:stopped`);
 
   // Any other is stopped as before.
+  await view.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   await stop("pg-test");
   await expect.poll(() => page.evaluate(() => window.__NSB_ROW_STATES__ ?? [])).toContain("pg-test:stopped");
   await expect(page.getByRole("alertdialog")).toHaveCount(0);

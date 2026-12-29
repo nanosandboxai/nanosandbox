@@ -2,7 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { SECRET_MASK } from "../env-vars";
 import { storeDelete, storeImportApply, storeImportPreview, storeList, storeSave } from "../ipc/env";
 import type { EnvImportPick } from "../ipc/bindings/EnvImportPick";
@@ -113,10 +115,14 @@ export class NsbStorePage extends LitElement {
 
   private sandboxKey = "";
 
+  private readonly pages = new Pager(this, "store");
+
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     ${barIconStyles}
     :host {
       display: flex;
@@ -126,40 +132,11 @@ export class NsbStorePage extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
     .notice {
-      margin: 0 16px 10px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
-    table {
-      table-layout: fixed;
+      margin: 0;
     }
     td:nth-child(n + 2):nth-child(-n + 4) {
       overflow: hidden;
@@ -168,10 +145,7 @@ export class NsbStorePage extends LitElement {
     }
     td.name,
     td.var {
-      font: 12px var(--mono);
-    }
-    .rowact {
-      gap: 2px;
+      font: var(--fs-sm) var(--mono);
     }
     .secret {
       display: inline-flex;
@@ -181,20 +155,6 @@ export class NsbStorePage extends LitElement {
     }
     .missing {
       color: var(--err);
-    }
-    .blank {
-      padding: 56px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-    }
-    .blank p {
-      margin: 0 auto 14px;
-      max-width: 420px;
-    }
-    .blank .acts {
-      display: inline-flex;
-      gap: 8px;
     }
   `;
 
@@ -391,20 +351,21 @@ export class NsbStorePage extends LitElement {
     if (!this.loaded || this.error !== null) return nothing;
     const entries = this.entries();
     if (entries.length === 0) {
-      return html`<div class="blank">
+      return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <p>${storeEmpty(this.kind)}</p>
         <span class="acts">${this.renderActions()}</span>
       </div>`;
     }
-    const ids = entries.map((e) => e.id);
+    const shown = this.pages.rows(entries);
+    const ids = shown.map((e) => e.id);
     const plural = nounOf(this.kind)[1];
     return html`<table aria-label=${plural[0].toUpperCase() + plural.slice(1)} @keydown=${(ev: KeyboardEvent) => tableKeydown(ev, ids, this.setPicked)}>
-      <colgroup>${STORE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${STORE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead>
         <tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, plural)}</th><th>Name</th><th>Variable</th><th>Value</th><th>Default</th><th>Used by</th><th></th></tr>
       </thead>
       <tbody>
-        ${entries.map((e) => this.renderRow(e))}
+        ${shown.map((e) => this.renderRow(e))}
       </tbody>
     </table>`;
   }
@@ -423,7 +384,7 @@ export class NsbStorePage extends LitElement {
         </div>
       </div>
       ${this.error !== null ? html`<div class="notice" role="alert">Could not load the ${nounOf(this.kind)[1]}: ${this.error}</div>` : nothing}
-      <div class="tablewrap">${this.renderBody()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderBody()}</div>${this.pages.render()}</section>
       <nsb-store-dialog .kind=${this.kind} .store=${this.store()} @nsb-store-saved=${(e: CustomEvent<StoreSavedDetail>) => (this.data = e.detail.list)}></nsb-store-dialog>
       <nsb-env-editor @nsb-env-import=${(e: CustomEvent<EnvImportDetail>) => this.onImport(e)}></nsb-env-editor>
       ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}

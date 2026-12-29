@@ -35,7 +35,7 @@ export class NsbDrawerEnv extends LitElement {
       min-height: 0;
     }
     .sub {
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-muted);
     }
     td {

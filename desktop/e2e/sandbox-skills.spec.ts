@@ -124,7 +124,7 @@ test("an_agent_without_skill_files_says_so", async ({ page }) => {
 });
 
 test("the_sandboxes_drawer_has_a_skills_tab", async ({ page }) => {
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "Skills" }).click();
   const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-skills");
   await expect(tab.locator("nsb-skill-picker .it")).toHaveCount(4);
@@ -167,8 +167,9 @@ test("the_skills_section_is_aligned", async ({ page }) => {
   const add = await section.getByRole("button", { name: "Add skills" }).boundingBox();
   const row = await section.locator("nsb-skill-picker .it").first().boundingBox();
   expect(Math.abs(add!.x + add!.width - (row!.x + row!.width))).toBeLessThan(1);
+  // The rows start 10px inside the section, under its title.
   const files = await page.locator("nsb-ws-drawer section.files").first().boundingBox();
-  expect(Math.abs(row!.x - files!.x)).toBeLessThan(1);
+  expect(Math.abs(row!.x - (files!.x + 10))).toBeLessThan(1);
 });
 
 // The Workspace panel stays mounted while Sandboxes shows: an Apply in the
@@ -184,6 +185,8 @@ test("an_apply_in_the_drawer_reaches_the_workspace_panel", async ({ page }) => {
   await box(tab, "sql-conventions").click();
   await tab.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
   await expect(page.locator("nsb-app-toaster")).toContainText("Skills changed elsewhere — review again");
+  // The panel lies over the page: close it to go on there.
+  await page.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   await page.locator("nsb-rail").getByRole("button", { name: /Workspace/ }).click();
   // The drawer's Apply: the panel's staged removal is dropped and it lists what was applied.
   await expect(listed(section)).toHaveText(names("code-review", "release-notes", "sql-conventions"));

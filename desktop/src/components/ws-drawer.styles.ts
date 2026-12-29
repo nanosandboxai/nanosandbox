@@ -4,11 +4,10 @@ import { barIconStyles } from "./icons";
 import { shareStyles } from "./share-control";
 
 /**
- * The sandbox panel (`nsb-ws-drawer`), variant C of
- * `desktop/design/sketches/panel-variants.html` (sections: index.html
- * 3f–3h): `.summary` card, the folding sections (Skills, MCP servers,
- * Changed files with `.file` rows and `.diffprev`), the `.changes` bar and
- * the fixed actions `.bar`.
+ * The sandbox panel (`nsb-ws-drawer`): a card beside the panes. Its head
+ * (robot, name, model, uptime, menu) and the lines under it (`.summary`), the
+ * folding sections (Sessions, Skills, MCP servers, Outputs, Changes), the
+ * `.changes` bar and the fixed actions `.bar`.
  */
 export const wsDrawerStyles = css`
   ${boxSizing}
@@ -20,12 +19,13 @@ export const wsDrawerStyles = css`
     min-height: 0;
     min-width: 0;
     overflow: hidden;
-    border-left: 1px solid var(--border-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
     background: var(--bg-surface);
   }
   .note {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
     overflow-wrap: anywhere;
   }
@@ -41,15 +41,23 @@ export const wsDrawerStyles = css`
 
   /* ── summary card ── */
   .summary {
-    margin: 12px 12px 0;
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg-elevated);
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 10px;
+    padding-bottom: 4px;
     min-width: 0;
+  }
+  .summary > :not(.top) {
+    padding: 0 14px;
+  }
+  .summary > .top {
+    min-height: 47px;
+    padding: 0 8px 0 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .top nsb-agent-icon {
+    --agent-icon: 20px;
   }
   .line {
     display: flex;
@@ -58,7 +66,7 @@ export const wsDrawerStyles = css`
     min-width: 0;
   }
   .name {
-    font-size: 14px;
+    font-size: var(--fs-md);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -72,12 +80,12 @@ export const wsDrawerStyles = css`
   }
   .up {
     margin-left: auto;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
   }
   .where {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
     flex-wrap: wrap;
     row-gap: 4px;
@@ -95,7 +103,7 @@ export const wsDrawerStyles = css`
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
   .meters > div {
@@ -107,19 +115,19 @@ export const wsDrawerStyles = css`
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* The sketch's meters: the second accent (the accent stays for actions). */
   .meters nsb-progress {
-    color: var(--accent-2);
+    color: var(--ok);
   }
   /* ── sections: Skills, MCP servers, Changed files (each folds) ── */
   .body {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 12px;
+    padding: 8px;
+    scrollbar-width: thin;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 2px;
   }
   .files {
     display: flex;
@@ -136,51 +144,57 @@ export const wsDrawerStyles = css`
     display: flex;
     flex-direction: column;
   }
+  .outr {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .outr nsb-icon-button {
+    flex: none;
+  }
   /* An output's row (sketch 3r): icon, name, the folder muted only where names collide. */
   button.outf {
     display: flex;
     align-items: center;
     gap: 8px;
-    width: 100%;
+    flex: 1;
     margin: 0;
+    min-height: 36px;
     padding: 5px 0;
     border: 0;
-    border-top: 1px solid var(--border-subtle);
     background: transparent;
     color: var(--text);
-    font: 12px var(--sans);
+    font: var(--fs-sm) var(--sans);
     text-align: left;
     cursor: pointer;
     min-width: 0;
   }
-  button.outf:first-child {
-    border-top: 0;
-  }
   button.outf:hover {
-    background: rgba(var(--accent-rgb), 0.05);
+    color: var(--text);
+  }
+  button.outf:hover .nm {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   button.outf.on {
-    background: var(--bg-elevated);
-    border-radius: 6px;
-    padding-left: 6px;
-    border-top-color: transparent;
-  }
-  button.outf.on + button.outf {
-    border-top-color: transparent;
+    background: var(--wash);
+    border-radius: var(--radius-sm);
+    padding-left: 8px;
   }
   button.outf svg {
     flex: none;
     color: var(--text-muted);
   }
   button.outf .nm {
-    font: 12px var(--mono);
+    font: var(--fs-sm) var(--mono);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   button.outf .in {
-    font: 11.5px var(--mono);
+    font: var(--fs-xs) var(--mono);
     color: var(--text-muted);
     min-width: 0;
     overflow: hidden;
@@ -191,7 +205,7 @@ export const wsDrawerStyles = css`
   button.more:focus-visible {
     outline: 1px solid var(--border-focus);
     outline-offset: -1px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
   button.more {
     margin: 4px 0 0;
@@ -199,7 +213,7 @@ export const wsDrawerStyles = css`
     border: 0;
     background: transparent;
     color: var(--accent-ink);
-    font: 12px var(--sans);
+    font: var(--fs-sm) var(--sans);
     text-align: left;
     cursor: pointer;
   }
@@ -213,11 +227,11 @@ export const wsDrawerStyles = css`
     padding: 6px;
     border-top: 1px solid var(--border-subtle);
     color: var(--text-subtle);
-    font: 12.5px var(--sans);
+    font: var(--fs-sm) var(--sans);
     min-width: 0;
   }
   .st {
-    font: 600 11px var(--mono);
+    font: 600 var(--fs-xs) var(--mono);
     width: 14px;
     flex: none;
     text-align: center;
@@ -235,7 +249,7 @@ export const wsDrawerStyles = css`
   }
   .path {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     display: flex;
     white-space: nowrap;
     min-width: 0;
@@ -257,7 +271,7 @@ export const wsDrawerStyles = css`
   }
   .delta {
     flex: none;
-    font: 11.5px var(--mono);
+    font: var(--fs-xs) var(--mono);
     color: var(--text-muted);
     white-space: nowrap;
   }
@@ -269,7 +283,7 @@ export const wsDrawerStyles = css`
     margin: 0 0 6px;
     padding: 4px 4px 4px 6px;
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     min-width: 0;
   }
   .brow .bmain {
@@ -282,14 +296,14 @@ export const wsDrawerStyles = css`
     border: 0;
     background: transparent;
     color: var(--text-muted);
-    font: 12px var(--sans);
+    font: var(--fs-sm) var(--sans);
     text-align: left;
     cursor: pointer;
   }
   .brow .bmain:focus-visible {
     outline: 1px solid var(--border-focus);
     outline-offset: 2px;
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
   }
   .brow nsb-chip {
     min-width: 0;
@@ -301,7 +315,7 @@ export const wsDrawerStyles = css`
   .brow .tot {
     flex: none;
     margin-left: auto;
-    font: 11.5px var(--mono);
+    font: var(--fs-xs) var(--mono);
     white-space: nowrap;
   }
   /* ── a repository's group (sketches 3o / 3p) ── */
@@ -320,7 +334,7 @@ export const wsDrawerStyles = css`
   /* Sketch 3r: the repository's name in mono, like the outputs above it. */
   .brow .nm {
     color: var(--text);
-    font: 12px var(--mono);
+    font: var(--fs-sm) var(--mono);
     min-width: 4ch;
     flex: 0 1 auto;
     overflow: hidden;
@@ -350,11 +364,11 @@ export const wsDrawerStyles = css`
   /* The split button: shareStyles (share-control.ts). */
   .note.why {
     margin: 2px 0 6px 28px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .note.only {
     margin: 0 0 6px 28px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     line-height: 1.45;
   }
   .saving {
@@ -367,11 +381,11 @@ export const wsDrawerStyles = css`
     flex: 1;
   }
   .note.why code {
-    font: 11px var(--mono);
+    font: var(--fs-xs) var(--mono);
     color: var(--text-subtle);
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     padding: 0 4px;
   }
   .delta .add,
@@ -385,12 +399,6 @@ export const wsDrawerStyles = css`
   .body[hidden] {
     display: none;
   }
-  .upload {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 0 12px 10px;
-  }
 
   /* ── changes bar: what Skills and MCP servers hold, above the actions ── */
   .changes {
@@ -399,10 +407,10 @@ export const wsDrawerStyles = css`
     align-items: center;
     gap: 6px;
     margin: 0 8px 8px;
-    padding: 6px 6px 6px 10px;
-    border-radius: 6px;
-    background: rgba(var(--accent-rgb), 0.08);
-    font-size: 12px;
+    padding: 6px 6px 6px 14px;
+    border: 1px solid rgba(var(--accent-rgb), 0.45);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-sm);
     color: var(--text-subtle);
   }
   .changes svg {
@@ -415,7 +423,7 @@ export const wsDrawerStyles = css`
   }
   .changes .k {
     display: block;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;
@@ -429,11 +437,10 @@ export const wsDrawerStyles = css`
   .bar {
     flex: none;
     margin-top: auto;
-    padding: 10px 8px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 10px;
+    border-top: 1px solid var(--border);
     display: flex;
     gap: 6px;
-    background: var(--bg-header);
   }
   .bar > nsb-button {
     flex: 1 1 auto;

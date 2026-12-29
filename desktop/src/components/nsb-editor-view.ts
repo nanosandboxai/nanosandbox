@@ -223,10 +223,10 @@ export class NsbEditorView extends LitElement {
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-right: 0;
-      border-radius: 8px 0 0 8px;
+      border-radius: var(--radius-md) 0 0 var(--radius-md);
       box-shadow: var(--shadow-2);
       position: relative;
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     :host([hidden]) {
       display: none;
@@ -249,7 +249,7 @@ export class NsbEditorView extends LitElement {
       padding: 6px 8px 6px 14px;
       min-height: 41px;
       border-bottom: 1px solid var(--border-subtle);
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       color: var(--text-muted);
       min-width: 0;
     }
@@ -348,7 +348,7 @@ export class NsbEditorView extends LitElement {
       min-height: 0;
       overflow: auto;
       padding: 18px 26px;
-      font: 13.5px/1.6 var(--sans);
+      font: var(--fs-md)/1.6 var(--sans);
       color: var(--text);
       background: var(--bg-surface);
       overflow-wrap: anywhere;
@@ -372,21 +372,21 @@ export class NsbEditorView extends LitElement {
       line-height: 1.3;
     }
     .md h1 {
-      font-size: 20px;
+      font-size: var(--fs-xl);
       padding-bottom: 8px;
       border-bottom: 1px solid var(--border-subtle);
       margin-bottom: 10px;
     }
     .md h2 {
-      font-size: 15px;
+      font-size: var(--fs-lg);
     }
     .md h3 {
-      font-size: 14px;
+      font-size: var(--fs-md);
     }
     .md h4,
     .md h5,
     .md h6 {
-      font-size: 13.5px;
+      font-size: var(--fs-md);
     }
     .md p,
     .md ul,
@@ -416,16 +416,16 @@ export class NsbEditorView extends LitElement {
       cursor: pointer;
     }
     .md code {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       background: var(--bg-elevated);
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       padding: 1px 5px;
     }
     .md pre {
-      font: 12px/18px var(--mono);
+      font: var(--fs-sm)/18px var(--mono);
       background: var(--bg-term);
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       padding: 10px 12px;
       overflow: auto;
     }
@@ -440,7 +440,7 @@ export class NsbEditorView extends LitElement {
     }
     .md table {
       border-collapse: collapse;
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
       display: block;
       overflow: auto;
     }
@@ -463,9 +463,9 @@ export class NsbEditorView extends LitElement {
       display: block;
       padding: 14px;
       border: 1px dashed var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       color: var(--text-muted);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       text-align: center;
     }
     .md .wait {

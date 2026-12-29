@@ -135,7 +135,7 @@ test("closing_with_unsaved_edits_asks_and_esc_closes_when_clean", async ({ page 
   await expect(view).toHaveCount(1);
   await expect(view.locator(".cm-content")).toContainText("Draft.");
   // Opening another file asks too; Discard drops the edits and opens it.
-  await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /summary\.csv/ }).click();
+  await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: "summary.csv", exact: true }).click();
   await ask.getByRole("button", { name: "Discard" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("out/summary.csv");
   await expect(view.locator(".where")).toContainText("summary.csv");

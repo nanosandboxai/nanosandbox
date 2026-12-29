@@ -5,29 +5,24 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
-import wsUploadRs from "../src-tauri/src/commands/ws_upload.rs?raw";
 
 const ipc = vi.hoisted(() => ({
-unsaved: null as string | null,
+  unsaved: null as string | null,
   calls: [] as string[],
   outcome: { kind: "Workspace" } as CommandOutcome,
   confirmed: { kind: "Message", text: "done" } as CommandOutcome,
   onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null,
   onNotice: null as ((text: string) => void) | null,
   startup: [] as string[],
-  uploads: [] as unknown[][],
-  onUpload: null as ((p: unknown) => void) | null,
-  uploadError: null as unknown,
   drawerWidth: 340,
   drawerWidthGet: null as (() => Promise<number>) | null
 }));
 
-const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
 vi.mock("../src/ipc/env", () => ({
   sandboxEnvGet: async (name: string) => ({ sandbox: name, own: [], inherited: [], env_file: null, env_file_error: null, pending: false }),
   envVarsGet: async () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } })
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => dialog.picked }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null }));
 // The panel's groups per repository have their own tests: here the plain list.
 vi.mock("../src/ipc/branch", async (importOriginal) => ({ ...(await importOriginal<object>()), paneRepos: async () => [] }));
 
@@ -74,15 +69,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
     paneDiff: async () => "M\tsrc/lib.rs",
-    fsUploadWorkspace: async (...args: unknown[]) => {
-      ipc.uploads.push(args);
-      if (ipc.uploadError) throw ipc.uploadError;
-      return { upload_id: 7 };
-    },
-    onUpload: async (cb: (p: unknown) => void) => {
-      ipc.onUpload = cb;
-      return () => {};
-    }
+    onUpload: async () => () => {}
   };
 });
 
@@ -116,7 +103,6 @@ const { DRAWER_WAIT_MS, NsbWorkspace, killedNotice, projectView, shownPanes, wor
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
-const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
   return {
@@ -243,8 +229,8 @@ describe("nsb-workspace", () => {
     ]);
     expect(panes(el).every((p) => !p.hasAttribute("hidden"))).toBe(true);
     expect(panes(el)[0]?.hasAttribute("focused")).toBe(true);
-    // The bar no longer counts panes; nothing hidden leaves "Show hidden" off.
-    expect(text(el)).toContain("Show hidden (0)");
+    // Nothing hidden: no "Show hidden".
+    expect(text(el)).not.toContain("Show hidden");
     el.remove();
   });
 
@@ -591,12 +577,8 @@ describe("nsb-workspace", () => {
     const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
     expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
       ["Diff", false],
-      ["Upload", false],
       ["Env", false]
     ]);
-    expect(buttons[1]?.title).toBe(`Upload host files into sb-1:${WORKSPACE_UPLOAD_DEST}`);
-    // The Rust command is the source of the folder; this copy must match it.
-    expect(wsUploadRs).toContain(`pub const UPLOAD_DIR: &str = "${WORKSPACE_UPLOAD_DEST}";`);
     el.remove();
   });
 
@@ -627,61 +609,19 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
-  // A helper without fs_write_relay (0.3.0) hangs every upload: disabled.
-  it("upload_is_disabled_without_the_relay_capability", async () => {
-    ipc.uploads = [];
+  // A helper without fs_write_relay (0.3.0) hangs every upload: no file goes into a sandbox.
+  it("files_wait_for_the_relay_capability", async () => {
     const el = await mount(snap(1, { panes: [pane(1)] }));
     el.runtime = bootstrapFixture({ capabilities: ["lifecycle", "fs"] }).runtime;
     await el.updateComplete;
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await drawer.updateComplete;
-    const upload = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])][1];
-    expect(upload?.textContent?.trim()).toBe("Upload");
-    expect(upload?.disabled).toBe(true);
-    expect(upload?.title).toContain("update Nanosandbox");
-    await (drawer as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a"]);
-    expect(ipc.uploads).toEqual([]);
-    el.remove();
-  });
-
-  // Upload… uses the Files tab's upload (fs_upload: same plan, limits and
-  // symlink rules) into the focused pane's sandbox, with progress.
-  it("uploads_into_the_focused_panes_sandbox_with_progress", async () => {
-    ipc.uploads = [];
-    const el = await mount(snap(2, { focused: 2 }));
+    const files = drawer.shadowRoot?.querySelector("nsb-sandbox-artifacts");
+    expect(files?.blocked).toContain("update Nanosandbox");
     el.runtime = RELAY_RUNTIME;
     await el.updateComplete;
-    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
-    await vi.waitFor(() => expect(ipc.onUpload).not.toBeNull());
-    dialog.picked = ["/Users/me/notes.md", "/Users/me/data"];
-    const upload = () => [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])][1];
-    upload()?.click();
-    await vi.waitFor(() => expect(ipc.uploads).toEqual([["sb-2", ["/Users/me/notes.md", "/Users/me/data"]]]));
     await drawer.updateComplete;
-    expect(upload()?.disabled).toBe(true);
-    const progress = { upload_id: 7, sandbox: "sb-2", file: "/home/developer/.uploads/notes.md", sent: 50, total: 200, done: false, error: null, skipped: [] };
-    ipc.onUpload?.({ ...progress, upload_id: 3 }); // another upload (the Files tab's): ignored
-    ipc.onUpload?.(progress);
-    await drawer.updateComplete;
-    expect(drawer.shadowRoot?.querySelector('.upload [role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
-    ipc.onUpload?.({ ...progress, sent: 200, done: true, skipped: ["/Users/me/data/link (symlink)"] });
-    await el.updateComplete;
-    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Uploaded 200 B into sb-2:/home/developer/.uploads", detail: "Skipped 1: /Users/me/data/link (symlink)." });
-    await drawer.updateComplete;
-    expect(upload()?.disabled).toBe(false);
-    // The uploads folder could not be created: the reason is shown, nothing runs.
-    ipc.uploadError = { code: "Internal", message: "cannot create /home/developer/.uploads: permission denied" };
-    upload()?.click();
-    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Upload to sb-2 failed" }));
-    expect(noticeStore.items[0].detail).toBe("Permission denied. Check that Nanosandbox may use this file or folder.");
-    expect(noticeStore.items[0].raw).toContain("cannot create /home/developer/.uploads: permission denied");
-    // A refused plan (e.g. a file over 100 MB) is shown, nothing runs.
-    ipc.uploadError = { code: "Conflict", message: "big.iso is 120 MB; the limit is 100 MB" };
-    upload()?.click();
-    await vi.waitFor(() => expect(noticeStore.items[0]?.detail).toBe("big.iso is 120 MB; the limit is 100 MB."));
-    expect(noticeStore.items[0].title).toBe("Upload to sb-2 failed");
-    ipc.uploadError = null;
-    dialog.picked = null;
+    expect(files?.blocked).toBeNull();
     el.remove();
   });
 
@@ -716,14 +656,14 @@ describe("nsb-workspace", () => {
     expect(panes(el).map((p) => p.hasAttribute("hidden"))).toEqual([false, true, false, true]);
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     await bar.updateComplete;
-    expect(deep(bar.shadowRoot).replace(/\s+/g, " ")).toContain("Tabs Grid Show hidden (0)");
+    expect(deep(bar.shadowRoot).replace(/\s+/g, " ")).toContain("Workspace Tabs Grid");
     // ⌘2 focuses the project's second pane.
     ipc.calls = [];
     key({ key: "2", metaKey: true });
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(3)"]));
     el.project = "/p/none";
     await el.updateComplete;
-    expect(text(el)).toContain("No panes in none. Choose All projects in the title bar to see all 4.");
+    expect(text(el)).toContain("No panes in none. Choose All projects in the title line to see all 4.");
     el.project = null;
     await el.updateComplete;
     expect(panes(el).every((p) => !p.hasAttribute("hidden"))).toBe(true);
@@ -772,19 +712,18 @@ describe("nsb-workspace", () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     const root = bar.shadowRoot;
-    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Tabs Grid Show hidden (1)");
+    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Workspace Show hidden (1) Tabs Grid All projects New sandbox");
     const tabs = [...(root?.querySelectorAll<HTMLButtonElement>(".seg .tab") ?? [])];
-    expect(tabs.map((b) => [b.textContent?.trim(), b.getAttribute("aria-pressed"), b.querySelector("svg.i") !== null])).toEqual([
-      ["Tabs", "false", true],
-      ["Grid", "true", true]
+    expect(tabs.map((b) => [b.textContent?.trim(), b.getAttribute("aria-pressed")])).toEqual([
+      ["Tabs", "false"],
+      ["Grid", "true"]
     ]);
     expect(root?.querySelector('button[aria-haspopup="menu"]')?.textContent?.trim()).toBe("Show hidden (1)");
-    expect(root?.querySelector("button.hidden svg.i")).not.toBeNull();
     // Show hidden opens the list of hidden panes; picking one shows it.
     root?.querySelector<HTMLButtonElement>("button.hidden")?.click();
     await bar.updateComplete;
     const hidden = [...(root?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
-    expect(hidden.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["claude · sb-5"]);
+    expect(hidden.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["claudesb-5"]);
     ipc.calls = [];
     hidden[0]?.click();
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(5)"]));
@@ -815,7 +754,7 @@ describe("nsb-workspace", () => {
       outdated: false
     };
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector("nsb-ws-bar")).toBeNull();
+    expect(el.shadowRoot?.querySelector("nsb-ws-bar")?.hasAttribute("empty")).toBe(true);
     expect(el.shadowRoot?.querySelector(".input")).toBeNull();
     const first = sub<HTMLElement & { updateComplete: Promise<boolean>; recent: unknown[] }>(el, "nsb-first-run");
     await first.updateComplete;

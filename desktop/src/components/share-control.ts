@@ -51,6 +51,6 @@ export const shareStyles = css`
   .share nsb-icon-button.join::part(control) {
     border: 1px solid var(--border);
     border-left: 0;
-    border-radius: 0 6px 6px 0;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   }
 `;

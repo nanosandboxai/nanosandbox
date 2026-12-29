@@ -73,13 +73,14 @@ import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, warnBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
 import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
 import { renderRuntimeConfirm } from "./runtime-confirm";
+import { savedSlim } from "../menu";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
 import { appQuit, discardsRun, installQuitGuard, reportUnsaved, setUnsavedAsker } from "../quit-guard";
 import { renderUnsavedDialog, type UnsavedAnswer } from "./unsaved-dialog";
 import type { RecentProject } from "./nsb-first-run";
 
-export { projectName } from "./nsb-titlebar";
+export { projectName } from "./nsb-project-switch";
 
 /**
  * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
@@ -113,7 +114,7 @@ function isView(key: string): key is ViewKey {
   return GO_TO_VIEWS.some((v) => v.key === key);
 }
 
-/** App window (sketch `.win`): 42 px toolbar (own window controls), 52 px rail, main view, 24 px status bar. */
+/** App window: the 42 px bar (own window controls, search, bell), and under it the floating menu beside the view. */
 export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
@@ -125,6 +126,7 @@ export class NsbShell extends LitElement {
     runtimeAsk: { state: true },
     runtimeAsking: { state: true },
     view: {},
+    slim: { state: true },
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
     focusProject: { state: true },
@@ -154,6 +156,8 @@ export class NsbShell extends LitElement {
   /** The runtime confirm dialog is open. */
   runtimeAsking = false;
   view: ViewKey = "workspace";
+  /** The menu is slim (its foot follows). */
+  slim = savedSlim();
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
   /** `recent.json` as read (the New sandbox sheet's Project list). */
@@ -166,7 +170,7 @@ export class NsbShell extends LitElement {
   importPath: string | null = null;
   /** The focused pane's project path (New sandbox's fallback project). */
   focusProject: string | null = null;
-  /** The title bar's selected project (filters the Workspace), or null for all. */
+  /** The title line's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
   sandboxes: SandboxRow[] = [];
@@ -220,7 +224,7 @@ export class NsbShell extends LitElement {
     :host {
       position: relative;
       display: grid;
-      grid-template-rows: 42px auto 1fr 24px;
+      grid-template-rows: 42px auto minmax(0, 1fr);
       height: 100vh;
       background: var(--bg-app);
       color: var(--text);
@@ -228,28 +232,14 @@ export class NsbShell extends LitElement {
     nsb-titlebar {
       grid-row: 1;
     }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: transparent;
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
     ${bannerStyles}
     .body {
       grid-row: 3;
       display: grid;
-      grid-template-columns: 52px 1fr;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 14px;
       min-height: 0;
-    }
-    nsb-statusbar {
-      grid-row: 4;
+      padding: 0 14px 14px;
     }
     main > nsb-workspace[hidden] {
       display: none;
@@ -262,15 +252,13 @@ export class NsbShell extends LitElement {
     }
     .scrim {
       position: absolute;
-      inset: 42px 0 24px 0;
+      inset: 42px 0 0 0;
       z-index: 30;
       display: flex;
       justify-content: center;
       align-items: flex-start;
       padding-top: 70px;
       background: var(--scrim);
-      backdrop-filter: blur(2px);
-      -webkit-backdrop-filter: blur(2px);
     }
     .scrim.sheet {
       overflow: auto;
@@ -509,7 +497,7 @@ export class NsbShell extends LitElement {
   }
 
   /**
-   * Open New sandbox. Its project: the prefill's, else the title bar's
+   * Open New sandbox. Its project: the prefill's, else the title line's
    * selection, else (Settings → Sandboxes → Project "Last used") the
    * focused pane's or the most recent one; "Ask" starts with none.
    */
@@ -837,7 +825,7 @@ export class NsbShell extends LitElement {
     if (this.error?.code === "RuntimeIncompatible") {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(null)}</div>`;
     }
-    // Starting / restarting: the status bar says so; pages show loading.
+    // Starting / restarting: the menu's foot says so; pages show loading.
     if (this.error && !isStarting(st)) {
       return errorBanner("Runtime unavailable", this.error.message, this.runtimeActions());
     }
@@ -892,22 +880,35 @@ export class NsbShell extends LitElement {
     return html`
       <nsb-titlebar
         data-tauri-drag-region
-        .pill=${this.project}
-        .recent=${this.recentEntries}
-        .sandboxes=${this.sandboxes}
+        @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
+      ></nsb-titlebar>
+      ${this.renderBanner()}
+      <div
+        class="body"
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
-        @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
-        @nsb-new-agent=${() => this.openSheet()}
-      ></nsb-titlebar>
-      ${this.renderBanner()}
-      <div class="body">
+        @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
+      >
         <nsb-rail
           .active=${this.view}
           .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
+          .sandboxes=${this.sandboxes}
           @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
-        ></nsb-rail>
+          @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
+          @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
+          @nsb-menu-slim=${(e: CustomEvent<boolean>) => (this.slim = e.detail)}
+        >
+          <nsb-statusbar
+            slot="foot"
+            ?slim=${this.slim}
+            .bootstrap=${this.bootstrap}
+            .error=${this.error}
+            .runtimeState=${this.runtimeState}
+            .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
+            .starting=${startingCount(this.sandboxes)}
+          ></nsb-statusbar>
+        </nsb-rail>
         <main>
           <!-- Always rendered, only hidden on other views, so panes (their
                terminals and agents) keep running across view switches. -->
@@ -919,9 +920,10 @@ export class NsbShell extends LitElement {
             .sandboxes=${this.sandboxes}
             .metrics=${this.metrics}
             .project=${this.project?.path ?? null}
+            .pill=${this.project}
+            .recentEntries=${this.recentEntries}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
-            @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
             @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
             @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
             @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
@@ -938,13 +940,6 @@ export class NsbShell extends LitElement {
           })}
         </main>
       </div>
-      <nsb-statusbar
-        .bootstrap=${this.bootstrap}
-        .error=${this.error}
-        .runtimeState=${this.runtimeState}
-        .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
-        .starting=${startingCount(this.sandboxes)}
-      ></nsb-statusbar>
       ${this.startupOpen && this.startup
         ? html`<nsb-startup
             class="startup"

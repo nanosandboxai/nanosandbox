@@ -84,9 +84,9 @@ export class NsbPanelEnv extends LitElement {
         align-items: center;
         gap: 6px;
         padding: 6px 6px 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--accent-rgb), 0.08);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-subtle);
       }
       .pending span {
@@ -99,18 +99,18 @@ export class NsbPanelEnv extends LitElement {
       .blocked {
         margin-top: -6px;
         padding: 0 10px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .unmanaged {
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .changed {
         display: flex;
         align-items: center;
         gap: 8px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
     `

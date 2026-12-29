@@ -65,7 +65,7 @@ export class NsbDrawerFiles extends LitElement {
       display: flex;
       flex-wrap: wrap;
       gap: 2px;
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       min-width: 0;
     }
     .crumbs button {
@@ -91,7 +91,7 @@ export class NsbDrawerFiles extends LitElement {
       cursor: pointer;
     }
     tbody tr:hover td {
-      background: rgba(255, 255, 255, 0.02);
+      background: rgba(var(--text-rgb), 0.02);
     }
     td.size {
       text-align: right;
@@ -106,12 +106,12 @@ export class NsbDrawerFiles extends LitElement {
       position: absolute;
       inset: 0;
       border: 1px dashed var(--border-focus);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: rgba(var(--accent-rgb), 0.06);
       display: grid;
       place-items: center;
       color: var(--text);
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
       pointer-events: none;
     }
     .meter {

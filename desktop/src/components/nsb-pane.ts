@@ -57,6 +57,13 @@ import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import "./nsb-artifact-dialog";
+import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
+import { dropNoteStyles, renderDropNote, type Dropped } from "./drop-note";
+import { dropStyles, renderDropHere } from "./drop-here";
+import { SIZE_HINT, typedPaths } from "../artifacts";
+import { putArtifacts } from "../artifacts-put";
+import { FileDrop } from "../file-drop";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/progress";
@@ -65,6 +72,9 @@ import "@nanosandbox/ui/progress";
 function loadingStep(label: string, running: boolean): StartupStep {
   return { id: `loading:${label}`, label, state: running ? "active" : "done", started_ms: null, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };
 }
+
+/** The note about dropped files goes on its own after this. */
+const DROP_NOTE_MS = 12_000;
 
 /** What a pane header asks the workspace to do. */
 export type PaneAction = "focus" | "zoom" | "hide" | "kill";
@@ -115,7 +125,8 @@ export class NsbPane extends LitElement {
     confirm: { state: true },
     busy: { state: true },
     agentWait: { state: true },
-    agentOpening: { state: true }
+    agentOpening: { state: true },
+    dropped: { state: true }
   };
 
   pane: Pane | null = null;
@@ -183,6 +194,14 @@ export class NsbPane extends LitElement {
   /** The agent's display name its terminal last reported ("Codex"). */
   private agentLabel: string | null = null;
 
+  /** What became of files dropped on the pane (the note at its top). */
+  dropped: Dropped | null = null;
+  private noteTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly drop: FileDrop = new FileDrop(this, {
+    target: (): Element | null => (this.takesFiles() ? this.renderRoot.querySelector(".body") : null),
+    onFiles: (paths) => void this.giveFiles(paths)
+  });
+
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
@@ -192,30 +211,53 @@ export class NsbPane extends LitElement {
       min-height: 0;
       min-width: 0;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
       background: var(--bg-term);
       overflow: hidden;
       position: relative;
     }
     :host([focused]) {
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.15);
+      border-color: rgba(var(--accent-rgb), 0.65);
+    }
+    /* Tabs: the pane fills the window under the tabs, and its actions sit at the end of their line. */
+    :host([tabbed]) {
+      border: 0;
+      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+      overflow: visible;
+    }
+    :host([tabbed]) .ph {
+      position: absolute;
+      z-index: 4;
+      top: -48px;
+      right: 0;
+      height: 47px;
+      padding: 0 8px 0 10px;
+      border: 0;
+      border-radius: 0 var(--radius-lg) 0 0;
+    }
+    :host([tabbed]) .ph .act {
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+    }
+    /* The panel says these. */
+    :host([tabbed]) .ph .chip:not(.state, .e) {
+      display: none;
     }
     .ph {
-      height: 28px;
+      height: 44px;
       flex: none;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 0 10px;
-      background: var(--bg-header);
+      padding: 0 8px 0 14px;
+      background: var(--bg-surface);
       border-bottom: 1px solid var(--border-subtle);
-      font-size: 12px;
+      font-size: var(--fs-md);
       min-width: 0;
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       flex: none;
       border-radius: 50%;
       background: var(--ok);
@@ -235,15 +277,15 @@ export class NsbPane extends LitElement {
     }
     .m {
       color: var(--text-muted);
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .chip {
-      font: 10.5px var(--mono);
-      padding: 0 6px;
-      border-radius: 4px;
+      font: var(--fs-micro) var(--mono);
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
       border: 1px solid var(--border);
       color: var(--text-subtle);
       white-space: nowrap;
@@ -252,8 +294,7 @@ export class NsbPane extends LitElement {
       max-width: 160px;
     }
     .chip.br {
-      color: var(--accent-2);
-      border-color: rgba(139, 123, 255, 0.35);
+      color: var(--text-muted);
     }
     .chip.e {
       color: var(--err);
@@ -276,31 +317,33 @@ export class NsbPane extends LitElement {
       background: transparent;
       color: inherit;
       cursor: pointer;
-      font: 12px var(--sans);
+      font: var(--fs-sm) var(--sans);
       padding: 0;
     }
     .act button:hover {
       color: var(--text);
     }
     ${iconButtonStyles}
-    /* The 28 px header: icon actions take the 24 px minimum hit target. */
+    ${dropStyles}
+    ${dropNoteStyles}
+    /* The header's icon actions. */
     .act button.ib {
-      width: 24px;
-      height: 24px;
+      width: 30px;
+      height: 30px;
     }
     .menu {
       position: absolute;
-      top: 26px;
+      top: calc(100% + 4px);
       right: 0;
       z-index: 5;
-      min-width: 150px;
+      min-width: 190px;
       display: flex;
       flex-direction: column;
-      padding: 4px;
+      padding: 6px;
       border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      border-radius: var(--radius-lg);
+      background: var(--bg-app);
+      box-shadow: var(--shadow-2);
     }
     .menu button {
       display: flex;
@@ -308,13 +351,14 @@ export class NsbPane extends LitElement {
       gap: 8px;
       white-space: nowrap;
       text-align: left;
-      padding: 5px 8px;
-      border-radius: 4px;
-      font-size: 12px;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      font-size: var(--fs-md);
       color: var(--text);
     }
     .menu button:hover {
-      background: var(--bg-input);
+      background: rgba(var(--text-rgb), 0.07);
     }
     .menu button.danger {
       color: var(--err);
@@ -331,6 +375,8 @@ export class NsbPane extends LitElement {
       position: relative;
       display: flex;
       min-height: 0;
+      border-radius: inherit;
+      overflow: hidden;
     }
     nsb-terminal {
       flex: 1;
@@ -375,7 +421,7 @@ export class NsbPane extends LitElement {
       flex-direction: column;
     }
     .steps {
-      font-size: 12px;
+      font-size: var(--fs-sm);
       line-height: 2;
     }
     .steps > div {
@@ -436,7 +482,7 @@ export class NsbPane extends LitElement {
     }
     .startup .t {
       color: var(--text-muted);
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       font-variant-numeric: tabular-nums;
       text-align: right;
     }
@@ -445,7 +491,7 @@ export class NsbPane extends LitElement {
       /* A running step's detail changes as it runs: it never widens the column. */
       contain: inline-size;
       color: var(--text-muted);
-      font: 11px/16px var(--mono);
+      font: var(--fs-xs)/16px var(--mono);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -461,7 +507,7 @@ export class NsbPane extends LitElement {
       margin-bottom: 4px;
       color: var(--text);
       font-weight: 600;
-      font-size: 13px;
+      font-size: var(--fs-md);
     }
     .startup .head.fail {
       color: var(--err);
@@ -471,7 +517,7 @@ export class NsbPane extends LitElement {
       display: block;
       margin: 6px 0 0;
       color: var(--err);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       line-height: 16px;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -506,9 +552,9 @@ export class NsbPane extends LitElement {
       overflow: auto;
       padding: 6px 8px;
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
-      background: var(--bg-header);
-      font: 11px/1.45 var(--mono);
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      font: var(--fs-xs)/1.45 var(--mono);
       color: var(--text-muted);
       /* Wraps inside the column; long logs scroll in the box. */
       white-space: pre-wrap;
@@ -937,6 +983,13 @@ export class NsbPane extends LitElement {
     await navigator.clipboard.writeText(text);
   }
 
+  /** Files can be put into the sandbox now. */
+  private takesFiles(): boolean {
+    const pane = this.pane;
+    if (!pane || createFailed(pane) || showsPaused(pane, this.row) || this.held) return false;
+    return this.headless ? canFollowLogs(pane.status) : canOpenTerminal(pane.status);
+  }
+
   /** Plain text run from the palette, sent like the TUI does (with Enter). */
   sendText(text: string): void {
     // A headless pane is read-only.
@@ -951,6 +1004,47 @@ export class NsbPane extends LitElement {
       return;
     }
     this.terminal?.sendText(`${text}\r`);
+  }
+
+  /** Type guest paths at the prompt, never an Enter; false when no terminal takes them now. */
+  typePaths(paths: string[]): boolean {
+    const terminal = this.headless ? null : this.terminal;
+    if (!terminal?.ready || this.held) return false;
+    terminal.sendText(typedPaths(paths));
+    this.focusTerminal();
+    return true;
+  }
+
+  /** Files dropped on the pane: into the sandbox, then their paths at the prompt. */
+  async giveFiles(paths: string[]): Promise<void> {
+    const pane = this.pane;
+    if (!pane || (this.dropped?.busy ?? 0) > 0) return;
+    this.keepNote();
+    this.dropped = { busy: paths.length, paths: [], typed: false, error: "" };
+    try {
+      const there = await putArtifacts(pane.sandbox, [], paths);
+      if (this.pane?.id !== pane.id) return;
+      this.dropped = { busy: 0, paths: there, typed: this.typePaths(there), error: "" };
+      this.noteTimer = setTimeout(() => (this.dropped = null), DROP_NOTE_MS);
+    } catch (err) {
+      if (this.pane?.id === pane.id) this.dropped = { busy: 0, paths: [], typed: false, error: errorText(err) };
+    }
+  }
+
+  /** The note stays until it is closed. */
+  private keepNote(): void {
+    if (this.noteTimer !== null) clearTimeout(this.noteTimer);
+    this.noteTimer = null;
+  }
+
+  private closeNote(): void {
+    this.keepNote();
+    this.dropped = null;
+  }
+
+  private keepInLibrary(path: string): void {
+    this.closeNote();
+    if (this.pane) void this.renderRoot.querySelector<NsbArtifactDialog>("nsb-artifact-dialog")?.openKeep(this.pane.sandbox, path);
   }
 
   private saySnapshot(): void {
@@ -1348,7 +1442,10 @@ export class NsbPane extends LitElement {
           }}
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
+        ${this.dropped ? renderDropNote(this.dropped, { keep: (path) => this.keepInLibrary(path), close: () => this.closeNote() }) : nothing}
+        ${this.drop.over ? renderDropHere("Drop to give it to the agent", this.headless ? SIZE_HINT : `${SIZE_HINT}. Its path goes into the prompt, and you press Enter`) : nothing}
       </div>
+      <nsb-artifact-dialog></nsb-artifact-dialog>
       ${pane.mode === "Interactive" && continuesConversation(pane)
         ? html`<nsb-conversations
             .paneId=${pane.id}

@@ -23,6 +23,21 @@ describe("desktop UI rules", () => {
     expect(uiRuleViolations(SOURCES).filter((v) => v.endsWith("…"))).toEqual([]);
   });
 
+  // docs/desktop-ui.md "The look": colours and type sizes come from the tokens.
+  // The window controls draw the system's own colours.
+  it("types no colour and no font size in the components", () => {
+    const typed = Object.entries(SOURCES)
+      .filter(([f]) => f.startsWith("../src/components/") && !f.endsWith("/nsb-window-controls.ts"))
+      .flatMap(([f, src]) =>
+        src
+          .split("\n")
+          .map((line, i) => ({ line, at: `${f}:${i + 1}` }))
+          .filter(({ line }) => /^\s*(?!mask-image)[\w-]+:.*(#[0-9a-f]{3,8}\b|rgba?\(\s*\d)/i.test(line) || /^\s*font(-size)?:\s*([\w ]+ )?\d+px/.test(line))
+          .map(({ line, at }) => `${at} ${line.trim()}`)
+      );
+    expect(typed).toEqual([]);
+  });
+
   // docs/desktop-ui.md: every form control comes from the kit (nsb-text-field,
   // nsb-combobox, nsb-select, nsb-checkbox, …), never a native one.
   it("draws no native form control in the components", () => {

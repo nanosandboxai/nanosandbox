@@ -8,16 +8,22 @@ import { css, html, nothing, svg, type SVGTemplateResult } from "lit";
 export const ICONS = {
   grid: svg`<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>`,
   box: svg`<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>`,
-  layers: svg`<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>`,
+  layers: svg`<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>`,
   key: svg`<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/>`,
   disk: svg`<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>`,
-  gear: svg`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>`,
   terminal: svg`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>`,
   info: svg`<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>`,
   braces: svg`<path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/>`,
-  book: svg`<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 11.5h5"/>`,
+  book: svg`<path d="M5 4h13v13H7a2 2 0 0 0-2 2zM5 19a2 2 0 0 0 2 2h11M9 8h5"/>`,
   /** MCP servers: a two-prong plug and its cable. */
-  plug: svg`<path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>`,
+  plug: svg`<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>`,
+  lines: svg`<path d="M5 6h14M5 10.500h9M5 15h14M5 19.500h6"/>`,
+  sliders: svg`<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>`,
+  file: svg`<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>`,
+  folder: svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`,
+  down: svg`<path d="m5 9 7 7 7-7"/>`,
+  /** The menu's last button: widen or shrink it. */
+  rail: svg`<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>`,
   keyboard: svg`<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
@@ -91,6 +97,13 @@ export const BAR_ICONS = {
   open: svg`<path d="M9 3h4v4M13 3 7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>`,
   tabs: svg`<rect x="2" y="4.5" width="12" height="8.5" rx="1.5"/><path d="M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2"/>`,
   panel: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>`,
+  /** Copy a file out of the library (Artifacts). */
+  download: svg`<path d="M8 3v8M5 8l3 3 3-3M3 13h10"/>`,
+  /** Keep a file in the library (Artifacts). */
+  bookmark: svg`<path d="M4 2h8v12l-4-3-4 3z"/>`,
+  // The sandbox panel's sections Skills and MCP servers.
+  book: svg`<path d="M3.3 2.7H12v8.600H4.700a1.400 1.400 0 0 0-1.400 1.400zM3.300 12.700a1.400 1.400 0 0 0 1.400 1.300H12M6 5.300h3.300"/>`,
+  plug: svg`<path d="M6 2v3.300M10 2v3.300M4 5.300h8v2a4 4 0 0 1-8 0zM8 11.300V14"/>`,
   // Sandbox panel Sessions (sketch 3f, 3k): switch the pane to a conversation, delete one.
   attach: svg`<path d="M9.5 2.8h2.7a1 1 0 0 1 1 1v8.4a1 1 0 0 1-1 1H9.5"/><path d="M2.8 8h7.4M7.4 5.2 10.2 8l-2.8 2.8"/>`,
   trash: svg`<path d="M2.8 4.3h10.4M6.3 4.3V2.8h3.4v1.5M4.3 4.3l.6 8.2a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.2M6.8 6.8v4M9.2 6.8v4"/>`,
@@ -160,17 +173,17 @@ export const iconButtonStyles = css`
     margin: 0;
     padding: 0;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
   }
   button.ib:hover:enabled {
     color: var(--text);
-    background: var(--bg-elevated);
+    background: rgba(var(--text-rgb), 0.08);
   }
   button.ib:focus-visible {
-    outline: 1px solid var(--border-focus);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
   button.ib:disabled {

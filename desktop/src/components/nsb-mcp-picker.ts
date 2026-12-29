@@ -107,7 +107,7 @@ export class NsbMcpPicker extends LitElement {
       :host {
         display: block;
         min-width: 0;
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .gh {
         display: flex;
@@ -117,7 +117,7 @@ export class NsbMcpPicker extends LitElement {
       }
       .gh h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
@@ -164,7 +164,7 @@ export class NsbMcpPicker extends LitElement {
         align-items: center;
         gap: 4px;
         flex: none;
-        font: 12px var(--mono);
+        font: var(--fs-sm) var(--mono);
         color: var(--text);
         white-space: nowrap;
       }
@@ -177,7 +177,7 @@ export class NsbMcpPicker extends LitElement {
       }
       .d {
         min-width: 0;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
         overflow: hidden;
@@ -189,7 +189,7 @@ export class NsbMcpPicker extends LitElement {
       .note,
       .empty {
         padding: 6px 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .end {
@@ -396,7 +396,7 @@ export class NsbMcpPicker extends LitElement {
     if (panel) {
       // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
       return html`<section class="panel" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
-        <nsb-disclosure heading="MCP servers" .count=${n} ?dot=${this.pending} persist="panel.mcp">${add}${body}</nsb-disclosure>
+        <nsb-disclosure quiet heading="MCP servers" .count=${n} ?dot=${this.pending} persist="panel.mcp">${kitIcon("plug", "icon")}${add}${body}</nsb-disclosure>
         ${sheet}
       </section>`;
     }

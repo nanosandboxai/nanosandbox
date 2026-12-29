@@ -28,7 +28,7 @@ import {
 } from "../conversations";
 import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, kitIcon } from "./icons";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -173,7 +173,7 @@ export class NsbSandboxSessions extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text);
       }
       .why {
@@ -184,14 +184,14 @@ export class NsbSandboxSessions extends LitElement {
         flex: none;
       }
       .m {
-        font-size: 11px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
       }
       .note {
         margin: 0;
         padding: 5px 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .problem {
@@ -367,7 +367,7 @@ export class NsbSandboxSessions extends LitElement {
 
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
-    return html`<nsb-disclosure heading="Sessions" .count=${count} persist="panel.sessions">
+    return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
         <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => this.refresh()}
           >${barIcon("refresh")}</nsb-icon-button
         >

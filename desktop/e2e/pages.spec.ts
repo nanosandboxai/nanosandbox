@@ -4,7 +4,7 @@ import { hintOf, literally } from "./support/keys";
 
 test("project_switcher_filters_the_workspace", async ({ page }) => {
   await openScreen(page, "ws");
-  const bar = page.locator("nsb-titlebar");
+  const bar = page.locator("nsb-ws-bar");
   const pill = bar.locator(".proj");
   await expect(pill).toHaveText(/nanosandbox\s*⎇ main/);
   await expect(page.locator("nsb-ws-bar")).toContainText("Show hidden (1)");
@@ -26,11 +26,4 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   await bar.getByRole("menuitem", { name: /All projects/ }).click();
   await expect(pill).toHaveText(/^\s*All projects\s*$/);
   await expect(page.locator("nsb-ws-bar")).toContainText("Show hidden (1)");
-});
-
-test("workspace_drawer_uploads_with_progress", async ({ page }) => {
-  await openScreen(page, "ws");
-  const drawer = page.locator("nsb-ws-drawer");
-  await drawer.getByRole("button", { name: "Upload", exact: true }).click();
-  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Uploaded 4.0 KB into claude-a3f9c1:/home/developer/.uploads");
 });

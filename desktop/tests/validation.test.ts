@@ -40,6 +40,8 @@ function rule(field: string): FieldRules {
       return RULES.entryVariable;
     case "skill_name":
       return RULES.skillName;
+    case "artifact_name":
+      return RULES.artifactName;
     case "catalog_name":
       return RULES.catalogName;
     case "catalog_url":

@@ -12,7 +12,7 @@ import "@nanosandbox/ui/icon-button";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "./nsb-skill-add-sheet";
 import type { NsbSkillAddSheet, SkillsAddedDetail } from "./nsb-skill-add-sheet";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, kitIcon } from "./icons";
 import { rowWarning, rowWarningStyles } from "./row-warning";
 
 /** Where the picker sits: the sandbox panel (an uppercase cap, one line per skill, the description only as the name's tooltip) or a form / the drawer (a group heading, the description under the name). */
@@ -91,7 +91,7 @@ export class NsbSkillPicker extends LitElement {
       :host {
         display: block;
         min-width: 0;
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .gh {
         display: flex;
@@ -101,7 +101,7 @@ export class NsbSkillPicker extends LitElement {
       }
       .gh h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
@@ -156,13 +156,13 @@ export class NsbSkillPicker extends LitElement {
         align-items: center;
         gap: 4px;
         flex: none;
-        font: 12px var(--mono);
+        font: var(--fs-sm) var(--mono);
         color: var(--text);
         white-space: nowrap;
       }
       .d {
         min-width: 0;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
         overflow: hidden;
@@ -171,7 +171,7 @@ export class NsbSkillPicker extends LitElement {
       .note,
       .empty {
         padding: 6px 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       /* The panel's remove button: the row's right end. */
@@ -294,7 +294,7 @@ export class NsbSkillPicker extends LitElement {
     if (panel) {
       // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
       return html`<section class="panel" aria-label="Skills" @change=${(e: Event) => e.stopPropagation()}>
-        <nsb-disclosure heading="Skills" .count=${n} ?dot=${this.pending} persist="panel.skills">${add}${body}</nsb-disclosure>
+        <nsb-disclosure quiet heading="Skills" .count=${n} ?dot=${this.pending} persist="panel.skills">${kitIcon("book", "icon")}${add}${body}</nsb-disclosure>
         ${sheet}
       </section>`;
     }

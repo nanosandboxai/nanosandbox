@@ -132,6 +132,18 @@ export function skillNameError(v: string): string {
   return "";
 }
 
+/** A library file's name: at most this many bytes (validation.rs `ARTIFACT_NAME_MAX`). */
+export const ARTIFACT_NAME_MAX = 200;
+
+/** Why a library file's Name cannot be saved ("" when it can); `RULES.artifactName` runs it after the kit's checks, mirrored by validation.rs `artifact_name`. */
+export function artifactNameError(v: string): string {
+  if (v.includes("/") || v === "." || v === "..") return "Use a file name without a folder";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(v)) return "Use a name without line breaks or control characters";
+  if (new TextEncoder().encode(v).length > ARTIFACT_NAME_MAX) return "Use a shorter name";
+  return "";
+}
+
 /** A skill catalog's name: at most this many characters (validation.rs `CATALOG_NAME_MAX`). */
 export const CATALOG_NAME_MAX = 64;
 
@@ -204,6 +216,8 @@ export const RULES = {
   entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
   /** A store entry's Variable: the environment variable it sets. */
   entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
+  /** An artifact's Name: a file name without a folder, at most 200 bytes, unique in the library (the library checks). */
+  artifactName: { required: true, validate: artifactNameError } satisfies FieldRules,
   /** A skill's Name: lowercase letters, digits and -, 1–64 (a folder name in the guest), unique in the store. */
   skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
   /** A skill catalog's Name: 1–64 characters, unique among the catalogs (any case; the store checks). */

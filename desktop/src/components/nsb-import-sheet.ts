@@ -2,11 +2,12 @@ import { LitElement, css, html, nothing } from "lit";
 import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/checkbox";
+import "@nanosandbox/ui/icon-button";
 import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { importApply, importPreview, inTauri } from "../ipc/client";
 import type { ImportEntry } from "../ipc/bindings/ImportEntry";
 import type { ImportEvent } from "../ipc/bindings/ImportEvent";
@@ -88,6 +89,7 @@ export class NsbImportSheet extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${buttonStyles}
     ${barIconStyles}
     :host {
       display: block;
@@ -95,55 +97,51 @@ export class NsbImportSheet extends LitElement {
       max-width: calc(100vw - 32px);
       background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-3);
       overflow: hidden;
       color: var(--text);
-      font: 13px/1.45 var(--sans);
+      font: var(--fs-md)/1.45 var(--sans);
     }
     header {
-      padding: 16px 18px 6px;
+      padding: 18px 16px 6px 24px;
       display: flex;
       align-items: center;
     }
     h3 {
       margin: 0;
-      font-size: 15px;
+      font-size: var(--fs-xl);
       font-weight: 600;
+      letter-spacing: -0.03em;
     }
-    .kbd {
-      font: 11px var(--mono);
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      color: var(--text-muted);
+    header nsb-icon-button {
       margin-left: auto;
     }
     .file {
-      padding: 0 18px 12px;
-      font-size: 12px;
+      padding: 0 24px 14px;
+      font-size: var(--fs-sm);
       color: var(--text-muted);
       overflow-wrap: anywhere;
     }
     .file code {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-subtle);
     }
     .list {
-      max-height: min(52vh, 460px);
+      max-height: clamp(120px, calc(100vh - 400px), 460px);
       overflow: auto;
-      margin: 0 18px;
+      margin: 0 24px;
       border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--bg-elevated);
+      border-radius: var(--radius-lg);
+      background: var(--bg-app);
     }
     .entry {
       display: grid;
       grid-template-columns: 22px 1fr auto;
       gap: 2px 8px;
-      padding: 9px 12px;
-      border-top: 1px solid var(--border-subtle);
-      font-size: 12px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      font-size: var(--fs-sm);
     }
     .entry:first-child {
       border-top: 0;
@@ -153,7 +151,7 @@ export class NsbImportSheet extends LitElement {
       margin-top: 1px;
     }
     .entry b {
-      font-size: 13px;
+      font-size: var(--fs-md);
       font-weight: 600;
     }
     .entry .meta,
@@ -174,7 +172,7 @@ export class NsbImportSheet extends LitElement {
     }
     .mono {
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
     }
     .keys {
       display: flex;
@@ -187,9 +185,9 @@ export class NsbImportSheet extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      font: 10.5px var(--mono);
+      font: var(--fs-micro) var(--mono);
       padding: 0 6px;
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       border: 1px solid var(--border);
       color: var(--text-subtle);
       line-height: 1.45;
@@ -226,17 +224,17 @@ export class NsbImportSheet extends LitElement {
     }
     .opts {
       display: flex;
-      padding: 12px 18px 10px;
+      padding: 14px 24px 12px;
     }
     .opts .muted {
       color: var(--text-muted);
     }
     .cmdline {
-      margin: 0 18px;
-      padding: 8px 10px;
+      margin: 0 24px;
+      padding: 10px 14px;
       border: 1px dashed var(--border);
-      border-radius: 6px;
-      font: 11.5px/1.45 var(--mono);
+      border-radius: var(--radius-sm);
+      font: var(--fs-xs)/1.45 var(--mono);
       color: var(--text-muted);
       overflow-wrap: anywhere;
     }
@@ -244,9 +242,9 @@ export class NsbImportSheet extends LitElement {
       font-family: var(--sans);
     }
     .error {
-      margin: 10px 18px 0;
+      margin: 10px 24px 0;
       color: var(--err);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       white-space: pre-wrap;
     }
     .empty {
@@ -255,39 +253,17 @@ export class NsbImportSheet extends LitElement {
     }
     footer {
       display: flex;
-      gap: 8px;
+      gap: 10px;
       align-items: center;
       justify-content: flex-end;
-      padding: 14px 18px;
-      border-top: 1px solid var(--border-subtle);
+      padding: 16px 24px;
+      border-top: 1px solid var(--border);
       margin-top: 14px;
     }
     footer .summary {
       margin-right: auto;
       color: var(--text-muted);
-      font-size: 12px;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .btn.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #1a0a0c;
-    }
-    .btn:disabled {
-      opacity: 0.6;
-      cursor: default;
+      font-size: var(--fs-sm);
     }
   `;
 
@@ -439,7 +415,7 @@ export class NsbImportSheet extends LitElement {
   render() {
     const p = this.preview;
     return html`<div role="dialog" aria-modal="true" aria-labelledby="import-title">
-      <header><h3 id="import-title">Import sandbox.yml</h3><span class="kbd">esc</span></header>
+      <header><h3 id="import-title">Import sandbox.yml</h3><nsb-icon-button label="Close" title="Close (Esc)" @click=${() => this.close()}>${barIcon("x")}</nsb-icon-button></header>
       <div class="file">
         <code>${p?.file ?? this.path}</code>${p && p.error === null
           ? html` · ${p.entries.length} sandbox${p.entries.length === 1 ? "" : "es"} · relative paths resolve against <code>${p.dir}</code>`

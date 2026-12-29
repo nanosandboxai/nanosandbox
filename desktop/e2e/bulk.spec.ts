@@ -15,10 +15,10 @@ test("sandboxes_bulk_delete_stops_running_ones_and_reports_once", async ({ page 
   await expect(head).toHaveAttribute("aria-checked", "false");
   await expect(view.getByRole("group", { name: "Selection" })).toHaveCount(0);
 
-  // A row's checkbox ticks it without opening that row's drawer (claude's stays).
-  await expect(view.locator("tr.sel")).toContainText("claude-a3f9c1");
+  // A row's checkbox ticks it without opening its panel.
+  await expect(view.locator("tr.sel")).toHaveCount(0);
   await view.getByRole("checkbox", { name: "Select opencode-91aa4e" }).click();
-  await expect(view.locator("tr.sel")).toContainText("claude-a3f9c1");
+  await expect(view.locator("tr.sel")).toHaveCount(0);
   await expect(head).toHaveAttribute("aria-checked", "mixed");
   const bar = view.getByRole("group", { name: "Selection" });
   await expect(bar).toContainText("1 selected");

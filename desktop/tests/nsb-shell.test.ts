@@ -130,6 +130,23 @@ function titlebar(el: InstanceType<typeof NsbShell>): Lit {
   return t;
 }
 
+/** The Workspace's title line (New sandbox, the project button). */
+function wsBar(el: InstanceType<typeof NsbShell>): Lit {
+  const t = el.shadowRoot?.querySelector("nsb-workspace")?.shadowRoot?.querySelector<Lit>("nsb-ws-bar");
+  if (!t) throw new Error("no Workspace title line");
+  return t;
+}
+
+/** The project button's shadow root, once it shows the latest project. */
+async function projectSwitch(el: InstanceType<typeof NsbShell>): Promise<ShadowRoot | null | undefined> {
+  await el.updateComplete;
+  await el.shadowRoot?.querySelector("nsb-workspace")?.updateComplete;
+  await wsBar(el).updateComplete;
+  const sw = wsBar(el).shadowRoot?.querySelector<Lit>("nsb-project-switch");
+  await sw?.updateComplete;
+  return sw?.shadowRoot;
+}
+
 function text(el: HTMLElement): string {
   return (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
 }
@@ -454,7 +471,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     const root = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot;
     const kids = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE");
-    expect(kids.map((c) => c.tagName.toLowerCase() + (c.className ? `.${c.className}` : ""))).toEqual(["nav", "span.sp", "button"]);
+    expect(kids.map((c) => c.className)).toEqual(["scroll", "foot"]);
     // The logo lives in About only (polish 4).
     expect(root?.querySelector("img, .mark, .divider")).toBeNull();
     expect(root?.querySelector("nav button")?.getAttribute("title")).toBe("Workspace");
@@ -468,9 +485,8 @@ describe("nsb-shell", () => {
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Skills", "MCP servers", "Settings"]);
-    expect(items[0]?.className).toBe("on");
-    expect(rail?.shadowRoot?.querySelector(".sp")).not.toBeNull();
+    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Skills", "MCP servers", "Secrets", "Environment", "Artifacts", "Images", "Volumes", "Settings", "Widen menu"]);
+    expect(items[0]?.className.trim()).toBe("on");
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
     el.sandboxes = [
@@ -497,19 +513,13 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(el.project?.name).toBe("nanosandbox"));
     await bar.updateComplete;
     const root = bar.shadowRoot;
-    const proj = root?.querySelector<HTMLButtonElement>(".proj");
+    const proj = (await projectSwitch(el))?.querySelector<HTMLButtonElement>(".proj");
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("nanosandbox⎇ main");
     expect(proj?.querySelector(".br")?.textContent).toBe("⎇ main");
     const search = root?.querySelector<HTMLElement>(".search");
-    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("Search sandboxes, files, /commands…⌘K");
-    const parts = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className || c.tagName.toLowerCase());
-    expect(parts).toEqual(["nsb-window-controls", "sep", "drag", "cmd", "drag", "nsb-notifications"]);
-    // Project │ search │ New sandbox are one joined group.
-    const group = [...(root?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
-    expect(group).toEqual(["pop", "search", "nsb-split-button"]);
-    expect(root?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
-    // The bar draws no logo and no native-control room.
-    expect(root?.querySelector("img, .lights")).toBeNull();
+    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("Search sandboxes, files and commands⌘K");
+    // The project button and New sandbox are in the page's title line; the bar draws no logo.
+    expect(root?.querySelector("nsb-split-button, nsb-project-switch, img, .lights")).toBeNull();
     expect(projectName("/a/b/")).toBe("b");
     boot.project = null;
     el.remove();
@@ -521,14 +531,12 @@ describe("nsb-shell", () => {
     boot.selected = [];
     const el = await mount();
     await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
-    const bar = titlebar(el);
-    await bar.updateComplete;
-    const root = bar.shadowRoot;
+    const root = await projectSwitch(el);
     const proj = root?.querySelector<HTMLButtonElement>(".proj");
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("All projects");
     const open = async () => {
       proj?.click();
-      await bar.updateComplete;
+      await projectSwitch(el);
       const menu = root?.querySelector<Lit>("nsb-project-menu");
       await menu?.updateComplete;
       return [...(menu?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
@@ -538,7 +546,7 @@ describe("nsb-shell", () => {
     // A recent project: selected, saved, shown with its branch; New sandbox starts there.
     items[1]?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/app"));
-    await bar.updateComplete;
+    await projectSwitch(el);
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("app⎇ main");
     expect(root?.querySelector("nsb-project-menu")).toBeNull();
     expect(el.shadowRoot?.querySelector("nsb-workspace")?.project).toBe("/Users/me/code/app");
@@ -549,7 +557,7 @@ describe("nsb-shell", () => {
     boot.dialog = "/Users/me/code/nogit";
     (await open()).at(-1)?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/nogit"));
-    await bar.updateComplete;
+    await projectSwitch(el);
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("nogit");
     // All projects clears it.
     (await open())[0]?.click();
@@ -566,7 +574,7 @@ describe("nsb-shell", () => {
     boot.next = bootstrapFixture();
     boot.dialog = "/Users/me/code/app/sandbox.yml";
     const el = await mount();
-    titlebar(el).dispatchEvent(new CustomEvent("nsb-import", { bubbles: true, composed: true }));
+    wsBar(el).dispatchEvent(new CustomEvent("nsb-import", { bubbles: true, composed: true }));
     await vi.waitFor(() => expect(el.importPath).toBe("/Users/me/code/app/sandbox.yml"));
     await el.updateComplete;
     expect(el.view).toBe("workspace");
@@ -669,7 +677,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
     const root = el.shadowRoot;
-    titlebar(el).shadowRoot?.querySelector("nsb-split-button")?.shadowRoot?.querySelector<HTMLButtonElement>(".btn.main")?.click();
+    wsBar(el).shadowRoot?.querySelector("nsb-split-button")?.shadowRoot?.querySelector<HTMLButtonElement>(".btn.main")?.click();
     await el.updateComplete;
     // The sheet starts in the most recent project.
     expect(el.sheet).toEqual({ project: "/Users/me/code/app" });

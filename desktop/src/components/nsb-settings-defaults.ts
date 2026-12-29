@@ -105,7 +105,7 @@ export class NsbSettingsDefaults extends LitElement {
           const p = e.detail.value;
           if (p === "last_used" || p === "ask") void this.save({ defaults: { project: p } }, "project");
         }}></nsb-segmented>`,
-        "Last used: the selected, focused or most recent project. Ask: start with no project unless one is selected in the title bar."
+        "Last used: the selected, focused or most recent project. Ask: start with no project unless one is selected in the title line."
       )}
     </nsb-card>`;
   }

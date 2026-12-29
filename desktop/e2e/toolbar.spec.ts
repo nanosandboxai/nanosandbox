@@ -32,7 +32,7 @@ test("window_controls_and_double_click_drive_the_window", async ({ page }) => {
 
 test("project_menu_keyboard_and_split_menu_import", async ({ page }) => {
   await openScreen(page, "ws");
-  const bar = page.locator("nsb-titlebar");
+  const bar = page.locator("nsb-ws-bar");
   await bar.locator(".proj").click();
   const menu = bar.getByRole("menu", { name: "Projects" });
   await expect(menu.getByLabel("Filter projects")).toBeFocused();

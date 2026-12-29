@@ -4,10 +4,15 @@ import { repeat } from "lit/directives/repeat.js";
 import { askUnsaved, whileRemoving } from "../quit-guard";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/progress";
+import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/splitter";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "@nanosandbox/ui/segmented";
+import "./nsb-agent-icon";
+import "./nsb-split-button";
 import {
   sandboxAction,
   sandboxSaveWork,
@@ -65,23 +70,14 @@ const ON_ITS_DISK = ["UnsavedWork", "UnsavedWorkStuck", "SavedWork"] as const;
 type OnItsDisk = (typeof ON_ITS_DISK)[number];
 const onItsDisk = (code: string): code is OnItsDisk => ON_ITS_DISK.some((c) => c === code);
 
-/**
- * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
- * the 28 px bulk-delete checkbox column, then 133.7 / 155.1 / 84.2 / 69.2 /
- * 67.9 / 86.1 / 63.4 px), so every column starts where the sketch's does,
- * then 100 px for the row actions (three 28 px icon buttons, 2 px apart,
- * 4 + 8 px padding) — of 787.6 px.
- */
-export const COLUMN_WIDTHS = [3.55, 16.97, 19.68, 10.69, 8.78, 8.62, 10.93, 8.05, 12.73] as const;
+/** The robot before a name (24 px) and the gap to it. */
+const NAME_ICON = 36;
 
 /**
- * {@link COLUMN_WIDTHS} with the drawer open (672 px table, cells padded
- * 6 px): 24 / 128 / 120 / 74 / 60 / 58 / 76 / 40 / 92 px, so Name
- * (`opencode-91aa4e`) and Agent / image (`claude · opus-4`) stay whole, as
- * the sketch shows; the row actions' 92 px come from Uptime (its `14m` needs
- * 40) and the tighter padding.
+ * The table's columns in %: tick box, Name, Agent / image, State, CPU, Mem,
+ * Ports, Uptime and the row actions.
  */
-export const COLUMN_WIDTHS_DRAWER = [3.57, 19.05, 17.86, 11.01, 8.93, 8.63, 11.31, 5.95, 13.69] as const;
+export const COLUMN_WIDTHS = [3.5, 21, 17.5, 11.5, 8.5, 8.5, 10.5, 7.5, 11.5] as const;
 
 /** The Agent / image column's least width (px) when Name takes room from it. */
 export const AGENT_MIN_WIDTH = 72;
@@ -90,8 +86,8 @@ export const AGENT_MIN_WIDTH = 72;
  * `widths` (%) with the Name column (index 1) at least `need` px of a
  * `table` px wide table, the room taken from Agent / image (index 2), which
  * cuts a long value anyway, down to {@link AGENT_MIN_WIDTH}. The sketch's
- * widths hold a name on macOS; another OS's rendering of Inter (Linux: no
- * subpixel positioning, about 7 % wider) or a longer generated name
+ * widths hold a name on macOS; another OS's text rendering (Linux: no
+ * subpixel positioning, a little wider) or a longer generated name
  * (`<agent>-<8 hex>`) needs more, and a name says which sandbox a row is.
  */
 export function fitName(widths: readonly number[], table: number, need: number): number[] {
@@ -109,16 +105,6 @@ export function fitName(widths: readonly number[], table: number, need: number):
 
 /** The table's natural width (px); narrower windows scroll it. */
 export const TABLE_MIN_WIDTH = 788;
-
-/**
- * The table's width (px) with the drawer open: it fits beside the drawer at
- * its default 440 px and its 8 px splitter in the default 1180 px window
- * (680 px there, less the wrap's 8 px padding), so every row action stays
- * in view; a wider drawer scrolls the table. Cells pad 6 px instead of 12
- * and the actions pack tighter (3 × 28 px + 2 × 2 px gap + 4 px = 92 px,
- * inside the 13.69 % column).
- */
-export const TABLE_MIN_WIDTH_DRAWER = 672;
 
 /** Wait after the last splitter move before saving the width (ms). */
 export const WIDTH_SAVE_MS = 300;
@@ -228,11 +214,19 @@ export class NsbSandboxes extends LitElement {
   private lastNames = "";
   private tick: ReturnType<typeof setInterval> | null = null;
 
+  private readonly pages = new Pager(this, "sandboxes");
+
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
+    ${iconButtonStyles}
+    ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     :host {
       display: flex;
       flex-direction: column;
+      gap: 14px;
       min-height: 0;
       min-width: 0;
       flex: 1;
@@ -240,103 +234,19 @@ export class NsbSandboxes extends LitElement {
       justify-self: stretch;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
+    .filters nsb-text-field {
+      --nsb-control-width: 280px;
+      width: 280px;
     }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
+    .filters nsb-text-field::part(field) {
+      background: var(--bg-surface);
     }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      gap: 8px;
-    }
-    .filters {
-      display: flex;
-      gap: 8px;
-      padding: 0 16px 10px;
-      align-items: center;
-    }
-    .seg {
-      display: flex;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-    }
-    .seg button {
-      padding: 4px 10px;
-      font: 12px/1.45 var(--sans);
-      color: var(--text-muted);
-      background: transparent;
-      border: 0;
-      cursor: pointer;
-    }
-    .seg button.on {
-      background: var(--bg-elevated);
-      color: var(--text);
-    }
-    .split {
-      flex: 1;
-      display: grid;
-      grid-template-columns: 1fr;
-      min-height: 0;
-    }
-    .split.open {
-      grid-template-columns: minmax(0, 1fr) 8px var(--drawer-w, 440px);
-    }
-    .tablewrap {
-      overflow: auto;
-      padding: 0 4px;
-      min-width: 0;
-      min-height: 0;
-    }
-    table {
-      width: 100%;
+    .panel table {
       min-width: ${TABLE_MIN_WIDTH}px;
-      table-layout: fixed;
-      border-collapse: collapse;
-      font-size: 12.5px;
     }
-    th {
-      text-align: left;
-      font-weight: 500;
-      color: var(--text-muted);
-      font-size: 11.5px;
-      padding: 7px 12px;
-      border-bottom: 1px solid var(--border);
-    }
-    td {
-      padding: 9px 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      white-space: nowrap;
-    }
-    /* The row actions: 28 px icon buttons, so less padding keeps the row height. */
-    td.acts {
-      padding: 4px 8px 4px 4px;
-    }
-    /* Drawer open: narrower, so every row action stays in view beside it. */
-    .split.open table {
-      min-width: ${TABLE_MIN_WIDTH_DRAWER}px;
-    }
-    .split.open th,
-    .split.open td {
-      padding-left: 6px;
-      padding-right: 6px;
-    }
-    .split.open td.acts {
-      padding: 4px 4px 4px 0;
-    }
-    .split.open .rowact {
-      gap: 2px;
+    /* The row actions: icon buttons, so less padding keeps the row height. */
+    .panel td.acts {
+      padding: 4px 14px 4px 4px;
     }
     /* Fixed columns: a long name or image is cut, not spread over its neighbours. */
     td:nth-child(2),
@@ -347,14 +257,27 @@ export class NsbSandboxes extends LitElement {
     tbody tr {
       cursor: pointer;
     }
-    tbody tr:hover td {
-      background: rgba(255, 255, 255, 0.02);
+    td b {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    tr.sel td {
-      background: rgba(var(--accent-rgb), 0.06);
+    .nm {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .nm nsb-agent-icon {
+      --agent-icon: 24px;
+    }
+    .nm > span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .mono {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-subtle);
     }
     .muted {
@@ -363,7 +286,13 @@ export class NsbSandboxes extends LitElement {
     .st {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: var(--radius-full);
+      background: var(--bg-app);
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      color: var(--text-subtle);
     }
     .dot {
       width: 7px;
@@ -397,74 +326,58 @@ export class NsbSandboxes extends LitElement {
     .rowact {
       color: var(--text-muted);
       display: flex;
-      gap: 4px;
       justify-content: flex-end;
     }
-    .rowact button {
-      border: 0;
-      padding: 0;
-      background: transparent;
-      color: inherit;
-      font: 12.5px var(--sans);
-      cursor: pointer;
+    /* The drawer lies over the page: a floating card at the window's right side. */
+    .veil {
+      position: fixed;
+      inset: 42px 0 0 0;
+      z-index: 19;
+      background: var(--scrim);
     }
-    .rowact button:hover:enabled {
-      color: var(--text);
+    .over {
+      position: fixed;
+      inset: 42px 14px 14px auto;
+      z-index: 20;
+      width: var(--drawer-w, 480px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
     }
-    .rowact button:disabled {
-      opacity: 0.5;
-      cursor: default;
+    .over nsb-splitter {
+      --border: transparent;
+      position: absolute;
+      inset: 0 auto 0 -8px;
+      z-index: 1;
     }
-    ${barIconStyles}
-    ${iconButtonStyles}
-    ${bulkStyles}
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+    .over nsb-sandbox-drawer {
       border: 1px solid var(--border);
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      cursor: pointer;
-      white-space: nowrap;
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-3);
+      overflow: hidden;
+      animation: drawer-in var(--motion-base) var(--ease-decelerate);
     }
-    .btn.ghost {
-      background: transparent;
+    @keyframes drawer-in {
+      from {
+        transform: translateX(40px);
+        opacity: 0;
+      }
     }
-    .btn.danger {
-      color: var(--err);
+    @media (prefers-reduced-motion: reduce) {
+      .over nsb-sandbox-drawer {
+        animation: none;
+      }
     }
-    .btn:disabled {
-      opacity: 0.5;
-      cursor: default;
-    }
-    /* Shown as the sketch draws it; inert until the task named in its title. */
-    /* The New sandbox sheet's scrim (between the title bar and status bar). */
     .scrim.import {
       position: fixed;
-      inset: 42px 0 24px 0;
+      inset: 42px 0 0 0;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
       padding-top: 70px;
       overflow: auto;
       z-index: 30;
-      backdrop-filter: blur(2px);
-      -webkit-backdrop-filter: blur(2px);
-    }
-    .notice {
-      padding: 6px 10px;
-      border-radius: 6px;
-      font-size: 12px;
-      background: rgba(241, 76, 76, 0.1);
-      color: var(--err);
-      overflow-wrap: anywhere;
-    }
-    .empty {
-      padding: 40px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
+      background: var(--scrim);
     }
   `;
 
@@ -702,12 +615,12 @@ export class NsbSandboxes extends LitElement {
     const table = this.renderRoot.querySelector<HTMLElement>("table");
     if (!table) return;
     let need = 0;
-    for (const b of this.renderRoot.querySelectorAll<HTMLElement>("tbody td:nth-child(2) > b")) {
-      const td = b.parentElement as HTMLElement;
+    for (const b of this.renderRoot.querySelectorAll<HTMLElement>("tbody .nm b")) {
+      const td = b.closest("td") as HTMLElement;
       const css = getComputedStyle(td);
       const range = document.createRange();
       range.selectNodeContents(b);
-      need = Math.max(need, range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + 1);
+      need = Math.max(need, range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + NAME_ICON + 1);
     }
     const width = table.getBoundingClientRect().width;
     if (Math.abs(need - this.nameFit.need) > 0.5 || Math.abs(width - this.nameFit.table) > 0.5) this.nameFit = { need, table: width };
@@ -1043,7 +956,7 @@ export class NsbSandboxes extends LitElement {
       }}
     >
       <td class="pk">${renderRowBox(row.name, row.name, this.picked, this.setPicked, busyReason(row))}</td>
-      <td><b>${row.name}</b></td>
+      <td><span class="nm"><nsb-agent-icon .agent=${row.agent}></nsb-agent-icon><span><b>${row.name}</b></span></span></td>
       <td><span class="mono">${agent}</span></td>
       <td>${spinning
         ? html`<span class="st" role="status" title=${row.saving_bytes !== null ? savingWords(row.saving_bytes) : row.overdue ? `${spinning} is ${SLOW}` : nothing}><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
@@ -1105,7 +1018,8 @@ export class NsbSandboxes extends LitElement {
 
   render() {
     const rows = this.visibleRows;
-    const ids = this.pickable.map((r) => r.name);
+    const shown = this.pages.rows(rows);
+    const ids = this.pickable.filter((r) => shown.includes(r)).map((r) => r.name);
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
     const stopped = this.rows.filter(isStopped).length;
     const drawerW = clampSandboxesDrawer(this.dragWidth ?? this.drawerWidth, this.pageWidth);
@@ -1115,7 +1029,8 @@ export class NsbSandboxes extends LitElement {
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
           ${renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = []))}
-          <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
+          <nsb-button class="prune" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</nsb-button>
+          <nsb-split-button></nsb-split-button>
         </div>
       </div>
       <div class="filters">
@@ -1125,27 +1040,43 @@ export class NsbSandboxes extends LitElement {
           label="Filter sandboxes"
           placeholder="Filter by name, agent, label…"
           .value=${live(this.query)}
-          @input=${(e: CustomEvent<ValueDetail>) => (this.query = e.detail.value)}
+          @input=${(e: CustomEvent<ValueDetail>) => {
+            this.query = e.detail.value;
+            this.pages.reset();
+          }}
         ></nsb-text-field>
-        <div class="seg" role="group" aria-label="State filter">
-          ${FILTERS.map(
-            (f) => html`<button class=${f.key === this.filter ? "on" : ""} aria-pressed=${f.key === this.filter} @click=${() => (this.filter = f.key)}>${f.label}</button>`
-          )}
-        </div>
+        <nsb-segmented
+          fit
+          class="states"
+          label="State filter"
+          .value=${this.filter}
+          .options=${FILTERS.map((f) => ({ value: f.key, label: f.label }))}
+          @change=${(e: CustomEvent<ValueDetail>) => {
+            this.filter = e.detail.value as SandboxFilter;
+            this.pages.reset();
+          }}
+        ></nsb-segmented>
       </div>
-      <div class="split ${selected ? "open" : ""}" style=${selected ? `--drawer-w:${drawerW}px` : ""}>
+      <section class="panel">
         <div class="tablewrap">
           ${rows.length === 0
-            ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
+            ? html`<div class="blank">
+                <nsb-agent-icon></nsb-agent-icon>
+                <p>${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</p>
+              </div>`
             : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-                <colgroup>${fitName(selected ? COLUMN_WIDTHS_DRAWER : COLUMN_WIDTHS, this.nameFit.table, this.nameFit.need).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+                <colgroup class="pick">${fitName(COLUMN_WIDTHS, this.nameFit.table, this.nameFit.need).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
                 <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}</th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
-                <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
+                <tbody>${shown.map((r) => this.renderRow(r))}</tbody>
               </table>`}
         </div>
-        ${selected ? this.renderSplitter(drawerW) : nothing}
-        ${selected
-          ? html`<nsb-sandbox-drawer
+        ${this.pages.render()}
+      </section>
+      ${selected
+        ? html`<div class="veil" @click=${() => void this.closeDrawer()}></div>
+            <div class="over" style=${`--drawer-w:${drawerW}px`}>
+              ${this.renderSplitter(drawerW)}
+              <nsb-sandbox-drawer
               .row=${selected}
               .metrics=${this.metrics[selected.name] ?? null}
               .usage=${this.usage[selected.name] ?? []}
@@ -1155,9 +1086,9 @@ export class NsbSandboxes extends LitElement {
               @nsb-action=${(e: CustomEvent<SandboxActionDetail>) => this.requestAction(e.detail.name, e.detail.action, true)}
               @nsb-close=${() => void this.closeDrawer()}
               @nsb-confirm=${(e: CustomEvent<Confirm>) => (this.confirm = e.detail)}
-            ></nsb-sandbox-drawer>`
-          : nothing}
-      </div>
+            ></nsb-sandbox-drawer>
+            </div>`
+        : nothing}
       ${this.renderConfirm()}
       ${this.importPath !== null
         ? html`<div class="scrim import" @click=${(e: Event) => e.target === e.currentTarget && (this.importPath = null)}>

@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 /** The Workspace with the claude pane's sandbox having no project: shown under All projects. */
 async function openNoProject(page: Page): Promise<void> {
   await openScreen(page, "ws");
-  const bar = page.locator("nsb-titlebar");
+  const bar = page.locator("nsb-ws-bar");
   await bar.locator(".proj").click();
   await bar.getByRole("menuitem", { name: /All projects/ }).click();
   await page.locator("nsb-ws-tabs").getByText("claude").first().click();
@@ -57,7 +57,7 @@ test("a_folder_with_other_copies_asks_before_replacing", async ({ page }) => {
 test("a_file_of_the_sandbox_opens_beside_the_panel", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_NO_PROJECT__ = true));
   await openNoProject(page);
-  await page.locator("nsb-ws-drawer").getByRole("button", { name: /App\.jsx/ }).click();
+  await page.locator("nsb-ws-drawer").getByRole("button", { name: "App.jsx", exact: true }).click();
   await expect(page.locator("nsb-workspace nsb-editor-view")).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("todo-app/src/App.jsx");
 });

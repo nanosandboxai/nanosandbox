@@ -43,14 +43,14 @@ export class NsbCmdOutput extends LitElement {
       max-height: 40%;
       overflow: auto;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: var(--bg-surface);
       position: relative;
     }
     pre {
       margin: 0;
       padding: 8px 34px 8px 10px;
-      font: 11.5px/1.45 var(--mono);
+      font: var(--fs-xs)/1.45 var(--mono);
       color: var(--text-subtle);
       white-space: pre-wrap;
     }
@@ -66,13 +66,13 @@ export class NsbCmdOutput extends LitElement {
     td {
       white-space: normal;
       overflow-wrap: anywhere;
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     td.mono {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     .note {
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-muted);
       white-space: pre-wrap;
     }
@@ -155,9 +155,9 @@ export class NsbCmdConfirm extends LitElement {
       max-height: 180px;
       overflow: auto;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: var(--bg-surface);
-      font: 11.5px/1.6 var(--mono);
+      font: var(--fs-xs)/1.6 var(--mono);
       color: var(--text-subtle);
       overflow-wrap: anywhere;
     }

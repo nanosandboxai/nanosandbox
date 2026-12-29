@@ -1,7 +1,9 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { RULES, fieldRules, problem } from "../validation";
 import {
   toApiError,
@@ -229,10 +231,14 @@ export class NsbVolumes extends LitElement {
   private seenSandboxes: string | null = null;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
 
+  private readonly pages = new Pager(this, "volumes");
+
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -241,47 +247,16 @@ export class NsbVolumes extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      gap: 8px;
-    }
     nsb-banner {
-      margin: 0 16px 10px;
-      border-radius: 8px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
-    table {
-      table-layout: fixed;
+      margin: 0;
+      border-radius: var(--radius-md);
     }
     td:nth-child(n + 2):nth-child(-n + 6) {
       overflow: hidden;
       text-overflow: ellipsis;
-    }
-    .rowact {
-      gap: 2px;
     }
     /* A second line in a cell: whose home it is, who writes to it. */
     .more {
@@ -289,7 +264,7 @@ export class NsbVolumes extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
       color: var(--text-muted);
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
     }
     .more.live {
       color: var(--ok);
@@ -303,7 +278,7 @@ export class NsbVolumes extends LitElement {
       gap: 12px;
       padding: 10px 0;
       border-bottom: 1px solid var(--border-subtle);
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
     }
     .version > div {
       flex: 1;
@@ -315,7 +290,7 @@ export class NsbVolumes extends LitElement {
     .sheet-note {
       margin: 0 0 8px;
       color: var(--text-muted);
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     .skel {
       padding: 6px 12px;
@@ -337,22 +312,6 @@ export class NsbVolumes extends LitElement {
     }
     .skel nsb-skeleton:nth-child(4) {
       width: 26%;
-    }
-    .blank {
-      padding: 56px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-    }
-    .blank h3 {
-      margin: 0 0 4px;
-      color: var(--text);
-      font-size: 15px;
-      font-weight: 600;
-    }
-    .blank p {
-      margin: 0 auto 14px;
-      max-width: 420px;
     }
     nsb-dialog.create {
       --dialog-width: 560px;
@@ -671,17 +630,18 @@ export class NsbVolumes extends LitElement {
     if (!this.loaded) return this.slow ? this.renderSkeleton() : nothing;
     if (this.loadError) return nothing;
     if (this.rows.length === 0) {
-      return html`<div class="blank">
+      return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <h3>No volumes yet</h3>
         <p>A volume keeps files on this device that sandboxes mount, so the files are there again in the next run.</p>
         <nsb-button variant="filled" @click=${() => this.openCreate()}>Create volume</nsb-button>
       </div>`;
     }
-    const ids = this.rows.map((v) => v.name);
+    const shown = this.pages.rows(this.rows);
+    const ids = shown.map((v) => v.name);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-      <colgroup>${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Kind</th><th>Size / quota</th><th>Mounted in</th><th>Last saved</th><th></th></tr></thead>
-      <tbody>${this.rows.map((v) => this.renderRow(v))}</tbody>
+      <tbody>${shown.map((v) => this.renderRow(v))}</tbody>
     </table>`;
   }
 
@@ -864,7 +824,7 @@ export class NsbVolumes extends LitElement {
         </div>
       </div>
       ${this.renderBanner()}
-      <div class="tablewrap">${this.renderBody()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderBody()}</div>${this.pages.render()}</section>
       ${this.renderCreate()} ${this.renderCopy()} ${this.renderVersions()}
       ${renderConfirmDialog(
         this,

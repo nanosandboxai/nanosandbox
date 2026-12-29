@@ -1,8 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { ago } from "../format";
 import { OPEN_BELL_EVENT, needsUser, noticeStore, type Notice, type NoticeStore } from "../notices";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 import { toolbarStyles } from "./toolbar.styles";
 
 /** How long a card's Copy link says "Copied". */
@@ -50,7 +50,9 @@ export class NsbNotifications extends LitElement {
 
   static styles = [
     toolbarStyles,
+    buttonStyles,
     barIconStyles,
+    iconButtonStyles,
     css`
       ${boxSizing}
       :host {
@@ -58,18 +60,26 @@ export class NsbNotifications extends LitElement {
         display: inline-flex;
         flex: none;
       }
+      /* In the thin top strip: small and quiet, no box of its own. */
       .bell {
         position: relative;
+        width: 32px;
+        height: 32px;
+        border-color: transparent;
+        background: transparent;
+      }
+      .bell:hover {
+        background: rgba(var(--text-rgb), 0.07);
       }
       .badge {
         position: absolute;
-        top: 3px;
-        right: 4px;
+        top: 5px;
+        right: 6px;
         width: 7px;
         height: 7px;
         border-radius: 50%;
         background: var(--accent);
-        box-shadow: 0 0 0 2px var(--bg-header);
+        box-shadow: 0 0 0 2px var(--bg-app);
       }
       .menu {
         right: 0;
@@ -88,27 +98,27 @@ export class NsbNotifications extends LitElement {
         padding: 10px 12px 9px 14px;
         border-bottom: 1px solid var(--border-subtle);
         font-weight: 600;
-        font-size: 13px;
+        font-size: var(--fs-md);
       }
       .head .d {
         color: var(--text-muted);
-        font: 400 11.5px var(--sans);
+        font: 400 var(--fs-xs) var(--sans);
       }
       .ghost {
         display: inline-flex;
         align-items: center;
         gap: 4px;
         border: 0;
-        border-radius: 5px;
+        border-radius: var(--radius-sm);
         background: transparent;
         color: var(--text-muted);
         padding: 3px 6px;
-        font: 500 11.5px var(--sans);
+        font: 500 var(--fs-xs) var(--sans);
         cursor: pointer;
       }
       .ghost:hover,
       .ghost:focus-visible {
-        background: rgba(255, 255, 255, 0.06);
+        background: rgba(var(--text-rgb), 0.07);
         color: var(--text);
         outline: 0;
       }
@@ -128,20 +138,20 @@ export class NsbNotifications extends LitElement {
         position: relative;
         padding: 10px 12px;
         border: 1px solid var(--border);
-        border-radius: 9px;
-        background: var(--bg-elevated);
-        font-size: 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface);
+        font-size: var(--fs-sm);
       }
       .n.need {
-        border-color: rgba(139, 123, 255, 0.4);
+        border-color: rgba(var(--accent-2-rgb), 0.45);
         box-shadow: inset 3px 0 0 var(--accent-2);
       }
       .n.need.warning {
-        border-color: rgba(252, 211, 77, 0.35);
+        border-color: rgba(var(--warn-rgb), 0.45);
         box-shadow: inset 3px 0 0 var(--warn);
       }
       .n.need.error {
-        border-color: rgba(241, 76, 76, 0.4);
+        border-color: rgba(var(--err-rgb), 0.5);
         box-shadow: inset 3px 0 0 var(--err);
       }
       .r1 {
@@ -169,7 +179,7 @@ export class NsbNotifications extends LitElement {
       }
       .r1 p {
         margin: 0;
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
         overflow-wrap: anywhere;
       }
       .chip {
@@ -180,21 +190,21 @@ export class NsbNotifications extends LitElement {
         white-space: nowrap;
         padding: 1px 7px;
         border: 1px solid var(--border);
-        border-radius: 999px;
+        border-radius: var(--radius-full);
         background: var(--bg-input);
         color: var(--text-subtle);
-        font: 500 10.5px var(--mono);
+        font: 500 var(--fs-micro) var(--mono);
       }
       .r1 time {
         flex: none;
         margin-left: auto;
         color: var(--text-muted);
-        font-size: 11px;
+        font-size: var(--fs-xs);
       }
       .n .d {
         margin: 4px 0 0;
         color: var(--text-muted);
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         overflow-wrap: anywhere;
       }
       .url {
@@ -203,10 +213,10 @@ export class NsbNotifications extends LitElement {
         gap: 6px;
         margin-top: 6px;
         padding: 4px 8px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: var(--bg-input);
         color: var(--text-muted);
-        font: 10.5px var(--mono);
+        font: var(--fs-micro) var(--mono);
         white-space: nowrap;
         user-select: text;
         -webkit-user-select: text;
@@ -219,7 +229,7 @@ export class NsbNotifications extends LitElement {
         display: block;
         margin-top: 4px;
         color: var(--text-muted);
-        font: 10.5px/1.4 var(--mono);
+        font: var(--fs-micro)/1.4 var(--mono);
         overflow-wrap: anywhere;
         user-select: text;
         -webkit-user-select: text;
@@ -230,13 +240,13 @@ export class NsbNotifications extends LitElement {
         margin-top: 9px;
       }
       .acts .btn {
-        padding: 3px 9px;
-        font-size: 11.5px;
+        min-height: 28px;
+        padding: 0 12px;
+        font-size: var(--fs-xs);
       }
       .acts .btn.v {
-        background: rgba(139, 123, 255, 0.14);
-        border-color: rgba(139, 123, 255, 0.35);
-        color: #cfc8ff;
+        border-color: var(--accent);
+        background: var(--wash);
       }
       .x {
         position: absolute;
@@ -252,7 +262,7 @@ export class NsbNotifications extends LitElement {
       .empty {
         padding: 18px 14px;
         color: var(--text-muted);
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
     `
   ];

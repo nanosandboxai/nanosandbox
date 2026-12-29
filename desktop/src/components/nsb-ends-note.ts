@@ -32,17 +32,17 @@ export class NsbEndsNote extends LitElement {
         gap: 8px;
         justify-items: start;
         padding: 8px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--warn-rgb), 0.1);
         color: var(--text);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         line-height: 1.5;
         overflow-wrap: anywhere;
         user-select: text;
         -webkit-user-select: text;
       }
       code {
-        font: 11.5px var(--mono);
+        font: var(--fs-xs) var(--mono);
       }
     `
   ];

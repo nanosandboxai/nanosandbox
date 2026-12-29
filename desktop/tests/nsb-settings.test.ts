@@ -10,7 +10,6 @@ import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, lastRestartText, pathRows, runtimeFolderText, sourceLabel } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../src/settings-search";
-import { ICONS } from "../src/components/icons";
 import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -150,7 +149,8 @@ const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<NsbCar
 const rowText = (r: NsbRow) => [r.label, ...[...r.children].filter((c) => c.slot === "").map((c) => text(c))].join(" ").trim();
 /** A card's rows as "label value" strings. */
 const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll<NsbRow>("nsb-row") ?? [])].map(rowText);
-const navItems = (el: El) => [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].map((b) => text(b));
+const sections = (el: El) => el.shadowRoot?.querySelector("nsb-segmented") ?? null;
+const navItems = (el: El) => (sections(el)?.options ?? []).map((o) => o.label);
 /** The page head (`nsb-section`) title. */
 const heading = (el: El) => page(el).shadowRoot?.querySelector("nsb-section")?.heading;
 /** Fire a kit control's typed `change`, as the control does when the user settles a value. */
@@ -178,42 +178,14 @@ describe("settings search", () => {
 });
 
 describe("nsb-settings", () => {
-  it("shows_the_variant_a_sub_navigation", async () => {
+  it("shows_the_title_line_with_the_section_switch", async () => {
     backend();
     const el = await mount();
-    const list = el.shadowRoot?.querySelector("nsb-nav-list");
-    expect(list?.label).toBe("Settings sections");
-    expect(list?.variant).toBe("sidebar");
-    const groups = [...(list?.querySelectorAll("[data-group]") ?? [])].map((g) => text(g));
-    expect(groups).toEqual([...new Set(SECTIONS.map((s) => s.group))]);
-    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
-    const current = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].filter((i) => i.current);
-    expect(current.map((i) => i.value)).toEqual(["defaults"]);
-    await current[0]?.updateComplete;
-    expect(current[0]?.shadowRoot?.querySelector("button")?.getAttribute("aria-current")).toBe("page");
+    expect(text(el.shadowRoot?.querySelector(".pagehead h2"))).toBe("Settings");
+    const list = sections(el);
+    expect([list?.label, list?.value, list?.hasAttribute("fit")]).toEqual(["Settings sections", "defaults", true]);
+    expect(navItems(el)).toEqual(["Sandboxes", "Provider keys", "Runtime", "Terminal", "Shortcuts", "About"]);
     expect(heading(el)).toBe("Sandboxes");
-  });
-
-  it("nav_uses_rail_style_icons_not_coloured_tiles", async () => {
-    backend();
-    const el = await mount();
-    const items = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])];
-    expect(items).toHaveLength(SECTIONS.length);
-    expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
-    const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
-    expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "keyboard", "info"]);
-    // The same stroke geometry as the rail's (shared ICONS).
-    const probe = document.createElement("div");
-    probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
-    expect(icons[1]?.innerHTML.replace(/<!--[^]*?-->/g, "")).toBe(probe.querySelector("svg")?.innerHTML);
-    // 18 px, stroke 1.6; the kit item mutes it when idle and gives the current one the accent and the indicator.
-    const css = (el.constructor as unknown as { styles: { cssText: string } }).styles.cssText;
-    expect(css).toMatch(/svg\.icon \{[^}]*width: 18px;[^}]*stroke-width: 1\.6;/);
-    const item = customElements.get("nsb-nav-item") as unknown as { styles: { cssText: string }[] };
-    const kit = item.styles.map((x) => x.cssText).join("");
-    expect(kit).toMatch(/::slotted\(\[slot="icon"\]\) \{[^}]*color: var\(--_text-muted\);/);
-    expect(kit).toMatch(/:host\(\[current\]\) ::slotted\(\[slot="icon"\]\) \{\s*color: var\(--_accent\);/);
   });
 
   it("environment_is_a_page_not_a_section", async () => {
@@ -268,7 +240,7 @@ describe("nsb-settings", () => {
   it("remembers_the_selected_section", async () => {
     backend();
     const el = await mount();
-    [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].find((b) => text(b).endsWith("About"))?.click();
+    change(sections(el), { value: "about" });
     await settle(el);
     expect(heading(el)).toBe("About");
     el.remove();
@@ -290,7 +262,7 @@ describe("nsb-settings", () => {
     type("socket");
     await vi.waitFor(() => expect(el.section).toBe("storage"));
     await settle(el);
-    expect(navItems(el)).toEqual(["Runtime & storage"]);
+    expect(navItems(el)).toEqual(["Runtime"]);
     await settle(page(el));
     const mark = page(el).shadowRoot?.querySelector('nsb-row.hit [slot="label"] mark');
     expect(text(mark)).toBe("socket");
@@ -308,11 +280,11 @@ describe("nsb-settings", () => {
     expect(text(heading?.querySelector("mark"))).toBe("Clean");
     type("nothing-matches");
     await settle(el);
-    expect(text(el.shadowRoot?.querySelector('nsb-nav-list [role="status"]'))).toContain("No setting matches");
+    expect(text(el.shadowRoot?.querySelector('.pagehead [role="status"]'))).toContain("No setting matches");
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
     await settle(el);
     expect(el.query).toBe("");
-    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
+    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.short));
   });
 
   it("runtime_and_storage_show_the_helper_and_paths", async () => {

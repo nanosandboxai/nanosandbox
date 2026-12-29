@@ -87,14 +87,14 @@ export class NsbWindowControls extends LitElement {
       height: 12px;
       padding: 0;
       border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      background: #3a3642;
+      border: 0;
+      background: rgba(var(--text-rgb), 0.22);
       display: grid;
       place-items: center;
       cursor: default;
     }
     button:focus-visible {
-      outline: 1px solid var(--border-focus);
+      outline: 2px solid var(--focus-ring);
       outline-offset: 1px;
     }
     svg {
@@ -151,12 +151,12 @@ export class NsbWindowControls extends LitElement {
       opacity: 0.6;
     }
     :host([win]) button.cap:hover {
-      background: rgba(255, 255, 255, 0.08);
+      background: rgba(var(--text-rgb), 0.08);
       color: var(--text);
       opacity: 1;
     }
     :host([win]) button.cap:active {
-      background: rgba(255, 255, 255, 0.05);
+      background: rgba(var(--text-rgb), 0.05);
     }
     :host([win]) button.cap.close:hover {
       background: #c42b1c;

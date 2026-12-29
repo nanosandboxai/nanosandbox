@@ -2,7 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { RULES, fieldRules } from "../validation";
 import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove } from "../ipc/client";
 import type { ImageRow } from "../ipc/bindings/ImageRow";
@@ -109,10 +111,14 @@ export class NsbImages extends LitElement {
   /** Bumped per pull so a late event from an older pull is ignored. */
   private generation = 0;
 
+  private readonly pages = new Pager(this, "images");
+
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -121,60 +127,29 @@ export class NsbImages extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      gap: 8px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
     .banner {
-      margin: 0 16px 10px;
+      margin: 0;
       padding: 8px 12px;
-      border: 1px solid rgba(252, 211, 77, 0.3);
-      background: rgba(252, 211, 77, 0.06);
-      border-radius: 8px;
-      font-size: 12px;
+      border: 1px solid rgba(var(--warn-rgb), 0.45);
+      background: rgba(var(--warn-rgb), 0.12);
+      border-radius: var(--radius-md);
+      font-size: var(--fs-sm);
       color: var(--warn);
     }
     .notice,
     .note {
-      margin: 0 16px 10px;
+      margin: 0;
     }
     .empty {
       padding: 40px 16px;
-    }
-    table {
-      table-layout: fixed;
     }
     td:nth-child(n + 2):nth-child(-n + 6) {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .rowact {
-      gap: 2px;
     }
     td.rowpull {
       padding-top: 0;
@@ -186,7 +161,7 @@ export class NsbImages extends LitElement {
       justify-content: flex-end;
       gap: 8px;
       min-width: 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .rowpull .status {
@@ -209,7 +184,7 @@ export class NsbImages extends LitElement {
       flex-direction: column;
       gap: 6px;
       padding: 8px 0 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .pulling .muted {
@@ -489,15 +464,16 @@ export class NsbImages extends LitElement {
     const p = this.running;
     const key = p ? normalizeReference(p.reference) : null;
     const inTable = key !== null && this.rows.some((r) => normalizeReference(r.reference) === key);
-    if (this.rows.length === 0 && !p) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
+    if (this.rows.length === 0 && !p) return (this.error ? nothing : html`<div class="blank"><nsb-agent-icon></nsb-agent-icon><h3>No cached images</h3><p>Pull an image, or create a sandbox.</p></div>`);
     const now = Date.now();
-    const ids = this.rows.map((r) => r.reference);
+    const shown = this.pages.rows(this.rows);
+    const ids = shown.map((r) => r.reference);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-      <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "images")}</th><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
       <tbody>
         ${p && !inTable ? this.renderPullRow(p) : nothing}
-        ${this.rows.map((r) => {
+        ${shown.map((r) => {
           const used = usedByLabel(r);
           const pulling = p !== null && normalizeReference(r.reference) === key;
           const picked = this.picked.includes(r.reference);
@@ -616,7 +592,7 @@ export class NsbImages extends LitElement {
         </div>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      <div class="tablewrap">${this.renderTable()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderTable()}</div>${this.pages.render()}</section>
       ${this.renderPullDialog()} ${this.renderConfirm()}
     `;
   }
