@@ -436,7 +436,10 @@ nanosb volume ls | rm <name>   # List or remove volumes
 nanosb volume save <name>      # Save its content as a version (also while a sandbox uses it)
 nanosb volume versions <name>  # List the saved versions; each stop of a sandbox saves one
 nanosb volume restore <name> <version>    # Go back to a version
-nanosb volume copy <name> <new-name>      # Make a new volume with the same content
+nanosb volume copy <name> <new-name> [--size 16g]  # Make a new volume with the same content
+                               #   (--size: when <name> is a folder or a disk image)
+nanosb volume grow <name> <size>          # Make its disk larger, such as 32g; never smaller
+nanosb volume secrets <name>   # List files that look like secrets, by name; changes nothing
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state

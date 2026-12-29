@@ -70,6 +70,8 @@ agent's thread takes the user's uid and gid for file access only (`setfsuid`),
 so what it creates is the user's and permissions are checked as for the user,
 while the process itself stays root. On a directory root the init starts the
 agent as the user when it is the workload, and nothing can be asked back from it.
+(With a shared volume or a required disk it stays root there too, to mount them, and
+drops per request as on a disk root.)
 
 `FsMkdir` and `FsWriteStreamOpen` take the optional `workload_user` as well: the
 desktop's uploads into the user's home set it, so the pane's agent can edit them

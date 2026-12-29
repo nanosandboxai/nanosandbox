@@ -35,6 +35,8 @@ fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
+    #[cfg(unix)]
+    runtime::runtime::volume_vm::boot_if_asked();
     let args: Vec<String> = std::env::args().collect();
     // The helper, a supervisor or the VM itself.
     nanosb_platform::open_files::raise();
@@ -145,6 +147,7 @@ fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
         Capability::FsWriteRelay,
         Capability::HostVolumes,
         Capability::SharedVolumes,
+        Capability::RequiredDisks,
         Capability::StartEnv,
     ];
     all.extend(nanosb_cli::supervisor::proto::docker_capabilities(

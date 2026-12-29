@@ -17,6 +17,8 @@ crates/client/tests/boot_env_live.rs	runtime	macos,linux
 crates/client/tests/host_writes_live.rs	runtime	macos,linux	
 crates/client/tests/unix_disk_live.rs	runtime	macos,linux	
 crates/client/tests/shared_volumes_live.rs	runtime	macos,linux,windows	the test for a file system without clones runs only where the temp folder has none (ext4, NTFS), the one for clones only where it has them
+crates/client/tests/required_disks_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
+tests/volume_helper_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/supervise_live.rs	runtime	macos,linux	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN) and the guest exec agent
 crates/client/tests/cli_state_live.rs	runtime	macos,linux,windows	needs nanosb (NANOSB_CLI, else beside NANOSB_RUNTIME_BIN)
 crates/client/tests/epic7_docker_live.rs	runtime	macos,linux	

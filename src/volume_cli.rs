@@ -7,15 +7,21 @@ use nanosb_protocol::{
     VolumeCopySpec, VolumeCreateSpec, VolumeInfo, VolumeRef, VolumeRestoreSpec, VolumeSpec,
 };
 
+use runtime::config::volume_helper::SecretFiles;
+
 use crate::supervisor::volumes::VolumeRegistry;
+use crate::volume_helper;
 
 /// The size of a new disk when none is given, as that of a sandbox's own disk.
 pub const DEFAULT_SIZE: &str = "16g";
 
+fn sandboxes() -> std::path::PathBuf {
+    nanosb_platform::sys::nanosb_home().join("sandboxes")
+}
+
 /// Do what `req` asks with the volumes of this host.
 fn call(req: &Request) -> anyhow::Result<Response> {
-    let sandboxes = nanosb_platform::sys::nanosb_home().join("sandboxes");
-    match crate::host_volumes::respond(&VolumeRegistry::new(), &sandboxes, req) {
+    match crate::host_volumes::respond(&VolumeRegistry::new(), &sandboxes(), req) {
         Response::Error(e) => anyhow::bail!(e.message),
         answer => Ok(answer),
     }
@@ -83,11 +89,56 @@ pub fn restore(name: &str, version: &str) -> anyhow::Result<VolumeInfo> {
     }))
 }
 
-pub fn copy(name: &str, new_name: &str) -> anyhow::Result<VolumeInfo> {
+/// Make the shared volume `new_name` from another volume. `bytes`: how large, when
+/// that one is a folder or a disk image; a shared one is copied as it is.
+pub fn copy(name: &str, new_name: &str, bytes: Option<u64>) -> anyhow::Result<VolumeInfo> {
+    let registry = VolumeRegistry::new();
+    if !registry.get(name)?.managed {
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => parse_size(DEFAULT_SIZE).map_err(anyhow::Error::msg)?,
+        };
+        let made = volume_helper::copy_old(&registry, &sandboxes(), name, new_name, bytes)?;
+        return Ok(made);
+    }
+    if bytes.is_some() {
+        anyhow::bail!(
+            "'{name}' is a shared volume, and its copy is as large: make the copy, then \
+             nanosb volume grow '{new_name}' <size>"
+        );
+    }
     volume(&Request::VolumeCopy(VolumeCopySpec {
         volume: name.into(),
         new_name: new_name.into(),
     }))
+}
+
+pub fn grow(name: &str, bytes: u64) -> anyhow::Result<VolumeInfo> {
+    Ok(volume_helper::grow(&VolumeRegistry::new(), name, bytes)?)
+}
+
+/// The files in it that look like secrets.
+pub fn secrets(name: &str) -> anyhow::Result<SecretFiles> {
+    let registry = VolumeRegistry::new();
+    Ok(volume_helper::secrets(&registry, &sandboxes(), name)?)
+}
+
+/// What [`secrets`] found, for a person.
+pub fn secrets_text(name: &str, found: &SecretFiles) -> String {
+    if found.paths.is_empty() {
+        return format!(
+            "No file in volume '{name}' has a name that is known for secrets. Only names \
+             were looked at, not contents"
+        );
+    }
+    let mut text = format!("These files in volume '{name}' look like secrets:");
+    for path in &found.paths {
+        text.push_str(&format!("\n  {path}"));
+    }
+    if found.more {
+        text.push_str("\n  and more");
+    }
+    text + "\nOnly names were looked at, not contents, and nothing was changed"
 }
 
 /// What kind of volume it is, in the words of the documentation.
@@ -188,6 +239,17 @@ mod tests {
         ] {
             assert!(parse_attach(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn words_for_secrets() {
+        let mut found = SecretFiles::default();
+        assert!(secrets_text("v", &found).starts_with("No file"));
+        found.paths = vec![".env".into(), ".netrc".into()];
+        let text = secrets_text("v", &found);
+        assert!(text.contains("\n  .env\n  .netrc\n"), "{text}");
+        found.more = true;
+        assert!(secrets_text("v", &found).contains("\n  and more\n"));
     }
 
     #[test]

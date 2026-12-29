@@ -30,6 +30,29 @@ pub enum Kind {
 #[derive(Debug)]
 pub struct Dir(imp::Dir);
 
+/// What a guest that shares the folder sees of a name in it: the owner and mode are
+/// those it gave, where the host's own cannot be changed to them.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct Entry {
+    /// What the guest takes it for: a device it made is a plain file here.
+    pub kind: Kind,
+    pub uid: u32,
+    pub gid: u32,
+    /// The permission bits.
+    pub mode: u32,
+    /// The time of the last change, in seconds and nanoseconds.
+    pub modified: (i64, i64),
+    /// How many names it has.
+    pub names: u64,
+    /// The device and the inode, which tell one file from another.
+    pub id: (u64, u64),
+    /// The extended attributes, but for those of the host's own system.
+    pub xattrs: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The open file, when it is one.
+    pub file: Option<File>,
+}
+
 fn refused(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("refusing {what}"))
 }
@@ -87,6 +110,19 @@ impl Dir {
     pub fn kind(&self, name: impl AsRef<OsStr>) -> io::Result<Kind> {
         one(name.as_ref())?;
         self.0.kind(name.as_ref())
+    }
+
+    /// The entry `name`.
+    #[cfg(unix)]
+    pub fn entry(&self, name: impl AsRef<OsStr>) -> io::Result<Entry> {
+        one(name.as_ref())?;
+        self.0.entry(name.as_ref())
+    }
+
+    /// This directory as an entry.
+    #[cfg(unix)]
+    pub fn itself(&self) -> io::Result<Entry> {
+        self.0.entry(OsStr::new("."))
     }
 
     /// The names in it, sorted.
@@ -297,7 +333,7 @@ fn copy(from: File, to: &Dir, name: &OsStr, max: u64) -> io::Result<()> {
 
 #[cfg(unix)]
 mod imp {
-    use super::{refused, Kind};
+    use super::{refused, Entry, Kind};
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::File;
     use std::io;
@@ -361,7 +397,125 @@ mod imp {
         }
     }
 
+    /// The bytes of a call that says with no buffer how many there are.
+    fn grown(call: impl Fn(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
+        let checked = |n: isize| usize::try_from(n).map_err(|_| io::Error::last_os_error());
+        let mut buf = vec![0; checked(call(std::ptr::null_mut(), 0))?];
+        if !buf.is_empty() {
+            let read = checked(call(buf.as_mut_ptr(), buf.len()))?;
+            buf.truncate(read);
+        }
+        Ok(buf)
+    }
+
+    /// The extended attributes of the open `file` that mean something in a guest;
+    /// none where the file system has none.
+    fn xattrs(file: &OwnedFd) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let fd = file.as_raw_fd();
+        // SAFETY (both): an open file, a NUL-terminated name, and a buffer writable
+        // for the length given.
+        #[cfg(target_os = "macos")]
+        let list = |buf: *mut u8, len| unsafe { libc::flistxattr(fd, buf.cast(), len, 0) };
+        #[cfg(not(target_os = "macos"))]
+        let list = |buf: *mut u8, len| unsafe { libc::flistxattr(fd, buf.cast(), len) };
+        let names = match grown(list) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(Vec::new()),
+            names => names?,
+        };
+        let mut out = Vec::new();
+        for name in names.split_inclusive(|b| *b == 0) {
+            let name = CStr::from_bytes_with_nul(name).map_err(io::Error::other)?;
+            let known = [&b"user."[..], b"security.capability", b"system.posix_acl_"];
+            if !known.iter().any(|k| name.to_bytes().starts_with(k)) {
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            let get = |buf: *mut u8, len| unsafe {
+                libc::fgetxattr(fd, name.as_ptr(), buf.cast(), len, 0, 0)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let get =
+                |buf: *mut u8, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf.cast(), len) };
+            out.push((name.to_bytes().to_vec(), grown(get)?));
+        }
+        Ok(out)
+    }
+
+    fn kind_of(mode: u32) -> Kind {
+        match mode & u32::from(libc::S_IFMT) {
+            m if m == u32::from(libc::S_IFREG) => Kind::File {
+                exec: mode & 0o100 != 0,
+            },
+            m if m == u32::from(libc::S_IFDIR) => Kind::Dir,
+            m if m == u32::from(libc::S_IFLNK) => Kind::Link,
+            _ => Kind::Other,
+        }
+    }
+
     impl Dir {
+        pub fn entry(&self, name: &OsStr) -> io::Result<Entry> {
+            let seen = self.kind(name)?;
+            // A link itself can only be opened on macOS; elsewhere it has no
+            // attributes that a user sets.
+            let how = match seen {
+                Kind::Dir => Some(DIR),
+                Kind::File { .. } => {
+                    Some(libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                }
+                #[cfg(target_os = "macos")]
+                Kind::Link => Some(libc::O_RDONLY | libc::O_SYMLINK | libc::O_CLOEXEC),
+                // Not opened: a pipe or a device could wait.
+                _ => None,
+            };
+            let name = c(name)?;
+            let open = how.map(|how| self.at(&name, how, 0)).transpose()?;
+            // SAFETY: a zeroed `stat` is a valid out-buffer.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: an open file, or an open directory and a NUL-terminated name;
+            // `st` is writable.
+            check(unsafe {
+                match &open {
+                    Some(fd) => libc::fstat(fd.as_raw_fd(), &mut st),
+                    None => libc::fstatat(
+                        self.0.as_raw_fd(),
+                        name.as_ptr(),
+                        &mut st,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    ),
+                }
+            })?;
+            let mut attributes = open.as_ref().map(xattrs).transpose()?.unwrap_or_default();
+            let given = attributes
+                .iter()
+                .position(|(n, _)| n == crate::lx::OVERRIDE.to_bytes())
+                .map(|at| attributes.swap_remove(at).1)
+                .unwrap_or_default();
+            let [uid, gid, mode] = crate::lx::override_parts(&given);
+            let own = u32::from(st.st_mode);
+            let kind = match mode.map(|m| m & u32::from(libc::S_IFMT)) {
+                // A device, a pipe or a socket the guest made is a file here.
+                Some(given) if given != 0 && kind_of(own) != Kind::Dir => {
+                    kind_of(given | (own & 0o100))
+                }
+                _ => kind_of(own),
+            };
+            Ok(Entry {
+                kind,
+                uid: uid.unwrap_or(st.st_uid),
+                gid: gid.unwrap_or(st.st_gid),
+                mode: mode.unwrap_or(own) & 0o7777,
+                modified: (st.st_mtime, st.st_mtime_nsec),
+                names: st.st_nlink as u64,
+                // (The device is an `i32` on macOS.)
+                #[allow(clippy::unnecessary_cast)]
+                id: (st.st_dev as u64, st.st_ino),
+                xattrs: attributes,
+                file: open
+                    .filter(|_| matches!(kind_of(own), Kind::File { .. }))
+                    .map(File::from),
+            })
+        }
+
         fn at(&self, name: &CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<OwnedFd> {
             // SAFETY: an open directory and a NUL-terminated name; the new
             // descriptor is owned by the result alone.

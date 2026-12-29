@@ -137,6 +137,10 @@ pub struct BootVmRequest {
     /// directory root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_boot: Option<DiskBootRequest>,
+    /// A folder root with disks that must work: `exec-agent boot --folder` mounts
+    /// them, then runs this workload (empty: the agent alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_boot: Option<Vec<String>>,
     /// The host file that says the workload's program was executed (see
     /// [`folder_ran_sign`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +201,48 @@ fn folder_ran_sign(config: &SandboxConfig) -> Option<PathBuf> {
         .is_some_and(|rf| rf.overlay || rf.source == RootfsSource::DiskImage);
     let dir = config.disk_dir.as_ref().filter(|_| !on_disk)?;
     Some(dir.join("workload-ran"))
+}
+
+/// The name of the guest agent's sign that the workload ran, in the `agent` share of
+/// a folder root that boots through the agent ([`boots_folder`]).
+const AGENT_RAN_FILE: &str = "workload-ran";
+
+/// Whether the guest agent boots a folder root: a disk that must work has to be
+/// mounted before the workload runs. The guest init starts both at once otherwise.
+fn boots_folder(disk: Option<&DiskMode>, mounts: &[Mount]) -> bool {
+    disk.is_none() && mounts.iter().any(Mount::must_work)
+}
+
+/// The `agent` share of a folder root that boots through the agent.
+fn folder_agent<'a>(
+    extra_mounts: &'a [ExtraMount],
+    mounts: &[Mount],
+) -> std::result::Result<&'a ExtraMount, String> {
+    let agent = extra_mounts.iter().find(|m| m.tag == "agent").ok_or(
+        "a volume on a root that is a folder needs the guest agent, which this sandbox has not",
+    )?;
+    let hides =
+        |m: &&Mount| m.must_work() && Path::new(&agent.target).starts_with(&m.container_path);
+    match mounts.iter().find(hides) {
+        Some(m) => Err(format!(
+            "the volume at {} would hide the guest agent at {}",
+            m.container_path, agent.target
+        )),
+        None => Ok(agent),
+    }
+}
+
+/// The host's shares that the guest agent mounts and not the init, as they lie in a
+/// disk that must work and it would hide them.
+fn shares_in_volumes(extra_mounts: &[ExtraMount], mounts: &[Mount]) -> Vec<ExtraMount> {
+    let volumes: Vec<&Mount> = mounts.iter().filter(|m| m.must_work()).collect();
+    let inside = |m: &&ExtraMount| {
+        let target = Path::new(&m.target);
+        volumes
+            .iter()
+            .any(|v| target.starts_with(&v.container_path))
+    };
+    extra_mounts.iter().filter(inside).cloned().collect()
 }
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
@@ -262,7 +308,7 @@ fn disk_agent_host_path(extra_mounts: &[ExtraMount]) -> PathBuf {
         .join("exec-agent")
 }
 
-/// The `NANOSB_MOUNTS` plan of a disk-mode boot: the host layer's extra
+/// The `NANOSB_MOUNTS` plan where the guest agent boots the root: the host layer's extra
 /// shares first (the init mounts them in a directory root), then the
 /// config's mounts. Disk mounts carry their block id as `tag`; the guest
 /// finds the device by that serial.
@@ -432,6 +478,7 @@ fn user_images(boot: &BootConfig) -> Vec<super::disk_locks::Image> {
                 readonly: *readonly,
                 // A sandbox that only reads has a disk of its own.
                 volume: m.volume.clone().filter(|_| !m.readonly),
+                required: m.required,
             },
         )
         .collect();
@@ -441,6 +488,7 @@ fn user_images(boot: &BootConfig) -> Vec<super::disk_locks::Image> {
             format: disk.base_format.clone(),
             readonly: true,
             volume: None,
+            required: false,
         });
     }
     images
@@ -543,7 +591,7 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
             obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
         }
         obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
-        if m.volume.is_some() {
+        if m.must_work() {
             obj.insert("volume".into(), true.into());
         }
         arr.push(serde_json::Value::Object(obj));
@@ -723,7 +771,7 @@ const VM_OWNER_ENV: &str = "NANOSB_VM_OWNER";
 
 /// The lock file this VM holds for its whole life, with its pid and creation
 /// stamp in it (`nanosb_host::supervisor::vm`). Set by the supervisor.
-const VM_LOCK_ENV: &str = "NANOSB_VM_LOCK";
+pub(super) const VM_LOCK_ENV: &str = "NANOSB_VM_LOCK";
 
 /// How long a new VM waits for the sandbox's previous one to be gone.
 const VM_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -732,7 +780,7 @@ const VM_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// killed can't end it, and it would go on writing to the sandbox's disk and
 /// folders, beside the VM of the next start. (On Windows a job object does
 /// this.) Also takes the sandbox's VM lock, so that never two of them run.
-fn bind_to_owner() -> std::result::Result<(), String> {
+pub(super) fn bind_to_owner() -> std::result::Result<(), String> {
     let owner = std::env::var(VM_OWNER_ENV)
         .ok()
         .and_then(|p| p.parse::<i32>().ok());
@@ -836,15 +884,6 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        // The directory `preload_libkrunfw` loads the firmware from (honors
-        // NANOSB_HOME); a fixed `~/.nanosandbox/libs` would deny that read.
-        // A symlinked firmware (Homebrew) also needs its target's directory.
-        let firmware_dirs: Vec<String> = crate::firmware::macos_firmware_dir()
-            .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| d.to_string_lossy().into_owned())
-            .collect();
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -875,7 +914,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         let paths = super::sandbox::VmSandboxPaths::from_parts(
             &config.rootfs_path,
             mounts,
-            firmware_dirs,
+            firmware_read_dirs(),
             writable.into_iter(),
         );
         paths.apply();
@@ -969,6 +1008,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
     );
     let mounts_plan = match &config.disk_boot {
         Some(_) => disk_mounts_plan(&config.extra_mounts, &config.mount_specs),
+        None if config.folder_boot.is_some() => {
+            let inside = shares_in_volumes(&config.extra_mounts, &config.mount_specs);
+            disk_mounts_plan(&inside, &config.mount_specs)
+        }
         None => mounts_env_json(&config.mount_specs),
     };
     env.insert(
@@ -988,6 +1031,24 @@ pub fn handle_boot_vm_subprocess() -> ! {
             env.insert(
                 "NANOSB_BOOT_COMMAND".to_string(),
                 serde_json::to_string(&d.command).unwrap_or_default(),
+            );
+        }
+    }
+    if let Some(command) = &config.folder_boot {
+        match folder_agent(&config.extra_mounts, &config.mount_specs) {
+            Ok(agent) => env.insert(
+                runtime_config::WORKLOAD_RAN_ENV.to_string(),
+                format!("{}/{AGENT_RAN_FILE}", agent.target),
+            ),
+            Err(e) => {
+                eprintln!("internal-boot-vm: {e}");
+                std::process::exit(1);
+            }
+        };
+        if !command.is_empty() {
+            env.insert(
+                "NANOSB_BOOT_COMMAND".to_string(),
+                serde_json::to_string(command).unwrap_or_default(),
             );
         }
     }
@@ -1039,6 +1100,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
             &config.rootfs_source,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config
+                .folder_boot
+                .as_ref()
+                .map(|_| shares_in_volumes(&config.extra_mounts, &config.mount_specs)),
             config.workload_ran_file.as_deref(),
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
@@ -1141,6 +1206,41 @@ fn decode_wait_status(status: libc::c_int) -> i32 {
     }
 }
 
+/// The folders the VM process must be able to read for [`preload_libkrunfw`], which
+/// honors NANOSB_HOME; a fixed `~/.nanosandbox/libs` would deny that. A symlinked
+/// firmware (Homebrew) also needs its target's directory.
+#[cfg(target_os = "macos")]
+pub(super) fn firmware_read_dirs() -> Vec<String> {
+    crate::firmware::macos_firmware_dir()
+        .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// This program as a VM process: `word` is its first argument, and it reads what to
+/// boot from its stdin. It ends with this process.
+pub(super) fn vm_command(word: &str) -> std::result::Result<std::process::Command, String> {
+    // Tests run with the test binary, and name the real program here.
+    let exe_path = match std::env::var("NANOSB_BINARY_PATH") {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => {
+            std::env::current_exe().map_err(|e| format!("Failed to get current exe path: {e}"))?
+        }
+    };
+    #[cfg(target_os = "macos")]
+    ensure_hypervisor_entitlement(&exe_path)?;
+    let mut cmd = std::process::Command::new(&exe_path);
+    cmd.arg(word)
+        .env(VM_OWNER_ENV, std::process::id().to_string())
+        // A group of its own, to be ended as one.
+        .process_group(0);
+    #[cfg(target_os = "linux")]
+    cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
+    Ok(cmd)
+}
+
 /// Make `libkrunfw.5.dylib` available to libkrun's internal
 /// `dlopen("libkrunfw.5.dylib")` (bare name).
 ///
@@ -1155,7 +1255,7 @@ fn decode_wait_status(status: libc::c_int) -> i32 {
 /// without the hardened runtime. It is safe because this runs in the VM's own
 /// process.
 #[cfg(target_os = "macos")]
-fn preload_libkrunfw() {
+pub(super) fn preload_libkrunfw() {
     // Shared with `firmware::search_dirs` so the Docker netfilter marker check
     // looks at the same directories, in the same order.
     if let Some(dir) = crate::firmware::macos_firmware_dir() {
@@ -1206,7 +1306,7 @@ fn load_firmware(path: &Path) -> std::result::Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn preload_libkrunfw() {
+pub(super) fn preload_libkrunfw() {
     // On Linux, dlopen search paths work normally.
 }
 
@@ -1395,6 +1495,8 @@ struct SandboxState {
     boot_env_file: Option<PathBuf>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// [`AGENT_RAN_FILE`] on the host, where the agent boots a folder root.
+    folder_sign: Option<PathBuf>,
     /// With what line the last start's agent ends its boot.
     boot_end: Option<String>,
 }
@@ -1609,6 +1711,8 @@ impl LibkrunRuntime {
         rootfs_source: &str,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        // Set where the agent boots a folder root: the shares it mounts itself.
+        folder_boot: Option<Vec<ExtraMount>>,
         workload_ran_file: Option<&str>,
     ) -> std::result::Result<(), String> {
         // Create VM context
@@ -1770,9 +1874,9 @@ impl LibkrunRuntime {
         let mut env_vars: Vec<String> = Vec::new();
         if let Some(ref path) = env_file {
             env_vars.push(format!("NANOSB_ENV_FILE={}", path));
-            // In disk mode the init's workload is `exec-agent boot`, which
-            // needs every variable (it scrubs the internal ones itself).
-            if disk.is_none() {
+            // Where the init's workload is `exec-agent boot`, that needs every
+            // variable (it scrubs the internal ones itself).
+            if disk.is_none() && folder_boot.is_none() {
                 env_vars.extend(workload_scrub_env(env));
             }
         } else {
@@ -1798,16 +1902,19 @@ impl LibkrunRuntime {
 
         // Resident exec agent: the guest init backgrounds this binary so it
         // serves the host vsock exec channel *alongside* the PID-1 workload.
-        // In disk mode `exec-agent boot` serves it itself, in the new root.
-        if let (Some(agent), Some(port), None) = (exec_agent, vsock_port, disk) {
+        // `exec-agent boot` serves it itself.
+        if let (Some(agent), Some(port), None, None) = (exec_agent, vsock_port, disk, &folder_boot)
+        {
             env_vars.push(format!("KRUN_EXEC_AGENT={}:{}", agent, port));
         }
 
         // Serialize extra mounts for the init patch (disk mode: they are in
         // `NANOSB_MOUNTS`, mounted in the new root).
         if !extra_mounts.is_empty() && disk.is_none() {
+            let inside = folder_boot.as_deref().unwrap_or_default();
             let mounts_json: Vec<serde_json::Value> = extra_mounts
                 .iter()
+                .filter(|em| inside.iter().all(|i| i.tag != em.tag))
                 .map(|em| {
                     serde_json::json!({
                         "tag": em.tag,
@@ -1855,6 +1962,23 @@ impl LibkrunRuntime {
         // The workload's ids, for the folders made for it below.
         let mut workload_owner: Option<guest_owner::Owner> = None;
         let mut workload_home: Option<String> = None;
+        // The guest command of a folder root that the agent boots.
+        let mut folder_argv: Option<Vec<String>> = match &folder_boot {
+            Some(_) => {
+                let agent = extra_mounts.iter().find(|m| m.tag == "agent");
+                let agent = agent.ok_or("no guest agent to boot the root with")?;
+                let mut argv = vec![
+                    format!("{}/exec-agent", agent.target),
+                    "boot".into(),
+                    "--folder".into(),
+                ];
+                if let (Some(_), Some(port)) = (vsock_socket, vsock_port) {
+                    argv.extend(["--port".into(), port.to_string()]);
+                }
+                Some(argv)
+            }
+            None => None,
+        };
         if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
@@ -1872,7 +1996,17 @@ impl LibkrunRuntime {
                 serde_json::to_string(&doc).unwrap_or_default().as_bytes(),
                 0o444,
             )?;
-            env_vars.push(format!("KRUN_CONFIG={}", guest_config));
+            match &mut folder_argv {
+                // The agent has to mount as root first, then it drops to the user.
+                Some(argv) => {
+                    let ids = match &workload_owner {
+                        Some((uid, Some(gid))) => format!("{uid}:{gid}"),
+                        _ => uid.clone(),
+                    };
+                    argv.extend(["--user".into(), ids]);
+                }
+                None => env_vars.push(format!("KRUN_CONFIG={}", guest_config)),
+            }
 
             let name_part = user.split(':').next().unwrap_or(user);
             if !name_part.is_empty() && !name_part.chars().all(|c| c.is_ascii_digit()) {
@@ -1894,7 +2028,10 @@ impl LibkrunRuntime {
                     Some(&h),
                     workload_owner.as_ref(),
                 )?;
-                env_vars.push(format!("KRUN_HOME={}", h));
+                match &mut folder_argv {
+                    Some(argv) => argv.extend(["--home".into(), h.clone()]),
+                    None => env_vars.push(format!("KRUN_HOME={}", h)),
+                }
                 workload_home = Some(h);
             }
         }
@@ -1955,18 +2092,18 @@ impl LibkrunRuntime {
             ffi::add_virtio_console_default(ctx, 0, 1, 2)?;
         }
 
-        // Build exec argv (vanilla entrypoint — no wrapper; disk mode: the
-        // agent's boot mode, which execs the workload)
-        let (command, args): (&str, Vec<&str>) = match disk {
-            Some(d) => (
-                d.argv
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or(super::disk_boot::GUEST_AGENT),
-                d.argv.iter().skip(1).map(String::as_str).collect(),
-            ),
-            None => (command, args.to_vec()),
-        };
+        // Build exec argv (vanilla entrypoint — no wrapper; else the agent's
+        // boot mode, which execs the workload)
+        let (command, args): (&str, Vec<&str>) =
+            match disk.map(|d| &d.argv).or(folder_argv.as_ref()) {
+                Some(argv) => (
+                    argv.first()
+                        .map(String::as_str)
+                        .unwrap_or(super::disk_boot::GUEST_AGENT),
+                    argv.iter().skip(1).map(String::as_str).collect(),
+                ),
+                None => (command, args.to_vec()),
+            };
         let exec_argv: Vec<String> = args.iter().map(|a| printable_cmdline(a)).collect();
         let exec_argv_refs: Vec<&str> = exec_argv.iter().map(|s| s.as_str()).collect();
         let command = printable_cmdline(command);
@@ -2021,7 +2158,7 @@ impl LibkrunRuntime {
     }
 
     /// Whether the sandbox's workload ran, for a VM that has ended. The guest
-    /// says so: on a disk root in `WORKLOAD_RAN_FILE`, on a folder root through
+    /// says so: the agent where it boots the root ([`Self::agent_sign`]), else
     /// libkrun ([`folder_ran_sign`]). Where a folder root gives no sign, only
     /// exit code 0 counts: any other may be the boot's own failure.
     pub fn workload_ran(&self, id: &str) -> bool {
@@ -2030,20 +2167,27 @@ impl LibkrunRuntime {
             return false;
         };
         let said = |sign: &Path| std::fs::metadata(sign).is_ok_and(|m| m.len() > 0);
-        if s.boot.disk.is_some() {
-            let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
-            return said(&s.rootfs_path.join(sign));
+        if let Some(sign) = Self::agent_sign(s) {
+            return said(&sign);
         }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
         code == Some(0) || s.boot.ran_sign.as_deref().is_some_and(said)
     }
 
-    /// Why the guest agent gave up the last boot of a disk root.
+    /// The file in which the guest agent says that the workload ran, where it boots
+    /// the root: `WORKLOAD_RAN_FILE` of a disk root, or in the `agent` share.
+    fn agent_sign(s: &SandboxState) -> Option<PathBuf> {
+        let in_root = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+        match s.boot.disk {
+            Some(_) => Some(s.rootfs_path.join(in_root)),
+            None => s.folder_sign.clone(),
+        }
+    }
+
+    /// Why the guest agent gave up the last boot of a root that it boots.
     pub fn boot_failure(&self, id: &str) -> Option<String> {
         let sandboxes = self.lock_sandboxes();
-        let s = sandboxes.get(id).filter(|s| s.boot.disk.is_some())?;
-        let ran = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
-        runtime_config::boot_failure(&s.rootfs_path.join(ran))
+        runtime_config::boot_failure(&Self::agent_sign(sandboxes.get(id)?)?)
     }
 
     /// See [`super::VmDriver::boot_output`].
@@ -2171,6 +2315,12 @@ impl LibkrunRuntime {
             }
             None => None,
         };
+
+        if config.runtime_mode != RuntimeMode::Next && config.mounts.iter().any(Mount::must_work) {
+            return Err(Error::InvalidConfig(
+                "a volume needs the next runtime mode".into(),
+            ));
+        }
 
         let mut rootfs_path = match (&disk, bundle_path) {
             (Some(_), Some(bundle)) => {
@@ -2411,6 +2561,7 @@ impl LibkrunRuntime {
             killed: false,
             boot_env_file: None,
             boot_notices: Vec::new(),
+            folder_sign: None,
             boot_end: None,
         };
 
@@ -2619,11 +2770,11 @@ impl LibkrunRuntime {
         if let Some(bundle) = boot.files_dir.parent() {
             super::file_mounts::sweep(bundle);
         }
-        if boot.disk.is_none() && boot.mount_specs.iter().any(|m| m.volume.is_some()) {
-            return Err(
-                "a shared volume needs a sandbox whose root is a disk, not a folder".into(),
-            );
-        }
+        // (Before anything is locked or changed.)
+        let folder_boot = match boots_folder(boot.disk.as_ref(), &boot.mount_specs) {
+            true => Some(folder_agent(&extra_mounts, &boot.mount_specs)?),
+            false => None,
+        };
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
             &user_images(&boot),
@@ -2634,14 +2785,30 @@ impl LibkrunRuntime {
                 .or_else(|| Path::new(vsock_socket?).parent()),
         )?;
         // The sign of the run before says nothing about this one.
-        if let Some(sign) = &boot.ran_sign {
-            match std::fs::remove_file(sign) {
+        let mut signs: Vec<PathBuf> = boot.ran_sign.iter().cloned().collect();
+        if let Some(agent) = folder_boot {
+            let failed = format!("{AGENT_RAN_FILE}{}", runtime_config::BOOT_FAILED_SUFFIX);
+            signs.extend([AGENT_RAN_FILE, &failed].map(|f| Path::new(&agent.host_path).join(f)));
+        }
+        for sign in signs {
+            match std::fs::remove_file(&sign) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(format!("remove {}: {e}", sign.display()));
                 }
                 _ => {}
             }
         }
+        let folder_boot = folder_boot.map(|agent| {
+            let args: Vec<String> = command_args.iter().map(|s| s.to_string()).collect();
+            let itself = format!("{}/exec-agent", agent.target);
+            // With an argument that is no port the agent is a workload as any other
+            // (`idle`, beside Docker).
+            let serves = command == itself && args.iter().all(|a| a.parse::<u32>().is_ok());
+            match serves && vsock_socket.is_some() {
+                true => Vec::new(),
+                false => std::iter::once(command.to_string()).chain(args).collect(),
+            }
+        });
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;
         let boot = BootConfig {
@@ -2753,7 +2920,12 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot,
-            workload_ran_file: boot.ran_sign.map(|p| p.to_string_lossy().into_owned()),
+            // libkrun would say so for the agent, which the init runs then.
+            workload_ran_file: boot
+                .ran_sign
+                .filter(|_| folder_boot.is_none())
+                .map(|p| p.to_string_lossy().into_owned()),
+            folder_boot,
         };
 
         let mut console_dups: Vec<i32> = Vec::new();
@@ -2771,30 +2943,15 @@ impl LibkrunRuntime {
         let config_json = serde_json::to_string(&request)
             .map_err(|e| format!("Failed to serialize boot config: {}", e))?;
 
-        let exe_path = if let Ok(path_str) = std::env::var("NANOSB_BINARY_PATH") {
-            PathBuf::from(path_str)
-        } else {
-            std::env::current_exe().map_err(|e| format!("Failed to get current exe path: {}", e))?
-        };
-
-        #[cfg(target_os = "macos")]
-        ensure_hypervisor_entitlement(&exe_path)?;
-
-        let mut cmd = std::process::Command::new(&exe_path);
-        cmd.arg("internal-boot-vm")
-            .env(VM_OWNER_ENV, std::process::id().to_string())
-            .stdin(std::process::Stdio::piped())
+        let mut cmd = vm_command("internal-boot-vm")?;
+        cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-
-        #[cfg(target_os = "linux")]
-        cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
 
         unsafe {
             let inherit: Vec<std::os::fd::RawFd> =
                 locks.files.iter().map(|f| f.as_raw_fd()).collect();
             cmd.pre_exec(move || {
-                libc::setpgid(0, 0);
                 for fd in &inherit {
                     if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
                         return Err(std::io::Error::last_os_error());
@@ -2949,6 +3106,7 @@ impl LibkrunRuntime {
             rlimits: boot.rlimits,
             docker: boot.docker,
             disk_boot: None,
+            folder_boot: None,
             workload_ran_file: None,
         };
 
@@ -3142,6 +3300,10 @@ impl LibkrunRuntime {
         } else {
             boot_env_file_host_path(&extra_mounts)
         };
+        let folder_sign = extra_mounts
+            .iter()
+            .find(|m| m.tag == "agent" && boots_folder(boot.disk.as_ref(), &boot.mount_specs))
+            .map(|agent| Path::new(&agent.host_path).join(AGENT_RAN_FILE));
         let id_owned = id.to_string();
         let pid1_args_refs: Vec<String> = pid1_args;
         let (vm_pid, notices) = tokio::task::spawn_blocking(move || {
@@ -3180,6 +3342,7 @@ impl LibkrunRuntime {
                 state.vm_pid = Some(vm_pid);
                 state.boot_notices = notices;
                 state.boot_env_file = boot_env_file;
+                state.folder_sign = folder_sign;
                 state.killed = false;
             }
         }
@@ -3568,6 +3731,50 @@ mod rootfs_resolution_tests {
         assert_eq!(folder_ran_sign(&legacy), None);
     }
 
+    /// What the agent boots, and what it mounts itself.
+    #[test]
+    fn a_disk_that_must_work_makes_the_agent_boot_a_folder_root() {
+        let share = |tag: &str, target: &str| ExtraMount {
+            tag: tag.into(),
+            host_path: format!("/s/{tag}"),
+            target: target.into(),
+            readonly: false,
+            give: false,
+        };
+        let disk = |target: &str, required| Mount {
+            disk_image: Some("raw".into()),
+            required,
+            ..Mount::bind("/v/disk.raw", target)
+        };
+        let extra = [
+            share("agent", "/agent"),
+            share("state", "/home/dev/.app"),
+            share("other", "/home/developer"),
+        ];
+        assert!(!boots_folder(None, &[disk("/home/dev", false)]));
+        let mounts = [disk("/home/dev", true), disk("/data", false)];
+        assert!(boots_folder(None, &mounts));
+        assert_eq!(folder_agent(&extra, &mounts).unwrap().tag, "agent");
+        assert!(folder_agent(&extra[1..], &mounts).is_err());
+        for hides in ["/", "/agent"] {
+            let e = folder_agent(&extra, &[disk(hides, true)]).unwrap_err();
+            assert!(e.contains("would hide"), "{e}");
+        }
+        let inside = shares_in_volumes(&extra, &mounts);
+        assert_eq!(inside.len(), 1);
+        // The volume first, then what lies in it.
+        let plan = disk_mounts_plan(&inside, &mounts);
+        let at = |n: usize| plan[n]["target"].as_str().unwrap();
+        assert_eq!(
+            [at(0), at(1), at(2)],
+            ["/home/dev", "/home/dev/.app", "/data"]
+        );
+        assert_eq!(
+            (&plan[0]["volume"], plan[2].get("volume")),
+            (&true.into(), None)
+        );
+    }
+
     #[tokio::test]
     async fn a_folder_root_ran_when_the_guest_said_so() {
         let dir = tempfile::tempdir().unwrap();
@@ -3596,6 +3803,15 @@ mod rootfs_resolution_tests {
         std::fs::remove_file(&sign).unwrap();
         std::fs::write(root.join("workload-ran"), "1").unwrap();
         assert!(!ended(42));
+        // Where the agent boots it, only its own sign counts.
+        let sign = dir.path().join("agent-ran");
+        let set = |s: Option<PathBuf>| rt.lock_sandboxes().get_mut("a").unwrap().folder_sign = s;
+        set(Some(sign.clone()));
+        assert!(!ended(0));
+        std::fs::write(dir.path().join("agent-ran.boot-failed"), "why").unwrap();
+        assert_eq!(rt.boot_failure("a").as_deref(), Some("why"));
+        std::fs::write(&sign, "1").unwrap();
+        assert!(ended(42));
     }
 
     /// The image is only read, under a disk of the sandbox's own, and the guest says
@@ -3989,6 +4205,7 @@ mod tests {
                 uid: Some(1000),
                 gid: None,
                 volume: None,
+                required: false,
             },
             Mount {
                 host_path: std::path::PathBuf::from("/host/data.img"),
@@ -4002,6 +4219,7 @@ mod tests {
                 uid: None,
                 gid: None,
                 volume: None,
+                required: false,
             },
         ];
         // Only the Windows driver asks for a share's root to be given away.

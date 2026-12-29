@@ -63,9 +63,16 @@
         "options": { "type": "array", "items": { "type": "string" } },
         "uid": { "type": "integer" },
         "gid": { "type": "integer" },
-        "volume": { "type": "string" }
+        "volume": { "type": "string" },
+        "required": { "type": "boolean" }
       },
       "required": ["guest_path"],
+      "dependentSchemas": {
+        "required": {
+          "if": { "properties": { "required": { "const": true } } },
+          "then": { "required": ["host_path", "disk_image", "fstype"] }
+        }
+      },
       "if": { "required": ["volume"] },
       "then": { "properties": { "host_path": { "const": "" } } },
       "else": {

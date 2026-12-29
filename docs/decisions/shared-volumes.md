@@ -64,9 +64,35 @@ folder inside it (`/home/developer/<project>`). So the files, tools and settings
 The agents' own folders (`~/.claude`, …) stay mounted over the home from the sandbox's `state/`, so sign-ins and conversations are not
 in the volume yet.
 
-## The size of a disk
+## The helper VM
 
-It is `quota_bytes` in `volume.json`, and the file can be shorter. libkrun's raw images (imago 0.2.3) cut the file when a guest frees the last blocks of the disk, and
+Some work needs the file system of a volume while no sandbox has it. The host never mounts such a file system and never reads one: a guest wrote it. So a VM of its own does the
+work (`runtime::runtime::volume_vm`), on a **private copy** of the disk, and ends.
+
+| Rule | How |
+|---|---|
+| Nothing to download | Its root is a small disk that the host makes for each run, with the guest agent of the same installation as the only program (`exec-agent volume JOB`) |
+| No way out | No network device, no vsock (on Windows the device is there, without a port), no shared folder. It has its root disk, the copy, and for a copy from an old disk image a copy of that. What it says comes over its console |
+| Small and short | 1 processor, 512 MiB. Ended after 10 minutes, a copy of files after 2 hours, and at once when the command that started it ends |
+| Never the volume itself | Every job works on a clone (a whole copy where the host cannot clone) in `volumes/.helper/<id>/`. A disk that grows replaces the volume's only when the job is done. What a killed command left there is removed by the next one |
+| Damage is refused | A file system that cannot be mounted, or in which the kernel has found errors, ends the job with the kernel's reason |
+| Its answer is not trusted | At most 2 MiB, one line of a fixed shape, at most 200 paths. Control characters are taken out before anything is shown |
+
+| Job | What it does |
+|---|---|
+| Secrets | Lists files whose names are known for secrets (`guest/crates/exec-agent/src/secret_files.rs` has all the rules). Contents are not read, and nothing is removed: the user is warned. `node_modules` and `site-packages` are skipped |
+| Clean | Replays the journal and frees the blocks that no file uses, so that what was deleted does not leave the device with a copy. For the upload (`nanosb_cli::volume_helper::clean_copy`); it has no command |
+| Grow | Makes the file system as large as its disk. Shrinking is refused. A volume in use is refused |
+| Copy | Copies the files of a user's disk image into a new shared volume |
+
+**Copying an old volume.** `nanosb volume copy` makes a shared volume from one that is a folder or a disk image, which stays as it is. Owners, modes, links, extended attributes and
+times are kept, as a sandbox sees them. On Linux, a shared folder does not keep the owner of a link: Linux allows no `user.*` attribute on one, so only the running sandbox knows it, and a copy has
+the owner that a new sandbox sees. A link is copied as a link and never followed. A device, a pipe, a socket or something mounted inside stops the copy, with its path. For a
+folder no VM is needed: the host reads the user's folder and writes a new file system (`nanosb_host::folder_disk`), so no folder is ever shared with the helper. A folder
+that a running sandbox has mounted is refused, and so is an image that one writes to, or one that needs other files (a qcow2 with a backing file). Not on Windows for a folder:
+the owner and mode that a sandbox gave a file are not read there yet.
+
+**The size of a disk** is `quota_bytes` in `volume.json`, and the file can be shorter. libkrun's raw images (imago 0.2.3) cut the file when a guest frees the last blocks of the disk, and
 ext4 then refuses the disk. So the end is given back, as zeros, before a VM starts with it and in every copy (`runtime_config::mend_disk`). A saved version has the size of its time, and going back to
 it brings that size back.
 
@@ -76,6 +102,9 @@ it brings that size back.
   volume with an old and a new runtime at the same time.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.
 - Snapshots of a sandbox do not include its shared volumes. A fork names the same ones, but its home is a copy of the source's home as it is at the fork: only one of the two could run otherwise.
-- Only sandboxes with a disk root can have one. A folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim) is refused until nanosandboxai/cloud#273.
+- They work on a disk root and on a folder root (`NANOSB_OCI_ROOTFS=dir`, the containerd shim). There the guest init starts the agent and the program at once, so with a volume the agent
+  boots the root: it mounts first and then becomes the program (`exec-agent boot --folder`).
+- A caller with its own disks, such as the containerd shim, uses `MountSpec.required` instead of a name: the same rules in the guest and the same lock, without the registry and the versions
+  ([spec](../protocol/sandbox-spec.md#a-required-disk)).
 - Every SDK has them on its client, and the CLI as `nanosb volume` and `nanosb run --volume`.
-- Not here yet: agent sign-ins and conversations, a home volume by default, looking into a volume without a sandbox, growing a disk.
+- Not here yet: the agents' conversations in the volume, and reading the files of a volume without a sandbox.

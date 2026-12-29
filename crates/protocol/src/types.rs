@@ -205,6 +205,13 @@ pub struct MountSpec {
     /// `readonly` and `options` apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+    /// The sandbox does not start without this disk ([`Self::disk_image`], by its
+    /// path): it is locked (one writer, by `disk.lock` beside it) and mounted
+    /// before the workload runs, or the start fails with the reason. In the guest
+    /// it is like a shared volume; the host saves no versions of it.
+    /// Gated by [`crate::Capability::RequiredDisks`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 impl MountSpec {
@@ -231,6 +238,7 @@ impl MountSpec {
             uid: None,
             gid: None,
             volume: None,
+            required: false,
         }
     }
 

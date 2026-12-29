@@ -19,6 +19,8 @@ mod clock;
 mod conn_limit;
 mod docker;
 mod flush;
+#[cfg(target_os = "linux")]
+mod folder;
 mod fs;
 #[cfg(target_os = "linux")]
 mod grow;
@@ -34,6 +36,8 @@ mod serve;
 mod session;
 #[cfg(target_os = "linux")]
 mod volume;
+#[cfg(target_os = "linux")]
+mod volume_job;
 mod vsock;
 mod wire;
 mod workspace;
@@ -45,8 +49,8 @@ mod tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    // `exec-agent boot ...`: set up a disk-image root, then serve and/or run
-    // the workload (see boot.rs; used by Windows hosts).
+    // `exec-agent boot ...`: set up a disk-image root, or the volumes of a folder
+    // root, then serve and/or run the workload (see boot.rs, folder.rs).
     #[cfg(target_os = "linux")]
     if args.get(1).map(String::as_str) == Some("boot") {
         boot::main(&args[2..]);
@@ -65,6 +69,11 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // `exec-agent volume JOB ...`: the volume helper's program (volume_job.rs).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("volume") {
+        volume_job::main(&args[2..]);
     }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the
@@ -276,7 +285,8 @@ struct MountPlan {
     /// virtio-fs server reports files without a stored owner as the root's.
     #[serde(default)]
     give_root: bool,
-    /// A shared volume: a disk that must be mounted for the sandbox to start.
+    /// A shared volume, or another disk the sandbox cannot do without: it must be
+    /// mounted for the sandbox to start.
     #[serde(default)]
     volume: bool,
 }
@@ -424,6 +434,13 @@ fn apply_one_mount(
                 plan.target
             ));
         }
+        Err(e) if plan.volume && plan.readonly && e.raw_os_error() == Some(libc::EROFS) => {
+            return Err(
+                "it was not closed cleanly, and it cannot be repaired read-only: mount it \
+                 writable in one sandbox first"
+                    .into(),
+            )
+        }
         r => r.map_err(|e| e.to_string())?,
     }
     // Opened again by name, the entry is what was mounted.
@@ -502,11 +519,13 @@ fn prepare_volume(
 }
 
 /// Whether a mount that failed with `e` is tried again without the journal: only
-/// a read-only ext4 disk, and only for the error of a recovery it cannot do.
+/// a read-only ext4 disk, and only for the error of a recovery it cannot do. Not a
+/// volume: what it holds must be whole.
 #[cfg(target_os = "linux")]
 fn skips_journal(plan: &MountPlan, e: &std::io::Error) -> bool {
     plan.kind == "disk"
         && plan.readonly
+        && !plan.volume
         && plan.fstype.as_deref() == Some("ext4")
         && e.raw_os_error() == Some(libc::EROFS)
 }
@@ -650,7 +669,12 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Result<Started, String
                     // The Docker bootstrap owns the data disk: it formats a
                     // blank one, mounts it and grows the file system after
                     // the host grew the image.
-                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
+                    // (Not a volume, which must be there before the workload.)
+                    if docker_enabled
+                        && !plan.volume
+                        && plan.kind == "disk"
+                        && plan.target == "/var/lib/docker"
+                    {
                         continue;
                     }
                     match apply_one_mount(plan, tree) {

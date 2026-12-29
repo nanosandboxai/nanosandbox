@@ -562,8 +562,26 @@ mod cli {
             /// The id of the version (`nanosb volume versions`)
             version: String,
         },
-        /// Make a new volume with the present content of another one
-        Copy { name: String, new_name: String },
+        /// Make a new shared volume with the present content of another one, which
+        /// can also be a folder or a disk image and stays as it is
+        Copy {
+            name: String,
+            new_name: String,
+            /// The size of the new disk when the other one is a folder or a disk
+            /// image (default: 16g)
+            #[arg(long, value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: Option<u64>,
+        },
+        /// Make the disk of a shared volume larger. No sandbox may use it
+        Grow {
+            name: String,
+            /// The new size, such as 32g. A disk never gets smaller.
+            #[arg(value_parser = nanosb_cli::volume_cli::parse_size)]
+            size: u64,
+        },
+        /// List the files in a shared volume whose names are known for secrets,
+        /// such as keys, tokens and .env files. Nothing is opened or changed
+        Secrets { name: String },
         /// Remove a volume with its saved versions
         Rm { name: String },
     }
@@ -1295,12 +1313,26 @@ mod cli {
                 );
                 show(serde_json::to_value(restored)?, text)
             }
-            VolumeAction::Copy { name, new_name } => {
-                let made = volumes::copy(&name, &new_name)?;
+            VolumeAction::Copy {
+                name,
+                new_name,
+                size,
+            } => {
+                let made = volumes::copy(&name, &new_name, size)?;
                 show(
                     serde_json::to_value(made)?,
                     format!("Volume '{name}' copied to '{new_name}'"),
                 )
+            }
+            VolumeAction::Grow { name, size } => {
+                let grown = volumes::grow(&name, size)?;
+                let text = format!("Volume '{name}' is larger now: {}", volumes::usage(&grown));
+                show(serde_json::to_value(grown)?, text)
+            }
+            VolumeAction::Secrets { name } => {
+                let found = volumes::secrets(&name)?;
+                let text = volumes::secrets_text(&name, &found);
+                show(serde_json::to_value(found)?, text)
             }
             VolumeAction::Rm { name } => {
                 volumes::remove(&name)?;
@@ -2152,14 +2184,14 @@ mod cli {
         // Optional exec channel: stage the guest agent and bridge a host vsock
         // socket so `nanosb exec` can run commands in this sandbox.
         let mut extra_mounts: Vec<runtime::config::ExtraMount> = Vec::new();
-        if exec {
+        // On a folder root the agent also mounts the volumes.
+        let mounts_volumes = !volumes.is_empty() && runtime::config::image_root_is_folder();
+        if exec || mounts_volumes {
             let sandbox_dir = SupervisorClient::new(sandbox_name)
                 .sandbox_dir()
                 .to_path_buf();
             let agent_dir = sandbox_dir.join("agent");
             let guest_path = nanosb_cli::deploy::stage_exec_agent(&agent_dir)?;
-            let exec_sock = sandbox_dir.join("exec.sock");
-            let _ = std::fs::remove_file(&exec_sock);
             extra_mounts.push(runtime::config::ExtraMount {
                 tag: "agent".to_string(),
                 host_path: agent_dir.to_string_lossy().to_string(),
@@ -2167,15 +2199,19 @@ mod cli {
                 readonly: false,
                 give: false,
             });
-            config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-            config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
-            // With no user command, PID 1 is the agent itself; otherwise the
-            // workload stays PID 1 and the agent runs resident alongside it.
-            if command.is_empty() {
-                config.command = Some(guest_path);
-                config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
-            } else {
-                config.exec_agent = Some(guest_path);
+            if exec {
+                let exec_sock = sandbox_dir.join("exec.sock");
+                let _ = std::fs::remove_file(&exec_sock);
+                config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+                config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
+                // With no user command, PID 1 is the agent itself; otherwise the
+                // workload stays PID 1 and the agent runs resident alongside it.
+                if command.is_empty() {
+                    config.command = Some(guest_path);
+                    config.command_args = vec![nanosb_cli::deploy::EXEC_VSOCK_PORT.to_string()];
+                } else {
+                    config.exec_agent = Some(guest_path);
+                }
             }
         }
         let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
@@ -3998,6 +4034,8 @@ const EXIT_BROKEN_PIPE: i32 = 141;
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
+    #[cfg(unix)]
+    runtime::runtime::volume_vm::boot_if_asked();
     // Not for the other commands: the user's programs start from them.
     let mode = std::env::args().nth(1);
     if matches!(mode.as_deref(), Some("internal-boot-vm" | "__supervise")) {
