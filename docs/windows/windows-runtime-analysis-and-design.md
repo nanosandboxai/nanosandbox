@@ -1,7 +1,7 @@
 # Nanosandbox on Windows — analysis and design
 
 > **Historical.** Written when the Windows backend was a repository of its own.
-> Paths without `windows/`, such as `deps/` and `scripts/vm/`,
+> Paths without `windows/`, such as `deps/` and `spike/`,
 > are now below `windows/`; `docs/…` is `docs/windows/…`. See [README.md](README.md).
 
 Status: draft for review (2026-12-10)

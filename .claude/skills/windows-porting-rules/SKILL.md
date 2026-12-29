@@ -77,7 +77,8 @@ under `[target.'cfg(windows)'.dependencies]`.
 
 1. Mac: `cargo fmt --all --check`, `cargo test --workspace`, clippy on the
    crates you touched.
-2. Windows: use the `windows-vm-testing` skill. Anything touching identity,
-   pipes, DACLs or processes must pass with `--as user`, not only as SYSTEM.
+2. Windows: run it on the maintainers' Windows test machine. Anything touching
+   identity, pipes, DACLs or processes must pass as the normal user, not only as
+   SYSTEM.
 3. Never report a Windows behaviour you only reasoned about as tested.
 4. Do not push or open a PR without the user's go-ahead.

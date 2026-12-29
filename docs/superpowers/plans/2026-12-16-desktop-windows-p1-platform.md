@@ -9,17 +9,17 @@
 **Architecture:** One module per concern, following the crate's existing `*_unix.rs` / `*_windows.rs` split:
 - a public API in a neutral file;
 - tests that run on both OSes;
-- the Windows behaviour verified on the Azure VM as `--as user`.
+- the Windows behaviour verified on the maintainers' Windows test machine as the normal user.
 
-**Spec:** `docs/superpowers/specs/2026-12-16-desktop-windows-design.md` §2 and §3 (P1). Rules: `.claude/skills/windows-porting-rules/SKILL.md` and `.claude/skills/windows-vm-testing/SKILL.md`.
+**Spec:** `docs/superpowers/specs/2026-12-16-desktop-windows-design.md` §2 and §3 (P1). Rules: `.claude/skills/windows-porting-rules/SKILL.md`.
 
 ## Global Constraints
 - No `std::os::unix`, `libc::` or `windows_sys::` outside `crates/platform`.
 - Gate with `cfg(unix)` / `cfg(windows)`. macOS and Linux behaviour does not change.
 - A path that can't work yet returns `io::ErrorKind::Unsupported`. It is never a silent no-op and never a panic.
 - **Mac:** `cargo fmt --all --check`, `cargo test -p nanosb-platform`, and clippy `-D warnings` on the crate.
-- **Windows:** `vm-cargo.sh --as user "test -p nanosb-platform"` PASS. Name the context in every report.
-- Use one VM command at a time. Coordinate with the other session that uses the VM (Windows epics, `local_b11b2b53-…`). Always `vm-down.sh` when finished.
+- **Windows:** `cargo test -p nanosb-platform` on the test machine, as the normal user: PASS. Name the context in every report.
+- Use one command on the test machine at a time. Coordinate with the other session that uses the VM (Windows epics, `local_b11b2b53-…`). Always stop the machine when finished.
 - Nothing is pushed. Commit only with the user's OK.
 
 ## Review Focus

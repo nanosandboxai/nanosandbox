@@ -1,4 +1,4 @@
-# W1 spike: one-time VM preparation (run as SYSTEM via scripts/vm/vm-ps.sh).
+# W1 spike: one-time VM preparation (run as SYSTEM).
 # Downloads only from official upstream sources; versions pinned below.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'

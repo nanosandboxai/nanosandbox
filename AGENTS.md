@@ -27,9 +27,8 @@ and "known limitation" never count as done.
   changes need an explicit user decision recorded in the issue.
 - Upstream breakage (libkrun, libkrunfw, gvproxy, the OS) is a root cause,
   not a status: fix it in our fork, carry a patch, or contribute upstream.
-- PASS means verified on the target platform (macOS, Linux, or the Windows
-  test VM run as the normal user; see the `windows-vm-testing` skill), not
-  reasoned about from code.
+- PASS means verified on the target platform (macOS, Linux, or the maintainers'
+  Windows test machine, as the normal user), not reasoned about from code.
 - The only stop short of PASS is a blocker only the user can remove
   (credentials, paid resources, access, a product decision): report it as
   BLOCKED with what is needed, and carry on with everything else.
@@ -54,7 +53,7 @@ and "known limitation" never count as done.
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `desktop/` | Nanosandbox Desktop (Tauri 2 + Lit + Vite): `desktop/src` UI, `desktop/src-tauri` Rust core (`nanosb-desktop` workspace member; protocol client only, no FFI), `desktop/design/sketches` visual design |
 | `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens + `nsb-*` Lit components, Lit as the only, peer, dependency), its gallery (`ui/gallery.html`) and size gate; consumed as TypeScript sources by `desktop/` |
-| `windows/` | Windows backend: `crates/` (WHP microVM, gvproxy sidecar, machine checks; they depend on no other crate here), `deps/` (pinned builds and patches of `krun.dll`, `libkrunfw.dll`, `gvproxy.exe`), `install/` (installer, winget), `scripts/vm/` (Azure test VM), `spike/`; rules in `windows/AGENTS.md` |
+| `windows/` | Windows backend: `crates/` (WHP microVM, gvproxy sidecar, machine checks; they depend on no other crate here), `deps/` (pinned builds and patches of `krun.dll`, `libkrunfw.dll`, `gvproxy.exe`), `install/` (installer, winget), `spike/`; rules in `windows/AGENTS.md` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports; `docs/windows/` has the Windows design and history |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Tests of the installer scripts, and old shell CLI tests being moved to Rust (add no new ones) |

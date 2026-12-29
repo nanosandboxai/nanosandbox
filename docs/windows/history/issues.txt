@@ -10,7 +10,7 @@ labels: windows, P1, epic:W0
 
 **Done when**
 
-A script registers two S4U scheduled tasks for `nanosbadmin` (limited = medium integrity, highest = elevated); `vm-cargo.sh --as user\|admin\|system` runs cargo in that context and returns exit code and log; `whoami /groups` output proves the integrity level of each
+A script registers two scheduled tasks for the test user (limited = medium integrity, highest = elevated); a script runs cargo in that context (user, admin or SYSTEM) and returns exit code and log; `whoami /groups` output proves the integrity level of each
 
 ---
 Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
@@ -18,7 +18,7 @@ Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.
 ----------------------------------------
 jvaca92Code, 2026-12-11:
 
-PASS: `scripts/vm/vm-exec.sh --as user` runs commands through the S4U runner with a limited token (Medium integrity, Administrators deny-only). Used for every spike run and the nanosb-platform tests (30/30).
+PASS: The test machine's scripts run commands as the normal user with a limited token (Medium integrity, Administrators deny-only). Used for every spike run and the nanosb-platform tests (30/30).
 
 Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
 
@@ -31,7 +31,7 @@ labels: windows, P1, epic:W0
 
 **Done when**
 
-`vm-up.sh`, `vm-down.sh`, `vm-status.sh`, `vm-ps.sh <file.ps1>` exist and are used by the skill; `vm-up.sh` waits until run-command answers
+Scripts to start, stop, query and run PowerShell on the machine exist and are used by the skill; the start waits until the machine answers
 
 ---
 Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
@@ -39,7 +39,7 @@ Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.
 ----------------------------------------
 jvaca92Code, 2026-12-11:
 
-PASS: `scripts/vm/` vm-up / vm-down / vm-status / vm-exec / vm-cargo / sync-to-vm / vm-put, used throughout the spike.
+PASS: the scripts for the test machine (start, stop, status, run, cargo, sync, copy), used throughout the spike.
 
 Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
 
@@ -60,7 +60,7 @@ Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.
 ----------------------------------------
 jvaca92Code, 2026-12-16:
 
-Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: The VM-backed CI job needs the AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID (OIDC) secrets. The remaining work is tracked in nanosandboxai/nanosandbox#385.
+Closed by the maintainer's decision (2026-12-16) to close the Windows implementation. Still OPEN: The VM-backed CI job needs secrets for its sign-in. The remaining work is tracked in nanosandboxai/nanosandbox#385.
 
 ==============================================================================
 #4 WIN-4 — Testing skills kept current
@@ -71,7 +71,7 @@ labels: windows, P1, epic:W0
 
 **Done when**
 
-`.claude/skills/windows-vm-testing` and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone
+The skills for testing and `windows-porting-rules` reflect WIN-1 – 3; a fresh agent can run a Windows test from the skill alone
 
 ---
 Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.md` in this repository. Target: Windows 11 x64, native WHP microVM per sandbox.
@@ -79,7 +79,7 @@ Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.
 ----------------------------------------
 jvaca92Code, 2026-12-11:
 
-PASS: `.claude/skills/windows-vm-testing` and `windows-porting-rules` updated with the spike's lessons (in both repos).
+PASS: The skills for testing and `windows-porting-rules` updated with the spike's lessons (in both repos).
 
 Verified on the Azure Windows 11 VM (Standard_D4s_v6), run as the normal user (Medium integrity, no admin). Evidence: `docs/spike-results.md` on branch `feat/w0-w1-test-infra-spike` (commits d4496b7..9f881b6; branch not pushed yet).
 
@@ -101,7 +101,7 @@ Roadmap: `docs/roadmap.md` and design `docs/windows-runtime-analysis-and-design.
 ----------------------------------------
 jvaca92Code, 2026-12-11:
 
-Progress: #1, #2, #4 done and closed. Epic stays open: #3 (VM-backed CI job) has never run — BLOCKED on repo secrets AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC) for `.github/workflows/windows-vm.yml`.
+Progress: #1, #2, #4 done and closed. Epic stays open: #3 (VM-backed CI job) has never run — BLOCKED on the repo secrets for its sign-in.
 
 ----------------------------------------
 jvaca92Code, 2026-12-16:

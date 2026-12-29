@@ -8,7 +8,7 @@ merged, by jvaca92Code, 2026-12-12, merged 2026-12-16 as dabfaf1ddea6 from feat/
 Everything for the Windows backend so far, in one PR (user request).
 
 ## What's in it
-- **W0 — test infrastructure**: Azure Windows 11 VM scripts (`scripts/vm/`), run commands as normal user / admin / SYSTEM, copy code without pushing.
+- **W0 — test infrastructure**: scripts for a Windows 11 test machine, run commands as normal user / admin / SYSTEM, copy code without pushing.
 - **W1 — WHP spike** (`spike/`, throwaway): libkrun 2.0 on Windows Hypervisor Platform; full device matrix 1–8 PASS as normal user. Patches `deps/libkrun-patches/0001–0003`.
 - **W3 — dependency builds** (`deps/`), reproducible, verified on the VM as normal user:
   - `build-libkrun.ps1` → `krun.dll` `4d26daf5…` (WIN-18)

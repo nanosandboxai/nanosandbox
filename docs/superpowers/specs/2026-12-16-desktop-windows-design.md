@@ -125,16 +125,16 @@ After this phase, `nanosb-desktop` builds, and its unit tests pass on Windows, w
 
 ## 4. Testing on the Windows VM — what is possible
 
-The VM is driven only through `az vm run-command`: one command at a time, 30–90 s each, no interactive desktop session. Every report names the context: commit, command, `EXIT=`, `--as user`.
+The maintainers' Windows test machine is driven only by remote commands: one command at a time, 30–90 s each, no interactive desktop session. Every report names the context: commit, command, exit code, normal user.
 
-**Works over run-command:**
+**Works over remote commands:**
 - builds;
 - `cargo test`;
 - the desktop core's integration tests against a real helper and real microVMs;
 - the installer in silent mode;
 - launching the app's binary without a window for a self-check.
 
-**Does not work over run-command:** showing the WebView2 window, clicking through the UI, and screenshots. A GUI needs a logged-on, interactive session.
+**Does not work over remote commands:** showing the WebView2 window, clicking through the UI, and screenshots. A GUI needs a logged-on, interactive session.
 
 **What covers the UI anyway:**
 - **Playwright on `windows-latest` with the Chromium project.** This is the same engine as WebView2, so it covers rendering and behaviour of the whole UI against the IPC stub.
@@ -157,7 +157,7 @@ The VM is driven only through `az vm run-command`: one command at a time, 30–9
 
 **D4 — GUI test session on the VM.**
 - **Proposed:** you set up auto-logon for the VM's test account once. This needs its password, which agents must not handle. A logon task then starts an interactive session on boot, and `tauri-driver` runs the WebDriver suite and saves screenshots that I can collect.
-- **Alternative:** you check the UI by hand through Azure Bastion (RDP). The cost is per hour; the VM has no public IP.
+- **Alternative:** you check the UI by hand through a remote desktop. The cost is per hour; the VM has no public IP.
 - Until one of these exists, the GUI items are **BLOCKED** (needs you). Everything else proceeds.
 
 **D5 — Signing.**
