@@ -61,7 +61,7 @@ An earlier saved version has the size it had then. If you go back to it, grow th
 
 A volume that you made with an SDK can be a folder or a disk image on your device. `nanosb volume copy old new --size 16g` makes a shared volume from it. The old one stays as it is.
 
-The copy keeps owners, permissions, links and times. A link is copied as a link, so nothing outside the folder gets in. If there is a device, a pipe or a socket, or another disk is mounted inside, the command stops and names it. Stop the sandboxes that use the old volume first.
+The copy keeps owners, permissions, links and times. Only on Linux, the owner of a link in a folder is not kept. A link is copied as a link, so nothing outside the folder gets in. If there is a device, a pipe or a socket, or another disk is mounted inside, the command stops and names it. Stop the sandboxes that use the old volume first.
 
 On Windows, you cannot copy a folder this way yet.
 
