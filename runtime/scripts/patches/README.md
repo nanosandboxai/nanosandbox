@@ -2,7 +2,7 @@
 
 **Status: archived.** These changes now live as commits on the fork
 [`nanosandboxai/libkrun`](https://github.com/nanosandboxai/libkrun) branch
-`nanosandbox` (base `v1.19.5`):
+`nanosandbox` (base `v1.19.8`, merged on 2026-12-29; `v1.19.5` before):
 
 - `dbdc12a3` — next-mode init (extra virtiofs mounts + static network)
 - `a148cff4` — macOS virtiofs raw-FUSE traversal hardening
@@ -107,6 +107,49 @@
   workload's output, or all of it was lost.
 - `fb19f561` — a guest that resets its rng device before the VMM's loop has seen that it
   was activated, as a shutdown can, no longer aborts the VM.
+
+## What upstream solves of ours, and what not (v1.19.8, 2026-12-29)
+
+All 74 commits of the fork were compared with v1.19.8, with the 7 commits after it on
+`stable-1.19.x`, and with `main` (`04d1f052`, the 2.0 line). "Later" is what goes when the
+fork moves to 2.0.
+
+| Ours | In v1.19.8 | Kept? | Later (2.0) |
+|---|---|---|---|
+| Next-mode init: mounts, network, exec agent, env file (`dbdc12a3`..`9fbc8426`) | no | yes, the runtime uses all of it | port to the Rust init; its control server may replace parts |
+| IRQs up to 23 and all IOAPIC pins (`78c8c5b7`) | no | yes: a sandbox has more than 11 devices | drop: `f5fc9f25`, `c6a01c5d` |
+| Append at the host's end (`1dba2194`, `0590ad9b`, `4f62a586`) | no, only on `main` | yes | drop: `5588fae1`, `c65ef3e1`, `34885dec` |
+| Files the host replaced, sizes, ESTALE (`5494922d`..`78382466`, `d1188046`, `f3f66ed4`) | no | yes | no counterpart on macOS and Linux |
+| Hardening of the file server, memory limit (`b6518526`..`be5ecd82`) | no | yes | no counterpart for most |
+| Owners on Linux without root (`9b03eb93`..`e506c631`) | no | yes | compare with the permission semantics (`d84f9118`, `f8162594`, `e039c77e`) |
+| READDIRPLUS on macOS: ours had the reply but did not offer it | **yes** (`6bd20aec`, `05e3bd49`) | our reply, upstream's switch. Ours also gives back what did not fit when a name is gone | compare with `81d8477e` |
+| `no_entry()`, two copies | **yes**, `Entry::without_attributes()` | **removed** | |
+| What a host wrote before it closed (`2a39b316`) | **yes, in part** (`f00509b1`) | ours: it also tells a guest that goes on sending, and has limits | compare with `6e667bb0`, `0fe2a583` |
+| A host that reads nothing (`a9441569`..`dfc987c6`) | no | yes | mostly `e88e3841`; ours also reads on, and waits at the VM's end |
+| Polling set under the proxy's lock | **yes** (`f00509b1`) | the same; ours is kept for its helper | |
+| Console ports and descriptors 0-2 (`3c96d268`) | no; `5ca6a24b`, after v1.19.8, has one part | ours: it covers that part, and waits for the ports | compare with the Rust init |
+| Reset of the rng device (`fb19f561`) | no, nor on `main` | yes | still needed |
+| The sign that the workload ran (`22e30922`), exit code 125 (`ed0f9f8d`) | no | yes | port |
+| Activity records (`be8be873`..`ac1c9923`, about 1,700 lines) | no | yes, but **nothing on `main` uses them yet**: only the monitoring work (#371). They do nothing unless they are switched on | |
+
+Taken as they are, with an effect on us: the guest's clock after the host slept
+(`4709e93f`; the exec channel sets it too), SME hidden on every vCPU (`06ce8e7f`), the VMM's
+worker thread on every Mac (`7519abbc`), gvproxy's full socket on Linux (`3967bd65`), newer
+AMD CPU leaves (`b8f21e04`). Off unless called, and we do not: the balloon's "replace" mode,
+the reset exit code.
+
+**Wrong upstream, corrected in our merge:** `drain_rxq` (`a754795b`) puts the first waiting
+packet back at the end of the queue when the guest has no buffer, so packets change places
+(test `what_waited_for_a_buffer_goes_in_its_order`). `main` had it too (`dc1a18ad`), until
+`3af16739` corrected it the same way.
+
+**Not taken from upstream's `recv_pkt`:** it closes on every read error. On Linux a host that
+leaves without reading all gives ECONNRESET before what it wrote itself; that would be lost
+(tests `end_tests`, `Host::Written`).
+
+**On `main` only, worth a look before 2.0:** a process in the guest that is not root can set
+the VM's exit code, and our sign that the workload ran, through the ioctls of the root share
+(`3ef518a0`).
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
 (`fb19f561`, the tip of `nanosandbox` on 2026-12-28; it contains `78c8c5b7`)
