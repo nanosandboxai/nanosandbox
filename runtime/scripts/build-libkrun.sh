@@ -2,7 +2,7 @@
 # Build upstream libkrun v1.19.5 as a static library for consumption by nanosandbox.
 #
 # This script:
-#   1. Clones upstream libkrun at a pinned tag (v1.19.5)
+#   1. Clones upstream libkrun at a pinned tag (v1.19.8)
 #   2. Builds it as a staticlib with net+blk features
 #   3. Copies the resulting libkrun.a to an overridable output directory
 #
@@ -46,9 +46,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - activity records: virtio-net and virtiofs audit fds, and the init's
 #     relay for them (KRUN_MONITOR), failing closed, with the workload's
 #     cgroup (KRUN_MONITOR_CGROUPS)
-# Base upstream tag: v1.19.5.
+# Base upstream tag: v1.19.8.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="fb19f56148ab3ab94c88c5d87d7bb6494af9c7b4"
+LIBKRUN_SHA="bcfe8bf09447f03529d83c13ed14030dca95faaf"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
