@@ -249,13 +249,23 @@ jobs:
   # ─── Job 3: macOS build ───
   build-macos:
     name: Build on macOS (Apple Silicon)
-    runs-on: macos-latest
+    # The project's own Mac (docs/ci.md, "Which code the Mac mini runs"), for
+    # `main` and by hand only.
+    runs-on: [self-hosted, macOS, ARM64, nanosb-mac]
+    timeout-minutes: 60
     needs: build-kernels
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      # This Mac is kept between jobs (docs/ci.md, "The runner stays clean").
+      - name: Clean the runner (before the job)
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: start
+          min-free-gb: ${{ vars.MACOS_MIN_FREE_GB || '30' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.101.0
@@ -264,11 +274,18 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: '1.27'
+          # This Mac keeps its own Go caches; the post step would save them
+          # after the clean-up.
+          cache: false
 
-      - name: Install macOS build dependencies
+      # As in release.yml: an admin installs them, jobs cannot change Homebrew.
+      - name: Check macOS build dependencies
         run: |
-          brew install lld llvm
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          opt="$(brew --prefix)/opt"
+          for f in "$opt/llvm/bin/clang" "$opt/llvm/lib/libclang.dylib" "$opt/lld/bin/ld.lld"; do
+            [ -e "$f" ] || { echo "::error::$f is missing; an admin runs on this Mac: brew install lld llvm"; exit 1; }
+          done
+          echo "LIBCLANG_PATH=$opt/llvm/lib" >> "$GITHUB_ENV"
 
       - name: Download kernel bundle
         uses: actions/download-artifact@v8
@@ -285,22 +302,11 @@ jobs:
           echo "=== libkrunfw ==="
           ls -lh libkrunfw*.dylib
 
-      - name: Install libkrunfw
+      # In the job's temp folder, which the clean-up empties, not in ~/.nanosandbox.
+      - name: Folder of libkrun
         run: |
-          sudo mkdir -p /usr/local/lib
-          sudo cp runtime/deps/libkrunfw/libkrunfw*.dylib /usr/local/lib/
-          sudo cp kernel-aarch64.docker-netfilter /usr/local/lib/libkrunfw.docker-netfilter
-          ls -la /usr/local/lib/libkrunfw*
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: macos-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: macos-cargo-
+          echo "LIBKRUN_OUTPUT_DIR=$RUNNER_TEMP/krun" >> "$GITHUB_ENV"
+          echo "LIBKRUN_LIB_DIR=$RUNNER_TEMP/krun" >> "$GITHUB_ENV"
 
       # Build upstream libkrun as static library
       - name: Build upstream libkrun
@@ -316,12 +322,10 @@ jobs:
       # Build nanosandbox (libkrun linked as static library)
       - name: Build runtime
         run: |
-          export LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib"
           cargo build --release -p runtime
 
       - name: Clippy
         run: |
-          export LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib"
           cargo clippy -p runtime -p libkrun-sys -- -D warnings
 
       - name: Format check
@@ -329,15 +333,17 @@ jobs:
 
       - name: Run unit tests
         run: |
-          export LIBKRUN_LIB_DIR="$HOME/.nanosandbox/lib"
-          cargo test -p runtime -p libkrun-sys
+          # HOME: nothing of the tests stays on this Mac.
+          mkdir -p "$RUNNER_TEMP/h" "$RUNNER_TEMP/t"
+          CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            HOME="$RUNNER_TEMP/h" TMPDIR="$RUNNER_TEMP/t" cargo test -p runtime -p libkrun-sys
 
       - name: Verify artifacts
         run: |
           echo "=== libkrunfw ==="
-          ls -la /usr/local/lib/libkrunfw* 2>/dev/null || echo "not found"
+          ls -la runtime/deps/libkrunfw/libkrunfw*.dylib || echo "not found"
           echo "=== libkrun ==="
-          ls -la "$HOME/.nanosandbox/lib/libkrun.a" 2>/dev/null || echo "not found"
+          ls -la "$LIBKRUN_LIB_DIR/libkrun.a" || echo "not found"
           echo "=== nanosandbox ==="
           ls -lh target/release/libruntime.rlib 2>/dev/null || \
             find target/release -name 'libruntime*' -not -path '*/build/*' | head -5 || echo "not found"
@@ -354,3 +360,12 @@ jobs:
             runtime/deps/libkrunfw/libkrunfw*.dylib
             runtime/deps/gvproxy/gvproxy
           retention-days: 7
+
+      # Last: also when the job failed or was cancelled.
+      - name: Clean the runner (after the job)
+        if: always() && hashFiles('.github/actions/clean-runner/action.yml') != ''
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: ./.github/actions/clean-runner
+        with:
+          phase: end

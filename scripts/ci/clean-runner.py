@@ -33,6 +33,7 @@ OWN_TMP_PREFIXES = (
     "guest-test.",        # scripts/guest-test.sh
     "nanosb-imgbuild.",   # scripts/dev/build-docker-test-image.sh
     "nanosb-fwbuild.",    # scripts/dev/build-netfilter-firmware-macos.sh
+    "nsb-e2e.",           # .github/workflows/e2e.yml
 )
 # Seconds. No call may hang a job.
 QUERY_TIMEOUT = 60
