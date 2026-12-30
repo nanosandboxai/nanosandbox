@@ -210,13 +210,18 @@ impl HostGit {
 /// `program` in the user's repository with the user's own settings, which git
 /// obeys: their identity, their remotes' credentials (`git push`, `gh`).
 pub fn as_the_user(program: impl AsRef<OsStr>, repo: &UserRepo) -> Command {
+    as_the_user_in(program, repo.path())
+}
+
+/// [`as_the_user`] in a folder that has no repository yet (`git clone`).
+pub fn as_the_user_in(program: impl AsRef<OsStr>, dir: &std::path::Path) -> Command {
     let mut c = Command::new(program);
     nanosb_platform::process::command_no_window(&mut c);
     nanosb_platform::process::no_inherited_fds(&mut c);
     for name in ELSEWHERE {
         c.env_remove(name);
     }
-    c.current_dir(repo.path());
+    c.current_dir(dir);
     c
 }
 
