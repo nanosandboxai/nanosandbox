@@ -125,6 +125,9 @@ test("a_failed_refresh_shows_try_again_on_the_panel_row", async ({ page }) => {
   const section = await panelMcp(page, { ...PICKED, __NSB_MCP_AUTH__: { sentry: "refresh_failed" } }, 3);
   const sentry = section.locator('nsb-mcp-picker .it[data-id="0000000000000d02"]');
   await expect(sentry.locator(".act")).toContainText("Couldn't refresh");
+  // The words stand beside the server's chip, not over it.
+  const [chip, act] = [await sentry.locator(".nm nsb-chip").first().boundingBox(), await sentry.locator(".act").boundingBox()];
+  expect(chip!.x + chip!.width).toBeLessThanOrEqual(act!.x);
   await expect(sentry.getByRole("button", { name: "Connect sentry" })).toHaveCount(0);
   await sentry.getByRole("button", { name: "Try refreshing sentry again" }).click();
   await expect(sentry.locator(".act")).toHaveCount(0);

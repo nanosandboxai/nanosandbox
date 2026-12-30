@@ -33,13 +33,35 @@ test("a_panel_shows_its_shell_files_and_logs", async ({ page }) => {
 });
 
 test("a_narrow_panel_shows_the_views_as_icons_inside_its_bar", async ({ page }) => {
-  await open(page, 1100);
+  await open(page, 1180);
   await page.locator("nsb-workspace").getByRole("button", { name: "Grid", exact: true }).click();
   for (const pane of await page.locator("nsb-pane:visible").all()) {
     await expect(pane.locator(".vw .w").first()).toBeHidden();
     const [bar, more] = [await pane.locator(".ph").boundingBox(), await pane.getByRole("button", { name: "More", exact: true }).boundingBox()];
     expect(more!.x + more!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
   }
+});
+
+test("a_very_narrow_panel_keeps_its_name_and_has_the_views_in_its_menu", async ({ page }) => {
+  await open(page, 1060);
+  await page.locator("nsb-workspace").getByRole("button", { name: "Grid", exact: true }).click();
+  const pane = page.locator('nsb-pane[data-id="1"]');
+  await expect(pane.locator(".views")).toBeHidden();
+  for (const p of await page.locator("nsb-pane:visible").all()) {
+    // The whole name, and the last button inside the bar.
+    expect(await p.locator(".ph .n").evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(true);
+    const [bar, more] = [await p.locator(".ph").boundingBox(), await p.getByRole("button", { name: "More", exact: true }).boundingBox()];
+    expect(more!.x + more!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
+  }
+  const more = pane.getByRole("button", { name: "More", exact: true });
+  await more.click();
+  await expect(pane.getByRole("menuitemradio")).toHaveText(["Agent", "Shell", "Files", "Logs"]);
+  await expect(pane.getByRole("menuitemradio", { name: "Agent" })).toBeChecked();
+  await pane.getByRole("menuitemradio", { name: "Files" }).click();
+  await expect(pane.locator(".menu")).toHaveCount(0);
+  await expect(pane.locator("nsb-drawer-files")).toContainText("workspace/");
+  await more.click();
+  await expect(pane.getByRole("menuitemradio", { name: "Files" })).toBeChecked();
 });
 
 test("a_stopped_sandbox_offers_start_in_the_shell_view", async ({ page }) => {

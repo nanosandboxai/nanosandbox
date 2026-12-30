@@ -175,6 +175,14 @@ export class NsbMcpPicker extends LitElement {
         flex: none;
         min-width: 0;
       }
+      /* Beside a long action the chips go under the name, never under the action. */
+      .panel .head,
+      .panel .nm {
+        flex: 0 1 auto;
+      }
+      .panel .nm {
+        flex-wrap: wrap;
+      }
       .d {
         min-width: 0;
         font-size: var(--fs-xs);

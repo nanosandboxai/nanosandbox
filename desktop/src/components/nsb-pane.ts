@@ -418,6 +418,36 @@ export class NsbPane extends LitElement {
         display: none;
       }
     }
+    /* The views move into the More menu before they would squeeze the name; a state's words need room too. */
+    .menu .nv {
+      display: none;
+    }
+    @container pane (max-width: 339px) {
+      .views {
+        display: none;
+      }
+      .views + .act {
+        margin-left: auto;
+        padding-left: 0;
+        border-left: 0;
+      }
+      .menu .nv {
+        display: flex;
+      }
+    }
+    @container pane (max-width: 419px) {
+      .ph:has(.chip.state) .views {
+        display: none;
+      }
+      .ph:has(.chip.state) .views + .act {
+        margin-left: auto;
+        padding-left: 0;
+        border-left: 0;
+      }
+      .ph:has(.chip.state) .menu .nv {
+        display: flex;
+      }
+    }
     .menu {
       position: absolute;
       top: calc(100% + 4px);
@@ -443,6 +473,9 @@ export class NsbPane extends LitElement {
       border-radius: var(--radius-sm);
       font-size: var(--fs-md);
       color: var(--text);
+    }
+    .menu button.nv[aria-checked="true"] {
+      background: rgba(var(--accent-rgb), 0.16);
     }
     .menu button:hover {
       background: rgba(var(--text-rgb), 0.07);
@@ -1259,6 +1292,7 @@ export class NsbPane extends LitElement {
     const noKill = this.row?.overdue || this.row?.state === "starting" ? null : acting;
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
+      ${this.renderViewItems()}
       ${stopped && !settling
         ? pane !== null && this.startable(pane)
           ? html`<button role="menuitem" @click=${() => void this.start()}>${barIcon("play")}Start</button>`
@@ -1289,6 +1323,18 @@ export class NsbPane extends LitElement {
         (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}<span class="w">${v.label}</span></button>`
       )}
     </span>`;
+  }
+
+  /** The views again, in the More menu of a panel that is too narrow for them in its bar. */
+  private renderViewItems() {
+    const views = this.views();
+    if (views.length < 2) return nothing;
+    return views.map(
+      (v) => html`<button role="menuitemradio" class="nv" aria-checked=${this.view === v.value ? "true" : "false"} @click=${() => {
+          this.menuOpen = false;
+          void this.show(v.value);
+        }}>${barIcon(v.icon)}${v.label}</button>`
+    );
   }
 
   /** The view that shows, over the agent's terminal (which keeps its session and its size). */

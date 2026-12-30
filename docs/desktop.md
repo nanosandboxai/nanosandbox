@@ -3146,7 +3146,8 @@ selection is saved in `workspace.json`.
 
 The bar of each panel (`nsb-pane`; in Tabs at the end of the tabs' line) has
 the views of its sandbox (`src/pane-views.ts`), as words from 860 px on and as
-icons with tooltips below:
+icons with tooltips below. A panel under 340 px (420 px while the bar says a
+state) has them in its More menu, so its name stays readable:
 
 - **Agent** — its agent's terminal, or a headless pane's output.
 - **Shell** (`exec_pty`) — a login shell in the project's folder beside the
