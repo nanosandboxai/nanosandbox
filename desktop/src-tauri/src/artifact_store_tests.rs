@@ -71,13 +71,19 @@ fn dir_of(home: &Path, id: &str) -> PathBuf {
 fn who_starts_with_a_file() {
     let dir = tempfile::tempdir().unwrap();
     let s = settings_in(dir.path());
+    // Only absolute paths are kept, and Windows wants a drive for that.
+    let (app_dir, other_dir) = match cfg!(windows) {
+        true => ("C:/p/app", "C:/p/other"),
+        false => ("/p/app", "/p/other"),
+    };
+    let app_slash = format!("{app_dir}/");
     let some = |paths: &[&str]| Given::Projects {
         paths: paths.iter().map(|p| p.to_string()).collect(),
     };
     let all = put(&s, dir.path(), "all", "a", Given::All);
-    let app = put(&s, dir.path(), "app", "b", some(&["/p/app/", "/p/app"]));
+    let app = put(&s, dir.path(), "app", "b", some(&[&app_slash, app_dir]));
     let pick = put(&s, dir.path(), "pick", "c", Given::Picked);
-    assert_eq!(app.given, some(&["/p/app"]));
+    assert_eq!(app.given, some(&[app_dir]));
     assert!(add(&s, dir.path(), "none", &mut &b""[..], some(&["rel"]), false).is_err());
 
     let lib = list(&s);
@@ -89,14 +95,14 @@ fn who_starts_with_a_file() {
     };
     let none = ArtifactPicks::default();
     assert_eq!(names(&none, None), ["all"]);
-    assert_eq!(names(&none, Some("/p/app")), ["all", "app"]);
-    assert_eq!(names(&none, Some("/p/other")), ["all"]);
+    assert_eq!(names(&none, Some(app_dir)), ["all", "app"]);
+    assert_eq!(names(&none, Some(other_dir)), ["all"]);
     let picks = ArtifactPicks {
         picked: vec![pick.id.clone(), "gone".into()],
         excluded: vec![all.id.clone()],
         files: vec![],
     };
-    assert_eq!(names(&picks, Some("/p/app/")), ["app", "pick"]);
+    assert_eq!(names(&picks, Some(&app_slash)), ["app", "pick"]);
 }
 
 #[test]
