@@ -839,7 +839,7 @@ export class NsbWsDrawer extends LitElement {
     const project = pane.project?.split("/").pop() ?? null;
     return html`<section class="summary" aria-label="Summary">
       <div class="line top">
-        <nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>
+        ${this.width < NARROW_PANEL ? nothing : html`<nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>`}
         <nsb-status-dot tone=${panelTone(pane, this.row)} label=${this.row?.state ?? pane.status.kind.toLowerCase()}></nsb-status-dot>
         <span class="name" title=${pane.sandbox}>${name}</span>
         <span class="acts">${this.renderTitleActions(pane)}</span>

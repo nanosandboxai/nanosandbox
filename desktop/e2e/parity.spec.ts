@@ -389,8 +389,7 @@ test.describe("parity", () => {
     const ws = page.locator("nsb-workspace");
     const pane = ws.locator('nsb-pane[aria-label^="claude"]');
     await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
-    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-    await page.getByRole("menuitem", { name: "Stop" }).click();
+    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^Stop / }).click();
     await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
     await pane.locator(".loading .head").waitFor();
     await page.waitForTimeout(1200);
