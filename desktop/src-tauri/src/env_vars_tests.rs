@@ -1551,6 +1551,8 @@ fn edit_marks_users_changed_since_start() {
             .changed_since_start
     );
     assert_eq!(sb.users_of(&settings, &d.id), vec!["box".to_string()]);
+    // An edit in the millisecond of the start is not one after it.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     sb.save_entry(
         &settings,
         &store,

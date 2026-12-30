@@ -801,12 +801,24 @@ fn detached_spawner_runs_serve_with_the_socket_on_windows() {
     let log = dir.path().join("logs").join("helper.log");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     std::env::set_var("NANOSB_TEST_ARGS_OUT", &out);
-    DetachedSpawner.spawn(&script, &socket, &log).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !out.exists() && std::time::Instant::now() < deadline {
+    let helper = DetachedSpawner.spawn(&script, &socket, &log).unwrap();
+    // It ends when it has written them. How long PowerShell takes to start says
+    // nothing: over 30 s were seen in CI. The limit is only for one that hangs.
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let ended = loop {
+        if let Some(how) = helper.exited() {
+            break how;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the helper never ended"
+        );
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let args = std::fs::read_to_string(&out).unwrap();
+    };
+    let args = std::fs::read_to_string(&out).unwrap_or_else(|e| {
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        panic!("no arguments: {e}; the helper ended with {ended}: {logged}")
+    });
     assert_eq!(
         args.trim(),
         format!("serve|--socket|{}", socket.display()),
