@@ -107,8 +107,8 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
       return [r.left, r.right];
     })
   );
-  // Model · Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · vCPUs, Memory, Timeout (number + unit).
-  expect(boxes).toHaveLength(10);
+  // Model · Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · Size, vCPUs, Memory, Timeout (number + unit).
+  expect(boxes).toHaveLength(11);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -614,13 +614,18 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   const res = host.locator("section.grp.resources");
   await expect(res.locator(".rsum")).toContainText("2 vCPU · 2 GB · no timeout");
   await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeHidden();
-  // Tab order follows the groups: Name, then Permissions, then Edit.
+  await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
+  await expect(res.locator(".rsum")).toContainText("2 vCPU · 4 GB · no timeout");
+  // Tab order follows the groups: Name, then Permissions, Size, then Edit.
   await sheet.getByRole("textbox", { name: "Name" }).focus();
   await page.keyboard.press("Tab");
   await expect(sheet.getByRole("combobox", { name: "Permissions" })).toBeFocused();
   // WebKit (as Safari with "Press Tab to highlight each item" off) skips
   // buttons on Tab; Option+Tab reaches them.
-  await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
+  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  await page.keyboard.press(tab);
+  await expect(sheet.getByRole("radio", { name: "Standard", exact: true })).toBeFocused();
+  await page.keyboard.press(tab);
   await expect(sheet.getByRole("button", { name: "Edit resources" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeFocused();

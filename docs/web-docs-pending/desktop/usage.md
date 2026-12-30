@@ -358,9 +358,10 @@ in 0.5 GB steps) shows the reason under the field, and **Create** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
 The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
-**Resources**, **Credentials**, **Secrets & variables** and **Skills**. Resources show
-as one line ("2 vCPU · 2 GB · no timeout") with **Edit**; they open by
-themselves when a value is wrong or differs from your defaults.
+**Resources**, **Credentials**, **Secrets & variables** and **Skills**. Under
+Resources, pick a **Size**: *Small* (1 vCPU, 2 GB), *Standard* (2 vCPU, 4 GB),
+*Large* (4 vCPU, 8 GB) or *Custom* to type your own numbers. The line below shows
+the numbers and the timeout, with **Edit** to change them.
 
 **Name** is optional: leave it blank and the sandbox is named after the
 agent with a short id. vCPUs and memory you type stay when you switch to

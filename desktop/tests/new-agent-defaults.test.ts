@@ -9,8 +9,8 @@ import "../src/components/nsb-new-agent";
 import { NsbNewAgent as NsbNewAgentClass } from "../src/components/nsb-new-agent";
 import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
 import { defaultSettings } from "../src/settings";
-import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import { setHostLimits } from "../src/validation";
@@ -836,6 +836,39 @@ describe("layout in titled groups (phase 3)", () => {
     expect(q(el, ".rsum")).toBeNull();
     // Each field has its own visible label.
     expect([...(el.shadowRoot?.querySelectorAll(".res-fields > label") ?? [])].map((l) => l.textContent?.trim())).toEqual(["vCPUs", "Memory", "Timeout"]);
+  });
+
+  it("a_size_fills_in_both_numbers", async () => {
+    setHostLimits({ cpu_count: 10, memory_total_bytes: 6 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
+    try {
+      const el = await mount(defaults());
+      const size = q<NsbSegmented>(el, "#size")!;
+      const choose = async (value: string) => {
+        size.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+        await el.updateComplete;
+      };
+      // The agent's own 2 vCPU and 2 GB have no name; Large needs more memory than there is.
+      expect(size.value).toBe("Custom");
+      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true], ["Custom", false]]);
+      await choose("Small");
+      expect([el.req.cpus, el.req.memory_mb, size.value, summary(el)]).toEqual([1, 2048, "Small", "1 vCPU · 2 GB · no timeout"]);
+      expect(fields(el)?.hidden).toBe(true);
+      // Custom starts from the numbers that are there, and stays chosen.
+      await choose("Custom");
+      expect([el.req.cpus, el.req.memory_mb, size.value, fields(el)?.hidden]).toEqual([1, 2048, "Custom", false]);
+      await choose("Standard");
+      expect([el.cpusText, el.memoryGb, size.value]).toEqual(["2", "4", "Standard"]);
+      const type = async (id: string, value: string) => {
+        q(el, id)!.dispatchEvent(new CustomEvent("input", { detail: { value } }));
+        await el.updateComplete;
+        return size.value;
+      };
+      expect(await type("#cpus", "99")).toBe("Custom");
+      expect(await type("#cpus", "3")).toBe("Custom");
+      expect(await type("#cpus", "2")).toBe("Standard");
+    } finally {
+      setHostLimits(null);
+    }
   });
 
   it("resources_open_by_themselves_when_changed_from_the_defaults_or_invalid", async () => {

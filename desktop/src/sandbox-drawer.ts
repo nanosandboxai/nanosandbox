@@ -14,6 +14,7 @@ import { count } from "./bulk";
 import { logTime } from "./drawer";
 import { needsAction } from "./mcp-check";
 import { blocked, busyReason, exitCode, snapshotted } from "./sandboxes";
+import { CUSTOM, sizeName } from "./sizes";
 import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
@@ -344,10 +345,12 @@ export function memText(mb: number): string {
   return `${Number((mb / 1024).toFixed(1))} GB`;
 }
 
-/** The Resources line: `2 vCPU · 4 GB · no timeout`; null when nothing is known. */
+/** The Resources line: `2 vCPU · 4 GB · no timeout`, after the size's name when it has one; null when nothing is known. */
 export function resourcesText(d: SandboxDetails | null): string | null {
   if (!d || (d.cpus === null && d.memory_mb === null && d.timeout_secs === null)) return null;
+  const name = sizeName(d.cpus, d.memory_mb);
   return [
+    ...(name === CUSTOM ? [] : [name]),
     ...(d.cpus !== null ? [`${d.cpus} vCPU`] : []),
     ...(d.memory_mb !== null ? [memText(d.memory_mb)] : []),
     ...(d.timeout_secs !== null ? [d.timeout_secs === 0 ? "no timeout" : `timeout ${span(d.timeout_secs * 1000)}`] : [])

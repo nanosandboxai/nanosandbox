@@ -3581,7 +3581,7 @@ instead of the picker.
 The sheet has no step labels: its fields are in titled groups, top to
 bottom (the Tab order follows): **Agent** (the cards, Model) · **Project**
 (the folder, Project as, Branch) · **Run** (Mode, the Prompt in Headless,
-Name, Permissions) · **Resources** (vCPUs, Memory, Timeout, each with its own
+Name, Permissions) · **Resources** (Size, vCPUs, Memory, Timeout, each with its own
 label) · **Credentials** · **Secrets & variables**. The groups scroll inside
 the sheet; the header, the `/add` line, the error box and the buttons stay
 in view, and ⌘↵ creates, Esc closes. Every line is aligned (the skill's
@@ -3590,11 +3590,15 @@ panel's Env sheet): Project and *Choose folder*, Timeout and its unit share
 one height and centre; *Edit*, *Open Provider keys* (on its message's line),
 *New secret* / *New variable* and *Load .env file* are centred on their line
 and end on the section's right edge; titles, labels, the picker's tables and
-the Credentials box start on one left edge. **Resources** is one line ("2 vCPU ·
+the Credentials box start on one left edge. **Resources** starts with
+**Size** (`src/sizes.ts`): Small (1 vCPU, 2 GB), Standard (2 vCPU, 4 GB), Large
+(4 vCPU, 8 GB), or Custom for any other numbers. A name needs both numbers to
+match, fills both in, and is off when this computer has less. Below it is one line ("2 vCPU ·
 2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
 until it is opened, and opens by itself when a value breaks its rule, has a
 note (an adjusted saved memory, less free than asked) or differs from the
-defaults (Settings → Sandboxes, else the agent's own); once open (by Edit,
+defaults (Settings → Sandboxes, else the agent's own) without being a named
+size; Custom opens the fields too. Once open (by Edit,
 by itself, or by typing in it) it stays open for this sheet, so a field
 never hides while it is typed in; closed, its fields stay in the page,
 hidden and out of the Tab order. The text fields that commit on `change`
@@ -4827,7 +4831,7 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
     failed run adds its reason).
   - The details: Image; Project (the folder with `~`; a click copies the
     full path and notifies "Path copied"; the branch and "mounted at" the
-    guest workdir under it); Resources ("2 vCPU · 4 GB · no timeout");
+    guest workdir under it); Resources ("Standard · 2 vCPU · 4 GB · no timeout"; no name for other sizes);
     Ports; Labels folded (remembered as `sandboxes.labels`) with their count.
   - **Recent logs:** the last 20 lines, re-read every 5 s while a running
     sandbox's Overview shows, from the log file when no supervisor answers

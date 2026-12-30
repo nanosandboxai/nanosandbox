@@ -724,7 +724,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       expect(t).toContain("Project ~/devdone-labs/nanosandbox/examples");
       expect(overview.shadowRoot?.querySelector(".pl2")?.textContent?.replace(/\s+/g, " ").trim()).toBe("⎇ nanosb/e4b7a2 mounted at/home/developer/examples");
       expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/me/devdone-labs/nanosandbox/examples · Click to copy");
-      expect(t).toContain("Resources 2 vCPU · 4 GB · no timeout");
+      expect(t).toContain("Resources Standard · 2 vCPU · 4 GB · no timeout");
       expect(t).toContain("Ports None published");
       // Labels fold by default, with their count.
       const labels = sub<Lit & { open: boolean; count: number }>(overview, "nsb-disclosure");
