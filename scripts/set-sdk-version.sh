@@ -39,7 +39,7 @@ CS_RUNTIME="sdk/dotnet/nanosandbox/ManagedRuntime.cs"
 # Workspace crates whose Cargo.lock [[package]] version tracks the SDK version.
 CARGO_PACKAGES=(
   nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client
-  nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker
+  nanosb-host nanosb-commands nanosb-conformance nanosb-desktop nanosb-mcp-broker nanosb-registry-logins
   nanosb-ext4 nanosb-win-vmm nanosb-win-net nanosb-win-setup sandbox gateway runtime runtime-config libkrun-sys
 )
 
