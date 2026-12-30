@@ -86,6 +86,9 @@ export interface OpenLogsDetail {
   tail: number;
 }
 
+/** Before the runtime answered (one array, so nothing draws again for it). */
+const NO_CAPABILITIES: string[] = [];
+
 /**
  * The bell card for a kill: "Killed" with the sandbox as its chip and what
  * happened to the project clone, in the app's words (the core's sentence
@@ -762,6 +765,7 @@ export class NsbWorkspace extends LitElement {
 
   private onPanelAction(d: PanelActionDetail): void {
     if (d.action === "kill") void this.askKill(d.id);
+    else void this.pane(d.id)?.start();
   }
 
   private renderDrawer(width: number) {
@@ -897,6 +901,7 @@ export class NsbWorkspace extends LitElement {
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
+            .capabilities=${this.runtime?.capabilities ?? NO_CAPABILITIES}
             .row=${this.sandboxes.find((r) => r.name === p.sandbox) ?? null}
             ?homePane=${snap.panes.some((o) => o.sandbox === asksHome(p)?.by)}
             ?focused=${p.id === current}

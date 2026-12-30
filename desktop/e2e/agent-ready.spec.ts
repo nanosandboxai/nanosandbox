@@ -4,7 +4,7 @@
 // agent enters its full-screen UI. The stub's agent prints its banner at
 // once and its UI after __NSB_SLOW_AGENT__ ms.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, restartFromPanel } from "./support/app";
 
 const SLOW_MS = 2000;
 
@@ -56,8 +56,7 @@ test("restart_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => 
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   // The restored pane's agent starts first.
   await waitsForTheAgent(pane, "Claude Code");
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   await expect(pane.locator(".ph .chip.state")).toHaveText("Restarting");
   await waitsForTheAgent(pane, "Claude Code");
 });

@@ -244,7 +244,7 @@ pub fn stop_and_remove(
         ApiError::new(
             ApiErrorCode::SaveFailed,
             format!(
-                "{name} {but} its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
+                "{name} {but} its project work could not be saved: {why}. The sandbox and its clone were kept. Delete it again to try once more, or delete it and keep the clone."
             ),
         )
     })?;

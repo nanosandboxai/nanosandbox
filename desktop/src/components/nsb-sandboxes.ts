@@ -15,21 +15,17 @@ import "./nsb-agent-icon";
 import "./nsb-split-button";
 import {
   sandboxAction,
-  sandboxSaveWork,
   sandboxStopAndRemove,
   sandboxesUnsavedFiles,
-  sandboxSaveFiles,
   sandboxesDrawerWidthGet,
   sandboxesDrawerWidthSet,
   sandboxesProjectWork,
-  sandboxesPruneStopped,
-  toApiError
+  sandboxesPruneStopped
 } from "../ipc/client";
 import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, savingWords, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
-import { LOST_WITH_IT, lossText } from "../changed-files";
+import { lossText } from "../changed-files";
 import type { UnsavedFiles } from "../ipc/bindings/UnsavedFiles";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
@@ -60,16 +56,12 @@ import "./nsb-sandbox-drawer";
 import { onManifestDrop } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
+import { askDelete, type DeleteHost } from "./delete-sandbox";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 
 const SANDBOX: Noun = ["sandbox", "sandboxes"];
-/** Remove refused for what the sandbox's own disk may have (Windows). */
-const ON_ITS_DISK = ["UnsavedWork", "UnsavedWorkStuck", "SavedWork"] as const;
-type OnItsDisk = (typeof ON_ITS_DISK)[number];
-const onItsDisk = (code: string): code is OnItsDisk => ON_ITS_DISK.some((c) => c === code);
-
 /** The robot before a name (24 px) and the gap to it. */
 const NAME_ICON = 36;
 
@@ -128,7 +120,7 @@ const SPINNING: Partial<Record<SandboxRow["state"], string>> = {
   starting: "Starting",
   stopping: "Stopping",
   restarting: "Restarting",
-  removing: "Removing"
+  removing: "Deleting"
 };
 
 /** Actions that destroy state and need a confirmation first. */
@@ -659,7 +651,7 @@ export class NsbSandboxes extends LitElement {
       return;
     }
     if (action === "remove") {
-      void this.askRemove(name, drawer);
+      void askDelete(this.deleteHost(drawer), name);
       return;
     }
     this.confirm = {
@@ -674,148 +666,17 @@ export class NsbSandboxes extends LitElement {
     };
   }
 
-  /**
-   * Confirm a remove (sketch 2c″): "It is removed with its state.", "It is
-   * stopped first." and "Stop and remove" for a running one, "Project work
-   * is saved to its branch first." when it has some. The core stops and
-   * waits for a sandbox that is not stopped (its row may be stale), saves
-   * its project work, then removes it: the dialog stays busy meanwhile and
-   * keeps a refusal.
-   */
-  private async askRemove(name: string, drawer: boolean): Promise<void> {
-    // A file of it open with unsaved edits: Save / Discard / Cancel first.
-    if (!(await askUnsaved([name]))) return;
-    const row = this.rows.find((r) => r.name === name);
-    const running = !!row && !isStopped(row);
-    // If the core cannot tell, say so anyway (the save runs whenever there is a clone).
-    const [work, lost] = await Promise.all([
-      sandboxesProjectWork([name]).catch((): string[] => [name]),
-      sandboxesUnsavedFiles([name]).catch((): UnsavedFiles[] => [])
-    ]);
-    const files = lost.find((u) => u.sandbox === name) ?? null;
-    if (files && !files.unknown) {
-      this.confirm = { ...this.saveAndRemove(name, drawer, running, files), ends: endsWith(row) };
-      return;
-    }
-    this.confirm = {
-      title: `Remove ${name}?`,
-      body: [
-        "It is removed with its state.",
-        ...(running ? [`It is stopped first.${snapshotLost(row)}`] : []),
-        ...(work.includes(name) ? ["Project work is saved to its branch first."] : []),
-        "This cannot be undone.",
-        ...(files?.unknown ? [LOST_WITH_IT] : [])
-      ].join(" "),
-      ends: endsWith(row),
-      label: running ? "Stop and remove" : "Remove",
-      stay: true,
-      run: async (progress) => {
-        progress?.(running ? "Stopping…" : "Removing…");
-        const at = this.visibleRows.findIndex((r) => r.name === name);
-        try {
-          await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
-        } catch (err) {
-          const e = toApiError(err);
-          if (onItsDisk(e.code)) this.confirm = this.loseWork(name, drawer, e.message, e.code);
-          else if (e.code === "SaveFailed") this.confirm = this.keepClone(name, drawer, e.message);
-          else throw err;
-        } finally {
-          this.focusAfterConfirm(name, drawer, at);
-        }
-      }
-    };
-  }
-
-  /**
-   * A sandbox with no project whose files are only in it (sketch 3n): Save
-   * and remove (the folder dialog, every group copied, then the removal;
-   * nothing is removed unless every file was saved), or Remove without
-   * saving.
-   */
-  private saveAndRemove(name: string, drawer: boolean, running: boolean, files: UnsavedFiles): Confirm {
-    const remove = async () => {
-      const at = this.visibleRows.findIndex((r) => r.name === name);
-      try {
-        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
-      } finally {
-        this.focusAfterConfirm(name, drawer, at);
-      }
-    };
-    const one = files.groups.length === 1;
+  /** What the delete flow asks and shows here (`drawer`: asked for in the drawer). */
+  private deleteHost(drawer: boolean): DeleteHost {
     return {
-      title: `Remove ${name}?`,
-      body: `${running ? "It is stopped first and removed" : "It is removed"} with its state. This cannot be undone. ${lossText(files)} ${one ? "is" : "are"} only in this sandbox and would be deleted.`,
-      label: "Save and remove",
-      stay: true,
-      alt: { label: "Remove without saving", run: remove },
-      run: async (progress) => {
-        const dest = await openDialog({ directory: true, multiple: false, title: `Save the files of ${name} to a folder` });
-        if (dest === null || Array.isArray(dest)) throw { code: "Cancelled", message: "No folder was chosen: nothing was removed." };
-        for (const g of files.groups) {
-          progress?.(`Saving ${g.name}…`);
-          const res = await sandboxSaveFiles(name, g.group, dest);
-          if (res.differs.length > 0) throw { code: "Conflict", message: `${res.dest} has other copies of ${res.differs.length} ${res.differs.length === 1 ? "file" : "files"}: choose another folder. Nothing was removed.` };
-          if (res.skipped.length > 0) throw { code: "Conflict", message: `Not every file was saved (${res.skipped.map((x) => x.path).join(", ")}). Nothing was removed.` };
-        }
-        progress?.(running ? "Stopping…" : "Removing…");
-        await remove();
-        notify({ tone: "success", title: `Saved and removed ${name}`, detail: `Its files are in ${dest}.`, source: "sandboxes" });
-      }
-    };
-  }
-
-  /**
-   * Its work is on its own disk alone (Windows, `why`): Save and remove (start
-   * it without its workload, stop it, which saves, and remove it only if all
-   * of it was saved; else this again with what is still missing), or remove
-   * it and lose that work. `UnsavedWorkStuck` (what is missing must be fixed in
-   * the sandbox, or it does not start) offers only the latter, and so does
-   * `SavedWork`: all was saved that a save brings, which is not all there may be.
-   */
-  private loseWork(name: string, drawer: boolean, why: string, code: OnItsDisk): Confirm {
-    const canSave = code === "UnsavedWork";
-    const saved = code === "SavedWork";
-    const saveAndRemove = async (): Promise<void> => {
-      this.saving = new Set([...this.saving, name]);
-      try {
-        await this.track(name, "restart", () => sandboxSaveWork(name));
-        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
-      } catch (err) {
-        const e = toApiError(err);
-        if (!onItsDisk(e.code)) throw err;
-        this.confirm = this.loseWork(name, drawer, e.message, e.code);
-      } finally {
-        this.saving = new Set([...this.saving].filter((n) => n !== name));
-      }
-    };
-    return {
-      title: saved ? `Remove ${name} and its disk?` : `${name}'s work is only on its disk`,
-      body: canSave ? `${why} Save and remove starts it without its workload, stops it to save its work, then removes it.` : why,
-      label: saved ? "Remove anyway" : "Remove without saving",
-      stay: true,
-      alt: canSave ? { label: "Save and remove", plain: true, run: saveAndRemove } : undefined,
-      run: async (progress) => {
-        progress?.("Removing…");
+      row: (name) => this.rows.find((r) => r.name === name) ?? null,
+      ask: (c) => (this.confirm = c),
+      track: (name, action, fn) => {
         const at = this.visibleRows.findIndex((r) => r.name === name);
-        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name, true)));
-        this.focusAfterConfirm(name, drawer, at);
-      }
-    };
-  }
-
-  /** Its project work can't be saved (`why`): go on, and leave the clone where it is? */
-  private keepClone(name: string, drawer: boolean, why: string): Confirm {
-    return {
-      title: `Could not save ${name}'s work`,
-      body: why,
-      label: "Remove anyway",
-      stay: true,
-      run: async (progress) => {
-        progress?.("Removing…");
-        const at = this.visibleRows.findIndex((r) => r.name === name);
-        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name, true)));
-        this.focusAfterConfirm(name, drawer, at);
-      }
+        return this.track(name, action, fn).finally(() => action === "remove" && this.focusAfterConfirm(name, drawer, at));
+      },
+      saving: (name, on) => (this.saving = new Set(on ? [...this.saving, name] : [...this.saving].filter((n) => n !== name))),
+      source: "sandboxes"
     };
   }
 

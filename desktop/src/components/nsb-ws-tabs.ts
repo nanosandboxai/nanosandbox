@@ -49,13 +49,16 @@ export class NsbWsTabs extends LitElement {
       flex: none;
       height: 48px;
       /* The shown pane's actions sit at this line's end (nsb-pane, tabbed). */
-      padding: 0 118px 0 8px;
+      padding: 0 8px;
+      container-type: inline-size;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border);
       border-radius: var(--radius-lg) var(--radius-lg) 0 0;
       font-size: var(--fs-md);
     }
     .strip {
+      /* The pane's views (as words when there is room, nsb-pane) and actions. */
+      margin-right: 246px;
       display: flex;
       align-items: center;
       gap: 2px;
@@ -63,6 +66,11 @@ export class NsbWsTabs extends LitElement {
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: none;
+    }
+    @container (min-width: 860px) {
+      .strip {
+        margin-right: 400px;
+      }
     }
     .strip::-webkit-scrollbar {
       display: none;

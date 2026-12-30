@@ -206,7 +206,7 @@ test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => 
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   const remove = async () => {
     await drawer.getByRole("button", { name: /^More actions/ }).click();
-    await page.getByRole("menuitem", { name: "Remove" }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
   };
   // Asked where the remove was asked for; Cancel: no remove, the edits stay.
   await remove();
@@ -214,12 +214,12 @@ test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => 
   for (const name of ["Cancel", "Discard", "Save"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(heading).toHaveCount(0);
-  await expect(confirm.getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  await expect(confirm.getByRole("button", { name: "Stop and delete" })).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
   // Discard: the remove's own confirm, then the remove, and no "discarded" warning after.
   await remove();
   await page.getByRole("button", { name: "Discard" }).click();
-  await confirm.getByRole("button", { name: "Stop and remove" }).click();
+  await confirm.getByRole("button", { name: "Stop and delete" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_REMOVED__)).toEqual(["claude-a3f9c1"]);
   expect(await page.evaluate(() => window.__NSB_FILE_SAVES__ ?? [])).toEqual([]);
   await expect(page.locator("nsb-app-toaster")).not.toContainText("were discarded");
@@ -238,13 +238,13 @@ test("a_save_that_stops_a_remove_shows_why_where_the_file_is", async ({ page }) 
   await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   // The remove stops; the Workspace shows the drawer's own Reload / Overwrite.
   const dialog = view.locator("nsb-dialog.conflict");
   await expect(dialog.getByRole("heading", { name: "report.md changed since you opened it" })).toBeVisible();
   await expect(view).toBeVisible();
-  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" })).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
   await expect(view.locator(".cm-content")).toContainText("Draft.");
 });
@@ -278,12 +278,12 @@ test("the_drawer_is_read_only_while_the_app_removes_its_sandbox", async ({ page 
   await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
-  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" }).click();
-  await expect(sandboxes.locator('tr[data-name="claude-a3f9c1"] .st')).toHaveText("Removing");
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" }).click();
+  await expect(sandboxes.locator('tr[data-name="claude-a3f9c1"] .st')).toHaveText("Deleting");
   // (The Workspace is behind the remove's busy dialog: its drawer is read
   // as it is.)
-  await expect(view.locator(".why")).toHaveText("This sandbox is being removed.");
+  await expect(view.locator(".why")).toHaveText("This sandbox is being deleted.");
   await expect(view.locator(".head nsb-button", { hasText: "Save" })).toHaveCount(0);
   await expect(view.locator(".cm-content")).toHaveAttribute("aria-readonly", "true");
 });

@@ -701,6 +701,16 @@ impl PtyPanes {
     }
 }
 
+/// The bit that makes a session key the shell of a pane beside its agent (the
+/// panel's *Shell* view): keystrokes, sizes and the exit go by that key. The
+/// shell says nothing about its pane: its status stays its agent's.
+pub const SHELL_BIT: u32 = 1 << 31;
+
+/// The pane whose shell `key` is; `None` for a pane's own session.
+pub fn shell_of(key: u32) -> Option<u32> {
+    (key & SHELL_BIT != 0).then_some(key & !SHELL_BIT)
+}
+
 fn not_open(pane_id: u32) -> ApiError {
     ApiError::new(
         ApiErrorCode::NotFound,
@@ -762,7 +772,8 @@ fn open_blocking(
     // A failed create keeps its failed step and its cause: its sandbox
     // does not exist, so there is no terminal to open (and the open must
     // not replace the cause with a connect failure).
-    refuse_failed_create(&app.state::<workspace::Workspace>(), pane_id, &sandbox)?;
+    let pane = shell_of(pane_id).unwrap_or(pane_id);
+    refuse_failed_create(&app.state::<workspace::Workspace>(), pane, &sandbox)?;
     // A paused one opens it once it is resumed (the pane asks again then):
     // its guest would not answer, and its current session stays.
     // The helper as last checked: an open never waits for one.
@@ -772,6 +783,9 @@ fn open_blocking(
         .and_then(|s| SandboxClient::connect(&s.helper_socket).ok());
     if let Some(client) = helper {
         super::sandboxes::refuse_paused(&client, &sandbox, "open its terminal")?;
+    }
+    if shell_of(pane_id).is_some() {
+        return open_shell(app, pane_id, sandbox, cols, rows, on_data);
     }
     // Drop any existing session first, then go back to Loading: the old
     // session's reader thread (still running after a reconnect or reattach)
@@ -1017,6 +1031,67 @@ fn adopt_session<W: PtyWrite + Send + 'static>(
     }
     report(pane_id);
     Ok(())
+}
+
+/// Open a login shell in `sandbox` under the key `key` ([`SHELL_BIT`]), beside
+/// the pane's agent. Reopening replaces it.
+fn open_shell(
+    app: AppHandle,
+    key: u32,
+    sandbox: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<PtyHandle, ApiError> {
+    let on_sandbox = |e| ApiError::from_sandbox(&sandbox, "its shell opens only while it runs", e);
+    let panes = app.state::<PtyPanes>();
+    panes.close(key);
+    let cwd = crate::resume::workdir(&nanosb_client::sandbox_dir(&sandbox));
+    let client = SandboxClient::for_sandbox(&sandbox).map_err(on_sandbox)?;
+    let (open, (mut reader, writer)) = start_agent(&panes, key, &Opened::AsIs, || {
+        client
+            .sandbox(sandbox.clone())
+            .exec_pty(pane_request(shell_command(), cols, rows, cwd))?
+            .split()
+    })
+    .map_err(on_sandbox)?;
+    let failure = WriterFailure::default();
+    let writer_failure = failure.clone();
+    let app_for_thread = app.clone();
+    let spawn_reader = move |generation: u64, bridge: Bridge| {
+        std::thread::Builder::new()
+            .name(format!("shell-read-{}", key & !SHELL_BIT))
+            .spawn(move || {
+                let end = bridge
+                    .run(|| next_item(&mut reader), ChannelSink(on_data))
+                    .map_err(|e| e.to_string());
+                let panes = app_for_thread.state::<PtyPanes>();
+                // One the WebView closed or reopened does not want this exit.
+                if !panes.close_generation(key, generation) {
+                    return;
+                }
+                let exit = exit_event(key, end, failure.take(), bridge.stats().sent);
+                if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, &exit) {
+                    eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
+                }
+            })
+            .map(|_| ())
+    };
+    adopt_session(
+        &panes,
+        key,
+        open,
+        (writer, writer_failure),
+        spawn_reader,
+        |_| (),
+    )?;
+    Ok(PtyHandle {
+        pane_id: key,
+        agent: None,
+        resumed: false,
+        resume_uncertain: false,
+        resumed_by_id: false,
+    })
 }
 
 fn open_session(
@@ -1556,6 +1631,19 @@ pub fn pty_close(panes: State<'_, PtyPanes>, pane_id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane's shell has a session of its own: neither replaces nor closes
+    /// the other.
+    #[test]
+    fn a_shell_is_a_session_beside_its_panes_agent() {
+        assert_eq!((shell_of(7), shell_of(7 | SHELL_BIT)), (None, Some(7)));
+        let panes = PtyPanes::default();
+        panes.set_open(7, &Opened::AsIs, 1);
+        panes.set_open(7 | SHELL_BIT, &Opened::AsIs, 2);
+        panes.close(7 | SHELL_BIT);
+        assert_eq!(panes.open_session(7).map(|o| o.opened_ms), Some(1));
+        assert!(panes.open_session(7 | SHELL_BIT).is_none());
+    }
 
     /// [`session_list`] with nothing cached.
     fn listed(

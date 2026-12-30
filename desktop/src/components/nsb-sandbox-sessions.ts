@@ -38,16 +38,16 @@ import "@nanosandbox/ui/skeleton";
 /** Who reported a notification from here. */
 const SOURCE = "sandbox-sessions";
 
-/** Detail of `nsb-panel-conversation`: switch pane `paneId` to `sessionId`. */
+/** Detail of `nsb-panel-conversation`: switch pane `paneId` to `sessionId` (null: a new one). */
 export interface PanelConversationDetail {
   paneId: number;
-  sessionId: string;
+  sessionId: string | null;
 }
 
 /**
  * The sandbox panel's Sessions section (sketch 3f, 3h, 3k): the pane's
  * saved conversations (`pane_sessions`), newest first, above Skills, in a
- * kit `nsb-disclosure` remembered as `panel.sessions` with Refresh on its
+ * kit `nsb-disclosure` remembered as `panel.sessions` with New and Refresh on its
  * line. Each row: the title (one line, the full title as its tooltip), a
  * Current chip on the conversation the pane runs, the time and message
  * count, then two icon buttons:
@@ -255,10 +255,11 @@ export class NsbSandboxSessions extends LitElement {
     void this.reader.refresh();
   }
 
-  private attach(s: AgentSession): void {
+  /** Switch the pane to a saved conversation, or to a new one (null). */
+  private attach(id: string | null): void {
     this.dispatchEvent(
       new CustomEvent<PanelConversationDetail>("nsb-panel-conversation", {
-        detail: { paneId: this.paneId, sessionId: s.id },
+        detail: { paneId: this.paneId, sessionId: id },
         bubbles: true,
         composed: true
       })
@@ -308,7 +309,7 @@ export class NsbSandboxSessions extends LitElement {
         <span class="m">${sessionMeta(s, now)}</span>
       </span>
       <span class="why" title=${isCurrent ? openInTip(pane) : nothing}
-        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} tip="Continue" ?disabled=${isCurrent} @click=${() => this.attach(s)}
+        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} tip="Continue" ?disabled=${isCurrent} @click=${() => this.attach(s.id)}
           >${barIcon("attach")}</nsb-icon-button
         ></span
       >
@@ -368,6 +369,7 @@ export class NsbSandboxSessions extends LitElement {
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
     return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
+        ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New conversation" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
         <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => this.refresh()}
           >${barIcon("refresh")}</nsb-icon-button
         >

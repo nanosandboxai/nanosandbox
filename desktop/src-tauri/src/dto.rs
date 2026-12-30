@@ -200,6 +200,9 @@ pub struct SandboxDetails {
     pub workdir: Option<String>,
     /// Published ports, `host → guest` (`3000 → 3000`, `/udp` when not tcp).
     pub ports: Vec<String>,
+    /// Volumes and folders added to it, `name → guest path`; not its project
+    /// and nothing the app mounts for itself.
+    pub volumes: Vec<String>,
     /// The host home folder, so the drawer can write the project as `~/…`.
     pub home: Option<String>,
 }

@@ -697,7 +697,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   it("stopped_shows_last_run_and_file_logs", async () => {
     const stopped = at(10, 30, 0);
     ipc.lastRun = { started_ms: stopped - 72 * 60_000, stopped_ms: stopped, exit_code: 0, failed: false, reason: null };
-    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], home: "/Users/me" };
+    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], volumes: [], home: "/Users/me" };
     ipc.recent = () => ({
       source: "file",
       lines: [
@@ -842,7 +842,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   });
 
   it("running_overview_has_usage_sparklines", async () => {
-    ipc.details = { cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: ["3000 → 3000"], home: null };
+    ipc.details = { cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: ["3000 → 3000"], volumes: [], home: null };
     try {
       const el = await mountDrawer();
       el.metrics = { name: "claude-a", cpu_pct: 12.4, cpus: 2, host_mem_bytes: 0, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 2 * 1024 ** 3, disk_bytes: 1.9 * 1024 ** 3 };
@@ -870,9 +870,9 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     try {
       const el = await mountDrawer(ALL, { project: "/Users/me/p" });
       await settle(el);
-      expect(menuLabels(el)).toEqual(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "—", "Remove"]);
+      expect(menuLabels(el)).toEqual(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "—", "Delete"]);
       const items = el.shadowRoot?.querySelector<NsbMenu>("nsb-menu.more")?.items ?? [];
-      expect(items.find((e) => "label" in e && e.label === "Remove")).toMatchObject({ danger: true });
+      expect(items.find((e) => "label" in e && e.label === "Delete")).toMatchObject({ danger: true });
       // Each item works: copy notifies, reveal asks the core, recreate is confirmed, remove goes to the page's safe flow.
       noticeStore.reset();
       const written: string[] = [];
@@ -914,7 +914,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       ipc.skills = { ...SKILLS, can_recreate: false };
       const bare = await mountDrawer(["lifecycle"], { project: null });
       await settle(bare);
-      expect(menuLabels(bare)).toEqual(["Copy name", "—", "Remove"]);
+      expect(menuLabels(bare)).toEqual(["Copy name", "—", "Delete"]);
       bare.remove();
     } finally {
       ipc.skills = null;

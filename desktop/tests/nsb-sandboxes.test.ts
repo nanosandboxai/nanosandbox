@@ -318,7 +318,7 @@ describe("nsb-sandboxes", () => {
 
     const stopped = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle"]);
     const labels = [...(stopped.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.getAttribute("aria-label"));
-    expect(labels).toEqual(["Restart old", "Remove old"]);
+    expect(labels).toEqual(["Restart old", "Delete old"]);
     expect(stopped.shadowRoot?.textContent).toContain("exited 0");
     stopped.remove();
   });
@@ -490,11 +490,11 @@ describe("nsb-sandboxes", () => {
     drawer?.shadowRoot?.querySelector("nsb-menu.more")?.dispatchEvent(new CustomEvent("select", { detail: { value: "remove" }, bubbles: true, composed: true }));
     await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
     const c = confirmDialog(el);
-    expect(c?.heading).toBe("Remove web?");
+    expect(c?.heading).toBe("Delete web?");
     expect(c?.tone).toBe("danger");
     // Running: stopped first; web has a clone: its work is saved first.
-    expect(c?.textContent).toContain("It is removed with its state. It is stopped first. Project work is saved to its branch first. This cannot be undone.");
-    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and remove");
+    expect(c?.textContent).toContain("It is deleted with its state. It is stopped first. Project work is saved to its branch first. This cannot be undone.");
+    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and delete");
     expect(ipc.actions).toEqual([]);
     go?.click();
     await vi.waitFor(() => expect(ipc.actions).toEqual([["web", "stop-and-remove"]]));
@@ -504,8 +504,8 @@ describe("nsb-sandboxes", () => {
     const el2 = await mount([row("old", "stopped")]);
     el2.requestAction("old", "remove");
     await vi.waitFor(() => expect(confirmDialog(el2)?.open).toBe(true));
-    expect(confirmDialog(el2)?.textContent).toContain("It is removed with its state. This cannot be undone.");
-    expect([...(confirmDialog(el2)?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toContain("Remove");
+    expect(confirmDialog(el2)?.textContent).toContain("It is deleted with its state. This cannot be undone.");
+    expect([...(confirmDialog(el2)?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toContain("Delete");
     el2.remove();
   });
 
@@ -519,7 +519,7 @@ describe("nsb-sandboxes", () => {
       ["stop", "Stop web?", "Stop"],
       ["restart", "Restart web?", "Restart"],
       ["kill", "Kill web?", "Kill"],
-      ["remove", "Remove web?", "Stop and remove"]
+      ["remove", "Delete web?", "Stop and delete"]
     ] as const) {
       el.requestAction("web", action);
       await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
@@ -554,7 +554,7 @@ describe("nsb-sandboxes", () => {
     const el = await mount([row("web", "running")]);
     const go = () => confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[solid]')?.click();
     el.requestAction("web", "remove");
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove web?"));
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Delete web?"));
     go();
     await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Could not save web's work"));
     await el.updateComplete;
@@ -574,21 +574,21 @@ describe("nsb-sandboxes", () => {
     const ask = async () => {
       await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
       el.requestAction("win", "remove");
-      await vi.waitFor(() => expect([confirmDialog(el)?.open, confirmDialog(el)?.heading]).toEqual([true, "Remove win?"]));
+      await vi.waitFor(() => expect([confirmDialog(el)?.open, confirmDialog(el)?.heading]).toEqual([true, "Delete win?"]));
       await el.updateComplete;
       confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
       await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("win's work is only on its disk"));
       await el.updateComplete;
     };
     await ask();
-    expect(confirmDialog(el)?.textContent).toContain("Its work is not all in the project (no progress for 20 s). Save and remove starts it without its workload");
+    expect(confirmDialog(el)?.textContent).toContain("Its work is not all in the project (no progress for 20 s). Save and delete starts it without its workload");
     expect(confirmDialog(el)?.textContent).not.toContain("was not removed");
     expect(buttons().map((b) => [b.textContent?.trim(), b.getAttribute("variant")])).toEqual([
       ["Cancel", "outline"],
-      ["Save and remove", "outline"],
-      ["Remove without saving", "danger"]
+      ["Save and delete", "outline"],
+      ["Delete without saving", "danger"]
     ]);
-    // Save and remove: started, then stopped and removed; still not all saved,
+    // Save and delete: started, then stopped and removed; still not all saved,
     // so the dialog comes again.
     buttons()[1].click();
     await vi.waitFor(() => expect(ipc.actions).toEqual([["win", "stop-and-remove"], ["win", "save-work"], ["win", "stop-and-remove"]]));
@@ -599,10 +599,10 @@ describe("nsb-sandboxes", () => {
     buttons()[1].click();
     await vi.waitFor(() => expect(ipc.actions.length).toBe(5));
     expect(ipc.actions.slice(-2)).toEqual([["win", "save-work"], ["win", "stop-and-remove"]]);
-    // What must be fixed in the sandbox: no Save and remove.
+    // What must be fixed in the sandbox: no Save and delete.
     ipc.fail = "win:stuck";
     await ask();
-    expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove without saving"]);
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Delete without saving"]);
     confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
     await vi.waitFor(() => expect(ipc.actions.at(-1)).toEqual(["win", "remove-keeping-clones"]));
     ipc.fail = "";
@@ -614,14 +614,14 @@ describe("nsb-sandboxes", () => {
     ipc.fail = "win:saved";
     const el = await mount([row("win", "stopped")]);
     el.requestAction("win", "remove");
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove win?"));
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Delete win?"));
     await el.updateComplete;
     confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove win and its disk?"));
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Delete win and its disk?"));
     await el.updateComplete;
     expect(confirmDialog(el)?.textContent).toContain(SAVED);
     const buttons = [...(confirmDialog(el)?.querySelectorAll("nsb-button") ?? [])];
-    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove anyway"]);
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Delete anyway"]);
     buttons[1].click();
     await vi.waitFor(() => expect(ipc.actions).toEqual([["win", "stop-and-remove"], ["win", "remove-keeping-clones"]]));
     ipc.fail = "";
@@ -736,7 +736,7 @@ describe("nsb-sandboxes", () => {
     el.requestAction("web", "remove");
     await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
     const c = confirmDialog(el);
-    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and remove");
+    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and delete");
     go?.click();
     await el.updateComplete;
     expect(c?.querySelector('[role="status"]')?.textContent).toBe("Stopping…");

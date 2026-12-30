@@ -550,8 +550,8 @@ test.describe("parity", () => {
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
     await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => el.requestAction("opencode-91aa4e", "remove"));
-    await page.getByRole("alertdialog", { name: "Remove opencode-91aa4e?" }).waitFor();
-    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("alertdialog", { name: "Delete opencode-91aa4e?" }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
     const dialog = page.getByRole("alertdialog", { name: "opencode-91aa4e's work is only on its disk" });
     await dialog.waitFor();
     await page.waitForTimeout(800);
@@ -579,9 +579,9 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/recreate-own-disk-app.png" });
     await page.getByRole("button", { name: "Cancel" }).click();
     await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
-    await page.getByRole("alertdialog", { name: `Remove ${name}?` }).waitFor();
-    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
-    await page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` }).waitFor();
+    await page.getByRole("alertdialog", { name: `Delete ${name}?` }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("alertdialog", { name: `Delete ${name} and its disk?` }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/saved-work-app.png" });
   });

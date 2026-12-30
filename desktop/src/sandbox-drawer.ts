@@ -203,7 +203,7 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "restarting":
       return [{ text: "Restarting" }, ...stopping(row)];
     case "removing":
-      return [{ text: "Removing" }];
+      return [{ text: "Deleting" }];
     case "stopped":
     case "error": {
       // The last run's word once it is there: a stop the app asked for is no
@@ -226,11 +226,11 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
 export type MenuAction = "snapshot" | "fork" | "recreate" | "copy" | "reveal" | "remove";
 
 /** One ••• item (icons from icons.ts `BAR_ICONS`). */
-export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "x"; danger?: boolean; disabled?: boolean; title?: string } | { separator: true };
+export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "trash"; danger?: boolean; disabled?: boolean; title?: string } | { separator: true };
 
 /**
  * The ••• menu (sketch 2c″), in order: Snapshot, Fork, Recreate, Copy name,
- * Reveal folder, a separator, Remove. An item that does not apply is left
+ * Reveal folder, a separator, Delete. An item that does not apply is left
  * out: Snapshot and Fork without `snapshots`, Recreate for a sandbox the app
  * did not create, Reveal folder with no project. Snapshot and Fork are off
  * while it is paused: its guest can't write out what it holds in memory; and
@@ -251,7 +251,7 @@ export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate
     { value: "copy", label: "Copy name", icon: "copy" },
     ...(row.project ? [{ value: "reveal", label: "Reveal folder", icon: "folder" } as const] : []),
     { separator: true },
-    { value: "remove", label: "Remove", icon: "x", danger: true }
+    { value: "remove", label: "Delete", icon: "trash", danger: true }
   ];
 }
 

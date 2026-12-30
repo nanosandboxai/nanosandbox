@@ -78,6 +78,12 @@ export const wsDrawerStyles = css`
     max-width: 45%;
     overflow: hidden;
   }
+  .acts {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    margin-left: auto;
+  }
   .up {
     margin-left: auto;
     font-size: var(--fs-xs);

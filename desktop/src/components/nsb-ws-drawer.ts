@@ -12,6 +12,7 @@ import type { NsbSandboxMcp } from "./nsb-sandbox-mcp";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
+import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import {
   onPaneFiles,
@@ -21,9 +22,9 @@ import {
   toApiError
 } from "../ipc/client";
 import { sandboxEnvGet, storeList } from "../ipc/env";
-import { bytes, cpuTitle, duration, memTitle } from "../format";
+import { bytes, cpuTitle, memTitle } from "../format";
 import { uploadBlocked } from "../drawer";
-import { createFailed } from "../panes";
+import { canStart, createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
 import { blocked, busyReason, isStopped, type Control, endsWith, restartConfirm, restartEnds, snapshotLost, snapshotted } from "../sandboxes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
@@ -38,9 +39,11 @@ import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/tooltip";
-import { failedTitle, type Confirm } from "./confirm-dialog";
+import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
+import { askDelete } from "./delete-sandbox";
 import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
+import "./nsb-panel-details";
 import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
 import { endsNote } from "./nsb-ends-note";
@@ -71,9 +74,9 @@ export interface ShowDetail {
   error: boolean;
 }
 
-/** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there). */
+/** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there, Start is the pane's). */
 export interface PanelActionDetail {
-  action: "kill";
+  action: "kill" | "start";
   id: number;
 }
 
@@ -208,6 +211,8 @@ export class NsbWsDrawer extends LitElement {
     restartAsk: { state: true },
     sheet: { state: true },
     confirm: { state: true },
+    confirmRun: { state: true },
+    acted: { state: true },
     screen: { state: true },
     prFor: { state: true },
     pushing: { state: true },
@@ -250,6 +255,10 @@ export class NsbWsDrawer extends LitElement {
   sheet: PanelSheet | null = null;
   /** A destructive action waiting for its OK (Stop, a snapshot's Restore or delete). */
   confirm: Confirm | null = null;
+  /** A confirm that stays open while it runs (Delete): how far, or its error. */
+  confirmRun: ConfirmRun = CONFIRM_IDLE;
+  /** The title action asked for on a sandbox, until its call answers. */
+  acted: { name: string; action: SandboxAction } | null = null;
   /** The panel's body, or the Changes screen of the branch of a repository (sketch 3i). */
   screen: "panel" | { repo: string } = "panel";
   /** The Create PR dialog (sketch 3j) is open for this. */
@@ -559,21 +568,29 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
-  /** A More menu item. */
+  /** A title icon or a More menu item. */
   async onMenu(value: string): Promise<void> {
     const pane = this.pane;
     if (!pane) return;
     const name = pane.sandbox;
     switch (value) {
       case "restart":
-        await this.askRestart(name);
+        this.confirm = restartConfirm(name, this.row, () => this.restartFor(name)) ?? {
+          title: `Restart ${name}?`,
+          body: "The sandbox stops and starts again. What the agent is doing now ends; its files and conversations stay.",
+          label: "Restart",
+          run: () => this.restartFor(name)
+        };
         return;
+      case "pause":
       case "resume":
-        try {
-          await sandboxAction(name, "resume");
-        } catch (err) {
-          notifyError(`Could not resume ${name}`, err, { source: "workspace-drawer" });
-        }
+        await this.act(name, value);
+        return;
+      case "start":
+        this.emit("start", pane.id);
+        return;
+      case "delete":
+        await askDelete({ row: (n) => (this.row?.name === n ? this.row : null), ask: (c) => (this.confirm = c), track: (n, a, fn) => this.track(n, a, fn), source: "workspace-drawer" }, name);
         return;
       case "stop":
         this.confirm = {
@@ -610,12 +627,40 @@ export class NsbWsDrawer extends LitElement {
 
   private async confirmClosed(value: string): Promise<void> {
     const c = this.confirm;
+    if (!c || this.confirmRun.busy !== null) return;
+    if (value === "confirm" && c.stay) {
+      // The run may have asked something else (work that could not be saved).
+      if ((await runStaying(c, (s) => (this.confirmRun = s))) && this.confirm === c) this.confirm = null;
+      return;
+    }
     this.confirm = null;
-    if (!c || value !== "confirm") return;
+    this.confirmRun = CONFIRM_IDLE;
+    const run = value === "confirm" ? c.run : value === "alt" ? c.alt?.run : undefined;
+    if (!run) return;
     try {
-      await c.run();
+      await run();
     } catch (err) {
       notifyError(failedTitle(c), err, { source: "workspace-drawer" });
+    }
+  }
+
+  /** Run `fn`, its title action busy meanwhile. */
+  private async track<T>(name: string, action: SandboxAction, fn: () => Promise<T>): Promise<T> {
+    const mine = { name, action };
+    this.acted = mine;
+    try {
+      return await fn();
+    } finally {
+      if (this.acted === mine) this.acted = null;
+    }
+  }
+
+  /** Pause, Resume: at once; a failure is a notification. */
+  private async act(name: string, action: "pause" | "resume"): Promise<void> {
+    try {
+      await this.track(name, action, () => sandboxAction(name, action));
+    } catch (err) {
+      notifyError(`Could not ${action} ${name}`, err, { source: "workspace-drawer" });
     }
   }
 
@@ -717,13 +762,11 @@ export class NsbWsDrawer extends LitElement {
 
   // ── render ──────────────────────────────────────────────────────────────
 
-  private uptime(): string | null {
+  /** What it is doing instead of running (its uptime is in Details). */
+  private doing(): string | null {
     const row = this.row;
-    if (!row) return null;
-    // What it is doing instead of an uptime.
-    if (row.state === "paused" || snapshotted(row) || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
-    if (row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
-    return `up ${duration((this.now || Date.now()) - row.started_at_ms)}`;
+    if (!row || !(row.state === "paused" || snapshotted(row) || busyReason(row))) return null;
+    return statusLine(row, null, 0)[0]?.text ?? null;
   }
 
   private menuItems(): MenuEntry[] {
@@ -734,9 +777,6 @@ export class NsbWsDrawer extends LitElement {
     };
     const stopped = row !== null && isStopped(row);
     return [
-      ...(row?.state === "paused" || row?.state === "resuming" ? [{ value: "resume", label: "Resume", icon: kitIcon("play"), ...off("resume") }] : []),
-      { value: "restart", label: "Restart", icon: kitIcon("reset"), ...off("restart") },
-      { value: "stop", label: "Stop", icon: kitIcon("stop"), ...off("stop") },
       // A stopped one's Kill closes its pane.
       { value: "kill", label: "Kill", icon: kitIcon("x"), danger: true, ...(stopped ? {} : off("kill")) },
       { separator: true },
@@ -744,6 +784,34 @@ export class NsbWsDrawer extends LitElement {
       { value: "sandboxes", label: "Open in Sandboxes", icon: kitIcon("open") },
       { value: "copy", label: "Copy name", icon: kitIcon("copy") }
     ];
+  }
+
+  /** The title's icons, by the state the sandbox is in, as in the web app: Pause or Resume, Restart, Stop, Delete; Start for a stopped one. */
+  private titleActions(pane: Pane): { value: string; label: string; icon: BarIconName; off: string | null; busy: boolean }[] {
+    const row = this.row;
+    // A failed create has no sandbox to act on.
+    if (createFailed(pane)) return [];
+    const why = (control: Control) => (row ? blocked(control, row) : null);
+    const busy = (action: SandboxAction) => this.acted?.name === pane.sandbox && this.acted.action === action;
+    const item = (value: string, label: string, icon: BarIconName, control: SandboxAction, off = why(control)) => ({ value, label, icon, off, busy: busy(control) });
+    const remove = item("delete", "Delete", "trash", "remove");
+    if (row ? isStopped(row) : pane.status.kind === "Stopped") return [...(canStart(pane) ? [{ value: "start", label: "Start", icon: "play" as const, off: null, busy: false }] : []), remove];
+    const paused = row?.state === "paused" || row?.state === "resuming";
+    const pause = this.has("pause") ? why("pause") : "Pause needs a newer runtime";
+    return [
+      paused ? item("resume", "Resume", "play", "resume") : item("pause", "Pause", "pause", "pause", pause),
+      item("restart", "Restart", "reset", "restart"),
+      item("stop", "Stop", "stop", "stop"),
+      remove
+    ];
+  }
+
+  private renderTitleActions(pane: Pane) {
+    return this.titleActions(pane).map(
+      (a) => html`<nsb-icon-button size="sm" class="act" data-action=${a.value} label="${a.label} ${pane.sandbox}" tip=${a.label} ?disabled=${a.off !== null || a.busy} title=${a.off ?? nothing} @click=${() => void this.onMenu(a.value)}
+        >${a.busy ? html`<nsb-progress circular plain size="14" label="${a.label}"></nsb-progress>` : barIcon(a.icon)}</nsb-icon-button
+      >`
+    );
   }
 
   private renderMeters() {
@@ -767,23 +835,24 @@ export class NsbWsDrawer extends LitElement {
 
   private renderSummary(pane: Pane) {
     const name = pane.display_name ?? pane.agent ?? pane.sandbox;
-    const up = this.uptime();
+    const doing = this.doing();
     const project = pane.project?.split("/").pop() ?? null;
     return html`<section class="summary" aria-label="Summary">
       <div class="line top">
         <nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>
         <nsb-status-dot tone=${panelTone(pane, this.row)} label=${this.row?.state ?? pane.status.kind.toLowerCase()}></nsb-status-dot>
         <span class="name" title=${pane.sandbox}>${name}</span>
-        ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
-        ${up ? html`<span class="up">${up}</span>` : html`<span class="up"></span>`}
+        <span class="acts">${this.renderTitleActions(pane)}</span>
         <nsb-menu label="Sandbox actions" align="end" .items=${this.menuItems()} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
-          <nsb-icon-button slot="trigger" label="More actions for ${pane.sandbox}" tip="More">${barIcon("more")}</nsb-icon-button>
+          <nsb-icon-button slot="trigger" size="sm" label="More actions for ${pane.sandbox}" tip="More">${barIcon("more")}</nsb-icon-button>
         </nsb-menu>
       </div>
       <div class="line where">
         ${project ? html`<span class="proj" title=${pane.project ?? ""}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
         ${this.renderWhere(pane)}
+        ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
+        ${doing ? html`<span class="up">${doing}</span>` : nothing}
       </div>
       ${this.renderMeters()}
     </section>`;
@@ -1100,18 +1169,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private renderConfirm() {
-    const c = this.confirm;
-    return html`<nsb-dialog
-      class="confirm"
-      tone="danger"
-      heading=${c?.title ?? ""}
-      .open=${c !== null}
-      @close=${(e: CustomEvent<{ value: string }>) => void this.confirmClosed(e.detail.value)}
-    >
-      ${c?.body ?? ""} ${endsNote(c?.ends)}
-      <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-      <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.label ?? "OK"}</nsb-button>
-    </nsb-dialog>`;
+    return renderConfirmDialog(this, this.confirm, (_ok, value) => void this.confirmClosed(value), this.confirmRun);
   }
 
   render() {
@@ -1157,6 +1215,7 @@ export class NsbWsDrawer extends LitElement {
               @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
             ></nsb-sandbox-artifacts>`}
         ${this.renderFiles()}
+        ${createFailed(pane) ? nothing : html`<nsb-panel-details class="details" .sandbox=${pane.sandbox} .row=${this.row} .active=${this.active && this.screen === "panel"}></nsb-panel-details>`}
       </div>
       ${this.renderChanges(pane)} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
       ${this.renderRestart()} ${this.renderReplace()}

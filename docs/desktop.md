@@ -801,7 +801,7 @@ it runs." (`ApiError::from_sandbox`) — and a runtime restart does not
 reopen it.
 
 **A sandbox that stopped answering.** Stop, Kill (`/kill`, `/destroy`),
-Remove (the row's, bulk delete, Prune stopped) and Recreate (the pane's and
+Delete (the row's, bulk delete, Prune stopped) and Recreate (the pane's and
 the sandbox panel's Apply and recreate) go through the helper, which
 forwards them to the sandbox's own control socket. A supervisor from this
 version answers there while the sandbox starts too. When the socket refuses
@@ -826,7 +826,7 @@ says so (see [A pane whose sandbox is not running](#a-pane-whose-sandbox-is-not-
 (Windows has no command lines: the supervisor must be proven
 by a held connection to its own control pipe instead; see
 [Windows](#windows).) A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
-the project work and creates the sandbox again; Remove saves and removes),
+the project work and creates the sandbox again; Delete saves and removes),
 with one notification: "claude-2cc52af2 stopped answering, so it was stopped
 by force." When no live process is the sandbox's, nothing is signalled and
 it is treated as stopped. Any other refusal reads "… is not running or
@@ -1344,7 +1344,7 @@ for the controls):
   panes closed and its env forgotten, and it counts as removed. The confirm
   says "Project work is saved to its branch first." when a selected sandbox
   has a clone (a pane's, or one its config names; `sandboxes_project_work`).
-  The row's Remove stays open and busy too ("Stopping…" for a sandbox that
+  The row's Delete stays open and busy too ("Stopping…" for a sandbox that
   is not stopped) and keeps a refusal in the dialog. One [notification](#notifications) reports
   the result, e.g. "2 sandboxes removed, 1 failed" with each failure's plain
   reason and each skipped row (success when nothing failed, a warning when
@@ -1984,17 +1984,17 @@ is it known what its save brought. What was given up is kept in `given-up.json`
 Remove (with no offer to save: its records are gone), `nanosb gc` and `--prune` still
 ask, unless that create made the disk anew. It counts only in the process that was
 told so: a `nanosb run` under the name that would delete the disk is refused. The disk
-and `state/` stay. Once a Stop, Kill or Remove saved it, the app names the
+and `state/` stay. Once a Stop, Kill or Delete saved it, the app names the
 ref (`deploy::saved_work`, `ref` in `work.json`). One of rc1 to rc5 says at its start
 where it works (`deploy::older_workspace_notice`), and starts also when its unused
 clone is gone (`check_restart_mounts`). A Remove of one whose
 work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save and
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save
-is not complete), or *Remove without saving* (`keepClones`);
+is not complete), or *Delete without saving* (`keepClones`);
 `UnsavedWorkStuck` (what saving again does not change) offers only the latter.
 `SavedWork` (its last save was complete) says what was saved and what a save never
-brings, and offers *Remove anyway*. The folder itself goes only through
+brings, and offers *Delete anyway*. The folder itself goes only through
 `starting::Held::remove`, which refuses all of these, or `remove_anyway` on the
 user's word. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
@@ -3142,6 +3142,29 @@ agent's default project; *All projects* clears it. The branch is the folder's
 own checked-out branch (omitted when the folder is not itself a git repo). The
 selection is saved in `workspace.json`.
 
+### Views of a panel
+
+The bar of each panel (`nsb-pane`; in Tabs at the end of the tabs' line) has
+the views of its sandbox (`src/pane-views.ts`), as words from 860 px on and as
+icons with tooltips below:
+
+- **Agent** — its agent's terminal, or a headless pane's output.
+- **Shell** (`exec_pty`) — a login shell in the project's folder beside the
+  agent. It is a session of its own: `pty_open` with the pane's id plus
+  `SHELL_BIT` (`SHELL_KEY` in the WebView), so keystrokes, sizes and the exit
+  go by that key and the pane's status stays its agent's. It opens when the
+  view is first chosen, goes on while another view shows, and ends with
+  `exit` (the Agent view shows again), the pane or the sandbox's run.
+- **Files** (`fs`) and **Logs** (`logs`) — the Sandboxes drawer's
+  `nsb-drawer-files` and `nsb-drawer-logs`. Files dropped on the Files view go
+  into the folder it shows. A headless pane has no Logs view: its Agent view is
+  the log.
+
+The agent's terminal stays mounted under the other views, at its size. While
+the sandbox does not run, Shell and Files show the pane's state view (Start,
+Resume, the start-up steps). A new or continued conversation and a path typed
+into the prompt go back to Agent; Copy output copies the view that shows.
+
 ### Sandbox panel
 
 The panel beside the panes (`nsb-ws-drawer`; variant C of
@@ -3150,16 +3173,21 @@ follows the focused pane (in Tabs, the active tab) and works across the
 splitter's 260–560 px:
 
 - **Summary card** — status dot (the sandbox's state, else the pane's
-  connection), name, model chip, uptime and **More** (the kit's `nsb-menu`:
-  *Restart* — `sandbox_action restart`; *Stop* — confirmed in an
-  `nsb-dialog`, then `sandbox_action stop`; *Kill* — the Workspace's kill
+  connection), name, the actions as icons with tooltips
+  (`titleActions`, off with the reason of `blocked()` as the tooltip):
+  *Pause* or *Resume* (needs the `pause` capability), *Restart* and *Stop*
+  (both confirmed in an `nsb-dialog`) and *Delete* (`delete-sandbox.ts`, the
+  same dialogs as on the Sandboxes page); a stopped sandbox has *Start* (the
+  pane's own) and *Delete*, a failed create none. Then **More** (the kit's
+  `nsb-menu`: *Kill* — the Workspace's kill
   confirm, i.e. `pane_kill` with the clone teardown; *Snapshots* — only
   with the runtime's `snapshots` capability, the Sandboxes drawer's
   Snapshots tab in an `nsb-sheet` (its Restore and delete confirm in the
   panel; "Loading…" until the sandbox's row, and so its state, is known);
   *Open in Sandboxes* —
   the Sandboxes view with the sandbox selected; *Copy name*). Then the
-  project and the branch chip, and the **CPU** and **RAM** meters
+  project, the branch and model chips (and what it does instead of running,
+  such as *Paused*), and the **CPU** and **RAM** meters
   (`nsb-progress`) from the live metrics feed (CPU in percent of all the
   sandbox's vCPUs together, 0 to 100, over the time since the last sample;
   RAM what the programs in the sandbox use, of its memory size, with what it
@@ -3172,7 +3200,7 @@ splitter's 260–560 px:
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. There are no count chips: Env is in the actions
   bar, MCP servers is its own section, Snapshots is in More.
-- Six sections, each folding (the kit's `nsb-disclosure`: a header button
+- Seven sections, each folding (the kit's `nsb-disclosure`: a header button
   with a chevron, the title, the count and a dot while it holds changes not
   applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
   stays on the header line; the open state is remembered per section in
@@ -3298,7 +3326,7 @@ splitter's 260–560 px:
   **Keep mine** (Keep mine leaves the next Save to the dialog). A read
   that a save or a newer change overtook is dropped, never shown. Closing
   with unsaved edits (Close, a second click on the row, another file, the
-  app's Kill of that pane, the app's Remove or bulk Delete of its sandbox,
+  app's Kill of that pane, the app's Delete or bulk Delete of its sandbox,
   closing the window, ⌘Q) asks Save / Discard / Cancel (Cancel keeps the
   pane, the sandbox or the app; Discard puts the text back). Asked from
   another view (a remove on Sandboxes) the shell draws the same dialog
@@ -3329,7 +3357,7 @@ splitter's 260–560 px:
   LF or CRLF throughout), a file in a sandbox with no project that is
   not running ("Start the sandbox to edit its files.") or paused ("Resume
   the sandbox to edit its files."), and any file while the app removes its
-  sandbox ("This sandbox is being removed.": from the remove's start, its
+  sandbox ("This sandbox is being deleted.": from the remove's start, its
   stop included, `quit-guard.ts` `whileRemoving`, else the row's
   `removing` state;
   `pane_file_save` and `pane_commit` refuse then too, from the remove's
@@ -3556,7 +3584,7 @@ splitter's 260–560 px:
   never saved, or changed since, the confirm names its folders and offers
   **Save and remove** (the folder dialog, every group saved with
   `sandbox_save_files`, then the removal, which never runs unless every file
-  was saved) or *Remove without saving*. One that can't be asked (stopped,
+  was saved) or *Delete without saving*. One that can't be asked (stopped,
   or no answer in time) gets "Files the agent created outside a project are
   deleted with it." Removing several at once (3n′) names each sandbox with
   such files in the one confirm.
@@ -4105,7 +4133,7 @@ runtime restart or a dropped terminal), a pane restored after a relaunch and
 **Recreate** / *Apply and recreate* (the sandbox folder and its `state/`
 are kept) continue the last conversation. Crush keeps its conversations in
 the project clone, so a Recreate, which tears the clone down, starts Crush
-on a new one; Aider never continues one. **Remove** deletes the sandbox
+on a new one; Aider never continues one. **Delete** deletes the sandbox
 folder and the conversations in its `state/`; those in the project's home
 volume stay; Crush's, in the project
 clone, go with the clone (a Folder-mode pane's folder is never touched).
@@ -4535,7 +4563,7 @@ running `state.json`. A stop: **Stopping the VM** (the VM process is alive,
 or a run is still booting: a stop during a restart) · **Cleaning up** (the
 VM is gone, the supervisor still tears down the network and the disk) ·
 **Saving project work** (the supervisor is gone and the request still runs,
-only when it saves a git clone: `/kill` or the pane's Kill, Remove, and
+only when it saves a git clone: `/kill` or the pane's Kill, Delete, and
 Recreate / Apply and recreate of a sandbox whose pane has a clone — or, for
 Remove, whose saved config names one; never a plain Stop, a Kill from the
 Sandboxes page, a folder-mode pane or one with no project). What the agent
@@ -4607,7 +4635,7 @@ answer, when the pressed button shows its spinner and the others are off.
 | Paused | Resume, Kill | Resume, Stop |
 | Resuming | Resume (spinner), Kill: all off | Resume (spinner), Stop: all off |
 | Snapshotting (a Snapshot or Fork, also one from elsewhere) | Open terminal, Kill; Pause: off (Open terminal too while its VM is on hold) | Open terminal (off while on hold), Restart, Stop |
-| Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
+| Stopping (after Stop, Kill, Delete or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
 | Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
 | Stopping or Restarting for over 30 s (50 s on Windows) | Kill | the same, and Kill; the status line adds "taking longer than usual" |
 | Stopping or Restarting while a save of its work moves on (Windows) | "Saving its work · 12 MB" as the cell's tooltip, no buttons | the status line adds "Saving its work · 12 MB"; no Kill |
@@ -4697,7 +4725,7 @@ while it runs. For one that it started and that still runs, the row carries
 same as the CLI's and the TUI's, with the `cp` command that copies the files
 (looked for once in each run, `watchers.rs` `with_ends`). Every confirm that ends
 the run has it as a note with *Copy command* (`nsb-ends-note`, `Confirm.ends`,
-sketch 2c⁗⁗): Stop, Kill, Remove, Recreate, Apply and recreate, and the bulk
+sketch 2c⁗⁗): Stop, Kill, Delete, Recreate, Apply and recreate, and the bulk
 delete, one note for each such sandbox. Stop asks only for such a sandbox (the
 Workspace's Stop always asks). Restart asks too: it goes on in the same run and
 keeps the files, but they are lost if it can't start again, and the confirm says
@@ -4718,7 +4746,7 @@ A pane of a paused sandbox reads **Paused** over its terminal, takes no keys
 (they would all run at once on the resume) and offers **Resume**; its live
 session goes on where it was, and one that could not open meanwhile opens
 then. `/discard` resets the clone from the host. Logs, Env, Skills and MCP
-(including Apply: host files), Stop, Kill, Remove, Recreate and Restart work
+(including Apply: host files), Stop, Kill, Delete, Recreate and Restart work
 on a paused sandbox: the runtime resumes it to stop it.
 
 **Counts and lists.** "N running" (page head, menu) counts
@@ -4821,7 +4849,7 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
   app created: its saved request, after the danger confirm; project work is
   saved to its branch first; ••• spins while it runs), Copy name, Reveal
   folder (only with a project: `sandbox_reveal_project`, the `nanosb.project`
-  folder in Finder / the file manager), a separator, then **Remove**. An item that does not apply is left
+  folder in Finder / the file manager), a separator, then **Delete**. An item that does not apply is left
   out. Remove keeps the safe flow (stop → wait → save project work → remove,
   `sandbox_stop_and_remove`) behind the danger confirm "Remove
   <name>?" · "It is removed with its state. [It is stopped first.] [Project

@@ -109,6 +109,11 @@ export class NsbDrawerLogs extends LitElement {
     }
   }
 
+  /** The text shown. */
+  text(): string {
+    return this.lines.map(formatLogLine).join("\n");
+  }
+
   /** Start over from the last `tail` lines (`/logs n` on a tab already showing). */
   restart(): void {
     this.stop();

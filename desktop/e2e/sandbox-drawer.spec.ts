@@ -151,7 +151,7 @@ test("menu_keys_and_items_at_420", async ({ page }) => {
   await page.keyboard.press(await withMod(page, "Period"));
   const menu = page.getByRole("menu", { name: "Actions for claude-a3f9c1" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem")).toHaveText(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "Remove"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "Delete"]);
   // Esc closes the menu first, the drawer on a second Esc.
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
@@ -165,11 +165,11 @@ test("remove_asks_with_the_safe_flow_wording", async ({ page }) => {
   await openAt(page);
   const drawer = page.locator("nsb-sandbox-drawer");
   await drawer.getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Remove claude-a3f9c1?" });
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Delete claude-a3f9c1?" });
   await expect(dialog).toBeVisible();
   await expect(page.locator("nsb-sandboxes nsb-dialog.confirm")).toContainText("It is stopped first.");
-  await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" })).toBeVisible();
+  await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" })).toBeVisible();
   await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Cancel" })).toBeFocused();
 });
 
@@ -218,10 +218,10 @@ test("own_disk_recreate_and_remove_ask_first", async ({ page }) => {
   expect(shown).toContain(sent.discard);
 
   await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
-  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` })).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: `Delete ${name} and its disk?` })).toBeVisible();
   await expect(confirm).toContainText("refs/nanosb/a1b2c3d4");
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toBeVisible();
-  await page.getByRole("button", { name: "Remove anyway" }).click();
+  await page.getByRole("button", { name: "Delete anyway" }).click();
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(0);
 });

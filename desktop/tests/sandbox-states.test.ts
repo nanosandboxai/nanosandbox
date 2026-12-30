@@ -125,12 +125,12 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "••• (off)"]],
   ["restarting", {}, "Restarting", true, [], ["Open terminal (off)", "Restarting (busy)", "icon (off)", "••• (off)"]],
   ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "••• (off)"]],
-  ["removing", {}, "Removing", true, [], ["Start (off)", "••• (busy)"]],
-  ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]],
+  ["removing", {}, "Deleting", true, [], ["Start (off)", "••• (busy)"]],
+  ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Delete"], ["Start", "•••"]],
+  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Delete"], ["Start", "Show log", "•••"]],
   // 255 is "not known", not an exit code.
-  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 255 }, "error", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
+  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Delete"], ["Start", "•••"]],
+  ["error", { exit_code: 255 }, "error", false, ["Restart", "Delete"], ["Start", "Show log", "•••"]]
 ];
 
 describe("sandbox states", () => {
@@ -166,7 +166,7 @@ describe("sandbox states", () => {
     expect([stateCell(el)?.textContent?.trim(), rowButtons(el), el.inflight]).toEqual(["Stopping", [], {}]);
     el.applyPatch({ upserted: [row("stopped", { exit_code: 137 })], removed: [] });
     await el.updateComplete;
-    expect(rowButtons(el)).toEqual(["Restart", "Remove"]);
+    expect(rowButtons(el)).toEqual(["Restart", "Delete"]);
   });
 
   it("a_click_spins_its_button_until_the_core_answers_then_the_row_decides", async () => {
@@ -384,13 +384,14 @@ describe("sandbox states", () => {
       el.row = r;
       await el.updateComplete;
       const menu = el.shadowRoot?.querySelector("nsb-menu") as unknown as { items: { value?: string; disabled?: boolean; title?: string }[] };
-      return menu.items.filter((i) => ["resume", "restart", "stop", "kill"].includes(i.value ?? "")).map((i) => `${i.value}${i.disabled ? ` (${i.title})` : ""}`);
+      const icons = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".act") ?? [])].map((b) => ({ value: b.dataset.action, disabled: b.disabled, title: b.title }));
+      return [...icons, ...menu.items].filter((i) => ["resume", "restart", "stop", "kill"].includes(i.value ?? "")).map((i) => `${i.value}${i.disabled ? ` (${i.title})` : ""}`);
     };
     expect(await items(row("running"))).toEqual(["restart", "stop", "kill"]);
     expect(await items(row("stopping"))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill (web is stopping)"]);
     expect(await items(row("stopping", { overdue: true }))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill"]);
     expect(await items(row("paused"))).toEqual(["resume", "restart", "stop", "kill"]);
-    expect(await items(row("stopped"))).toEqual(["restart", "stop (web is not running)", "kill"]);
+    expect(await items(row("stopped"))).toEqual(["kill"]);
   });
 
   it("a_paused_pane_says_so_takes_no_input_and_resumes", async () => {

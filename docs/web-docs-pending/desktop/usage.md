@@ -87,7 +87,7 @@ recreate, a remove and the launch clean-up show it as a notification). So is
 the work of a branch the agent renamed or deleted, and other branches and
 stashes with commits of their own. If the work can't be saved (the project was
 moved, the disk is full) the pane and its clone stay, and the app asks whether
-to **Close pane**, which shows where the clone is; **Remove**
+to **Close pane**, which shows where the clone is; **Delete**
 asks the same. Such a clone stays until you run
 `nanosb cleanup --clone <path>` in the project folder, which saves it first
 (with `--no-limits` also if it is very large). Files in Git LFS are saved with
@@ -188,20 +188,35 @@ plain words what went wrong and, when there is an obvious next step, offer
 it (a full disk offers **Open storage**). The chevron beside the +
 offers *New sandbox* and *Import sandbox.yml*.
 
+### Agent, Shell, Files and Logs
+
+The bar of each panel switches what it shows of its sandbox:
+
+- **Agent** — the agent's terminal (a headless agent's output).
+- **Shell** — a command line in the project's folder, beside the agent. It
+  stays open while you look at another view; `exit` closes it.
+- **Files** — the sandbox's files: open a folder or a file, and upload or
+  drop files into the folder that shows.
+- **Logs** — the sandbox's log as it grows, also of a stopped one.
+
+A narrow panel shows them as icons; point at one for its name.
+
 ### Sandbox panel
 
 The panel next to the panes follows the focused pane (in Tabs, the active
 tab):
 
-- **Summary** — the sandbox's status, name, model and uptime; its project and
-  branch; CPU and RAM meters (when the runtime reports metrics).
-  **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
-  first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Five sections, top to bottom. Click a section's title to fold it or open
+- **Summary** — the sandbox's status and name; its project, branch and
+  model; CPU and RAM meters (when the runtime reports metrics). The icons
+  beside the name pause, restart, stop and delete the sandbox (all but Pause
+  ask first); a stopped one has Start and Delete. Point at an icon for its
+  name, or for why it is off.
+  **More** (the ⋯ button) offers *Kill* (asks first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
+- Seven sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
-  first, with *Current* on the one the agent has open (the newest 10, then
+  first, with a + for a new one and *Current* on the one the agent has open (the newest 10, then
   *Show all*). The list follows the agent by itself: a conversation shows a
   moment after your first message, and *Current* moves when you use
   `/clear` or `/resume` in the agent and send a message. Until that first
@@ -271,7 +286,7 @@ tab):
   branch, a Git LFS file, a very large file or a file that mixes line
   endings opens read-only and says why; so does the file of a sandbox
   with no project while it is not running or paused, and every file of a
-  sandbox while it is being removed. A file can be edited up to 1 MiB and 20,000 lines; a larger one
+  sandbox while it is being deleted. A file can be edited up to 1 MiB and 20,000 lines; a larger one
   is shown read-only. Pictures (PNG, JPEG, GIF, WebP) are shown as
   pictures. Esc in the
   editor (with nothing unsaved), *Close* or a second click on the file
@@ -307,6 +322,8 @@ tab):
   of that name of yours gets `<name> 2`; nothing there is ever deleted);
   then the button is **Save again**. Removing such a sandbox asks first,
   with **Save and remove**.
+- **Details** — the project, agent, size, start time, published ports,
+  volumes, image and ID of the sandbox.
 - **Changes bar** — when you add or remove skills or MCP servers, one bar
   above the actions says how many changes are not applied and what they are
   ("2 skills, 1 MCP server"), with *Discard* and *Apply* for both.
@@ -419,7 +436,7 @@ saved as such.
 A sandbox made on Windows with 0.4.0-rc1 to rc5 works on its own disk, so its
 changes don't show in the app. It says so when it starts. Stop it: its work goes to
 `refs/nanosb/<id>` in your repository, and the app names it. Then recreate the
-sandbox. While work is not saved, Kill, Recreate and Remove say so and delete
+sandbox. While work is not saved, Kill, Recreate and Delete say so and delete
 nothing.
 
 Inside the sandbox the project is in a folder of its own,
@@ -472,7 +489,7 @@ branch and committed work are kept (uncommitted changes are committed first),
 and the new sandbox continues from them. A headless sandbox runs its saved
 prompt again on that branch. If the old sandbox takes long to stop, the app
 says so: try again in a moment. A sandbox that stopped answering (Recreate,
-Stop, Kill or Remove get no reply from it) is stopped by force — only its own
+Stop, Kill or Delete get no reply from it) is stopped by force — only its own
 processes, checked first — and the app says "<sandbox> stopped answering, so
 it was stopped by force."; the recreate or remove then goes on as usual. *Apply and recreate* is unavailable (its
 tooltip says why) when a Git repo sandbox's project folder isn't a git
@@ -552,7 +569,7 @@ pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and
 lists what the stop is doing, each with its time: *Stopping the VM*,
 *Cleaning up*, and *Saving project work* when your project's git clone is
-saved (the pane's *Kill* or `/kill`, *Remove*, *Recreate*; not a *Kill*
+saved (the pane's *Kill* or `/kill`, *Delete*, *Recreate*; not a *Kill*
 from the Sandboxes page, nor a folder-mode pane); then *Stopped*. The stop is never shown as
 a failure, and *Show log* opens the sandbox's log. When you restart a
 sandbox, its pane says *Restarting <agent>* with the stop's steps and then
@@ -576,7 +593,7 @@ row opens the drawer beside the table. Its header holds every action:
   paused. Kill stays on the
   table row and in the ⌘K palette.
 - The buttons follow what the sandbox is really doing. After Stop, Kill or
-  Remove it reads *Stopping* until it has stopped, and nothing else can be
+  Delete it reads *Stopping* until it has stopped, and nothing else can be
   asked of it meanwhile, here, in its pane or in the palette; if that takes
   more than 30 seconds, Kill is offered again. A restart reads *Restarting*
   until the sandbox runs again. A button that is off says why when you point
@@ -599,7 +616,7 @@ row opens the drawer beside the table. Its header holds every action:
   *Copy command* copies the command that saves them (run it in a terminal while
   the sandbox runs). From its next start on it has a disk that stays.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
-  Copy name, Reveal folder (with a project) and Remove. Remove asks first;
+  Copy name, Reveal folder (with a project) and Delete. Delete asks first;
   a running sandbox is stopped first and its project work is saved to its
   branch before it goes.
 - **×** (Esc) closes the drawer.
@@ -670,7 +687,7 @@ pulls with per-layer progress (cancellable), removes and prunes. **Pull image**
 opens a dialog: type an image reference such as `ghcr.io/org/image:tag`
 (Docker Hub names like `alpine:3.20` work too) and press **Pull**. The dialog
 shows the layers, bytes and a progress bar; you can close it and the pull keeps
-running, with its progress and result shown on the page. Remove and **Prune
+running, with its progress and result shown on the page. Delete and **Prune
 unused** ask first. Removal is refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 

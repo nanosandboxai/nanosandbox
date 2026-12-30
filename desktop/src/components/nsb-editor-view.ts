@@ -44,7 +44,7 @@ const CHANGES_KEY = "editor.changes";
 /** The core's word for a file that changed since it was opened (`edit_file::CHANGED`). */
 const CHANGED = "changed since you opened it";
 /** Why the file of a sandbox the app is removing is read-only (`edit_file::BEING_REMOVED`). */
-export const BEING_REMOVED = "This sandbox is being removed.";
+export const BEING_REMOVED = "This sandbox is being deleted.";
 /** Pictures: shown from their bytes (`pane_file_view`), never as text. */
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
 

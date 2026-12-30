@@ -77,7 +77,7 @@ export const ACTION_LABEL: Record<SandboxAction, string> = {
   pause: "Pause",
   resume: "Resume",
   restart: "Restart",
-  remove: "Remove"
+  remove: "Delete"
 };
 
 /** The in-flight wording of an action ("Restarting web"). */
@@ -87,7 +87,7 @@ export const ACTION_DOING: Record<SandboxAction, string> = {
   pause: "Pausing",
   resume: "Resuming",
   restart: "Restarting",
-  remove: "Removing"
+  remove: "Deleting"
 };
 
 /** One table-row action button: a sandbox action, or opening its terminal. */

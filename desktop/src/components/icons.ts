@@ -52,6 +52,7 @@ export const strokeIconStyles = css`
  * inside `<svg class="i" viewBox="0 0 16 16">` with {@link barIconStyles}.
  */
 export const BAR_ICONS = {
+  lines: svg`<path d="M3 3.500h10M3 6.500h6M3 9.500h10M3 12.500h4"/>`,
   search: svg`<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>`,
   plus: svg`<path d="M8 3v10M3 8h10"/>`,
   chev: svg`<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>`,

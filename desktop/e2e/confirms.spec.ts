@@ -50,17 +50,17 @@ test("sandboxes_kill_and_prune_confirm_in_the_kit_dialog", async ({ page }) => {
 test("sandboxes_remove_confirms_in_the_kit_dialog", async ({ page }) => {
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
-  const c = confirm(page, view, "Remove opencode-91aa4e?");
-  const ask = () => view.getByRole("button", { name: "Remove opencode-91aa4e" }).click();
+  const c = confirm(page, view, "Delete opencode-91aa4e?");
+  const ask = () => view.getByRole("button", { name: "Delete opencode-91aa4e" }).click();
   await cancels(page, ask, c);
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(1);
   await ask();
   // Sketch 2c″'s wording; a stopped sandbox is not "stopped first".
-  await expect(c.host).toContainText("It is removed with its state.");
+  await expect(c.host).toContainText("It is deleted with its state.");
   await expect(c.host).toContainText("This cannot be undone.");
   await expect(c.host).not.toContainText("It is stopped first.");
   await expect(c.host).toHaveAttribute("tone", "danger");
-  await c.host.getByRole("button", { name: "Remove" }).click();
+  await c.host.getByRole("button", { name: "Delete" }).click();
   await expect(c.dialog).toBeHidden();
   // The stub dropped the row on `sandbox_action remove`: a reload shows it gone.
   await page.evaluate(() => document.querySelector("nsb-shell")?.loadSandboxes());
@@ -151,7 +151,7 @@ test("sandbox_row_restart_shows_a_spinner_until_it_settles", async ({ page }) =>
   await expect(busy).toBeDisabled();
   await expect(busy).toHaveAttribute("aria-busy", "true");
   await expect(busy.locator("nsb-progress")).toHaveCount(1);
-  await expect(view.getByRole("button", { name: "Remove opencode-91aa4e" })).toBeDisabled();
+  await expect(view.getByRole("button", { name: "Delete opencode-91aa4e" })).toBeDisabled();
   // A starting row shows a spinner with its status; Open terminal (the pane
   // waits for the boot) and Kill stay available, in that order.
   const goose = view.locator("tr", { hasText: "goose-c41d08" });

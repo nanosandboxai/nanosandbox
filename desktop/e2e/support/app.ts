@@ -40,3 +40,10 @@ export async function posixPage(page: Page): Promise<void> {
     Object.defineProperty(navigator, "userAgentData", { value: { platform: "Linux", mobile: false, brands: [] }, configurable: true });
   });
 }
+
+/** Restart the sandbox of the side panel, and say yes to its question. */
+export async function restartFromPanel(page: Page): Promise<void> {
+  const panel = page.locator("nsb-ws-drawer");
+  await panel.locator('.act[data-action="restart"]').click();
+  await panel.locator('nsb-dialog.confirm[heading^="Restart "]').getByRole("button", { name: "Restart", exact: true }).click();
+}
