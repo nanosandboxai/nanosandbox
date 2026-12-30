@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { capture, openScreen } from "./support/app";
 import { pressAction } from "./support/keys";
 
 // The editor drawer (sketch 3s / 3t / 3u): CodeMirror in the app's colours,
@@ -427,4 +427,27 @@ test("a_folder_repository_shows_no_commit_bar", async ({ page }) => {
   await expect(view.locator(".cm-content")).toContainText("retry(3");
   await expect.poll(() => page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0)).toBeGreaterThan(1);
   await expect(view.locator("nsb-commit-bar")).toHaveCount(0);
+});
+
+test("a_repository_file_shows_its_commits_and_what_one_did", async ({ page }) => {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  await drawer.locator(".brow .bmain").click();
+  await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await view.getByRole("button", { name: "History" }).click();
+  const sheet = view.locator("nsb-file-history");
+  await expect(sheet.getByRole("dialog", { name: "History of client.rs" })).toBeVisible();
+  await expect(sheet.locator("button.commit")).toHaveCount(2);
+  await capture(page, "file-history-app");
+  await sheet.locator("button.commit").first().click();
+  await expect(sheet.locator(".line.add")).toContainText("return open(url).catch");
+  await capture(page, "file-history-commit-app");
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("dialog")).toHaveCount(0);
+});
+
+test("an_output_has_no_commits", async ({ page }) => {
+  const view = await openReportPreview(page);
+  await expect(view.getByRole("button", { name: "History" })).toHaveCount(0);
 });

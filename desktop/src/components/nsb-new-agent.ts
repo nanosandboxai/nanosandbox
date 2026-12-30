@@ -48,6 +48,7 @@ import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
 import {
   BRANCH_PLACEHOLDER,
+  EMPTY_HELP,
   FOLDER_HELP,
   HOME_ANSWERS,
   HEADLESS_HELP,
@@ -78,6 +79,7 @@ import {
   projectName,
   setupHelp,
   projectModes,
+  STARTS,
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
@@ -105,7 +107,7 @@ export interface CreatedDetail {
 
 /**
  * The New sandbox sheet (sketch screen 3 `#new`): `/add` as a form. Agent
- * cards, then model / project / project as (Git repo: a clone on a branch;
+ * cards, then model / start with (a project, or empty) / project / project as (Git repo: a clone on a branch;
  * Folder: the folder itself, no branch; Git repo is off for a folder that
  * is not a git repository, and the default follows the folder) / branch /
  * mode / resources / permissions /
@@ -144,6 +146,7 @@ export class NsbNewAgent extends LitElement {
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
+    startEmpty: { state: true },
     projectProblem: { state: true },
     artifactsProblem: { state: true },
     check: { state: true },
@@ -234,6 +237,10 @@ export class NsbNewAgent extends LitElement {
   private picksTouched = false;
   private setupSeq = 0;
 
+  /** Start with nothing: no project. */
+  private startEmpty = false;
+  /** The project that Empty sandbox put aside. */
+  private lastProject: string | null = null;
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
   private modeTouched = false;
   /** vCPUs / memory typed in this sheet: an agent switch keeps them (untouched ones follow the agent). */
@@ -430,6 +437,8 @@ export class NsbNewAgent extends LitElement {
 
   /** Start from `initial`, then the saved defaults, then the agent's own. */
   reset(): void {
+    this.startEmpty = this.initial.project === null;
+    this.lastProject = null;
     const d = this.defaults;
     const saved = d?.agent && (this.catalog.length === 0 || this.catalog.some((a) => a.name === d.agent)) ? d.agent : null;
     const agent = this.initial.agent ?? saved ?? this.catalog[0]?.name ?? "claude";
@@ -1030,15 +1039,26 @@ export class NsbNewAgent extends LitElement {
     );
   }
 
-  /** Project: the folder (Choose folder), Project as, Branch (Git repo). */
+  /** Empty sandbox: no project and no branch; Project brings the folder back. */
+  private setStart(empty: boolean): void {
+    if (empty === this.startEmpty) return;
+    this.startEmpty = empty;
+    if (empty) this.lastProject = this.req.project;
+    this.set(empty ? { project: null, branch: null } : { project: this.lastProject });
+  }
+
+  /** Project: from a project or empty; the folder (Choose folder), Project as, Branch (Git repo). */
   private renderProjectGroup() {
     const r = this.req;
     const folder = r.project !== null && r.project_mode === "folder";
+    const start = html`${this.lab("Start with", "start")}
+        <nsb-segmented id="start" label="Start with" .options=${STARTS} .value=${this.startEmpty ? "empty" : "project"} @change=${(e: Event) => this.setStart(eventValue(e) === "empty")}></nsb-segmented>`;
+    if (this.startEmpty) return this.group("project", "Project", html`<div class="form">${start}<p class="help empty">${EMPTY_HELP}</p></div>`);
     return this.group(
       "project",
       "Project",
       html`<div class="form">
-        ${this.lab("Project", "project")}
+        ${start} ${this.lab("Project", "project")}
         <div class="pick">
           <nsb-combobox
             id="project"

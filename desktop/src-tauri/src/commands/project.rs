@@ -22,6 +22,7 @@ use crate::error::{ApiError, ApiErrorCode};
 use crate::git_project::{self, CopiedProject, CopyProgress, ProjectSource, Wanted};
 use crate::persist::Persister;
 use crate::pull_request::Tools;
+use crate::repo_list::{self, RepoChoice};
 
 /// The switcher pill: `◇ <name> · <branch>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -277,6 +278,17 @@ pub fn project_copy_cancel(copies: State<'_, Copies>, id: u32) {
     if let Some(stop) = copies.lock().get(&id) {
         stop.store(true, Ordering::SeqCst);
     }
+}
+
+/// The user's repositories on GitHub to pick from ([`repo_list::list`]);
+/// `None` without a `gh` that is signed in.
+#[tauri::command]
+pub async fn project_repositories() -> Result<Option<Vec<RepoChoice>>, ApiError> {
+    blocking(|| match crate::pull_request::find_gh() {
+        Some(gh) => repo_list::list(&gh),
+        None => Ok(None),
+    })
+    .await
 }
 
 /// Take the repository in `folder` out of the project `path` and delete the app's

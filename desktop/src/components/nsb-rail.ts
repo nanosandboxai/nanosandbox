@@ -14,6 +14,7 @@ import { ICONS, kitIcon } from "./icons";
 import "./nsb-notifications";
 
 export type ViewKey =
+  | "overview"
   | "workspace"
   | "sandboxes"
   | "projects"
@@ -33,6 +34,7 @@ interface RailItem {
 }
 
 export const RAIL_ITEMS: readonly RailItem[] = [
+  { key: "overview", title: "Overview", icon: ICONS.grid },
   { key: "workspace", title: "Workspace", icon: ICONS.terminal },
   { key: "sandboxes", title: "Sandboxes", icon: ICONS.box },
   { key: "skills", title: "Skills", icon: ICONS.book },
@@ -49,7 +51,7 @@ export const PROJECTS_ITEM: RailItem = { key: "projects", title: "Projects", ico
 export const SETTINGS_ITEM: RailItem = { key: "settings", title: "Settings", icon: ICONS.sliders };
 
 /** The first items stand on their own; the others are the Library. */
-const TOP = 2;
+export const TOP = 3;
 
 /**
  * The menu: a floating panel beside the page. Slim (64 px, icons with

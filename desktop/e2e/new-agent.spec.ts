@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openScreen, posixPage } from "./support/app";
+import { capture, openScreen, posixPage } from "./support/app";
 import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
@@ -107,8 +107,8 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
       return [r.left, r.right];
     })
   );
-  // Model · Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · Size, vCPUs, Memory, Timeout (number + unit).
-  expect(boxes).toHaveLength(11);
+  // Model · Start with, Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · Size, vCPUs, Memory, Timeout (number + unit).
+  expect(boxes).toHaveLength(12);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -209,6 +209,28 @@ test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
   await expect(as.getByRole("radio", { name: "Git repo" })).toHaveAttribute("aria-checked", "true");
   await expect(sheet.getByLabel("Branch")).toBeVisible();
   await expect(sheet.locator(".cmdline")).toContainText("--project /Users/me/code/new-project");
+});
+
+test("a_sandbox_starts_empty_without_a_folder_or_repository", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const start = sheet.getByRole("radiogroup", { name: "Start with" });
+  await expect(start.getByRole("radio", { name: "Project" })).toBeChecked();
+  await expect(sheet.locator(".cmdline")).toContainText("--project");
+  await start.getByRole("radio", { name: "Empty sandbox" }).click();
+  await expect(sheet.getByRole("combobox", { name: "Project", exact: true })).toHaveCount(0);
+  await expect(sheet.getByLabel("Branch")).toHaveCount(0);
+  await expect(sheet.locator(".cmdline")).not.toContainText("--project");
+  await expect(sheet.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+  await capture(page, "new-empty-app");
+  // With a task it runs by itself, just as well.
+  await sheet.getByRole("radio", { name: "Headless" }).click();
+  await expect(sheet.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+  await sheet.getByRole("textbox", { name: "Prompt" }).fill("Write a haiku");
+  await page.keyboard.press("Tab");
+  await expect(sheet.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+  await expect(sheet.locator(".cmdline")).toContainText("haiku");
 });
 
 test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {

@@ -14,6 +14,13 @@ export async function openScreen(page: Page, screen: StubScreen, tab: DrawerTab 
   await page.goto("/");
 }
 
+/** With NSB_PARITY=1, keep the page as `design/parity/<name>.png`. */
+export async function capture(page: Page, name: string): Promise<void> {
+  if (!process.env.NSB_PARITY) return;
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `design/parity/${name}.png` });
+}
+
 /** Make the page report Windows to `isWindows()` (src/keymap.ts). */
 export async function forceWindows(page: Page): Promise<void> {
   await page.addInitScript(() => {

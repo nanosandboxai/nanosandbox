@@ -28,6 +28,7 @@ import {
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
+import "./nsb-registries";
 import type { Confirm } from "./confirm-dialog";
 import { bulkNotice, count, keepShown, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
@@ -36,6 +37,8 @@ import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/segmented";
+import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/text-field";
 
 /**
@@ -44,6 +47,12 @@ import "@nanosandbox/ui/text-field";
  * earlier shares of the rest.
  */
 export const IMAGE_COLUMNS = [2.5, 36.55, 14.12, 12.38, 14.57, 11.88, 8.0] as const;
+
+type View = "images" | "registries";
+const VIEWS: SegmentedOption[] = [
+  { value: "images", label: "On this computer" },
+  { value: "registries", label: "Registries" }
+];
 
 const IMAGE: Noun = ["image", "images"];
 
@@ -63,7 +72,8 @@ interface ImageConfirm extends Confirm {
  * temporary row at the top until the pull ends. Remove and Prune unused ask
  * in a danger dialog. Without the runtime's `images` capability it shows the
  * sketch's amber "Preview — needs the images protocol capability" banner and
- * lists nothing.
+ * lists nothing. Its second view, Registries, has the logins for private
+ * ones (`nsb-registries`).
  */
 export class NsbImages extends LitElement {
   static properties = {
@@ -80,7 +90,8 @@ export class NsbImages extends LitElement {
     confirmBusy: { state: true },
     starting: { state: true },
     loaded: { state: true },
-    picked: { state: true }
+    picked: { state: true },
+    view: { state: true }
   };
 
   capabilities: string[] = [];
@@ -107,6 +118,7 @@ export class NsbImages extends LitElement {
   loaded = false;
   /** References ticked for bulk delete. */
   picked: string[] = [];
+  view: View = "images";
   private handle: PullHandle | null = null;
   /** Bumped per pull so a late event from an older pull is ignored. */
   private generation = 0;
@@ -245,9 +257,9 @@ export class NsbImages extends LitElement {
   }
 
   /** Open the Pull image dialog (while a pull runs it shows that pull's progress). */
-  openPull(): void {
+  openPull(reference = ""): void {
     if (!this.busy) {
-      this.reference = "";
+      this.reference = reference;
       this.tried = false;
       this.dialogError = "";
     }
@@ -565,7 +577,31 @@ export class NsbImages extends LitElement {
     </nsb-dialog>`;
   }
 
+  private renderViews() {
+    return html`<nsb-segmented
+      label="Show"
+      .options=${VIEWS}
+      .value=${this.view}
+      @change=${(e: CustomEvent<{ value: string }>) => (this.view = e.detail.value as View)}
+    ></nsb-segmented>`;
+  }
+
+  private renderRegistries() {
+    return html`
+      <div class="pagehead">
+        <h2>Images</h2>
+        <div class="r">
+          ${this.renderViews()}
+          <nsb-button @click=${() => this.renderRoot.querySelector("nsb-registries")?.edit()}>Add registry</nsb-button>
+        </div>
+      </div>
+      <nsb-registries @nsb-try-registry=${(e: CustomEvent<string>) => this.openPull(`${e.detail}/`)}></nsb-registries>
+      ${this.renderPullDialog()}
+    `;
+  }
+
   render() {
+    if (this.supported && this.view === "registries") return this.renderRegistries();
     if (!this.supported) {
       return html`
         <div class="pagehead">
@@ -586,6 +622,7 @@ export class NsbImages extends LitElement {
         <h2>Images</h2>
         <span class="sub">${imageSummary(this.rows)}</span>
         <div class="r">
+          ${this.renderViews()}
           ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <nsb-button @click=${() => this.openPull()}>Pull image</nsb-button>
           <nsb-button ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</nsb-button>

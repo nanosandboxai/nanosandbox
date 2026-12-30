@@ -2,11 +2,14 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { CopyProgress } from "../ipc/bindings/CopyProgress";
-import { projectAdd, projectCopy, projectCopyCancel } from "../ipc/client";
+import type { RepoChoice } from "../ipc/bindings/RepoChoice";
+import { projectAdd, projectCopy, projectCopyCancel, projectRepositories, toApiError } from "../ipc/client";
 import { errorText } from "../errors";
 import { projectName } from "../projects";
 import { RULES, fieldRules, gitAddressName, problem } from "../validation";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/combobox";
+import type { ComboboxOption } from "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/row";
@@ -35,7 +38,8 @@ const FROM: SegmentedOption[] = [
 /**
  * Add project: from a folder on this computer or from a Git repository; with
  * `project`, only a repository, for that project. A folder is chosen with the
- * system's picker. A repository has its address, the branch to start from and
+ * system's picker. A repository has its address (typed, or one of the user's
+ * own on GitHub, picked from what the GitHub CLI lists), the branch to start from and
  * the project's name (the repository's, until it is changed). Add copies the
  * repository (`project_copy`) and shows how far it is; Cancel stops it, and
  * nothing of it stays. An error stays in the dialog. Fires `nsb-close`, and
@@ -51,7 +55,8 @@ export class NsbAddProject extends LitElement {
     form: { state: true },
     copying: { state: true },
     progress: { state: true },
-    error: { state: true }
+    error: { state: true },
+    repositories: { state: true }
   };
 
   open = false;
@@ -65,6 +70,10 @@ export class NsbAddProject extends LitElement {
   copying: number | null = null;
   progress: CopyProgress | null = null;
   error = "";
+  /** The user's repositories; null when there is no GitHub CLI signed in, undefined while not known. */
+  repositories: RepoChoice[] | null | undefined = undefined;
+  /** They are asked for once each time the dialog is open. */
+  private asked = false;
 
   static styles = css`
     nsb-dialog {
@@ -110,11 +119,36 @@ export class NsbAddProject extends LitElement {
   `;
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (!changed.has("open") || !this.open) return;
+    if (!this.open) return;
+    if (!changed.has("open")) {
+      if (this.git && !this.asked) void this.listRepositories();
+      return;
+    }
     this.from = "folder";
     this.folder = "";
     this.form = EMPTY;
     this.error = "";
+    this.asked = false;
+    if (this.git) void this.listRepositories();
+  }
+
+  /** Read them; a failure leaves the address to be typed. */
+  private async listRepositories(): Promise<void> {
+    this.asked = true;
+    try {
+      this.repositories = await projectRepositories();
+    } catch (err) {
+      console.warn(`nanosb: could not list the repositories: ${toApiError(err).message}`);
+    }
+  }
+
+  private options(): ComboboxOption[] {
+    return (this.repositories ?? []).map((r) => ({ value: r.address, label: r.name, detail: r.private ? "Private" : undefined }));
+  }
+
+  private addressHelp(): string {
+    if (this.repositories === null) return "https or ssh. To pick from your own, sign in with gh auth login";
+    return this.repositories?.length ? "Pick one of yours, or type https or ssh" : "https or ssh";
   }
 
   private get name(): string {
@@ -207,17 +241,18 @@ export class NsbAddProject extends LitElement {
   }
 
   private renderRepository(busy: boolean) {
-    return html`<nsb-row label="Address" help="https or ssh">
-          <nsb-text-field
+    return html`<nsb-row label="Address" help=${this.addressHelp()}>
+          <nsb-combobox
             mono
             autofocus
+            .options=${this.options()}
             placeholder="https://github.com/owner/repository"
             ${fieldRules(RULES.gitAddress)}
             ?disabled=${busy}
             .value=${live(this.form.address)}
             @input=${(e: CustomEvent<{ value: string }>) => this.patch({ address: e.detail.value })}
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
-          ></nsb-text-field>
+          ></nsb-combobox>
         </nsb-row>
         <nsb-row label="Branch" help="Sandboxes start from its newest state">
           <nsb-text-field

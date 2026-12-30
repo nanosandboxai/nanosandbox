@@ -1,0 +1,24 @@
+[package]
+name = "nanosb-registry-logins"
+version.workspace = true
+edition = "2021"
+description = "The user's logins for private image registries, encrypted (no TUI, no FFI, no Tauri)"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosandbox"
+authors = ["DevDone Labs"]
+
+[lib]
+name = "nanosb_registry_logins"
+path = "src/lib.rs"
+
+[dependencies]
+nanosb-platform = { path = "../platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# The same cipher and versions as the desktop app's secret store.
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+zeroize = "=1.9.0"
+
+[dev-dependencies]
+tempfile = "3"

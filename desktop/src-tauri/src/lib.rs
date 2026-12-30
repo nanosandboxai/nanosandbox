@@ -18,6 +18,7 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod file_history;
 pub mod file_view;
 pub mod files_watch;
 pub mod folder_changes;
@@ -50,7 +51,9 @@ pub mod pushed;
 pub mod quit;
 pub mod recent;
 pub mod reconcile;
+pub mod registry_logins;
 pub mod remove;
+pub mod repo_list;
 pub mod repos;
 pub mod restart;
 pub mod resume;
@@ -258,6 +261,8 @@ pub fn run() {
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_open,
             commands::branch::pane_file_view,
+            commands::branch::pane_file_history,
+            commands::branch::pane_file_commit,
             commands::branch::pane_file_open,
             commands::branch::pane_file_save,
             commands::branch::pane_commit,
@@ -315,6 +320,9 @@ pub fn run() {
             commands::images::image_pull_cancel,
             commands::images::image_remove,
             commands::images::image_prune,
+            commands::images::registry_logins,
+            commands::images::registry_login_save,
+            commands::images::registry_login_remove,
             commands::settings::settings_snapshot,
             commands::settings::settings_reveal,
             commands::settings::storage_summary,
@@ -403,6 +411,7 @@ pub fn run() {
             commands::project::project_add,
             commands::project::project_copy,
             commands::project::project_copy_cancel,
+            commands::project::project_repositories,
             commands::project::project_source_remove,
             commands::project::project_forget,
             commands::project::project_reveal,

@@ -401,7 +401,7 @@ pub fn earlier_files(
 }
 
 /// Only a `refs/nanosb/<id>` (or `refs/nanosb-more/…`) that exists is read.
-fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
+pub(crate) fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
     let ok = (reference.starts_with("refs/nanosb/") || reference.starts_with("refs/nanosb-more/"))
         && !reference.contains("..")
         && git_out(

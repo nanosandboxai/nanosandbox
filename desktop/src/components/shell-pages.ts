@@ -5,6 +5,7 @@ import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { ViewKey } from "./nsb-rail";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
+import "./nsb-overview";
 import "./nsb-sandboxes";
 import "./nsb-projects";
 import "./nsb-volumes";
@@ -29,6 +30,9 @@ export interface PageContext {
   onVisibleNames: (names: string[]) => void;
   /** A sandbox's "Open terminal". */
   onOpenTerminal: (name: string) => void;
+  /** The Overview's links to other pages, and to one sandbox. */
+  onNavigate: (view: ViewKey) => void;
+  onOpenSandbox: (name: string) => void;
   /** The runtime's lifecycle (Settings → Runtime & storage). */
   runtimeState: RuntimeState | null;
 }
@@ -41,6 +45,17 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
   switch (view) {
     case "workspace":
       return nothing;
+    case "overview":
+      return html`<nsb-overview
+        .sandboxes=${ctx.sandboxes}
+        .projects=${ctx.projects}
+        .metrics=${ctx.metrics}
+        .capabilities=${ctx.capabilities}
+        @nsb-visible-names=${(e: CustomEvent<string[]>) => ctx.onVisibleNames(e.detail)}
+        @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => ctx.onOpenTerminal(e.detail.name)}
+        @nsb-navigate=${(e: CustomEvent<ViewKey>) => ctx.onNavigate(e.detail)}
+        @nsb-open-sandbox=${(e: CustomEvent<string>) => ctx.onOpenSandbox(e.detail)}
+      ></nsb-overview>`;
     case "sandboxes":
       return html`<nsb-sandboxes
         .rows=${ctx.sandboxes}

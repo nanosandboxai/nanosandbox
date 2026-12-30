@@ -136,6 +136,16 @@ export function gitAddressError(text: string): string {
   return p.path.replace(/^\/+|\/+$/g, "") === "" ? GIT_ADDRESS_FULL : "";
 }
 
+/** An image registry: a host with its port, as an image's name has it before the first slash. Checked again by registry_logins.rs. */
+export function registryError(text: string): string {
+  const v = text.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/+$/, "");
+  if (v === "") return "Fill in this field.";
+  if (/^index\.docker\.io\/v1$/.test(v)) return "";
+  const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(v);
+  const named = m !== null && (m[1]!.includes(".") || m[2] !== undefined || m[1] === "localhost") && !/\.\.|\.-|-\./.test(m[1]!);
+  return named && (m[2] === undefined || (Number(m[2]) > 0 && Number(m[2]) < 65_536)) ? "" : "Name the registry only, such as ghcr.io";
+}
+
 /** The project name a Git address suggests: the repository's own ("" while there is none). */
 export function gitAddressName(text: string): string {
   if (gitAddressError(text) !== "") return "";
@@ -284,7 +294,11 @@ export const RULES = {
   /** Environment variable value. */
   envValue: { validate: envValueError } satisfies FieldRules,
   /** Image reference to pull. */
-  imageRef: { validate: referenceError } satisfies FieldRules
+  imageRef: { validate: referenceError } satisfies FieldRules,
+  /** A private image registry (Images, Registries). */
+  registry: { required: true, maxlength: 255, validate: registryError } satisfies FieldRules,
+  /** Who signs in there. */
+  registryUser: { required: true, maxlength: 4096, validate: (v: string) => (v.includes(":") ? "A user name has no colon" : "") } satisfies FieldRules
 };
 
 /** Why `value` breaks `rules` ("" when it does not): exactly what the field shows. */

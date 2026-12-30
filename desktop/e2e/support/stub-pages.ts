@@ -11,6 +11,7 @@ import type { ProjectSource } from "../../src/ipc/bindings/ProjectSource";
 import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
 import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
+import type { RegistryLogin } from "../../src/ipc/bindings/RegistryLogin";
 import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
 import type { UploadProgress } from "../../src/ipc/bindings/UploadProgress";
 import { UPLOAD_EVENT } from "../../src/ipc/client";
@@ -93,6 +94,9 @@ export class PagesStub {
     return { upload_id };
   }
 
+  /** The logins of private registries (Images, Registries). */
+  private logins: RegistryLogin[] = [{ registry: "ghcr.io", username: "dana" }];
+
   /** `project_copy`: 40 % at once, done when `__NSB_COPY_GO__` is called or it is cancelled; an address with "private" wants a sign-in. */
   private stopCopy: (() => void) | null = null;
   private copy(args: Record<string, unknown>): Promise<CopiedProject | null> {
@@ -136,6 +140,31 @@ export class PagesStub {
         this.projects = [project(path, 0), ...this.projects.filter((p) => p.path !== path)];
         return this.projects;
       }
+      case "project_repositories":
+        return [
+          { name: "acme/billing", address: "https://github.com/acme/billing.git", private: true },
+          { name: "acme/shop", address: "https://github.com/acme/shop.git", private: false }
+        ];
+      case "registry_logins":
+        return this.logins;
+      case "registry_login_save":
+        this.logins = [...this.logins.filter((l) => l.registry !== args.registry), { registry: String(args.registry), username: String(args.username) }].sort((a, b) => a.registry.localeCompare(b.registry));
+        return this.logins;
+      case "registry_login_remove":
+        this.logins = this.logins.filter((l) => l.registry !== args.registry);
+        return this.logins;
+      case "pane_file_history":
+        return { commits: [
+          { id: "3f2a9c1".padEnd(40, "0"), title: "Retry the connection once", author: "Dana", at_ms: Date.now() - 25 * 60_000 },
+          { id: "b81d077".padEnd(40, "0"), title: "Add the checkout page", author: "Kim", at_ms: Date.now() - 3 * 86_400_000 }
+        ], more: false };
+      case "pane_file_commit":
+        return { type: "text", whole: false, too_large: false, cut: false, lines: [
+          { kind: " ", text: "export async function connect() {", old: 4, new: 4 },
+          { kind: "-", text: "  return open(url);", old: 5, new: null },
+          { kind: "+", text: "  return open(url).catch(() => open(url));", old: null, new: 5 },
+          { kind: " ", text: "}", old: 6, new: 6 }
+        ] };
       case "project_copy":
         return this.copy(args);
       case "project_copy_cancel":

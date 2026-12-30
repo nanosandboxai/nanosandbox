@@ -3,6 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProjectSetup } from "./bindings/ProjectSetup";
+import type { RepoChoice } from "./bindings/RepoChoice";
 import type { UnsavedFiles } from "./bindings/UnsavedFiles";
 import type { SaveResult } from "./bindings/SaveResult";
 import type { Layout } from "./bindings/Layout";
@@ -753,6 +754,11 @@ export function projectCopy(id: number, address: string, name: string, branch: s
 /** Stop the copy `id`; nothing of it stays. */
 export function projectCopyCancel(id: number): Promise<void> {
   return call<void>("project_copy_cancel", { id });
+}
+
+/** The user's repositories on GitHub, the last pushed first; null without a GitHub CLI that is signed in. */
+export function projectRepositories(): Promise<RepoChoice[] | null> {
+  return call<RepoChoice[] | null>("project_repositories");
 }
 
 /** Take the repository in `folder` out of a project and delete the app's copy of it. */

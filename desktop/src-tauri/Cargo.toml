@@ -29,6 +29,7 @@ nanosb-commands = { path = "../../crates/commands" }
 # OAuth sign-in for MCP servers and the proxy sandboxes reach them through
 # (`mcp_broker.rs`); no Tauri, no FFI. Its async parts run on Tauri's tokio.
 nanosb-mcp-broker = { path = "../../crates/mcp-broker" }
+nanosb-registry-logins = { path = "../../crates/registry-logins" }
 # Every OS call on Windows (named pipes, process control, file locks and
 # replacement, the home folder) goes through the platform crate.
 nanosb-platform = { path = "../../crates/platform" }

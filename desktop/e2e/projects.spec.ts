@@ -1,7 +1,7 @@
 // The local projects and the account button in the wide menu, on the
 // test-only IPC stub.
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { capture, openScreen } from "./support/app";
 
 async function wideMenu(page: Page) {
   await page.addInitScript(() => window.localStorage.setItem("menu.slim", "false"));
@@ -49,21 +49,29 @@ test("a_git_repository_is_added_as_a_project", async ({ page }) => {
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
   await add();
   await expect(button("Add")).toBeDisabled();
-  await dialog.getByLabel("Address").fill("https://dana:x@github.com/acme/shop");
-  await dialog.getByLabel("Address").press("Tab");
-  await expect(dialog.locator("nsb-text-field").first()).toContainText("Leave the password or token out");
+  await dialog.getByRole("combobox", { name: "Address" }).fill("https://dana:x@github.com/acme/shop");
+  await dialog.getByRole("combobox", { name: "Address" }).press("Tab");
+  await expect(dialog.locator("nsb-combobox").first()).toContainText("Leave the password or token out");
   await expect(button("Add")).toBeDisabled();
 
+  // The user's own repositories are there to pick from.
+  await dialog.getByRole("combobox", { name: "Address" }).fill("");
+  await expect(dialog.getByRole("option")).toHaveCount(2);
+  await capture(page, "project-pick-app");
+  await dialog.getByRole("option", { name: /acme\/billing/ }).click();
+  await expect(dialog.getByRole("combobox", { name: "Address" })).toHaveValue("https://github.com/acme/billing.git");
+  await expect(dialog.getByLabel("Name")).toHaveValue("billing");
+
   // An error stays in the dialog.
-  await dialog.getByLabel("Address").fill("https://github.com/acme/private.git");
+  await dialog.getByRole("combobox", { name: "Address" }).fill("https://github.com/acme/private.git");
   await expect(dialog.getByLabel("Name")).toHaveValue("private");
   await button("Add").click();
   await expect(dialog.getByRole("alert")).toContainText("github.com wants a sign-in");
 
   // Cancel stops the copy, and closes only then.
-  await dialog.getByLabel("Address").fill("git@github.com:acme/shop.git");
+  await dialog.getByRole("combobox", { name: "Address" }).fill("git@github.com:acme/shop.git");
   await expect(dialog.getByLabel("Name")).toHaveValue("shop");
-  await dialog.getByLabel("Address").press("Enter");
+  await dialog.getByRole("combobox", { name: "Address" }).press("Enter");
   await expect(dialog.getByRole("status")).toHaveText("Copying the repository… 40%");
   await button("Cancel").click();
   await expect(dialog.getByRole("status")).toHaveCount(0);
@@ -85,7 +93,7 @@ test("a_git_repository_is_added_as_a_project", async ({ page }) => {
   await expect(list.getByRole("listitem")).toHaveCount(1);
   await expect(list.getByRole("button", { name: /^Remove/ })).toHaveCount(0);
   await list.getByRole("button", { name: "Add repository" }).click();
-  await dialog.getByLabel("Address").fill("https://github.com/acme/api");
+  await dialog.getByRole("combobox", { name: "Address" }).fill("https://github.com/acme/api");
   await expect(dialog.getByLabel("Folder")).toHaveValue("api");
   await button("Add").click();
   await page.evaluate(() => window.__NSB_COPY_GO__!());

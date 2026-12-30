@@ -14,6 +14,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `crates/commands` | Shared slash-command parser, help table, completion (no TUI, no FFI) |
 | `crates/host` | Thin host layer: supervisor client + state, shared agent create path (no TUI, no FFI) |
 | `crates/mcp-broker` | The desktop app's MCP sign-in: OAuth on the host and the local proxy sandboxes reach signed-in MCP servers through (no TUI, no FFI, no Tauri; see [`docs/desktop.md`](docs/desktop.md#signing-in-to-mcp-servers)) |
+| `crates/registry-logins` | The user's logins for private image registries, encrypted: the desktop writes them, every pull reads them (no TUI, no FFI, no Tauri) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | Eight language SDKs + conformance harness (see [`sdk/README.md`](sdk/README.md)) |
@@ -546,7 +547,7 @@ config and recreates it once.
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
-| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
+| `DOCKER_CONFIG` | Folder of Docker's `config.json`, whose sign-ins (`docker login`, credential helpers) image pulls use (default: `~/.docker`). A login added in the desktop app (Images, Registries) goes before them, also for `nanosb`. A credential helper that does not answer within 30 s is left out: the pull goes on without a sign-in and says so |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
 | `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |

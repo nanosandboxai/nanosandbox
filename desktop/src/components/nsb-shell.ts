@@ -64,7 +64,7 @@ import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
-import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
+import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-titlebar";
@@ -96,9 +96,7 @@ export { projectName };
  * Workspace's tabs (Settings → Keyboard shortcuts), they do not switch views.
  */
 export const GO_TO_VIEWS: readonly GoToView[] = [
-  { key: "workspace", title: "Workspace" },
-  { key: "sandboxes", title: "Sandboxes" },
-  ...[PROJECTS_ITEM, ...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
+  ...[...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...RAIL_ITEMS.slice(TOP), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
 ];
 
 /** How many recent projects the empty Workspace lists (sketch screen 6). */
@@ -376,7 +374,7 @@ export class NsbShell extends LitElement {
       // The table that owned the metrics subscription is gone; on the
       // Workspace the panel's meters want its sandbox.
       if (this.view === "workspace") this.subscribeMetrics(this.panelSandbox ? [this.panelSandbox] : []);
-      else if (changed.get("view") === "sandboxes" || changed.get("view") === "workspace") this.subscribeMetrics([]);
+      else if (["overview", "sandboxes", "workspace"].includes(changed.get("view") as string)) this.subscribeMetrics([]);
     }
   }
 
@@ -1025,6 +1023,8 @@ export class NsbShell extends LitElement {
             metrics: this.metrics,
             onVisibleNames: (names) => this.subscribeMetrics(names),
             onOpenTerminal: (name) => void this.openTerminal(name),
+            onNavigate: (view) => (this.view = view),
+            onOpenSandbox: (name) => void this.openSandbox(name),
             runtimeState: this.runtimeState
           })}
         </main>

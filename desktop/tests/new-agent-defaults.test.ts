@@ -362,9 +362,30 @@ describe("project as git repo or folder", () => {
   });
 
   it("no_project_shows_no_project_as_and_keeps_the_branch", async () => {
-    const el = await mount(defaults(), { project: null }, STATUS);
+    const el = await mount(defaults({ project: "ask" }), {}, STATUS);
+    expect(el.req.project).toBeNull();
     expect(seg(el)).toBeNull();
     expect(branch(el)).not.toBeNull();
+  });
+
+  it("start_empty_puts_the_project_aside_and_brings_it_back", async () => {
+    const el = await mount(defaults(), { project: "/code/app", branch: "fix" }, STATUS);
+    const start = () => el.shadowRoot?.querySelector<HTMLElement & { value: string }>("#start");
+    const pick = async (value: string) => {
+      start()?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+      await el.updateComplete;
+    };
+    expect(start()?.value).toBe("project");
+    await pick("empty");
+    expect(el.req).toMatchObject({ project: null, branch: null });
+    expect(el.shadowRoot?.querySelector("#project")).toBeNull();
+    expect(branch(el)).toBeNull();
+    expect(el.fieldErrors()).toEqual([]);
+    await pick("project");
+    expect(el.req.project).toBe("/code/app");
+    // Kept for the next sheet as it was: empty.
+    const again = await mount(defaults(), { project: null }, STATUS);
+    expect(again.shadowRoot?.querySelector<HTMLElement & { value: string }>("#start")?.value).toBe("empty");
   });
 
   it("a_prefilled_folder_mode_is_kept", async () => {
@@ -815,7 +836,7 @@ describe("layout in titled groups (phase 3)", () => {
     }
     const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
     expect(ids("agent")).toEqual(["model"]);
-    expect(ids("project")).toEqual(["project", "project-mode", "branch"]);
+    expect(ids("project")).toEqual(["start", "project", "project-mode", "branch"]);
     expect(ids("run")).toEqual(["mode", "name", "permissions"]);
     expect(q(el, "section.grp.agent .agents")).not.toBeNull();
     expect(q(el, "section.grp.credentials .creds")).not.toBeNull();

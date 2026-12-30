@@ -179,6 +179,13 @@ export function projectIsGit(info: string | null): boolean | null {
   return info !== "no git";
 }
 
+/** Start with: a project, or nothing. */
+export const STARTS = [
+  { value: "project", label: "Project" },
+  { value: "empty", label: "Empty sandbox" }
+];
+export const EMPTY_HELP = "No folder and no repository: the agent starts in an empty sandbox. What it makes there is gone when the sandbox is deleted, unless you save it first.";
+
 /** The Project as segments: Git repo (off for a folder with no git repository) | Folder. */
 export function projectModes(git: boolean | null): { value: string; label: string; disabled?: boolean }[] {
   return [

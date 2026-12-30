@@ -18,6 +18,8 @@ members = [
     "crates/commands",
     # Host-side MCP OAuth sign-in broker + proxy (no TUI, no FFI, no Tauri).
     "crates/mcp-broker",
+    # Logins for private image registries, encrypted (no TUI, no FFI, no Tauri).
+    "crates/registry-logins",
     # OS-specific code behind one seam (local IPC, ...).
     "crates/platform",
     # ext4 disk images built in user space (disk mode).

@@ -3689,6 +3689,7 @@ dependencies = [
  "nanosb-mcp-broker",
  "nanosb-platform",
  "nanosb-protocol",
+ "nanosb-registry-logins",
  "nanosb-win-setup",
  "notify",
  "objc2",
@@ -3789,6 +3790,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "nanosb-registry-logins"
+version = "0.4.0"
+dependencies = [
+ "chacha20poly1305",
+ "nanosb-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -5330,6 +5344,7 @@ dependencies = [
  "nanosb-ext4",
  "nanosb-platform",
  "nanosb-protocol",
+ "nanosb-registry-logins",
  "nanosb-win-net",
  "nanosb-win-setup",
  "nanosb-win-vmm",

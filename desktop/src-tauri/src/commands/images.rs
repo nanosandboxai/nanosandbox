@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 
 use nanosb_client::protocol::{ImageInfo, ImagePullProgress};
 use nanosb_client::{ImagePullStream, LogStreamCloser, SandboxClient};
+use nanosb_host::supervisor::nanosb_home;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
@@ -20,6 +21,7 @@ use ts_rs::TS;
 
 use super::sandboxes::{blocking, connect, require_cap};
 use crate::error::{ApiError, ApiErrorCode};
+use crate::registry_logins::{self, RegistryLogin};
 
 const CAP: &str = "images";
 
@@ -374,6 +376,34 @@ pub async fn image_prune(app: AppHandle) -> Result<ImagePruneReport, ApiError> {
         prune(&client, &status.capabilities)
     })
     .await
+}
+
+/// The logins for private registries: their registries and user names
+/// ([`registry_logins::list`]).
+#[tauri::command]
+pub async fn registry_logins() -> Result<Vec<RegistryLogin>, ApiError> {
+    blocking(|| registry_logins::list(&nanosb_home())).await
+}
+
+/// Add a login, or change it (`password` `None`: it stays); the new list.
+#[tauri::command]
+pub async fn registry_login_save(
+    registry: String,
+    username: String,
+    password: Option<String>,
+) -> Result<Vec<RegistryLogin>, ApiError> {
+    blocking(move || {
+        let password = password.map(zeroize::Zeroizing::new);
+        let password = password.as_ref().map(|p| p.as_str());
+        registry_logins::save(&nanosb_home(), &registry, &username, password)
+    })
+    .await
+}
+
+/// Delete the login of `registry`; the new list.
+#[tauri::command]
+pub async fn registry_login_remove(registry: String) -> Result<Vec<RegistryLogin>, ApiError> {
+    blocking(move || registry_logins::remove(&nanosb_home(), &registry)).await
 }
 
 #[cfg(test)]

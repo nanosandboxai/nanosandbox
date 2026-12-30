@@ -27,6 +27,7 @@ import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/splitter";
 import "./nsb-commit-bar";
+import "./nsb-file-history";
 
 /** What the editor drawer shows: a file of a group of the panel, or of an earlier branch (read-only). */
 export interface FileTarget {
@@ -89,7 +90,8 @@ type Leave = "save" | "discard" | "cancel";
  * Save; a picture is drawn from its bytes. In Changes mode each block of
  * the diff has "↶ Undo" (it edits the text; Save writes it). A file of a
  * repository the app cloned has the commit bar under it (`nsb-commit-bar`,
- * its group read with `pane_repos`). Its left edge drags
+ * its group read with `pane_repos`), and one of any repository has History
+ * (`nsb-file-history`). Its left edge drags
  * (`FILE_VIEW_MIN` to `max`, `nsb-editor-width`, remembered); `cover`: the
  * window is too narrow for both, so it covers the panel with a back arrow.
  */
@@ -111,6 +113,8 @@ export class NsbEditorView extends LitElement {
     picture: { state: true },
     stats: { state: true },
     group: { state: true },
+    tracked: { state: true },
+    past: { state: true },
     preview: { state: true },
     previewHtml: { state: true }
   };
@@ -140,6 +144,10 @@ export class NsbEditorView extends LitElement {
   stats = { chunks: 0, added: 0, removed: 0 };
   /** The file's repository when the app cloned it (`RepoChanges.commit`): the commit bar. */
   group: RepoChanges | null = null;
+  /** It is in a repository: History is offered. */
+  tracked = false;
+  /** Its history is open. */
+  past = false;
   /** A Markdown file shows as a page (Preview), else in the editor (Edit); kept while the drawer is open (sketch 3v). */
   preview = true;
   /** The preview's HTML (`editor/markdown`: nothing in it runs or loads); null until drawn. */
@@ -582,6 +590,9 @@ export class NsbEditorView extends LitElement {
     this.picture = null;
     this.stats = { chunks: 0, added: 0, removed: 0 };
     this.group = null;
+    // An earlier branch is always one of a repository.
+    this.tracked = t !== null && t.reference !== null;
+    this.past = false;
     this.previewHtml = null;
     this.previewSeq++;
     if (!t) return;
@@ -623,7 +634,9 @@ export class NsbEditorView extends LitElement {
     try {
       const all = await paneRepos(t.paneId);
       if (seq !== this.groupSeq) return;
-      this.group = all.find((g) => g.repo === t.repo && g.commit !== null) ?? null;
+      const group = all.find((g) => g.repo === t.repo);
+      this.group = group && group.commit !== null ? group : null;
+      this.tracked = group?.kind === "Repository" || group?.kind === "Worktree";
     } catch (err) {
       // The bar keeps what it showed.
       console.info(`nanosb: the commit bar of ${t.path} not read: ${toApiError(err).message}`);
@@ -918,6 +931,7 @@ export class NsbEditorView extends LitElement {
       ${this.editable()
         ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
         : nothing}
+      ${this.tracked ? html`<nsb-icon-button label="History" @click=${() => (this.past = true)}>${barIcon("snapshot")}</nsb-icon-button>` : nothing}
       ${own ? html`<nsb-icon-button label="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
       <nsb-menu label="File actions" align="end" .items=${menu} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
         <nsb-icon-button slot="trigger" label="More">${barIcon("more")}</nsb-icon-button>
@@ -977,7 +991,8 @@ export class NsbEditorView extends LitElement {
 
   private renderDialogs() {
     const name = this.name();
-    return html`<nsb-dialog
+    return html`<nsb-file-history .target=${this.target} .open=${this.past} @nsb-close=${() => (this.past = false)}></nsb-file-history>
+      <nsb-dialog
         class="conflict"
         heading=${`${name} changed since you opened it`}
         .open=${live(this.conflict)}

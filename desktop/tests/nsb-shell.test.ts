@@ -480,7 +480,7 @@ describe("nsb-shell", () => {
     expect(kids.map((c) => c.className)).toEqual(["scroll", "foot"]);
     // The logo lives in About only (polish 4).
     expect(root?.querySelector("img, .mark, .divider")).toBeNull();
-    expect([...(root?.querySelectorAll("nav button") ?? [])].slice(0, 2).map((b) => b.getAttribute("title"))).toEqual(["Search", "Workspace"]);
+    expect([...(root?.querySelectorAll("nav button") ?? [])].slice(0, 2).map((b) => b.getAttribute("title"))).toEqual(["Search", "Overview"]);
     el.remove();
   });
 
@@ -491,8 +491,8 @@ describe("nsb-shell", () => {
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Search", "Workspace", "Sandboxes", "Projects", "Skills", "MCP servers", "Secrets", "Environment", "Artifacts", "Images", "Volumes", "Account and settings", "Widen menu"]);
-    expect(items[1]?.className.trim()).toBe("on");
+    expect(items.map((b) => b.title)).toEqual(["Search", "Overview", "Workspace", "Sandboxes", "Projects", "Skills", "MCP servers", "Secrets", "Environment", "Artifacts", "Images", "Volumes", "Account and settings", "Widen menu"]);
+    expect(items[2]?.className.trim()).toBe("on");
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
     el.sandboxes = [
@@ -501,7 +501,7 @@ describe("nsb-shell", () => {
     ];
     await el.updateComplete;
     await (rail as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    expect(items[2]?.querySelector(".badge")?.textContent).toBe("1");
+    expect(items[3]?.querySelector(".badge")?.textContent).toBe("1");
     const bar = el.shadowRoot?.querySelector("nsb-statusbar");
     await (bar as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     expect(bar?.shadowRoot?.textContent).toContain("1 running · 1 starting");

@@ -44,6 +44,7 @@ and "known limitation" never count as done.
 | `crates/commands` | Shared slash-command parser, `HELP_ENTRIES`, completion (no TUI, no FFI; used by the TUI and the desktop palette) |
 | `crates/host` | Thin host layer: supervisor client + state, host prerequisite checks shared by `nanosb doctor` and the desktop's startup screen (`doctor`), shared agent create path, `nanosb apply` orchestration (`apply`, also the desktop's Import sandbox.yml), clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
 | `crates/mcp-broker` | Host-side OAuth sign-in and the MCP proxy for the desktop (no TUI, no FFI, no Tauri) |
+| `crates/registry-logins` | The user's logins for private image registries, encrypted: the desktop writes them, every pull reads them (no TUI, no FFI, no Tauri) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
@@ -80,7 +81,7 @@ cargo test -p runtime --lib
 cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
 
 # Assert crates stay libkrun-free with --no-default-features (CI runs this)
-scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
+scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker nanosb-registry-logins
 
 # Windows backend crates: unit tests run on every system; they may depend on no
 # other crate of the workspace (CI runs both)
@@ -96,6 +97,9 @@ cargo clippy -p nanosb-desktop --all-targets --no-deps -- -D warnings
 # test is #[ignore]d and stays out)
 cargo test -p nanosb-mcp-broker
 cargo clippy -p nanosb-mcp-broker --all-targets --no-deps -- -D warnings
+# Logins for private image registries (CI runs both)
+cargo test -p nanosb-registry-logins
+cargo clippy -p nanosb-registry-logins --all-targets --no-deps -- -D warnings
 # Desktop app: frontend tests (Vitest) and production build (tsc + vite)
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build

@@ -1122,7 +1122,7 @@ pub fn view_visibility(
     view: String,
     focused: bool,
 ) {
-    watchers.set_visibility(view == "sandboxes", focused);
+    watchers.set_visibility(matches!(&*view, "sandboxes" | "overview"), focused);
     // A health ping on window focus.
     if focused {
         monitor.ping();
