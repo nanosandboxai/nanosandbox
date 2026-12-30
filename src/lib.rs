@@ -1,6 +1,7 @@
 pub mod agent_env;
 pub mod deploy;
 pub mod doctor;
+pub mod extensions;
 pub mod gitcmd;
 pub mod helper;
 pub mod host_volumes;
