@@ -48,6 +48,7 @@ impl Place {
             address: format!("file:///{}", path.trim_start_matches('/')),
             name: name.into(),
             branch: None,
+            project: None,
         }
     }
 
@@ -101,6 +102,90 @@ fn a_repository_becomes_a_project_and_stays_up_to_date() {
     let told = not_updated(&copy, &why);
     assert!(told.starts_with("web could not be updated: "), "{told}");
     assert!(told.contains("(last commit "), "{told}");
+}
+
+#[test]
+fn a_project_can_have_several_repositories() {
+    let p = Place::new();
+    commit(&p.theirs, "one");
+    git(&p.theirs, &["branch", "dev"]);
+    let shop = p.copy(&p.wanted("shop")).unwrap().unwrap();
+    let into = |name: &str, branch: Option<&str>| Wanted {
+        branch: branch.map(str::to_string),
+        project: Some(shop.clone()),
+        ..p.wanted(name)
+    };
+    let folders = || {
+        let all = sources(&p.home(), &shop).into_iter();
+        all.map(|s| (s.folder, s.branch.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(folders(), [(String::new(), "main".into())]);
+
+    // The first one moves beside the second, with all that is in it.
+    git(&shop, &["update-ref", "refs/nanosb/x", "HEAD"]);
+    let twice = p.copy(&into("api", None)).unwrap_err();
+    assert_eq!(twice, "Address: The project has this repository already");
+    let own = p.copy(&into("theirs", Some("dev"))).unwrap_err();
+    assert_eq!(own, "Name: The project has a repository in theirs already");
+    assert_eq!(
+        p.copy(&into("api", Some("dev"))).unwrap(),
+        Some(shop.clone())
+    );
+    let both = [
+        ("api".into(), "dev".into()),
+        ("theirs".into(), "main".into()),
+    ];
+    assert_eq!(folders(), both);
+    git(
+        &shop.join("theirs"),
+        &["rev-parse", "-q", "--verify", "refs/nanosb/x"],
+    );
+    assert_eq!(p.there(), ["shop"]);
+    assert!(!has_own_work(&shop.join("theirs"), &Tools::find()).unwrap());
+
+    // A sandbox gets a clone of each.
+    let mount = sandbox::ProjectMount::detect(&shop).unwrap();
+    let sandbox::ProjectLayout::MultiRepo { repos, .. } = mount.layout else {
+        panic!("{:?}", mount.layout);
+    };
+    assert_eq!(repos.len(), 2);
+
+    // Each is brought forward by itself.
+    commit(&p.theirs, "two");
+    let tools = Tools::find();
+    for (_, copy) in copies_in(&shop) {
+        update_with(&copy, &tools, "file").unwrap();
+    }
+    assert!(shop.join("theirs/two").exists() && !shop.join("api/two").exists());
+
+    // Work that is only here keeps it.
+    let no = |folder: &str| {
+        remove(&p.home(), &shop, folder, &Tools::find())
+            .unwrap_err()
+            .message
+    };
+    assert_eq!(no("web"), "The project has no such repository");
+    std::fs::write(shop.join("api/note"), "n").unwrap();
+    assert!(no("api").contains("only on this computer"));
+    commit(&shop.join("api"), "note");
+    assert!(no("api").contains("only on this computer"));
+    git(&shop.join("api"), &["reset", "-q", "--hard", "HEAD~1"]);
+    remove(&p.home(), &shop, "api", &Tools::find()).unwrap();
+    assert_eq!(folders(), [("theirs".into(), "main".into())]);
+    assert!(no("theirs").contains("only repository"));
+    assert_eq!(p.there(), ["shop"]);
+}
+
+#[test]
+fn a_folder_of_the_persons_own_gets_no_repository() {
+    let p = Place::new();
+    commit(&p.theirs, "one");
+    let mut wanted = p.wanted("api");
+    wanted.project = Some(p.theirs.clone());
+    let no = p.copy(&wanted).unwrap_err();
+    assert!(no.starts_with("Only a project made from a Git"), "{no}");
+    assert_eq!(sources(&p.home(), &p.theirs), []);
 }
 
 #[test]

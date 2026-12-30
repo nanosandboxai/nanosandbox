@@ -3,6 +3,7 @@ import { live } from "lit/directives/live.js";
 import type { CopyProgress } from "../ipc/bindings/CopyProgress";
 import { projectCopy, projectCopyCancel } from "../ipc/client";
 import { errorText } from "../errors";
+import { projectName } from "../projects";
 import { RULES, fieldRules, gitAddressName, problem } from "../validation";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
@@ -23,7 +24,7 @@ const EMPTY: Form = { address: "", branch: "", name: null };
 let copies = 0;
 
 /**
- * Add a Git repository as a project: its address, the branch to start from and
+ * Add a Git repository as a project, or to `project`: its address, the branch to start from and
  * the project's name (the repository's, until it is changed). Add copies the
  * repository (`project_copy`) and shows how far it is; Cancel stops it, and
  * nothing of it stays. An error stays in the dialog. Fires `nsb-close`, and
@@ -32,6 +33,7 @@ let copies = 0;
 export class NsbRepositoryDialog extends LitElement {
   static properties = {
     open: { type: Boolean },
+    project: { attribute: false },
     form: { state: true },
     copying: { state: true },
     progress: { state: true },
@@ -39,6 +41,8 @@ export class NsbRepositoryDialog extends LitElement {
   };
 
   open = false;
+  /** The path of the project that gets it; null makes a project of it. */
+  project: string | null = null;
   form: Form = EMPTY;
   /** The number of the copy that runs. */
   copying: number | null = null;
@@ -100,7 +104,7 @@ export class NsbRepositoryDialog extends LitElement {
     this.progress = null;
     this.error = "";
     try {
-      const copied = await projectCopy(id, this.form.address.trim(), this.name.trim(), this.form.branch.trim() || null, (p) => (this.progress = p));
+      const copied = await projectCopy(id, this.form.address.trim(), this.name.trim(), this.form.branch.trim() || null, this.project, (p) => (this.progress = p));
       if (copied !== null) this.fire("nsb-repository-added", copied);
     } catch (err) {
       this.error = errorText(err);
@@ -134,7 +138,10 @@ export class NsbRepositoryDialog extends LitElement {
   render() {
     const busy = this.copying !== null;
     return html`<nsb-dialog heading="Add a Git repository" ?persistent=${busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
-      The app keeps a copy on this computer, and each sandbox works in a clone of it. It uses the Git sign-in you already have here.
+      ${this.project === null
+        ? "The app keeps a copy on this computer, and each sandbox works in a clone of it."
+        : `New sandboxes of ${projectName(this.project)} get it too, and each repository has a folder of its own.`}
+      It uses the Git sign-in you already have here.
       <div slot="body">
         <nsb-row label="Address" help="https or ssh">
           <nsb-text-field
@@ -159,7 +166,7 @@ export class NsbRepositoryDialog extends LitElement {
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
           ></nsb-text-field>
         </nsb-row>
-        <nsb-row label="Name" help="Letters, digits, . _ and -">
+        <nsb-row label=${this.project === null ? "Name" : "Folder"} help="Letters, digits, . _ and -">
           <nsb-text-field
             mono
             placeholder="From the address"

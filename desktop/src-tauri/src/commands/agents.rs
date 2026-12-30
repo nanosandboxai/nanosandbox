@@ -600,9 +600,7 @@ pub(crate) fn spawn_create(
                 },
             };
             let name = prepared.name.clone();
-            if let Some(why) = renew(&prepared) {
-                notice(why);
-            }
+            renew(&prepared).into_iter().for_each(notice);
             // The home volume can have the conversations of the project's other sandboxes.
             // A new one starts with its own; they are in its list.
             if !nanosb_client::sandbox_dir(&name)
@@ -632,15 +630,16 @@ pub(crate) fn spawn_create(
     Ok(())
 }
 
-/// Bring the app's copy of a Git repository up to date before a sandbox of it is
-/// made. Why it stays as it is, for people: the create goes on with it.
-fn renew(prepared: &Prepared) -> Option<String> {
-    let dir = PathBuf::from(prepared.pane.project.as_deref()?);
+/// Bring the app's copies of a project's repositories up to date before a sandbox
+/// of it is made. Why one stays as it is, for people: the create goes on with it.
+fn renew(prepared: &Prepared) -> Vec<String> {
+    let Some(dir) = prepared.pane.project.as_deref().map(PathBuf::from) else {
+        return Vec::new();
+    };
     if !git_project::is_copy(&nanosb_host::supervisor::nanosb_home(), &dir) {
-        return None;
+        return Vec::new();
     }
-    let why = git_project::update(&dir, &crate::pull_request::Tools::find()).err()?;
-    Some(git_project::not_updated(&dir, &why))
+    git_project::update(&dir, &crate::pull_request::Tools::find())
 }
 
 /// Whether agent creation can find a value for each key: an app-wide

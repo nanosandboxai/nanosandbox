@@ -11,7 +11,7 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 await import("../src/components/nsb-projects");
 await import("../src/components/nsb-rail");
 
-const entry = (name: string, p: Partial<ProjectEntry> = {}): ProjectEntry => ({ path: `/code/${name}`, name, branch: "main", exists: true, address: null, last_used_ms: 0, ...p });
+const entry = (name: string, p: Partial<ProjectEntry> = {}): ProjectEntry => ({ path: `/code/${name}`, name, branch: "main", exists: true, sources: [], last_used_ms: 0, ...p });
 const box = (name: string, project: string | null): SandboxRow => ({ name, image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project, branch: null, started_at_ms: null, labels: {} });
 const text = (n: Node | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -85,9 +85,15 @@ describe("nsb-projects", () => {
   });
 
   it("a_copied_repository_shows_its_address", async () => {
-    const el = await mount("nsb-projects", { projects: [entry("shop", { path: "/home/projects/shop", address: "git@github.com:acme/shop.git" })] });
+    const shop = { folder: "", address: "git@github.com:acme/shop.git", branch: "main" };
+    const el = await mount("nsb-projects", { projects: [entry("shop", { path: "/home/projects/shop", sources: [shop] }), entry("both", { path: "/p/both", sources: [{ ...shop, folder: "api" }, { ...shop, folder: "web" }] })] });
     const cell = el.shadowRoot!.querySelector<HTMLElement>("td.folder")!;
     expect([text(cell), cell.title]).toEqual(["git@github.com:acme/shop", "git@github.com:acme/shop.git, copied to /home/projects/shop"]);
+    const cells = [...el.shadowRoot!.querySelectorAll("td.folder")];
+    expect(cells.map(text)).toEqual(["git@github.com:acme/shop", "api, web"]);
+    const sources = heard(el, "nsb-project-sources");
+    el.shadowRoot!.querySelector<HTMLElement>('nsb-icon-button[label="Repositories of both"]')!.click();
+    expect(sources).toEqual(["/p/both"]);
   });
 
   it("an_empty_page_offers_to_add_one", async () => {

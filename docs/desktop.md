@@ -1261,6 +1261,20 @@ A copy is only the start of clones: *Folder* mode, where the agent works in the
 project's own folder, is refused for it. *Remove from the list* leaves the copy
 on disk.
 
+The fork button of the project's row opens `nsb-project-sources`: each repository
+with its folder, address and branch, and *Add repository* (up to 10). A project
+with several is a [folder with several repositories](#projects): one copy per
+repository in `$NANOSB_HOME/projects/<name>/<folder>`, so clones, *Changes* and
+*Create PR* work per repository as they do there. The project's path stays when a
+second repository comes: the first copy moves into a folder with the project's
+name. That move is refused while a sandbox has a clone of the project. Adding a
+third one disturbs nothing, because a sandbox keeps the repositories it started with.
+
+*Remove* deletes the app's copy after a second press. It is refused for the last
+repository, while a sandbox has a clone of the project, and when the copy has
+changes or commits that are nowhere else. A folder of the user's own gets no
+repository this way: the app never writes a clone into it.
+
 ### Shared volumes
 
 A [shared volume](decisions/shared-volumes.md) is a disk that the runtime makes and keeps saved versions of. Its row says whose

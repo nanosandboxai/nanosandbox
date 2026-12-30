@@ -23,6 +23,14 @@ export function shortAddress(address: string): string {
   return address.replace(/^https:\/\//, "").replace(/\.git\/?$/, "");
 }
 
+/** What a project is made of, for the page: its folder, its repository's address, or the folders of several. */
+export function madeFrom(p: { path: string; sources: ProjectEntry["sources"] }): { text: string; title: string } {
+  if (p.sources.length === 0) return { text: p.path, title: p.path };
+  const addresses = p.sources.map((s) => s.address).join(", ");
+  const text = p.sources.length === 1 ? shortAddress(addresses) : p.sources.map((s) => s.folder).join(", ");
+  return { text, title: `${addresses}, copied to ${p.path}` };
+}
+
 /** The known projects in their order, then the folders that only sandboxes name. */
 export function projectRows(projects: readonly ProjectEntry[], sandboxes: readonly SandboxRow[]): ProjectRow[] {
   const names = new Map<string, string[]>();
@@ -31,7 +39,7 @@ export function projectRows(projects: readonly ProjectEntry[], sandboxes: readon
   const listed = new Set(projects.map((p) => p.path));
   const others = [...names]
     .filter(([path]) => !listed.has(path))
-    .map(([path, own]) => ({ path, name: projectName(path), branch: null, exists: true, address: null, last_used_ms: 0, sandboxes: own, known: false }));
+    .map(([path, own]) => ({ path, name: projectName(path), branch: null, exists: true, sources: [], last_used_ms: 0, sandboxes: own, known: false }));
   return [...known, ...others];
 }
 

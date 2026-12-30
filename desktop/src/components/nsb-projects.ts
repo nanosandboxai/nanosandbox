@@ -5,13 +5,13 @@ import { Pager, pagerStyles } from "./pager";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectReveal } from "../ipc/client";
-import { PROJECTS_SOURCE, keptBy, projectRows, shortAddress, type ProjectRow } from "../projects";
+import { PROJECTS_SOURCE, keptBy, madeFrom, projectRows, type ProjectRow } from "../projects";
 import { notifyError } from "../errors";
 import { ago } from "../format";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/icon-button";
 import "./nsb-agent-icon";
-import { barIcon } from "./icons";
+import { barIcon, kitIcon } from "./icons";
 import { addProjectMenu } from "./add-project";
 
 /** The columns: the folder takes what is left, and goes first in a narrow window. */
@@ -19,12 +19,12 @@ const COLUMNS = ["project", "folder", "branch", "count", "when", "acts"] as cons
 
 /**
  * The Projects page: what sandboxes work on, folders on this computer and
- * copies of Git repositories (shown with their address).
+ * copies of Git repositories (shown with their address, or their folders when there are several).
  * Add one, open it in the Workspace, start a sandbox in it, show it in the
  * file manager, or take it off the list (its folder stays). The shell owns
  * the list. Fires `nsb-open-folder`,
- * `nsb-add-repository`, `nsb-open-project` and
- * `nsb-forget-project` (detail: the path) and `nsb-new-agent`.
+ * `nsb-add-repository`, `nsb-open-project`,
+ * `nsb-project-sources` and `nsb-forget-project` (detail: the path) and `nsb-new-agent`.
  */
 export class NsbProjects extends LitElement {
   static properties = {
@@ -70,7 +70,7 @@ export class NsbProjects extends LitElement {
       width: 104px;
     }
     col.acts {
-      width: 124px;
+      width: 156px;
     }
     /* The folder is in the name's tooltip too. */
     @container (max-width: 700px) {
@@ -139,15 +139,17 @@ export class NsbProjects extends LitElement {
   private renderRow(p: ProjectRow) {
     const n = p.sandboxes.length;
     const kept = keptBy(p);
+    const from = madeFrom(p);
     return html`<tr data-path=${p.path}>
       <td><button class="link" title="Open ${p.path} in the Workspace" ?disabled=${!p.exists} @click=${() => this.fire("nsb-open-project", p.path)}>${p.name}</button></td>
-      <td class="folder" title=${p.address ? `${p.address}, copied to ${p.path}` : p.path}>${p.address ? shortAddress(p.address) : p.path}</td>
+      <td class="folder" title=${from.title}>${from.text}</td>
       ${p.exists ? html`<td title=${p.branch ?? nothing}>${p.branch ?? html`<span class="muted">—</span>`}</td>` : html`<td class="gone">Folder not found</td>`}
       ${n === 0 ? html`<td class="muted">—</td>` : html`<td title=${p.sandboxes.join(", ")}>${n}</td>`}
       <td>${(p.last_used_ms > 0 ? ago(p.last_used_ms, Date.now()) : null) ?? html`<span class="muted">—</span>`}</td>
       <td>
         <span class="rowact">
           <nsb-icon-button label="New sandbox in ${p.name}" ?disabled=${!p.exists} @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${barIcon("plus")}</nsb-icon-button>
+          ${p.sources.length > 0 ? html`<nsb-icon-button label="Repositories of ${p.name}" @click=${() => this.fire("nsb-project-sources", p.path)}>${kitIcon("fork")}</nsb-icon-button>` : nothing}
           <nsb-icon-button label="Reveal ${p.name}'s folder" ?disabled=${!p.exists} @click=${() => void this.reveal(p)}>${barIcon("folder")}</nsb-icon-button>
           <nsb-icon-button
             label=${kept ?? `Remove ${p.name} from the list (the folder stays)`}

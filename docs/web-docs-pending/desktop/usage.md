@@ -164,6 +164,13 @@ computer and uses the Git sign-in you already have: if `git clone` works in a
 terminal, it works here. Each new sandbox starts from the newest state of the
 branch and works in its own clone.
 
+A project made this way can hold several repositories: press the fork button of
+its row on the Projects page, then **Add repository**. Each new sandbox gets a
+clone of each, in a folder of its own. Before the second repository, remove the
+project's sandboxes, because its folder changes; sandboxes you make after that
+don't get in the way of a third one. In the same list, × removes a repository
+and deletes the app's copy, unless it has work that is only on this computer.
+
 ### Toolbar
 
 The project, the search field (opens the command palette, ⌘K) and

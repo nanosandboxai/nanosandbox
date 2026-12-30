@@ -741,18 +741,23 @@ export function projectAdd(path: string): Promise<ProjectEntry[]> {
 }
 
 /**
- * Copy the repository at `address` into a project of the app's own (`branch`
+ * Copy the repository at `address` into a project of the app's own, or into `project` as its folder `name` (`branch`
  * null: the server's default one). Its path, or null when
  * {@link projectCopyCancel} stopped the copy `id`.
  */
-export function projectCopy(id: number, address: string, name: string, branch: string | null, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
+export function projectCopy(id: number, address: string, name: string, branch: string | null, project: string | null, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
   const channel = new Channel<CopyProgress>(onProgress);
-  return call<CopiedProject | null>("project_copy", { id, address, name, branch, onProgress: channel });
+  return call<CopiedProject | null>("project_copy", { id, address, name, branch, project, onProgress: channel });
 }
 
 /** Stop the copy `id`; nothing of it stays. */
 export function projectCopyCancel(id: number): Promise<void> {
   return call<void>("project_copy_cancel", { id });
+}
+
+/** Take the repository in `folder` out of a project and delete the app's copy of it. */
+export function projectSourceRemove(path: string, folder: string): Promise<void> {
+  return call<void>("project_source_remove", { path, folder });
 }
 
 /** Take a project off the list (its folder stays); returns the new list. */

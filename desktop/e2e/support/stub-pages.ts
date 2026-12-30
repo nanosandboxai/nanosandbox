@@ -7,6 +7,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { CopiedProject } from "../../src/ipc/bindings/CopiedProject";
+import type { ProjectSource } from "../../src/ipc/bindings/ProjectSource";
 import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
 import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
@@ -41,9 +42,9 @@ declare global {
 }
 
 /** A folder on the Projects page, last used `hours` ago. */
-function project(path: string, hours: number, exists = true, address: string | null = null): ProjectEntry {
+function project(path: string, hours: number, exists = true, sources: ProjectSource[] = []): ProjectEntry {
   const { name, branch } = pill(path);
-  return { path, name, branch: exists ? branch : null, exists, address, last_used_ms: Date.now() - hours * 3_600_000 };
+  return { path, name, branch: exists ? branch : null, exists, sources, last_used_ms: Date.now() - hours * 3_600_000 };
 }
 
 /** Window commands are recorded, never acted on. */
@@ -103,8 +104,12 @@ export class PagesStub {
     return new Promise((resolve) => {
       this.stopCopy = () => resolve(null);
       window.__NSB_COPY_GO__ = () => {
-        const path = `${HOME}/projects/${String(args.name)}`;
-        this.projects = [project(path, 0, true, address), ...this.projects];
+        const name = String(args.name);
+        const own: ProjectSource = { folder: "", address, branch: "main" };
+        const path = typeof args.project === "string" ? args.project : `${HOME}/projects/${name}`;
+        const old = this.projects.find((p) => p.path === path);
+        const sources = old ? [...old.sources.map((s) => ({ ...s, folder: s.folder || old.name })), { ...own, folder: name }] : [own];
+        this.projects = [project(path, 0, true, sources), ...this.projects.filter((p) => p !== old)];
         resolve({ path, submodules: address.includes("shop") });
       };
     });
@@ -136,6 +141,11 @@ export class PagesStub {
       case "project_copy_cancel":
         this.stopCopy?.();
         return null;
+      case "project_source_remove": {
+        if (args.folder === "shop") throw { code: "Conflict", message: "shop has work that is only on this computer. Push it first, for example with Create PR" } satisfies ApiError;
+        this.projects = this.projects.map((p) => (p.path === args.path ? { ...p, sources: p.sources.filter((s) => s.folder !== args.folder) } : p));
+        return null;
+      }
       case "project_forget":
         this.projects = this.projects.filter((p) => p.path !== args.path);
         if (this.selected === args.path) this.selected = null;

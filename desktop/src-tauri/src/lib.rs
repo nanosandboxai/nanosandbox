@@ -403,6 +403,7 @@ pub fn run() {
             commands::project::project_add,
             commands::project::project_copy,
             commands::project::project_copy_cancel,
+            commands::project::project_source_remove,
             commands::project::project_forget,
             commands::project::project_reveal,
         ])

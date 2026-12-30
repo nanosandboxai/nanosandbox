@@ -2,6 +2,10 @@
 //! `$NANOSB_HOME/projects/<name>`. From there it is a project like any other:
 //! each sandbox works in a clone of it, and Create PR pushes from it.
 //!
+//! A project can have several: `<name>` is then a folder with a copy in each
+//! `<name>/<repository>`, and a sandbox gets a clone of every one, as for any folder
+//! with several repositories. A sandbox keeps the ones that it started with.
+//!
 //! The user's own git copies and updates it, with their SSH keys and saved
 //! sign-ins, and never asks for anything ([`UserGit`]). The copy is never a
 //! sandbox's workspace itself ([`COPY_ONLY_CLONED`]): an agent that could write
@@ -73,6 +77,52 @@ fn progress(line: &str) -> Option<CopyProgress> {
         step: step.into(),
         percent,
     })
+}
+
+/// Most repositories of one project.
+pub const MAX_REPOSITORIES: usize = 10;
+
+/// A repository the app copied for a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ProjectSource {
+    /// Its folder in the project; `""` when the project is this one repository.
+    pub folder: String,
+    pub address: String,
+    pub branch: Option<String>,
+}
+
+/// The copies of the project at `dir`, each with its folder in it.
+fn copies_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    if dir.join(".git").exists() {
+        return vec![(String::new(), dir.to_path_buf())];
+    }
+    let list = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut all: Vec<_> = list
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, path)| !name.starts_with('.') && path.join(".git").exists())
+        .collect();
+    all.sort();
+    all
+}
+
+/// The repositories of the project at `dir`; none for a folder of the person's own.
+pub fn sources(home: &Path, dir: &Path) -> Vec<ProjectSource> {
+    if !is_copy(home, dir) {
+        return Vec::new();
+    }
+    let source = |(folder, copy): (String, PathBuf)| ProjectSource {
+        folder,
+        address: address_of(&copy).unwrap_or_default(),
+        branch: crate::commands::project::current_branch_of_project(&copy),
+    };
+    copies_in(dir).into_iter().map(source).collect()
+}
+
+/// Held while the copies on disk change: two at once would find each other's locks.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// A copy that was made and is a project now.
@@ -271,10 +321,14 @@ pub struct Wanted {
     pub name: String,
     /// `None`: the server's default one.
     pub branch: Option<String>,
+    /// The project that gets it, where `name` is its folder. `None`: a project of
+    /// its own, called `name`.
+    pub project: Option<PathBuf>,
 }
 
-/// Copy the repository to `$NANOSB_HOME/projects/<name>`; `None` when `stop`
-/// was set. A copy of the same repository that is there already is used again.
+/// Copy the repository to `$NANOSB_HOME/projects/<name>`, or into
+/// [`Wanted::project`]; the project, or `None` when `stop` was set. A copy of the
+/// same repository that is there already is used again.
 pub fn copy(
     home: &Path,
     wanted: &Wanted,
@@ -299,7 +353,6 @@ fn copy_with(
     stop: &AtomicBool,
     told: impl FnMut(CopyProgress) + Send + 'static,
 ) -> Result<Option<PathBuf>, ApiError> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
     let git = UserGit { tools, protocols };
     let (address, name) = (wanted.address.trim(), wanted.name.trim());
     if name.is_empty() {
@@ -308,6 +361,22 @@ fn copy_with(
     let root = projects_root(home);
     let failed = |e: std::io::Error| ApiError::internal(format!("{}: {e}", root.display()));
     std::fs::create_dir_all(&root).map_err(failed)?;
+    if let Some(project) = &wanted.project {
+        let wanted = Wanted {
+            address: address.into(),
+            name: name.into(),
+            ..wanted.clone()
+        };
+        can_get(home, project, &wanted)?;
+        let Some(draft) = draft_of(&git, &root, address, &wanted.branch, stop, told)? else {
+            return Ok(None);
+        };
+        let placed = put_into(home, project, &wanted, &draft);
+        if placed.is_err() {
+            let _ = std::fs::remove_dir_all(&draft);
+        }
+        return placed.map(|()| Some(project.clone()));
+    }
     let dir = root.join(name);
     let there = || conflict(format!("Name: A project named {name} exists already"));
     if dir.exists() {
@@ -323,9 +392,36 @@ fn copy_with(
         }
         return Err(there());
     }
-    // Made beside it and moved there whole: what is stopped halfway is no project.
+    let Some(draft) = draft_of(&git, &root, address, &wanted.branch, stop, told)? else {
+        return Ok(None);
+    };
+    let placed = match dir.exists() {
+        true => Err(there()),
+        false => std::fs::rename(&draft, &dir).map_err(failed),
+    };
+    if placed.is_err() {
+        let _ = std::fs::remove_dir_all(&draft);
+    }
+    placed.map(|()| Some(dir))
+}
+
+/// A name in `root` for what isn't whole yet: no project, whenever it is cut short.
+fn draft_in(root: &Path) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let draft = root.join(format!(".new-{}-{number}", std::process::id()));
+    root.join(format!(".new-{}-{number}", std::process::id()))
+}
+
+/// A whole copy under a draft name in `root`; `None` when `stop` was set.
+fn draft_of(
+    git: &UserGit<'_>,
+    root: &Path,
+    address: &str,
+    branch: &Option<String>,
+    stop: &AtomicBool,
+    told: impl FnMut(CopyProgress) + Send + 'static,
+) -> Result<Option<PathBuf>, ApiError> {
+    let draft = draft_in(root);
     let mut args: Vec<&OsStr> = [
         "clone",
         "--progress",
@@ -334,12 +430,11 @@ fn copy_with(
     ]
     .map(OsStr::new)
     .to_vec();
-    if let Some(branch) = &wanted.branch {
+    if let Some(branch) = branch {
         args.extend([OsStr::new("--branch"), OsStr::new(branch.as_str())]);
     }
     args.extend([OsStr::new("--"), OsStr::new(address), draft.as_os_str()]);
-    let done = git.run(&root, &args, Some(&draft), stop, told);
-    let result = match done {
+    let result = match git.run(root, &args, Some(&draft), stop, told) {
         Err(Stopped::Asked) => Ok(None),
         Err(e) => Err(conflict(stopped(address, &e))),
         Ok(done) if !done.status.success() => {
@@ -347,12 +442,7 @@ fn copy_with(
             Err(conflict(why(address, &stderr)))
         }
         Ok(_) => match UserRepo::of(&draft, None).and_then(|r| r.open()) {
-            Ok(repo) if repo.head().is_ok_and(|h| h.is_branch()) => match dir.exists() {
-                true => Err(there()),
-                false => std::fs::rename(&draft, &dir)
-                    .map(|()| Some(dir))
-                    .map_err(failed),
-            },
+            Ok(repo) if repo.head().is_ok_and(|h| h.is_branch()) => Ok(Some(draft.clone())),
             Ok(repo) if repo.head().is_ok() => Err(conflict("Branch: That is a tag, not a branch")),
             Ok(_) => Err(conflict("The repository has no commits yet")),
             Err(e) => Err(ApiError::internal(format!("the copy can't be read: {e}"))),
@@ -364,16 +454,166 @@ fn copy_with(
     result
 }
 
-/// Bring the copy at `dir` to the newest state of the branch it is on. `Err`
-/// says why it stays as it is.
-pub fn update(dir: &Path, tools: &Tools) -> Result<(), String> {
-    update_with(dir, tools, "https:ssh")
+/// The clones of the project at `dir` that sandboxes have.
+fn clones_of(dir: &Path) -> Vec<PathBuf> {
+    let real = sandbox::project::real_path(dir);
+    let all = sandbox::project::clones_dirs(&real).into_iter();
+    all.flat_map(|d| sandbox::project::clones_in(&d).unwrap_or_default())
+        .collect()
+}
+
+/// The folder a project's only repository gets when another one joins it.
+fn own_folder(dir: &Path) -> String {
+    let address = address_of(dir).unwrap_or_default();
+    let last = address.trim_end_matches('/').rsplit(['/', ':']).next();
+    let last = last.map(|l| l.strip_suffix(".git").unwrap_or(l));
+    let fits = |l: &&str| !l.is_empty() && crate::validation::name(l).is_ok();
+    last.filter(fits).map_or_else(
+        || crate::commands::project::project_name(&dir.to_string_lossy()),
+        str::to_string,
+    )
+}
+
+/// Whether the project at `dir` can get the repository `wanted`.
+fn can_get(home: &Path, dir: &Path, wanted: &Wanted) -> Result<(), ApiError> {
+    let root = sandbox::project::real_path(&projects_root(home));
+    if sandbox::project::real_path(dir).parent() != Some(&root) {
+        return Err(conflict(
+            "Only a project made from a Git repository can get another one",
+        ));
+    }
+    let now = sources(home, dir);
+    if now.is_empty() {
+        return Err(conflict("The project's folder is gone"));
+    }
+    if now.len() >= MAX_REPOSITORIES {
+        let most = format!("A project has at most {MAX_REPOSITORIES} repositories");
+        return Err(conflict(most));
+    }
+    let has = |s: &ProjectSource| {
+        same(&s.address, &wanted.address) && (wanted.branch.is_none() || wanted.branch == s.branch)
+    };
+    if now.iter().any(has) {
+        return Err(conflict("Address: The project has this repository already"));
+    }
+    let single = now[0].folder.is_empty();
+    let taken = match single {
+        true => own_folder(dir).eq_ignore_ascii_case(&wanted.name),
+        false => dir.join(&wanted.name).exists(),
+    };
+    if taken {
+        let other = format!(
+            "Name: The project has a repository in {} already",
+            wanted.name
+        );
+        return Err(conflict(other));
+    }
+    // Its sandboxes save their work to a repository right in the project's folder.
+    if single && !clones_of(dir).is_empty() {
+        return Err(conflict("Sandboxes still work in this project's one repository, which has to move into a folder of its own. Remove them first, or add the repositories as a new project"));
+    }
+    Ok(())
+}
+
+/// Make the whole copy `draft` one of the project's at `dir`.
+fn put_into(home: &Path, dir: &Path, wanted: &Wanted, draft: &Path) -> Result<(), ApiError> {
+    let _alone = alone();
+    // (It may have changed during the copy.)
+    can_get(home, dir, wanted)?;
+    let failed = |e: std::io::Error| ApiError::internal(format!("{}: {e}", dir.display()));
+    if !dir.join(".git").exists() {
+        return std::fs::rename(draft, dir.join(&wanted.name)).map_err(failed);
+    }
+    let both = draft_in(&projects_root(home));
+    let own = both.join(own_folder(dir));
+    let new = both.join(&wanted.name);
+    std::fs::create_dir(&both).map_err(failed)?;
+    let moved = std::fs::rename(draft, &new)
+        .and_then(|()| std::fs::rename(dir, &own))
+        .and_then(|()| {
+            std::fs::rename(&both, dir).inspect_err(|_| {
+                let _ = std::fs::rename(&own, dir);
+            })
+        });
+    if moved.is_err() {
+        // Only what was copied now, and never the project's own.
+        let _ = std::fs::remove_dir_all(&new);
+        let _ = std::fs::remove_dir(&both);
+    }
+    moved.map_err(failed)
+}
+
+/// Whether the copy at `dir` has work that its server doesn't: changed files, or
+/// commits of a branch, a stash or a sandbox (not of a tag alone).
+fn has_own_work(dir: &Path, tools: &Tools) -> Result<bool, String> {
+    let git = UserGit {
+        tools,
+        protocols: "",
+    };
+    let says = |args: &[&str]| {
+        let out = git.command(dir).args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        match out.status.success() {
+            true => Ok(!out.stdout.is_empty()),
+            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        }
+    };
+    let commits = [
+        "rev-list",
+        "-n1",
+        "--exclude=refs/tags/*",
+        "--all",
+        "--not",
+        "--remotes",
+    ];
+    Ok(says(&["status", "--porcelain"])? || says(&commits)?)
+}
+
+/// Take the repository in `folder` out of the project at `dir`, and delete its copy.
+pub fn remove(home: &Path, dir: &Path, folder: &str, tools: &Tools) -> Result<(), ApiError> {
+    let _alone = alone();
+    let now = sources(home, dir);
+    if folder.is_empty() || !now.iter().any(|s| s.folder == folder) {
+        return Err(conflict("The project has no such repository"));
+    }
+    if now.len() == 1 {
+        return Err(conflict(
+            "It is the project's only repository. Remove the project from the list instead",
+        ));
+    }
+    if clones_of(dir).iter().any(|c| c.join(folder).exists()) {
+        return Err(conflict(format!(
+            "A sandbox still works in {folder}. Remove that sandbox first"
+        )));
+    }
+    let copy = dir.join(folder);
+    let own = has_own_work(&copy, tools)
+        .map_err(|e| conflict(format!("{folder} was kept, because it can't be read: {e}")))?;
+    if own {
+        return Err(conflict(format!(
+            "{folder} has work that is only on this computer. Push it first, for example with Create PR"
+        )));
+    }
+    let failed = |e: std::io::Error| ApiError::internal(format!("{}: {e}", copy.display()));
+    let old = draft_in(&projects_root(home));
+    std::fs::rename(&copy, &old).map_err(failed)?;
+    std::fs::remove_dir_all(&old).map_err(failed)
+}
+
+/// Bring every copy of the project at `dir` to the newest state of its branch.
+/// What the person is told of those that stay as they are.
+pub fn update(dir: &Path, tools: &Tools) -> Vec<String> {
+    let copies = copies_in(dir).into_iter();
+    copies
+        .filter_map(|(_, copy)| {
+            let why = update_with(&copy, tools, "https:ssh").err()?;
+            Some(not_updated(&copy, &why))
+        })
+        .collect()
 }
 
 fn update_with(dir: &Path, tools: &Tools, protocols: &str) -> Result<(), String> {
-    /// Two at once would find each other's locks.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    let _alone = alone();
     let git = UserGit { tools, protocols };
     let address = address_of(dir).ok_or("it has no address any more")?;
     let run = |args: &[&str]| {
@@ -399,7 +639,7 @@ fn update_with(dir: &Path, tools: &Tools, protocols: &str) -> Result<(), String>
 }
 
 /// What the person is told when [`update`] did not work.
-pub fn not_updated(dir: &Path, why: &str) -> String {
+fn not_updated(dir: &Path, why: &str) -> String {
     let name = crate::commands::project::project_name(&dir.to_string_lossy());
     let last = UserRepo::of(dir, None)
         .and_then(|r| r.open())

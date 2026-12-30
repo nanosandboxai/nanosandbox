@@ -73,6 +73,25 @@ test("a_git_repository_is_added_as_a_project", async ({ page }) => {
   await expect(menu.locator(".pj.shown")).toContainText("shop");
   await menu.getByRole("button", { name: "Projects", exact: true }).click();
   await expect(page.getByRole("table", { name: "Projects" })).toContainText("git@github.com:acme/shop");
+
+  // A second one joins it, each in a folder of its own.
+  await page.getByRole("button", { name: "Repositories of shop" }).click();
+  const list = page.locator("nsb-project-sources");
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list.getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  await list.getByRole("button", { name: "Add repository" }).click();
+  await dialog.getByLabel("Address").fill("https://github.com/acme/api");
+  await expect(dialog.getByLabel("Folder")).toHaveValue("api");
+  await button("Add").click();
+  await page.evaluate(() => window.__NSB_COPY_GO__!());
+  await expect(list.getByRole("listitem")).toHaveText([/shop.*acme\/shop · main/s, /api.*github\.com\/acme\/api · main/s]);
+  await expect(page.getByRole("table", { name: "Projects" })).toContainText("shop, api");
+  await list.getByRole("button", { name: "Remove shop" }).click();
+  await list.getByRole("button", { name: "Delete the copy" }).click();
+  await expect(list.getByRole("alert")).toContainText("only on this computer");
+  await list.getByRole("button", { name: "Remove api" }).click();
+  await list.getByRole("button", { name: "Delete the copy" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(1);
 });
 
 test("the_account_menu_opens_above_its_button", async ({ page }) => {

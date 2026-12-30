@@ -19,7 +19,7 @@ use super::projects_cmd::{add_project, forget, list_projects, now_ms, ProjectSto
 use super::sandboxes::blocking;
 use super::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::git_project::{self, CopiedProject, CopyProgress, Wanted};
+use crate::git_project::{self, CopiedProject, CopyProgress, ProjectSource, Wanted};
 use crate::persist::Persister;
 use crate::pull_request::Tools;
 
@@ -166,9 +166,9 @@ pub struct ProjectEntry {
     pub branch: Option<String>,
     /// The folder is still there.
     pub exists: bool,
-    /// The Git address the app copied it from; `None` for a folder of the
+    /// The Git repositories the app copied for it; none for a folder of the
     /// person's own.
-    pub address: Option<String>,
+    pub sources: Vec<ProjectSource>,
     /// Unix epoch ms (0 = unknown).
     #[ts(type = "number")]
     pub last_used_ms: u64,
@@ -188,9 +188,10 @@ pub fn entries(stores: &ProjectStores) -> Vec<ProjectEntry> {
                     .then(|| current_branch_of_project(dir))
                     .flatten(),
                 name: project_name(&p.path),
-                address: (exists && git_project::is_copy(&home, dir))
-                    .then(|| git_project::address_of(dir))
-                    .flatten(),
+                sources: match exists {
+                    true => git_project::sources(&home, dir),
+                    false => Vec::new(),
+                },
                 exists,
                 last_used_ms: p.last_used_ms,
                 path: p.path,
@@ -228,7 +229,7 @@ impl Copies {
 }
 
 /// Copy the repository at `address` into a project of the app's own and add it
-/// to the known ones. `None` when `project_copy_cancel` stopped it.
+/// to the known ones; with `project` into that one, where `name` is its folder. `None` when `project_copy_cancel` stopped it.
 #[tauri::command]
 pub async fn project_copy(
     app: AppHandle,
@@ -236,6 +237,7 @@ pub async fn project_copy(
     address: String,
     name: String,
     branch: Option<String>,
+    project: Option<String>,
     on_progress: Channel<CopyProgress>,
 ) -> Result<Option<CopiedProject>, ApiError> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -246,6 +248,7 @@ pub async fn project_copy(
             address: text(address),
             name: text(name),
             branch: branch.map(text).filter(|b| !b.is_empty()),
+            project: project.map(Into::into),
         };
         let told = move |p| {
             // (A closed page: the copy goes on.)
@@ -256,7 +259,11 @@ pub async fn project_copy(
             return Ok(None);
         };
         let path = add_project(&ProjectStores::default_paths(), &dir, now_ms())?;
-        let submodules = dir.join(".gitmodules").is_file();
+        let copy = match wanted.project {
+            Some(_) => dir.join(&wanted.name),
+            None => dir,
+        };
+        let submodules = copy.join(".gitmodules").is_file();
         Ok(Some(CopiedProject { path, submodules }))
     })
     .await;
@@ -270,6 +277,14 @@ pub fn project_copy_cancel(copies: State<'_, Copies>, id: u32) {
     if let Some(stop) = copies.lock().get(&id) {
         stop.store(true, Ordering::SeqCst);
     }
+}
+
+/// Take the repository in `folder` out of the project `path` and delete the app's
+/// copy of it. Refused while a sandbox works in it, or it has work of its own.
+#[tauri::command]
+pub async fn project_source_remove(path: String, folder: String) -> Result<(), ApiError> {
+    blocking(move || git_project::remove(&nanosb_home(), Path::new(&path), &folder, &Tools::find()))
+        .await
 }
 
 /// Take `path` off the known projects (its folder stays as it is), and stop

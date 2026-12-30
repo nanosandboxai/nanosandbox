@@ -38,6 +38,7 @@ import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
 import "./nsb-startup";
+import "./nsb-project-sources";
 import "./nsb-repository-dialog";
 import {
   RUNTIME_ACTION_EVENT,
@@ -141,6 +142,8 @@ export class NsbShell extends LitElement {
     projects: { state: true },
     projectsError: { state: true },
     addingRepository: { state: true },
+    addingTo: { state: true },
+    sourcesOf: { state: true },
     sheet: { attribute: false },
     palette: { attribute: false },
     importPath: { attribute: false },
@@ -186,6 +189,10 @@ export class NsbShell extends LitElement {
   projectsError: string | null = null;
   /** The Add a Git repository dialog is open. */
   addingRepository = false;
+  /** The path of the project it is for; null makes a project of it. */
+  addingTo: string | null = null;
+  /** The path of the project whose repositories are shown. */
+  sourcesOf: string | null = null;
   /** The title line's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
@@ -484,13 +491,21 @@ export class NsbShell extends LitElement {
     }
   }
 
+  /** Ask for a repository's address: for a project of its own, or for the project `to`. */
+  private addRepository(to: string | null): void {
+    this.sourcesOf = null;
+    this.addingTo = to;
+    this.addingRepository = true;
+  }
+
   /** A repository was copied: list its project and select it. */
   private async repositoryAdded({ path, submodules }: CopiedProject): Promise<void> {
     this.addingRepository = false;
     await this.loadProjects();
-    await this.selectProject(path);
+    if (this.addingTo === null) await this.selectProject(path);
+    else this.sourcesOf = path;
     const detail = "New sandboxes start from its newest state." + (submodules ? " Its submodules are not copied." : "");
-    notify({ tone: "success", title: `${projectName(path)} added`, detail, source: PROJECTS_SOURCE });
+    notify({ tone: "success", title: this.addingTo === null ? `${projectName(path)} added` : `Repository added to ${projectName(path)}`, detail, source: PROJECTS_SOURCE });
   }
 
   /** A project's name in the menu or on its page: the Workspace with its panes. */
@@ -945,7 +960,8 @@ export class NsbShell extends LitElement {
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
-        @nsb-add-repository=${() => (this.addingRepository = true)}
+        @nsb-add-repository=${() => this.addRepository(null)}
+        @nsb-project-sources=${(e: CustomEvent<string>) => (this.sourcesOf = e.detail)}
         @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
         @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
         @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
@@ -1020,9 +1036,16 @@ export class NsbShell extends LitElement {
       ${this.renderOverlay()}
       <nsb-repository-dialog
         .open=${this.addingRepository}
+        .project=${this.addingTo}
         @nsb-close=${() => (this.addingRepository = false)}
         @nsb-repository-added=${(e: CustomEvent<CopiedProject>) => void this.repositoryAdded(e.detail)}
       ></nsb-repository-dialog>
+      <nsb-project-sources
+        .project=${this.projects?.find((p) => p.path === this.sourcesOf) ?? null}
+        @nsb-close=${() => (this.sourcesOf = null)}
+        @nsb-add-repository=${(e: CustomEvent<string>) => this.addRepository(e.detail)}
+        @nsb-repository-removed=${() => void this.loadProjects()}
+      ></nsb-project-sources>
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
         this.runtimeAsking = false;
         if (action) void this.runtimeAction(action);
