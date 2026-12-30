@@ -21,7 +21,7 @@ const boot = vi.hoisted(() => ({
   /** `runtime_info`'s `fresh` argument, per call. */
   infoFresh: [] as boolean[],
   /** The known projects. */
-  projects: [] as { path: string; name: string; branch: string | null; exists: boolean; last_used_ms: number }[],
+  projects: [] as { path: string; name: string; branch: string | null; exists: boolean; address: string | null; last_used_ms: number }[],
   onRuntimeState: null as ((s: unknown) => void) | null,
   /** `runtime_files`: the missing runtime files (none by default). */
   files: { problems: [], fix: "", can_repair: false } as Record<string, unknown>
@@ -85,7 +85,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paletteComplete: async () => [],
     projectCurrent: async () => boot.project,
     projectsList: async () => boot.projects,
-    projectAdd: async (path: string) => (boot.projects = [{ path, name: path.split("/").pop() ?? path, branch: null, exists: true, last_used_ms: 1 }, ...boot.projects]),
+    projectAdd: async (path: string) => (boot.projects = [{ path, name: path.split("/").pop() ?? path, branch: null, exists: true, address: null, last_used_ms: 1 }, ...boot.projects]),
     projectForget: async (path: string) => (boot.projects = boot.projects.filter((p) => p.path !== path)),
     projectSelect: async (path: string | null) => {
       boot.selected.push(path);

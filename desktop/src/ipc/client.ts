@@ -58,6 +58,8 @@ import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
 import type { ProjectEntry } from "./bindings/ProjectEntry";
 import type { ProjectPill } from "./bindings/ProjectPill";
+import type { CopiedProject } from "./bindings/CopiedProject";
+import type { CopyProgress } from "./bindings/CopyProgress";
 import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 
@@ -736,6 +738,21 @@ export function projectsList(): Promise<ProjectEntry[]> {
 /** Add a folder to the known projects; returns the new list. */
 export function projectAdd(path: string): Promise<ProjectEntry[]> {
   return call<ProjectEntry[]>("project_add", { path });
+}
+
+/**
+ * Copy the repository at `address` into a project of the app's own (`branch`
+ * null: the server's default one). Its path, or null when
+ * {@link projectCopyCancel} stopped the copy `id`.
+ */
+export function projectCopy(id: number, address: string, name: string, branch: string | null, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
+  const channel = new Channel<CopyProgress>(onProgress);
+  return call<CopiedProject | null>("project_copy", { id, address, name, branch, onProgress: channel });
+}
+
+/** Stop the copy `id`; nothing of it stays. */
+export function projectCopyCancel(id: number): Promise<void> {
+  return call<void>("project_copy_cancel", { id });
 }
 
 /** Take a project off the list (its folder stays); returns the new list. */

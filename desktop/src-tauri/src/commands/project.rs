@@ -2,11 +2,16 @@
 //! Workspace grid and pre-fills New agent. The selection is saved in
 //! `workspace.json` (an optional `project` field).
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use nanosb_host::gitcmd::{At, UserRepo};
+use nanosb_host::supervisor::nanosb_home;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use ts_rs::TS;
 
@@ -14,7 +19,9 @@ use super::projects_cmd::{add_project, forget, list_projects, now_ms, ProjectSto
 use super::sandboxes::blocking;
 use super::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::git_project::{self, CopiedProject, CopyProgress, Wanted};
 use crate::persist::Persister;
+use crate::pull_request::Tools;
 
 /// The switcher pill: `◇ <name> · <branch>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -159,6 +166,9 @@ pub struct ProjectEntry {
     pub branch: Option<String>,
     /// The folder is still there.
     pub exists: bool,
+    /// The Git address the app copied it from; `None` for a folder of the
+    /// person's own.
+    pub address: Option<String>,
     /// Unix epoch ms (0 = unknown).
     #[ts(type = "number")]
     pub last_used_ms: u64,
@@ -166,6 +176,7 @@ pub struct ProjectEntry {
 
 /// The projects `/projects` lists, as the Projects page shows them.
 pub fn entries(stores: &ProjectStores) -> Vec<ProjectEntry> {
+    let home = nanosb_home();
     list_projects(stores)
         .into_iter()
         .enumerate()
@@ -177,6 +188,9 @@ pub fn entries(stores: &ProjectStores) -> Vec<ProjectEntry> {
                     .then(|| current_branch_of_project(dir))
                     .flatten(),
                 name: project_name(&p.path),
+                address: (exists && git_project::is_copy(&home, dir))
+                    .then(|| git_project::address_of(dir))
+                    .flatten(),
                 exists,
                 last_used_ms: p.last_used_ms,
                 path: p.path,
@@ -201,6 +215,61 @@ pub async fn project_add(path: String) -> Result<Vec<ProjectEntry>, ApiError> {
         Ok(entries(&stores))
     })
     .await
+}
+
+/// The copies that are being made, by the number the page gave them.
+#[derive(Default)]
+pub struct Copies(Mutex<HashMap<u32, Arc<AtomicBool>>>);
+
+impl Copies {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Copy the repository at `address` into a project of the app's own and add it
+/// to the known ones. `None` when `project_copy_cancel` stopped it.
+#[tauri::command]
+pub async fn project_copy(
+    app: AppHandle,
+    id: u32,
+    address: String,
+    name: String,
+    branch: Option<String>,
+    on_progress: Channel<CopyProgress>,
+) -> Result<Option<CopiedProject>, ApiError> {
+    let stop = Arc::new(AtomicBool::new(false));
+    app.state::<Copies>().lock().insert(id, stop.clone());
+    let copied = blocking(move || {
+        let text = |s: String| s.trim().to_string();
+        let wanted = Wanted {
+            address: text(address),
+            name: text(name),
+            branch: branch.map(text).filter(|b| !b.is_empty()),
+        };
+        let told = move |p| {
+            // (A closed page: the copy goes on.)
+            let _ = on_progress.send(p);
+        };
+        let Some(dir) = git_project::copy(&nanosb_home(), &wanted, &Tools::find(), &stop, told)?
+        else {
+            return Ok(None);
+        };
+        let path = add_project(&ProjectStores::default_paths(), &dir, now_ms())?;
+        let submodules = dir.join(".gitmodules").is_file();
+        Ok(Some(CopiedProject { path, submodules }))
+    })
+    .await;
+    app.state::<Copies>().lock().remove(&id);
+    copied
+}
+
+/// Stop the copy `id`; nothing of it stays.
+#[tauri::command]
+pub fn project_copy_cancel(copies: State<'_, Copies>, id: u32) {
+    if let Some(stop) = copies.lock().get(&id) {
+        stop.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Take `path` off the known projects (its folder stays as it is), and stop

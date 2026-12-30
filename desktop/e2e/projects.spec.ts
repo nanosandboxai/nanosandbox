@@ -30,7 +30,49 @@ test("projects_are_added_opened_and_removed", async ({ page }) => {
   await expect(page.locator("nsb-ws-bar .proj")).toContainText("webshop");
 
   await menu.getByRole("button", { name: "Add project" }).click();
+  await menu.getByRole("menuitem", { name: "Folder on this computer" }).click();
   await expect(menu.locator(".pj.shown")).toHaveCount(1);
+});
+
+test("a_git_repository_is_added_as_a_project", async ({ page }) => {
+  const menu = await wideMenu(page);
+  const add = async () => {
+    await menu.getByRole("button", { name: "Add project" }).click();
+    await menu.getByRole("menuitem", { name: "Git repository" }).click();
+  };
+  const dialog = page.locator("nsb-repository-dialog");
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  await add();
+  await expect(button("Add")).toBeDisabled();
+  await dialog.getByLabel("Address").fill("https://dana:x@github.com/acme/shop");
+  await dialog.getByLabel("Address").press("Tab");
+  await expect(dialog.locator("nsb-text-field").first()).toContainText("Leave the password or token out");
+  await expect(button("Add")).toBeDisabled();
+
+  // An error stays in the dialog.
+  await dialog.getByLabel("Address").fill("https://github.com/acme/private.git");
+  await expect(dialog.getByLabel("Name")).toHaveValue("private");
+  await button("Add").click();
+  await expect(dialog.getByRole("alert")).toContainText("github.com wants a sign-in");
+
+  // Cancel stops the copy, and closes only then.
+  await dialog.getByLabel("Address").fill("git@github.com:acme/shop.git");
+  await expect(dialog.getByLabel("Name")).toHaveValue("shop");
+  await dialog.getByLabel("Address").press("Enter");
+  await expect(dialog.getByRole("status")).toHaveText("Copying the repository… 40%");
+  await button("Cancel").click();
+  await expect(dialog.getByRole("status")).toHaveCount(0);
+  await expect(button("Add")).toBeEnabled();
+
+  await button("Add").click();
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await page.evaluate(() => window.__NSB_COPY_GO__!());
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("nsb-toaster")).toContainText("shop added");
+  await expect(page.locator("nsb-toaster")).toContainText("Its submodules are not copied.");
+  await expect(menu.locator(".pj.shown")).toContainText("shop");
+  await menu.getByRole("button", { name: "Projects", exact: true }).click();
+  await expect(page.getByRole("table", { name: "Projects" })).toContainText("git@github.com:acme/shop");
 });
 
 test("the_account_menu_opens_above_its_button", async ({ page }) => {

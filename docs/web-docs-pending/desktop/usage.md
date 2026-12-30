@@ -155,6 +155,15 @@ arrow keys and Enter, or Esc to close it. With a project selected, the
 Workspace shows only that project's panes (the others keep running) and
 New sandbox starts in it. The choice is remembered.
 
+### Projects from a Git repository
+
+**Add project** (on the Projects page, or the plus next to Projects in the menu)
+adds a folder on this computer or a Git repository. For a repository, type its
+https or ssh address and, if you want, a branch. The app keeps a copy on this
+computer and uses the Git sign-in you already have: if `git clone` works in a
+terminal, it works here. Each new sandbox starts from the newest state of the
+branch and works in its own clone.
+
 ### Toolbar
 
 The project, the search field (opens the command palette, ⌘K) and

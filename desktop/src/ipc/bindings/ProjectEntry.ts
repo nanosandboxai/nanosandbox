@@ -18,6 +18,11 @@ branch: string | null,
  */
 exists: boolean, 
 /**
+ * The Git address the app copied it from; `None` for a folder of the
+ * person's own.
+ */
+address: string | null, 
+/**
  * Unix epoch ms (0 = unknown).
  */
 last_used_ms: number, };

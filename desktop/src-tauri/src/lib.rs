@@ -25,6 +25,7 @@ pub mod folder_first;
 pub mod folder_git;
 pub mod force_stop;
 pub mod fsio;
+pub mod git_project;
 pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
@@ -142,6 +143,7 @@ pub fn run() {
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
+        .manage(commands::project::Copies::default())
         .manage(commands::mcp_auth::McpBroker::default())
         .manage(commands::mcp::McpChecks::default())
         .manage(commands::workflow::Discards::default())
@@ -399,6 +401,8 @@ pub fn run() {
             commands::project::project_pills,
             commands::project::projects_list,
             commands::project::project_add,
+            commands::project::project_copy,
+            commands::project::project_copy_cancel,
             commands::project::project_forget,
             commands::project::project_reveal,
         ])

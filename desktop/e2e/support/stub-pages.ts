@@ -2,8 +2,12 @@
 // project menu and window controls, file pickers and upload progress (see
 // ipc-stub.ts).
 import { STUB_ENV_FILE } from "./stub-settings";
+import type { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
+import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
+import type { CopiedProject } from "../../src/ipc/bindings/CopiedProject";
+import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
 import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
 import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
@@ -29,15 +33,17 @@ declare global {
   interface Window {
     /** The window commands the toolbar's controls sent (e2e asserts on them). */
     __NSB_WINDOW_CALLS__?: string[];
+    /** Ends the copy of a repository that runs. */
+    __NSB_COPY_GO__?: () => void;
     /** The last `quit_guard_set`: the editor drawer has unsaved edits. */
     __NSB_EDITS_UNSAVED__?: boolean;
   }
 }
 
 /** A folder on the Projects page, last used `hours` ago. */
-function project(path: string, hours: number, exists = true): ProjectEntry {
+function project(path: string, hours: number, exists = true, address: string | null = null): ProjectEntry {
   const { name, branch } = pill(path);
-  return { path, name, branch: exists ? branch : null, exists, last_used_ms: Date.now() - hours * 3_600_000 };
+  return { path, name, branch: exists ? branch : null, exists, address, last_used_ms: Date.now() - hours * 3_600_000 };
 }
 
 /** Window commands are recorded, never acted on. */
@@ -86,6 +92,24 @@ export class PagesStub {
     return { upload_id };
   }
 
+  /** `project_copy`: 40 % at once, done when `__NSB_COPY_GO__` is called or it is cancelled; an address with "private" wants a sign-in. */
+  private stopCopy: (() => void) | null = null;
+  private copy(args: Record<string, unknown>): Promise<CopiedProject | null> {
+    const address = String(args.address);
+    if (address.includes("private")) {
+      return Promise.reject({ code: "Conflict", message: "github.com wants a sign-in, or doesn't let you read this repository. The app uses the Git sign-in of this computer: check that git clone works in a terminal" } satisfies ApiError);
+    }
+    (args.onProgress as Channel<CopyProgress>).onmessage({ step: "Copying the repository", percent: 40 });
+    return new Promise((resolve) => {
+      this.stopCopy = () => resolve(null);
+      window.__NSB_COPY_GO__ = () => {
+        const path = `${HOME}/projects/${String(args.name)}`;
+        this.projects = [project(path, 0, true, address), ...this.projects];
+        resolve({ path, submodules: address.includes("shop") });
+      };
+    });
+  }
+
   /** Answer this module's commands; `undefined` for any other. */
   handle(cmd: string, args: Record<string, unknown>): unknown {
     switch (cmd) {
@@ -107,6 +131,11 @@ export class PagesStub {
         this.projects = [project(path, 0), ...this.projects.filter((p) => p.path !== path)];
         return this.projects;
       }
+      case "project_copy":
+        return this.copy(args);
+      case "project_copy_cancel":
+        this.stopCopy?.();
+        return null;
       case "project_forget":
         this.projects = this.projects.filter((p) => p.path !== args.path);
         if (this.selected === args.path) this.selected = null;

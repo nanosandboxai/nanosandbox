@@ -13,6 +13,7 @@ use crate::commands::workspace::{emit, Workspace};
 use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::git_project;
 use crate::home_volume::HomeChoice;
 use crate::keys::KeySource;
 use crate::new_agent::{
@@ -599,6 +600,9 @@ pub(crate) fn spawn_create(
                 },
             };
             let name = prepared.name.clone();
+            if let Some(why) = renew(&prepared) {
+                notice(why);
+            }
             // The home volume can have the conversations of the project's other sandboxes.
             // A new one starts with its own; they are in its list.
             if !nanosb_client::sandbox_dir(&name)
@@ -626,6 +630,17 @@ pub(crate) fn spawn_create(
         return Err(ApiError::internal(msg));
     }
     Ok(())
+}
+
+/// Bring the app's copy of a Git repository up to date before a sandbox of it is
+/// made. Why it stays as it is, for people: the create goes on with it.
+fn renew(prepared: &Prepared) -> Option<String> {
+    let dir = PathBuf::from(prepared.pane.project.as_deref()?);
+    if !git_project::is_copy(&nanosb_host::supervisor::nanosb_home(), &dir) {
+        return None;
+    }
+    let why = git_project::update(&dir, &crate::pull_request::Tools::find()).err()?;
+    Some(git_project::not_updated(&dir, &why))
 }
 
 /// Whether agent creation can find a value for each key: an app-wide

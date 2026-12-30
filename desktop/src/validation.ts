@@ -104,6 +104,49 @@ export function projectError(v: string, windows: boolean = isWindows()): string 
   return home || v.startsWith("/") ? "" : "Use a full path (starting with / or ~)";
 }
 
+/** A Git address's length limit. */
+const GIT_ADDRESS_MAX = 2000;
+const GIT_ADDRESS_FULL = "Use an address like https://… or git@host:owner/repo";
+
+/** The parts of a Git address: `https://…`, `ssh://…` or `[user@]host:path`; null for anything else. */
+function gitAddressParts(v: string): { user: string; host: string; path: string } | null {
+  const url = /^(?:https|ssh):\/\/(?:([^/]*)@)?([^/@:]*)(?::(\d+))?\/(.*)$/.exec(v);
+  if (url) return { user: url[1] ?? "", host: url[2] ?? "", path: url[4] ?? "" };
+  if (v.includes("://")) return null;
+  const short = /^(?:([^:]*)@)?([^:@]{2,}):(?!:)(.*)$/.exec(v);
+  return short ? { user: short[1] ?? "", host: short[2] ?? "", path: short[3] ?? "" } : null;
+}
+
+/**
+ * The address of a Git repository to copy: https or ssh, and no password or
+ * token in it. Mirrored by validation.rs `git_address`.
+ */
+export function gitAddressError(text: string): string {
+  const v = text.trim();
+  if (v === "") return "Fill in this field.";
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f]/.test(v)) return "No spaces";
+  if (v.length > GIT_ADDRESS_MAX) return `Use at most ${GIT_ADDRESS_MAX} characters`;
+  if (v.startsWith("http://")) return "Use https:// instead of http://";
+  const p = gitAddressParts(v);
+  if (p === null) return GIT_ADDRESS_FULL;
+  if (p.user.includes(":") || /^(gh[pous]_|github_pat_|glpat-)/.test(p.user)) return "Leave the password or token out: the app uses this computer's Git sign-in";
+  if (!/^[A-Za-z0-9.][A-Za-z0-9.-]*$/.test(p.host) || !/^([A-Za-z0-9._+%][A-Za-z0-9._+%-]*)?$/.test(p.user)) return GIT_ADDRESS_FULL;
+  if (/[?#\\]/.test(p.path) || p.path.startsWith("-")) return "Use the repository's address, without ? or #";
+  return p.path.replace(/^\/+|\/+$/g, "") === "" ? GIT_ADDRESS_FULL : "";
+}
+
+/** The project name a Git address suggests: the repository's own ("" while there is none). */
+export function gitAddressName(text: string): string {
+  if (gitAddressError(text) !== "") return "";
+  const last = text.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
+  return last
+    .replace(/\.git$/, "")
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/^[._-]+/, "")
+    .slice(0, NAME_MAX);
+}
+
 /** A headless prompt: required, at most 32 KiB. */
 export function promptError(v: string): string {
   if (v.trim() === "") return "Type the task for the agent";
@@ -206,6 +249,8 @@ export const RULES = {
   secretValue: { validate: envValueError } satisfies FieldRules,
   /** Branch. */
   branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
+  /** The address of a Git repository to copy. */
+  gitAddress: { required: true, maxlength: GIT_ADDRESS_MAX, validate: gitAddressError } satisfies FieldRules,
   /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
   model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */

@@ -24,6 +24,7 @@ use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::git_project;
 use crate::home_volume::{HomeCheck, HomeChoice, HomeInUse};
 use crate::settings_store::CustomKey;
 use crate::startup::StartupProgress;
@@ -922,6 +923,10 @@ pub fn check_fields(
     if let Some(p) = &req.project {
         field_error("Project", v::project_path(&p.to_string_lossy()))?;
         field_error("Project", v::project_dir(&expand_home(p)))?;
+        let home = nanosb_host::supervisor::nanosb_home();
+        if req.works_in_folder() && git_project::is_copy(&home, &expand_home(p)) {
+            field_error("Project", Err(git_project::COPY_ONLY_CLONED.into()))?;
+        }
     }
     if req.project_mode == ProjectMode::Git {
         if let Some(b) = given(&req.branch) {

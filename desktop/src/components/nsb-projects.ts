@@ -5,22 +5,25 @@ import { Pager, pagerStyles } from "./pager";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectReveal } from "../ipc/client";
-import { PROJECTS_SOURCE, keptBy, projectRows, type ProjectRow } from "../projects";
+import { PROJECTS_SOURCE, keptBy, projectRows, shortAddress, type ProjectRow } from "../projects";
 import { notifyError } from "../errors";
 import { ago } from "../format";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/icon-button";
 import "./nsb-agent-icon";
 import { barIcon } from "./icons";
+import { addProjectMenu } from "./add-project";
 
 /** The columns: the folder takes what is left, and goes first in a narrow window. */
 const COLUMNS = ["project", "folder", "branch", "count", "when", "acts"] as const;
 
 /**
- * The Projects page: the folders on this computer that sandboxes work on.
+ * The Projects page: what sandboxes work on, folders on this computer and
+ * copies of Git repositories (shown with their address).
  * Add one, open it in the Workspace, start a sandbox in it, show it in the
  * file manager, or take it off the list (its folder stays). The shell owns
- * the list. Fires `nsb-open-folder`, `nsb-open-project` and
+ * the list. Fires `nsb-open-folder`,
+ * `nsb-add-repository`, `nsb-open-project` and
  * `nsb-forget-project` (detail: the path) and `nsb-new-agent`.
  */
 export class NsbProjects extends LitElement {
@@ -130,7 +133,7 @@ export class NsbProjects extends LitElement {
   }
 
   private renderAdd() {
-    return html`<nsb-button variant="filled" @click=${() => this.fire("nsb-open-folder", null)}>${barIcon("plus")}Add project</nsb-button>`;
+    return addProjectMenu(html`<nsb-button slot="trigger" variant="filled">${barIcon("plus")}Add project</nsb-button>`);
   }
 
   private renderRow(p: ProjectRow) {
@@ -138,7 +141,7 @@ export class NsbProjects extends LitElement {
     const kept = keptBy(p);
     return html`<tr data-path=${p.path}>
       <td><button class="link" title="Open ${p.path} in the Workspace" ?disabled=${!p.exists} @click=${() => this.fire("nsb-open-project", p.path)}>${p.name}</button></td>
-      <td class="folder" title=${p.path}>${p.path}</td>
+      <td class="folder" title=${p.address ? `${p.address}, copied to ${p.path}` : p.path}>${p.address ? shortAddress(p.address) : p.path}</td>
       ${p.exists ? html`<td title=${p.branch ?? nothing}>${p.branch ?? html`<span class="muted">—</span>`}</td>` : html`<td class="gone">Folder not found</td>`}
       ${n === 0 ? html`<td class="muted">—</td>` : html`<td title=${p.sandboxes.join(", ")}>${n}</td>`}
       <td>${(p.last_used_ms > 0 ? ago(p.last_used_ms, Date.now()) : null) ?? html`<span class="muted">—</span>`}</td>
@@ -162,14 +165,14 @@ export class NsbProjects extends LitElement {
     if (rows.length === 0) {
       return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <h3>No projects yet</h3>
-        <p>A project is a folder on this computer. Add one, and start sandboxes that work on it.</p>
+        <p>A project is a folder on this computer or a Git repository. Add one, and start sandboxes that work on it.</p>
         ${this.renderAdd()}
       </div>`;
     }
     return html`<table aria-label="Projects">
       <colgroup>${COLUMNS.map((w) => html`<col class=${w} />`)}</colgroup>
       <thead>
-        <tr><th>Project</th><th class="folder">Folder</th><th>Branch</th><th>Sandboxes</th><th>Last used</th><th></th></tr>
+        <tr><th>Project</th><th class="folder">Folder or repository</th><th>Branch</th><th>Sandboxes</th><th>Last used</th><th></th></tr>
       </thead>
       <tbody>${this.pages.rows(rows).map((p) => this.renderRow(p))}</tbody>
     </table>`;
@@ -180,7 +183,7 @@ export class NsbProjects extends LitElement {
     return html`
       <div class="pagehead">
         <h2>Projects</h2>
-        ${rows.length > 0 ? html`<span class="sub">${rows.length} folder${rows.length === 1 ? "" : "s"}</span><div class="r">${this.renderAdd()}</div>` : nothing}
+        ${rows.length > 0 ? html`<span class="sub">${rows.length} project${rows.length === 1 ? "" : "s"}</span><div class="r">${this.renderAdd()}</div>` : nothing}
       </div>
       ${this.error !== null ? html`<div class="notice" role="alert">Could not load the projects: ${this.error}</div>` : nothing}
       <section class="panel"><div class="tablewrap">${this.renderBody(rows)}</div>${this.pages.render()}</section>

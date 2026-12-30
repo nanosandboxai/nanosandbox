@@ -12,6 +12,7 @@ import type { SettingsSection } from "../settings-search";
 import { boxSizing } from "../styles/shared";
 import { projectRows } from "../projects";
 import { ICONS, kitIcon } from "./icons";
+import { addProjectMenu } from "./add-project";
 import "./nsb-notifications";
 
 export type ViewKey =
@@ -62,7 +63,7 @@ const TOP = 2;
  * `nsb-navigate` (detail: ViewKey), `nsb-open-section` (detail: a Settings
  * section), `nsb-open-palette` (detail: ""), `nsb-open-sandbox` / `nsb-open-pane`
  * (detail: the sandbox's name), `nsb-open-project` (detail: its path),
- * `nsb-open-folder`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
+ * `nsb-open-folder`, `nsb-add-repository`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
  */
 export class NsbRail extends LitElement {
   static properties = {
@@ -455,7 +456,7 @@ export class NsbRail extends LitElement {
     const on = this.active === "projects";
     return html`<div class="line${on ? " on" : ""}">
       <button title="Projects" aria-current=${on ? "page" : "false"} @click=${() => this.select("projects")}>${this.icon(ICONS.folder)}<span>Projects</span></button>
-      <button class="act" title="Add project" aria-label="Add project" @click=${() => this.fire("nsb-open-folder", null)}>${this.icon(ICONS.plus)}</button>
+      ${addProjectMenu(html`<button slot="trigger" class="act" title="Add project" aria-label="Add project">${this.icon(ICONS.plus)}</button>`)}
       <button class="act" title=${open ? "Fold projects" : "Unfold projects"} aria-label="Project list" aria-expanded=${open} @click=${() => this.fold("projects")}>${this.icon(ICONS.down, "tw")}</button>
     </div>`;
   }

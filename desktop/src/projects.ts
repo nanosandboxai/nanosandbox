@@ -18,6 +18,11 @@ export function projectName(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
+/** A repository's address as the page shows it: without `https://` and `.git`. */
+export function shortAddress(address: string): string {
+  return address.replace(/^https:\/\//, "").replace(/\.git\/?$/, "");
+}
+
 /** The known projects in their order, then the folders that only sandboxes name. */
 export function projectRows(projects: readonly ProjectEntry[], sandboxes: readonly SandboxRow[]): ProjectRow[] {
   const names = new Map<string, string[]>();
@@ -26,7 +31,7 @@ export function projectRows(projects: readonly ProjectEntry[], sandboxes: readon
   const listed = new Set(projects.map((p) => p.path));
   const others = [...names]
     .filter(([path]) => !listed.has(path))
-    .map(([path, own]) => ({ path, name: projectName(path), branch: null, exists: true, last_used_ms: 0, sandboxes: own, known: false }));
+    .map(([path, own]) => ({ path, name: projectName(path), branch: null, exists: true, address: null, last_used_ms: 0, sandboxes: own, known: false }));
   return [...known, ...others];
 }
 

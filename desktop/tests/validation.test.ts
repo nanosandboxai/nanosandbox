@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
 import { entryNameError, validVariable } from "../src/env-vars";
-import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gbToMb, gitAddressName, hostLimits, mbToGb, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -22,6 +22,8 @@ function rule(field: string): FieldRules {
       return RULES.name;
     case "branch":
       return RULES.branch;
+    case "git_address":
+      return RULES.gitAddress;
     case "model":
       return RULES.model;
     case "env_key":
@@ -120,5 +122,12 @@ describe("store entry Name and Variable", () => {
     expect(validVariable("1KEY")).toBe(false);
     expect(validVariable("PATH")).toBe(false);
     expect(validVariable("A".repeat(129))).toBe(false);
+  });
+});
+
+describe("gitAddressName", () => {
+  it("is_the_repositorys_own_name", () => {
+    const names = ["https://github.com/acme/web.git", "git@github.com:acme/my.app/", "work:shop", "https://git.example.test/a/.dot repo", "https://git.example.test/a/.w%20x", "nonsense"].map(gitAddressName);
+    expect(names).toEqual(["web", "my.app", "shop", "", "w-20x", ""]);
   });
 });
