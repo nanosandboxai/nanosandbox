@@ -89,22 +89,16 @@ export function convertTimeout(text: string, from: TimeoutUnit, to: TimeoutUnit)
   return Math.abs(v * UNIT_SECS[to] - secs) < 1e-6 ? String(v) : null;
 }
 
-/** The Resources group's one line while it is closed: "2 vCPU · 4 GB · no timeout". */
-export function resourcesSummary(cpus: string, memoryGb: string, timeout: string, unit: TimeoutUnit): string {
-  const t = timeout.trim() === "" ? "no timeout" : `${timeout} ${timeout === "1" ? unit.slice(0, -1) : unit}`;
-  return `${cpus} vCPU · ${memoryGb} GB · ${t}`;
-}
-
 /**
  * What the form holds that the `/add` line can't say (it has no flag for
- * it): vCPUs or memory other than the agent's own, and picked or left-out
+ * it): a size other than the agent's own, and picked or left-out
  * store entries, skills, MCP servers or artifacts, and the home chosen when the project's
  * is in use. Empty when the line is the whole request.
  */
 export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefined): string[] {
   const out: string[] = [];
-  if (agent && req.cpus !== null && req.cpus !== agent.cpus) out.push("vCPUs");
-  if (agent && req.memory_mb !== null && req.memory_mb !== agent.memory_mb) out.push("memory");
+  const other = (mine: number | null, own: number) => mine !== null && mine !== own;
+  if (agent && (other(req.cpus, agent.cpus) || other(req.memory_mb, agent.memory_mb))) out.push("size");
   if (req.picks.picked.length > 0 || req.picks.excluded.length > 0) out.push("secrets & variables picked here");
   if (req.skills.picked.length > 0 || req.skills.excluded.length > 0) out.push("skills picked here");
   if (req.mcp.picked.length > 0 || req.mcp.excluded.length > 0) out.push("MCP servers picked here");
@@ -179,12 +173,12 @@ export function projectIsGit(info: string | null): boolean | null {
   return info !== "no git";
 }
 
-/** Start with: a project, or nothing. */
+/** Start with: nothing, or a project. */
 export const STARTS = [
-  { value: "project", label: "Project" },
-  { value: "empty", label: "Empty sandbox" }
+  { value: "empty", label: "Empty sandbox" },
+  { value: "project", label: "Project" }
 ];
-export const EMPTY_HELP = "No folder and no repository: the agent starts in an empty sandbox. What it makes there is gone when the sandbox is deleted, unless you save it first.";
+export const EMPTY_HELP = "The agent starts with none of your files. What it makes is gone when you delete the sandbox, unless you save it first.";
 
 /** The Project as segments: Git repo (off for a folder with no git repository) | Folder. */
 export function projectModes(git: boolean | null): { value: string; label: string; disabled?: boolean }[] {

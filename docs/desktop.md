@@ -1407,8 +1407,10 @@ window controls at its left end. Per platform:
   WebView and the full-screen reveal stay dark), minimum 900×600. The
   window keeps **macOS's own traffic lights** (close, minimise, zoom with
   the system's Fill, tiling and full-screen menu on hover), placed in the
-  title bar where the app's dots would be (`trafficLightPosition` x 14,
-  y 11, centred in the 34 px bar); the WebView draws no dots there and
+  title bar where the app's dots would be (`trafficLightPosition` x 14) and
+  centred in the 34 px bar: AppKit's button size and offset change with macOS,
+  so `window_menu::create_window` reads them and makes the window itself
+  (`create: false`, y 19 is macOS 26's); the WebView draws no dots there and
   keeps their 60 px empty (`window_native_controls` → `nsb-window-controls`
   `native`).
 
@@ -1540,14 +1542,13 @@ Every choice is saved by the Rust core to `settings.json` (see
 [Persistence](#persistence)).
 
 - **Sandboxes** (the defaults; formerly *Sandbox defaults*) — what the New sandbox sheet starts with: default agent,
-  default model per agent (from the provider catalog), vCPUs, memory, timeout,
+  default model per agent (from the provider catalog), size, timeout,
   permissions (`default` / `accept-edits` / `allow-all`, the levels
   `/add --permissions` takes) and the project (*Last used*: the title line's
   selection, else the focused pane's or the most recent project; *Ask*: none
-  unless the title line has one selected). Blank resources use each agent's
-  built-in values. vCPUs, memory and timeout follow the [field
-  validation](desktop-ui.md#field-validation) rules (vCPUs up to the host's
-  CPUs, memory up to its RAM in 0.5 GB steps): an invalid value shows its
+  unless the title line has one selected). A [size](#sandbox-sizes)
+  saves its two numbers; the timeout follows the [field
+  validation](desktop-ui.md#field-validation) rules: an invalid value shows its
   reason under the field and is not saved. The sheet can override every value per sandbox, and doing
   so never changes the saved defaults. *Reset defaults* clears
   them. The app has no other create knobs (network policy, …) because `/add`
@@ -3661,32 +3662,48 @@ the new pane; off with the reason under it when it can't run), and
 and the ticks go back. A sandbox the app did not create shows a note
 instead of the picker.
 
+### Sandbox sizes
+
+A sandbox's size says how much of this computer it may use. There are three,
+in New sandbox (*Resources*) and in Settings → Sandboxes, where the one New
+sandbox starts with is saved:
+
+| Size | vCPUs | Memory | For |
+|---|---|---|---|
+| **Small** | 1 | 2 GB | Quick fixes and scripts. New sandbox starts with it. |
+| **Standard** | 2 | 4 GB | Most projects. |
+| **Large** | 4 | 8 GB | Big builds and test runs. |
+
+- The app shows a size's name and what it is for, not its numbers. They are
+  here (in code: `src/sizes.ts`).
+- A size bigger than this computer (its CPUs or its memory) can't be picked.
+- Sandboxes and settings with other numbers keep them: ones saved before there
+  were only three sizes, or a sandbox made with the CLI. In New sandbox and in
+  Settings none of the three is then marked, and the line under them says that
+  the saved size is a custom one. Picking one of the three overwrites it. When
+  only one number is saved, the other is the agent's own.
+- Saved numbers above what this computer has turn Create off until a smaller
+  size is picked. Saved memory is first rounded to 0.5 GB steps and lowered to
+  this computer's memory, with a note under Size.
+- A sandbox keeps its size for its whole life. Its Overview shows the name with
+  the numbers it really has, or *Custom (8 vCPU, 16 GB)* when no size has them.
+
 ### Project as: Git repo or Folder
 
 The sheet has no step labels: its fields are in titled groups, top to
 bottom (the Tab order follows): **Agent** (the cards, Model) · **Project**
 (the folder, Project as, Branch) · **Run** (Mode, the Prompt in Headless,
-Name, Permissions) · **Resources** (Size, vCPUs, Memory, Timeout, each with its own
+Name, Permissions) · **Resources** (Size, Timeout, each with its own
 label) · **Credentials** · **Secrets & variables**. The groups scroll inside
 the sheet; the header, the `/add` line, the error box and the buttons stay
 in view, and ⌘↵ creates, Esc closes. Every line is aligned (the skill's
 §3a, checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px, also for the
 panel's Env sheet): Project and *Choose folder*, Timeout and its unit share
-one height and centre; *Edit*, *Open Provider keys* (on its message's line),
+one height and centre; *Open Provider keys* (on its message's line),
 *New secret* / *New variable* and *Load .env file* are centred on their line
 and end on the section's right edge; titles, labels, the picker's tables and
-the Credentials box start on one left edge. **Resources** starts with
-**Size** (`src/sizes.ts`): Small (1 vCPU, 2 GB), Standard (2 vCPU, 4 GB), Large
-(4 vCPU, 8 GB), Extra large (8 vCPU, 16 GB), 2X large (16 vCPU, 32 GB), or Custom for any other numbers. A name needs both numbers to
-match, fills both in, and is off when this computer has less. Below it is one line ("2 vCPU ·
-2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
-until it is opened, and opens by itself when a value breaks its rule, has a
-note (an adjusted saved memory, less free than asked) or differs from the
-defaults (Settings → Sandboxes, else the agent's own) without being a named
-size; Custom opens the fields too. Once open (by Edit,
-by itself, or by typing in it) it stays open for this sheet, so a field
-never hides while it is typed in; closed, its fields stay in the page,
-hidden and out of the Tab order. The text fields that commit on `change`
+the Credentials box start on one left edge. **Resources** is **Size** and
+**Timeout**. See [Sandbox sizes](#sandbox-sizes). The text fields that commit on `change`
 (Model, Project, Branch, Prompt, Name) bind their value without `live()`, so
 a render while one is typed in (an `agent_check` answer) never puts the last
 committed value back. **Project** is
@@ -3765,9 +3782,8 @@ repository in <folder> — the sandbox works in the folder directly".
   a typed name follows the name rule (`RULES.name` / `validation::name`) and
   one in use shows "A sandbox named <name> already exists" under the field
   (from `agent_check`).
-- **vCPUs / Memory** start at Settings → Sandboxes, else the agent's own.
-  Switching the agent moves only the fields not typed in this sheet: a value
-  typed here (valid or not) stays as typed.
+- **Size** starts at Settings → Sandboxes, else *Small*, for every agent. A size
+  picked in this sheet stays when the agent changes.
 - **Timeout**: a number with a unit (*seconds* / *minutes* / *hours*;
   placeholder "No timeout" = none). The request still sends seconds
   (`timeout_secs`); a saved default shows in the largest unit it is a whole
@@ -3834,15 +3850,15 @@ repository in <folder> — the sandbox works in the folder directly".
   sheet with names would still send them, its unfound names listed above
   the buttons.
 - **The `/add` line** stays copyable when the form holds something `/add` has
-  no flag for, and a line under it names what is left out: vCPUs or memory
+  no flag for, and a line under it names what is left out: a size
   other than the agent's own, and secrets & variables picked (or left out)
-  here ("Not in the /add line (no flag for it): vCPUs, memory"). A form with
+  here ("Not in the /add line (no flag for it): size"). A form with
   no `/add` line at all (Folder, a value with spaces) still shows only its
   note, with Copy off.
 
-**Start with** is *Project* or *Empty sandbox*. The second means no folder, no repository
-and no branch: the agent, with a task or without, starts in an empty sandbox.
-*Project* brings the folder back that was there.
+**Start with** is *Empty sandbox* or *Project*, and *Project* is picked when the
+form opens. An empty sandbox has no folder, no repository and no branch: the agent
+starts in it with a task or without. *Project* brings the folder back that was there.
 
 #### The project's home
 
@@ -3918,7 +3934,7 @@ through it too) with the same words:
   page." (`agent_check` → `sandbox_skills::check_picks`, the same words as
   `prepare_create`), listed above the buttons.
 - **Permissions**: "Permissions: Use default, accept-edits or allow-all".
-- **vCPUs / Memory** over what running sandboxes leave of the admission
+- **Size** over what running sandboxes leave of the admission
   budget (`nanosb_host::capacity`: budget minus live usage): a note under the
   field ("Running sandboxes leave 2 vCPUs free — it may not start until one
   stops"); Create stays on (admission decides at start).
@@ -4920,7 +4936,7 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
     failed run adds its reason).
   - The details: Image; Project (the folder with `~`; a click copies the
     full path and notifies "Path copied"; the branch and "mounted at" the
-    guest workdir under it); Resources ("Standard · 2 vCPU · 4 GB · no timeout"; no name for other sizes);
+    guest workdir under it); Resources ("Standard · 2 vCPU · 4 GB · no timeout", or "Custom (8 vCPU, 16 GB) · no timeout");
     Ports; Labels folded (remembered as `sandboxes.labels`) with their count.
   - **Recent logs:** the last 20 lines, re-read every 5 s while a running
     sandbox's Overview shows, from the log file when no supervisor answers

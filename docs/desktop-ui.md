@@ -108,8 +108,8 @@ right edge. Switches and checkboxes sit at the right end; buttons align right.
 Screens set no width of their own on these controls. Several input controls in
 one row break the edge: give each its own row (the terminal's *Cursor* and
 *Cursor blink*). A number field right-aligns its placeholder ("Agent default",
-"No timeout") and its value alike, next to the unit, a muted suffix ("vCPU",
-"GB", "seconds"), so nothing moves when you type or clear it.
+"No timeout") and its value alike, next to the unit, a muted suffix
+("seconds"), so nothing moves when you type or clear it.
 Hand-rolled form grids (the New sandbox sheet) fill one field column, so their
 controls share a left and right edge too.
 
@@ -202,7 +202,7 @@ form uses it; the backend checks the same values again in
   `<!-- free text: <reason> -->`. `desktop/tests/ui-rules.test.ts` fails on a
   field with neither.
 - **Wrong characters never get in.** The field blocks them while typing
-  (letters in vCPUs do nothing); pasted text is filtered and a short note says
+  (letters in Timeout do nothing); pasted text is filtered and a short note says
   characters were left out.
 - **The reason shows under the field**, once you leave it or press the
   form's button: "Use a value from 1 to 10", "Use steps of 0.5", "Can't
@@ -215,8 +215,7 @@ form uses it; the backend checks the same values again in
 
 | Field | Rule |
 |---|---|
-| vCPUs | integer 1 … the host's CPUs |
-| Memory (GB) | decimal (a `,` is the separator), step 0.5, 0.5 … the host's RAM; a saved or agent value off the step or above the RAM is adjusted, with a note under the field |
+| Size | one of three, off when this computer has less ([Sandbox sizes](desktop.md#sandbox-sizes)) |
 | Timeout (s) | integer ≥ 1 (blank = none) |
 | Scrollback | integer 1,000 … 100,000 |
 | Shared volume size (GB) | integer 1 … 1,024 |

@@ -20,7 +20,6 @@ import {
   convertTimeout,
   visibleAgents
 } from "../src/new-agent";
-import { gbToMb, mbToGb } from "../src/validation";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
 
@@ -53,9 +52,6 @@ describe("new agent sheet helpers", () => {
   });
 
   it("converts_fields", () => {
-    expect(mbToGb(2048)).toBe("2");
-    expect(mbToGb(2560)).toBe("2.5");
-    expect(gbToMb("2.5")).toBe(2560);
     expect(emptyRequest("claude")).toMatchObject({ agent: "claude", use_env: [], headless_prompt: null });
     expect(ago(0, 1)).toBeNull();
     expect(ago(1_000, 1_000 + 3 * 86_400_000)).toBe("3d ago");
@@ -100,8 +96,8 @@ describe("new sandbox sheet wording and units", () => {
     expect(addLineLeavesOut(req, a)).toEqual([]);
     expect(addLineNote([])).toBe("");
     const more = { ...req, cpus: 4, memory_mb: 4096, picks: { picked: ["s1"], excluded: [] } };
-    expect(addLineLeavesOut(more, a)).toEqual(["vCPUs", "memory", "secrets & variables picked here"]);
-    expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): vCPUs, memory, secrets & variables picked here");
+    expect(addLineLeavesOut(more, a)).toEqual(["size", "secrets & variables picked here"]);
+    expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): size, secrets & variables picked here");
     // Skills picked or left out here are not in the line either.
     expect(addLineLeavesOut({ ...req, skills: { picked: [], excluded: ["k1"] } }, a)).toEqual(["skills picked here"]);
     expect(addLineLeavesOut({ ...req, mcp: { picked: ["m1"], excluded: [] } }, a)).toEqual(["MCP servers picked here"]);

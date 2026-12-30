@@ -336,30 +336,15 @@ class RulesDirective extends Directive {
 
 export const fieldRules = directive(RulesDirective);
 
-/** `"2.5"` GB → `2560` MiB (the text passed `RULES.memoryGb`). */
-export function gbToMb(text: string): number {
-  return Math.round(Number(text) * 1024);
-}
-
-/** `2048` MiB → `"2"` (GB shown in a memory field). */
-export function mbToGb(mb: number): string {
-  const gb = mb / 1024;
-  return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 2) / 2);
-}
-
 /**
- * A memory value (MiB, e.g. a saved default or the agent's own) as the
- * memory field can hold it: rounded to the 0.5 GB step and kept within
- * 0.5 … `maxGb` (the host's RAM; null: unknown). `note` says what changed
- * ("" when nothing did), so the change is visible, never silent.
+ * A saved memory value (MiB) as a sandbox can have it: rounded to the 0.5 GB
+ * step and kept within 0.5 … `maxGb` (the host's RAM; null: unknown). `note`
+ * says that it was changed ("" when it was not), so it is never silent.
  */
-export function normalizeMemory(mb: number, maxGb: number | null): { text: string; mb: number; note: string } {
+export function normalizeMemory(mb: number, maxGb: number | null): { mb: number; note: string } {
   const stepped = Math.round((mb / 1024) * 2) / 2;
-  const gb = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped));
-  const text = String(gb);
-  const out = gbToMb(text);
-  const was = Number((mb / 1024).toFixed(2));
-  return { text, mb: out, note: out === mb ? "" : `Set to ${gb} GB (was ${was} GB): memory goes in 0.5 GB steps up to this computer's RAM` };
+  const out = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped)) * 1024;
+  return { mb: out, note: out === mb ? "" : "The saved memory was adjusted to what this computer can give." };
 }
 
 /** A field's text as a number, or null when blank (the text passed its rule). */

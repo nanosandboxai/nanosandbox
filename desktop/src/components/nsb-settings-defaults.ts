@@ -9,7 +9,8 @@ import type { ProjectDefault } from "../ipc/bindings/ProjectDefault";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsPatch } from "../ipc/settings";
 import { PERMISSIONS } from "../new-agent";
-import { RULES, fieldRules, gbToMb, mbToGb, numberOrNull, problem, type FieldRules } from "../validation";
+import { RULES, fieldRules, hostLimits, numberOrNull, problem, type FieldRules } from "../validation";
+import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
 import { defaultSettings, patchSettings, settingsNotices } from "../settings";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/segmented";
@@ -169,21 +170,26 @@ export class NsbSettingsDefaults extends LitElement {
   private renderResources() {
     const d = this.settings.defaults;
     const q = this.query;
+    const size = d.cpus === null && d.memory_mb === null ? DEFAULT_SIZE.name : sizeName(d.cpus, d.memory_mb);
     const permissions: SelectOption[] = PERMISSIONS.map((p) => ({ value: p, label: p }));
     return html`<nsb-card
       role="region"
       aria-label="Resources & policy"
       heading="Resources & policy"
-      hint="Blank uses each agent's built-in value."
+      hint="How much a new sandbox gets, how long it runs and what its agent may do."
       class=${cardHit("defaults", "Resources & policy", q)}
       data-setting="Resources & policy"
     >
       ${cardHeading("defaults", "Resources & policy", q)}
-      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "Agent default", "vCPU", RULES.cpus(), (t, restore) =>
-        void this.save({ defaults: { cpus: numberOrNull(t) } }, "vCPUs", restore)
-      )}
-      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "Agent default", "GB", RULES.memoryGb(), (t, restore) =>
-        void this.save({ defaults: { memory_mb: t.trim() === "" ? null : gbToMb(t) } }, "memory", restore)
+      ${findRow(
+        "defaults",
+        "Size",
+        q,
+        html`<nsb-segmented id="size" label="Size" .options=${sizeOptions(hostLimits())} .value=${live(size)} @change=${(e: CustomEvent<ValueDetail>) => {
+          const s = SIZES.find((x) => x.name === e.detail.value);
+          if (s) void this.save({ defaults: { cpus: s.cpus, memory_mb: s.memory_mb } }, "size");
+        }}></nsb-segmented>`,
+        sizeHelp(size)
       )}
       ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "No timeout", "seconds", RULES.timeout, (t, restore) =>
         void this.save({ defaults: { timeout_secs: numberOrNull(t) } }, "timeout", restore)

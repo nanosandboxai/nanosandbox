@@ -246,10 +246,10 @@ for (const theme of ["dark", "light"]) {
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     let checked = 0;
     // Each section's input-type controls (Sandboxes: agent, project, the stub
-    // catalog's 4 models, vCPUs, memory, timeout, permissions; Terminal &
+    // catalog's 4 models, size, timeout, permissions; Terminal &
     // appearance: theme, layout, font size, scrollback, cursor).
     const sections: [string, number][] = [
-      ["Sandboxes", 10],
+      ["Sandboxes", 9],
       ["Runtime & storage", 0],
       ["Terminal & appearance", 5]
     ];
@@ -268,7 +268,7 @@ for (const theme of ["dark", "light"]) {
         }
       }
     }
-    expect(checked).toBe(15);
+    expect(checked).toBe(14);
   });
 }
 
@@ -328,21 +328,18 @@ test("parity_settings_keys_light", async ({ page }) => {
 
 test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   const view = await openSettings(page, "defaults");
-  const cpus = view.getByRole("spinbutton", { name: "vCPUs" });
-  await cpus.pressSequentially("x");
-  await expect(cpus).toHaveValue("");
-  for (const v of ["0", "999"]) {
-    await cpus.fill(v);
-    await cpus.press("Tab");
-    await expect(view.locator("nsb-text-field#cpus")).toContainText("Use a value from 1 to 10");
-    await expect(cpus).toHaveAttribute("aria-invalid", "true");
-  }
-  // Nothing was saved: New sandbox still starts from the agent's own vCPUs.
+  const timeout = view.getByRole("spinbutton", { name: "Timeout" });
+  await timeout.pressSequentially("x");
+  await expect(timeout).toHaveValue("");
+  await timeout.fill("0");
+  await timeout.press("Tab");
+  await expect(view.locator("nsb-text-field#timeout")).toContainText("Use a value from 1");
+  await expect(timeout).toHaveAttribute("aria-invalid", "true");
+  // The size is saved, the timeout was not: New sandbox starts from both.
+  await view.getByRole("radio", { name: "Large", exact: true }).click();
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  // Resources start as their one-line summary: the agent's own 2 vCPUs.
-  await expect(page.locator("nsb-new-agent section.grp.resources .rsum")).toContainText("2 vCPU · ");
-  await sheet.getByRole("button", { name: "Edit resources" }).click();
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toHaveValue("2");
+  await expect(sheet.getByRole("radio", { name: "Large", exact: true })).toBeChecked();
+  await expect(sheet.getByRole("spinbutton", { name: "Timeout", exact: true })).toHaveValue("");
 });

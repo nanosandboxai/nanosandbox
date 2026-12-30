@@ -158,6 +158,9 @@ pub fn run() {
         // `plugins.updater.pubkey` is only there because the plugin needs one.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            // First, as Tauri does with the windows it makes from the config.
+            #[cfg(target_os = "macos")]
+            window_menu::create_window(app.handle())?;
             // The desktop owns the runtime's lifecycle: install the bundled
             // runtime into its version folder, start the helper, supervise
             // it (runtime_sup). An explicit NANOSB_RUNTIME_DIR is used as is.

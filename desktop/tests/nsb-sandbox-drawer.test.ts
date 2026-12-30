@@ -508,6 +508,14 @@ describe("a stop that saves its work", () => {
 });
 
 describe("drawer helpers", () => {
+  it("names_the_size_and_shows_other_numbers_as_custom", async () => {
+    const { resourcesText } = await import("../src/sandbox-drawer");
+    const line = (cpus: number | null, memory_mb: number | null) => resourcesText({ cpus, memory_mb, timeout_secs: 0 } as SandboxDetails);
+    expect(line(2, 4096)).toBe("Standard · 2 vCPU · 4 GB · no timeout");
+    expect(line(8, 16384)).toBe("Custom (8 vCPU, 16 GB) · no timeout");
+    expect(line(8, null)).toBe("8 vCPU · no timeout");
+  });
+
   it("formats_paths_sizes_and_lines", () => {
     expect(drawerLib.parentPath("/a/b/")).toBe("/a");
     expect(drawerLib.parentPath("/a")).toBe("/");

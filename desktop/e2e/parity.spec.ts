@@ -607,7 +607,7 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/new-model-open-app.png" });
   });
 
-  // Sketch 3e: Resources opened (vCPUs out of range, a 2 hour timeout), a
+  // Sketch 3e: Resources (Standard, a 2 hour timeout), a
   // headless Goose with no key (Credentials: Needs one of, Create off).
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
@@ -618,18 +618,14 @@ test.describe("parity", () => {
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
     await sheet.getByRole("textbox", { name: "Prompt" }).fill("bump deps and run the tests");
     await sheet.getByRole("textbox", { name: "Name" }).fill("deps-bump");
-    await sheet.getByRole("button", { name: "Edit resources" }).click();
-    await sheet.getByRole("spinbutton", { name: "vCPUs" }).fill("12");
-    await sheet.getByRole("spinbutton", { name: "Memory (GB)" }).fill("4");
+    await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
     await sheet.getByRole("spinbutton", { name: "Timeout", exact: true }).fill("2");
     await sheet.getByRole("combobox", { name: "Timeout unit" }).click();
     await page.getByRole("option", { name: "hours" }).click();
-    await sheet.getByRole("spinbutton", { name: "vCPUs" }).focus();
-    await page.keyboard.press("Tab");
     await page.locator("nsb-new-agent").evaluate((el) => {
-      const run = el.shadowRoot?.querySelector<HTMLElement>("section.grp.run");
+      const resources = el.shadowRoot?.querySelector<HTMLElement>("section.grp.resources");
       const body = el.shadowRoot?.querySelector<HTMLElement>(".body");
-      if (run && body) body.scrollTop = run.offsetTop - body.offsetTop;
+      if (resources && body) body.scrollTop = resources.offsetTop - body.offsetTop;
     });
     await page.waitForTimeout(600);
     await page.screenshot({ path: "design/parity/new-res-app.png" });

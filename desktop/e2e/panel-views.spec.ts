@@ -99,6 +99,6 @@ test("details_say_what_the_sandbox_is_made_of", async ({ page }) => {
   await open(page);
   const details = page.locator("nsb-ws-drawer nsb-panel-details");
   await details.getByRole("button", { name: /^Details/ }).click();
-  await expect(details.locator("dl")).toContainText("2 vCPU · 2 GB");
+  await expect(details.locator("dl")).toContainText("Custom (2 vCPU, 2 GB)");
   await expect(details.locator("dl")).toContainText("claude-a3f9c1");
 });

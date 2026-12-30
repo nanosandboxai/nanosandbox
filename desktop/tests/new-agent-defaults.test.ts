@@ -96,7 +96,6 @@ describe("new sandbox defaults", () => {
       defaults({ agent: "codex", models: { codex: "gpt-5.4-mini", claude: "claude-sonnet-4-5" }, cpus: 6, memory_mb: 8192, timeout_secs: 900, permissions: "accept-edits" })
     );
     expect(el.req).toMatchObject({ agent: "codex", model: "gpt-5.4-mini", cpus: 6, memory_mb: 8192, timeout_secs: 900, permissions: "accept-edits" });
-    expect(el.memoryGb).toBe("8");
     // Another agent takes its own default model; the global resources stay.
     el.shadowRoot?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="false"]')?.click();
     await el.updateComplete;
@@ -105,28 +104,23 @@ describe("new sandbox defaults", () => {
 
   it("built_in_values_without_defaults", async () => {
     const el = await mount(defaults());
-    expect(el.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2, memory_mb: 2048, timeout_secs: null, permissions: null });
+    expect(el.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 1, memory_mb: 2048, timeout_secs: null, permissions: null });
     const none = await mount(null);
-    expect(none.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2 });
+    expect(none.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 1, memory_mb: 2048 });
   });
 
-  it("a_saved_memory_off_the_step_is_adjusted_visibly_and_the_request_matches_the_field", async () => {
+  it("a_saved_memory_off_the_step_is_adjusted_visibly", async () => {
     setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
     try {
       const el = await mount(defaults({ memory_mb: 3000 }));
-      // What Create sends is what the field shows: 3 GB, not the raw 3000 MiB.
-      expect([el.memoryGb, el.req.memory_mb]).toEqual(["3", 3072]);
-      expect(el.memoryNote).toBe("Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM");
-      const field = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#memory");
-      expect(field?.help).toBe(el.memoryNote);
+      expect(el.req.memory_mb).toBe(3072);
+      expect(el.memoryNote).toBe("The saved memory was adjusted to what this computer can give.");
+      expect(el.shadowRoot?.querySelector(".grp.resources .help.note")?.textContent).toBe(el.memoryNote);
       expect(el.fieldErrors()).toEqual([]);
       // Above this computer's RAM: down to it, said so.
       const big = await mount(defaults({ memory_mb: 64 * 1024 }));
-      expect([big.memoryGb, big.req.memory_mb]).toEqual(["16", 16 * 1024]);
-      expect(big.memoryNote).toContain("was 64 GB");
-      // A request that still differs from the field is caught.
-      big.req = { ...big.req, memory_mb: 3000 };
-      expect(big.fieldErrors()).toEqual(["Memory: Use steps of 0.5"]);
+      expect(big.req.memory_mb).toBe(16 * 1024);
+      expect(big.memoryNote).not.toBe("");
     } finally {
       setHostLimits(null);
     }
@@ -160,16 +154,13 @@ describe("new sandbox defaults", () => {
       if (!input) throw new Error(`no ${sel} field`);
       return input;
     };
-    const cpus = inner("#cpus");
-    cpus.value = "1";
-    cpus.dispatchEvent(new Event("input"));
-    cpus.dispatchEvent(new Event("change"));
+    el.shadowRoot?.querySelector("#size")?.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
     const model = inner("#model");
     model.value = "gpt-5.4-mini";
     model.dispatchEvent(new Event("input"));
     model.dispatchEvent(new Event("blur"));
     await el.updateComplete;
-    expect(el.req).toMatchObject({ cpus: 1, model: "gpt-5.4-mini" });
+    expect(el.req).toMatchObject({ cpus: 4, memory_mb: 8192, model: "gpt-5.4-mini" });
     expect(JSON.stringify(d)).toBe(snapshot);
     expect(ipcCalls).not.toContain("settings_set");
   });
@@ -258,7 +249,7 @@ describe("project as git repo or folder", () => {
   const STATUS = (p: string) => (p.endsWith("/notes") ? "no git" : "git, clean");
   const seg = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#project-mode") ?? null;
   const branch = (el: El) => el.shadowRoot?.querySelector("#branch") ?? null;
-  const help = (el: El) => el.shadowRoot?.querySelector(".form > .help")?.textContent ?? null;
+  const help = (el: El) => el.shadowRoot?.querySelector(".grp.project .form > .help")?.textContent ?? null;
 
   it("a_git_project_defaults_to_git_repo_with_a_branch", async () => {
     const el = await mount(defaults(), { project: "/code/app" }, STATUS);
@@ -527,8 +518,8 @@ describe("checks before create", () => {
       ]
     };
     const el = await mount(defaults());
-    await vi.waitFor(() => expect(field<NsbTextField>(el, "nsb-text-field#cpus")?.help).toContain("leave 2 vCPUs free"));
-    expect(field<NsbTextField>(el, "nsb-text-field#memory")?.help).toContain("leave 1.5 GB free");
+    const shown = () => [...(el.shadowRoot?.querySelectorAll(".grp.resources .help.note") ?? [])].map((n) => n.textContent);
+    await vi.waitFor(() => expect(shown()).toEqual(check.notes.map((n) => n.message)));
     expect(create(el)?.disabled).toBe(false);
   });
 });
@@ -549,22 +540,14 @@ describe("sheet behaviour (phase 1)", () => {
     check = { errors: [], notes: [] };
   });
 
-  it("typed_vcpus_and_memory_survive_an_agent_switch_and_untouched_ones_follow", async () => {
+  it("a_picked_size_survives_an_agent_switch", async () => {
     const el = await mount(defaults());
-    await type(el, "nsb-text-field#cpus", "3");
     await pickAgent(el, "codex");
-    // vCPUs typed here stay; memory was not touched: codex's own 4 GB.
-    expect(el.req).toMatchObject({ agent: "codex", cpus: 3, memory_mb: 4096 });
-    expect(el.cpusText).toBe("3");
-    await type(el, "nsb-text-field#memory", "1.5");
+    // Every agent starts with the same size.
+    expect(el.req).toMatchObject({ agent: "codex", cpus: 1, memory_mb: 2048 });
+    await type(el, "#size", "Standard");
     await pickAgent(el, "claude");
-    expect(el.req).toMatchObject({ agent: "claude", cpus: 3, memory_mb: 1536 });
-    expect(el.memoryGb).toBe("1.5");
-    // A typed value that breaks its rule stays as typed through a switch.
-    await type(el, "nsb-text-field#cpus", "0");
-    await pickAgent(el, "codex");
-    expect(el.cpusText).toBe("0");
-    expect(el.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
+    expect(el.req).toMatchObject({ agent: "claude", cpus: 2, memory_mb: 4096 });
   });
 
   it("an_optional_name_uses_the_name_rule_and_the_duplicate_check", async () => {
@@ -687,9 +670,7 @@ describe("sheet behaviour (phase 1)", () => {
     const el = await mount(defaults());
     await vi.waitFor(() => expect(el.command).toBe("/add"));
     await el.updateComplete;
-    expect(q(el, ".cmdline .left-out")).toBeNull();
-    await type(el, "nsb-text-field#cpus", "5");
-    await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): vCPUs"));
+    await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): size"));
     expect(q<HTMLButtonElement>(el, ".cmdline button")?.disabled).toBe(false);
   });
 });
@@ -820,8 +801,6 @@ describe("credentials and --use-env names (phase 2)", () => {
 
 describe("layout in titled groups (phase 3)", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const summary = (el: El) => (q(el, ".rsum span")?.textContent ?? "").trim();
-  const fields = (el: El) => q<HTMLElement>(el, ".res-fields");
 
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
@@ -846,64 +825,53 @@ describe("layout in titled groups (phase 3)", () => {
     expect(q(el, "section.grp.run")?.getAttribute("aria-labelledby")).toBe("sec-run");
   });
 
-  it("resources_are_a_summary_with_edit_until_opened", async () => {
+  it("resources_are_a_size_and_a_timeout_without_numbers", async () => {
     const el = await mount(defaults());
-    expect(summary(el)).toBe("2 vCPU · 2 GB · no timeout");
-    expect(fields(el)?.hidden).toBe(true);
-    const edit = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".rsum nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Edit");
-    edit?.click();
-    await el.updateComplete;
-    expect(fields(el)?.hidden).toBe(false);
-    expect(q(el, ".rsum")).toBeNull();
-    // Each field has its own visible label.
-    expect([...(el.shadowRoot?.querySelectorAll(".res-fields > label") ?? [])].map((l) => l.textContent?.trim())).toEqual(["vCPUs", "Memory", "Timeout"]);
+    const res = q(el, "section.grp.resources")!;
+    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Timeout"]);
+    expect(q<NsbSegmented>(el, "#size")?.value).toBe("Small");
+    expect(q(el, ".help.size")?.textContent).toBe("Quick fixes and scripts.");
+    expect(res.textContent).not.toMatch(/[0-9]|vCPU|GB/);
   });
 
-  it("a_size_fills_in_both_numbers", async () => {
+  it("a_size_sets_both_numbers", async () => {
     setHostLimits({ cpu_count: 10, memory_total_bytes: 6 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
     try {
       const el = await mount(defaults());
       const size = q<NsbSegmented>(el, "#size")!;
-      const choose = async (value: string) => {
-        size.dispatchEvent(new CustomEvent("change", { detail: { value } }));
-        await el.updateComplete;
-      };
-      // The agent's own 2 vCPU and 2 GB have no name; Large needs more memory than there is.
-      expect(size.value).toBe("Custom");
-      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true], ["Extra large", true], ["2X large", true], ["Custom", false]]);
-      await choose("Small");
-      expect([el.req.cpus, el.req.memory_mb, size.value, summary(el)]).toEqual([1, 2048, "Small", "1 vCPU · 2 GB · no timeout"]);
-      expect(fields(el)?.hidden).toBe(true);
-      // Custom starts from the numbers that are there, and stays chosen.
-      await choose("Custom");
-      expect([el.req.cpus, el.req.memory_mb, size.value, fields(el)?.hidden]).toEqual([1, 2048, "Custom", false]);
-      await choose("Standard");
-      expect([el.cpusText, el.memoryGb, size.value]).toEqual(["2", "4", "Standard"]);
-      const type = async (id: string, value: string) => {
-        q(el, id)!.dispatchEvent(new CustomEvent("input", { detail: { value } }));
-        await el.updateComplete;
-        return size.value;
-      };
-      expect(await type("#cpus", "99")).toBe("Custom");
-      expect(await type("#cpus", "3")).toBe("Custom");
-      expect(await type("#cpus", "2")).toBe("Standard");
+      // Large needs more memory than there is.
+      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true]]);
+      size.dispatchEvent(new CustomEvent("change", { detail: { value: "Standard" } }));
+      await el.updateComplete;
+      expect([el.req.cpus, el.req.memory_mb, size.value, q(el, ".help.size")?.textContent]).toEqual([2, 4096, "Standard", "Most projects."]);
     } finally {
       setHostLimits(null);
     }
   });
 
-  it("resources_open_by_themselves_when_changed_from_the_defaults_or_invalid", async () => {
-    const saved = await mount(defaults({ cpus: 4, timeout_secs: 3600 }));
-    // The saved defaults are the defaults: still one line.
-    expect(summary(saved)).toBe("4 vCPU · 2 GB · 1 hour");
-    expect(fields(saved)?.hidden).toBe(true);
-    const changed = await mount(defaults(), { cpus: 6 });
-    expect(fields(changed)?.hidden).toBe(false);
+  it("other_saved_numbers_are_kept_until_a_size_is_picked", async () => {
+    const custom = await mount(defaults({ cpus: 6, memory_mb: 8192 }));
+    expect(custom.req).toMatchObject({ cpus: 6, memory_mb: 8192 });
+    expect(q(custom, ".help.size")?.textContent).toBe("A custom size, as it was saved. Pick a size to replace it.");
+    // Only one of the two saved: the other is still the agent's own.
+    const half = await mount(defaults({ cpus: 6 }));
+    expect(half.req).toMatchObject({ cpus: 6, memory_mb: 2048 });
+    const former = await mount(defaults({ cpus: 8, memory_mb: 16384 }));
+    expect(q(former, ".help.size")?.textContent).toBe("A custom size, as it was saved. Pick a size to replace it.");
+    q(former, "#size")!.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
+    await former.updateComplete;
+    expect([former.req.cpus, former.req.memory_mb, q(former, ".help.size")?.textContent]).toEqual([4, 8192, "Big builds and test runs."]);
+  });
+
+  it("a_saved_size_this_computer_is_too_small_for_blocks_create_until_another_is_picked", async () => {
     setHostLimits({ cpu_count: 4, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
     try {
-      const invalid = await mount(defaults({ cpus: 8 }));
-      expect(invalid.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
-      expect(fields(invalid)?.hidden).toBe(false);
+      const el = await mount(defaults({ cpus: 8, memory_mb: 16384 }));
+      expect(el.fieldErrors()).toEqual(["Size: This computer is too small for this size. Pick a smaller one."]);
+      expect(q(el, ".help.size.err")).not.toBeNull();
+      q(el, "#size")!.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
+      await el.updateComplete;
+      expect(el.fieldErrors()).toEqual([]);
     } finally {
       setHostLimits(null);
     }
@@ -912,23 +880,6 @@ describe("layout in titled groups (phase 3)", () => {
 
 describe("review fixes", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-
-  it("resources_that_opened_by_themselves_stay_open_while_typing", async () => {
-    setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
-    try {
-      // 64 GB saved on a 16 GB computer: adjusted with a note, so Resources open.
-      const el = await mount(defaults({ memory_mb: 64 * 1024 }));
-      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
-      const mem = q<NsbTextField>(el, "nsb-text-field#memory");
-      mem?.dispatchEvent(new CustomEvent("input", { detail: { value: "16" } }));
-      await el.updateComplete;
-      // The note is gone and the value is the default again: still open.
-      expect(el.memoryNote).toBe("");
-      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
-    } finally {
-      setHostLimits(null);
-    }
-  });
 
   it("only_the_pickers_own_change_sets_picks", async () => {
     const el = await mount(defaults());
@@ -998,16 +949,16 @@ describe("review fixes, round 2", () => {
 });
 
 describe("agent_check timing", () => {
-  it("typing_vcpus_asks_the_core_once_after_a_pause", async () => {
+  it("typing_asks_the_core_once_after_a_pause", async () => {
     const el = await mount(defaults());
     await new Promise((r) => setTimeout(r, 350));
     const before = ipcCalls.filter((c) => c === "agent_check").length;
-    const cpus = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    for (const v of ["1", "2", "3", "4"]) cpus?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
+    const timeout = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    for (const v of ["1", "2", "3", "4"]) timeout?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before);
     await new Promise((r) => setTimeout(r, 350));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before + 1);
-    expect(el.req.cpus).toBe(4);
+    expect(el.req.timeout_secs).toBe(240);
   });
 });
 

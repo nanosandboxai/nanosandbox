@@ -345,14 +345,16 @@ export function memText(mb: number): string {
   return `${Number((mb / 1024).toFixed(1))} GB`;
 }
 
-/** The Resources line: `2 vCPU · 4 GB · no timeout`, after the size's name when it has one; null when nothing is known. */
+/**
+ * The Resources line: `Standard · 2 vCPU · 4 GB · no timeout`, for numbers no
+ * size has `Custom (8 vCPU, 16 GB) · no timeout`; null when nothing is known.
+ */
 export function resourcesText(d: SandboxDetails | null): string | null {
   if (!d || (d.cpus === null && d.memory_mb === null && d.timeout_secs === null)) return null;
+  const numbers = [...(d.cpus !== null ? [`${d.cpus} vCPU`] : []), ...(d.memory_mb !== null ? [memText(d.memory_mb)] : [])];
   const name = sizeName(d.cpus, d.memory_mb);
   return [
-    ...(name === CUSTOM ? [] : [name]),
-    ...(d.cpus !== null ? [`${d.cpus} vCPU`] : []),
-    ...(d.memory_mb !== null ? [memText(d.memory_mb)] : []),
+    ...(name !== CUSTOM ? [name, ...numbers] : numbers.length === 2 ? [`${name} (${numbers.join(", ")})`] : numbers),
     ...(d.timeout_secs !== null ? [d.timeout_secs === 0 ? "no timeout" : `timeout ${span(d.timeout_secs * 1000)}`] : [])
   ].join(" · ");
 }

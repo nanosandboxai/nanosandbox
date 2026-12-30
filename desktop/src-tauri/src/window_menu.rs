@@ -216,6 +216,68 @@ pub fn window_zoom<R: tauri::Runtime>(
     done.map_err(|e| crate::error::ApiError::internal(format!("window zoom: {e}")))
 }
 
+/// Height of the bar at the window's top (`nsb-shell`'s first grid row), points.
+#[cfg(any(target_os = "macos", test))]
+const BAR: f64 = 34.0;
+
+/// `trafficLightPosition`'s y that centres the buttons in a bar of `bar`
+/// points, for buttons `height` high that AppKit puts `bottom` above the
+/// title bar's lower edge. Tauri makes the title bar `height + y` high and
+/// leaves `bottom` as it is. Both numbers change with macOS (26: 14 and 9).
+#[cfg(any(target_os = "macos", test))]
+fn lights_y(bar: f64, height: f64, bottom: f64) -> f64 {
+    bar / 2.0 - height / 2.0 + bottom
+}
+
+/// Make the main window (`create: false` in `tauri.macos.conf.json`): Tauri
+/// takes the traffic lights' position only here, and where they are in the
+/// title bar is read from a window that is never shown.
+#[cfg(target_os = "macos")]
+pub fn create_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.first() else {
+        return Ok(());
+    };
+    let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+    if let (Some(at), Some((height, bottom))) = (&config.traffic_light_position, own_lights()) {
+        window = window.traffic_light_position(tauri::LogicalPosition::new(
+            at.x,
+            lights_y(BAR, height, bottom),
+        ));
+    }
+    window.build().map(|_| ())
+}
+
+/// The height of a window's close button, and how far AppKit puts it above
+/// the title bar's lower edge.
+#[cfg(target_os = "macos")]
+fn own_lights() -> Option<(f64, f64)> {
+    use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowButton, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let mtm = objc2::MainThreadMarker::new()?;
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0));
+    // SAFETY: a plain window made on the main thread. It is never shown or
+    // closed, and AppKit is told not to release it: only `window` owns it.
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc(),
+            rect,
+            style,
+            NSBackingStoreType::Buffered,
+            true,
+        );
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
+    let frame = close.frame();
+    Some((frame.size.height, frame.origin.y))
+}
+
 /// The window has the system's own controls (macOS: its traffic lights in
 /// the overlay title bar), so the WebView draws no dots and keeps their
 /// space.
@@ -227,6 +289,22 @@ pub fn window_native_controls() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever AppKit's numbers are, Tauri's way of moving the buttons puts
+    /// their middle at the middle of the bar.
+    #[test]
+    fn the_traffic_lights_are_centred_in_the_bar() {
+        assert_eq!(lights_y(BAR, 14.0, 9.0), 19.0);
+        for (height, bottom) in [(14.0, 9.0), (16.0, 6.0), (14.0, 7.0)] {
+            let title_bar = height + lights_y(BAR, height, bottom);
+            let middle = title_bar - bottom - height / 2.0;
+            assert_eq!(middle, BAR / 2.0, "{height} {bottom}");
+        }
+        let shell = include_str!("../../src/components/nsb-shell.ts");
+        assert!(shell.contains("grid-template-rows: 34px "));
+        let mac = read_json("tauri.macos.conf.json");
+        assert_eq!(mac["app"]["windows"][0]["create"], false);
+    }
 
     #[test]
     fn fill_takes_the_visible_frame_and_goes_back() {

@@ -356,7 +356,7 @@ restarts.
 ## New sandbox
 
 The sheet covers everything `/add` does: agent, model (from the provider
-catalog), project and branch, CPUs/memory, timeout, permissions, environment
+catalog), project and branch, size, timeout, permissions, environment
 (key names the app resolves — environment, login shell or secret store — or an env file) and a custom
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created:
@@ -377,24 +377,31 @@ the home at a time. If another one uses it, the sheet says which, and asks wheth
 empty**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
 
 Every field checks what you type: a number field takes only digits, a value
-out of range (vCPUs above this computer's CPUs, memory above its RAM or not
-in 0.5 GB steps) shows the reason under the field, and **Create** stays
+out of range (a timeout of 0) shows the reason under the field, and **Create** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
 The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
 **Resources**, **Credentials**, **Secrets & variables** and **Skills**. Under
-Resources, pick a **Size**: *Small* (1 vCPU, 2 GB), *Standard* (2 vCPU, 4 GB),
-*Large* (4 vCPU, 8 GB), *Extra large* (8 vCPU, 16 GB), *2X large* (16 vCPU, 32 GB) or *Custom* to type your own numbers. The line below shows
-the numbers and the timeout, with **Edit** to change them.
+Resources, pick a **Size**:
+
+| Size | vCPUs | Memory | For |
+|---|---|---|---|
+| **Small** | 1 | 2 GB | Quick fixes and scripts (picked when the form opens) |
+| **Standard** | 2 | 4 GB | Most projects |
+| **Large** | 4 | 8 GB | Big builds and test runs |
+
+The form shows the names only. A size bigger than your computer can't be
+picked. Settings → Sandboxes holds the size the form starts with. If you saved
+other numbers there before, they are kept until you pick one of the three.
 
 **Name** is optional: leave it blank and the sandbox is named after the
-agent with a short id. vCPUs and memory you type stay when you switch to
-another agent (untouched ones follow the agent). **Timeout** takes seconds, minutes or
+agent with a short id. The size you pick stays when you switch to
+another agent. **Timeout** takes seconds, minutes or
 hours (blank: no timeout). **Permissions** are *Ask first*, *Accept edits*
 and *Allow everything*, each with a line saying what it does; a **Headless**
 run always allows everything (no one is there to answer), needs a provider
 key, and shows its output in the pane as a read-only log. When the form holds
-something the `/add` line can't say (vCPUs, memory, picked secrets and
+something the `/add` line can't say (the size, picked secrets and
 variables), a line under it names what is left out; the line can still be
 copied.
 
@@ -409,7 +416,7 @@ same words: a sandbox name already in use (also from `/add --name`), a branch
 another sandbox is working on ("Branch feat/x is used by sandbox claude-1"),
 provider keys the app can't find, an env file it can't read, and a picked
 secret whose value is missing. A branch that already exists gets a note
-("Exists — the sandbox will use feat/x-2"), and vCPUs or memory above what
+("Exists — the sandbox will use feat/x-2"), and a size above what
 the running sandboxes leave free gets a note too; neither stops Create.
 `/add` in the ⌘K palette on a folder that is not a git repository works in
 the folder directly, as in the TUI, and a notification says so.
@@ -1010,7 +1017,7 @@ matching setting and highlights it. Everything you change is saved at once in
 `~/.nanosandbox/desktop/settings.json` (by the app, never with a secret in it).
 
 - **Sandboxes** — the defaults *New sandbox* starts with: the agent, a default
-  model for each agent, vCPUs, memory, timeout, permissions, and whether it
+  model for each agent, size, timeout, permissions, and whether it
   starts in the last used project or asks. Leave a resource blank to use the
   agent's own default. You can still change everything in the sheet for one
   sandbox without touching these defaults; *Reset defaults* clears

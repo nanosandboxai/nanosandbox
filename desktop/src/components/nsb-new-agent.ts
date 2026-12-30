@@ -74,7 +74,6 @@ import {
   optional,
   permissionHelp,
   permissionOptions,
-  resourcesSummary,
   projectIsGit,
   projectName,
   setupHelp,
@@ -85,8 +84,8 @@ import {
   timeoutUnits,
   visibleAgents
 } from "../new-agent";
-import { CUSTOM, SIZES, sizeName, sizeOptions } from "../sizes";
-import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, mbToGb, numberOrNull, problem } from "../validation";
+import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
+import { RULES, fieldRules, hostLimits, modelNote, normalizeMemory, problem } from "../validation";
 
 /** How long the sheet waits after a change before `agent_check`. */
 const CHECK_DELAY_MS = 300;
@@ -104,6 +103,9 @@ const eventValue = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
 export interface CreatedDetail {
   paneId: number;
 }
+
+/** Shown when the numbers a sandbox would get are more than this computer has. */
+const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
 
 /**
  * The New sandbox sheet (sketch screen 3 `#new`): `/add` as a form. Agent
@@ -136,12 +138,9 @@ export class NsbNewAgent extends LitElement {
     initial: { attribute: false },
     defaults: { attribute: false },
     req: { state: true },
-    memoryGb: { state: true },
     memoryNote: { state: true },
-    cpusText: { state: true },
     timeoutText: { state: true },
     timeoutUnit: { state: true },
-    resourcesOpen: { state: true },
     checking: { state: true },
     command: { state: true },
     commandNote: { state: true },
@@ -181,23 +180,12 @@ export class NsbNewAgent extends LitElement {
   defaults: SandboxDefaults | null = null;
 
   req: NewAgentReq = emptyRequest("claude");
-  /** The memory field's text (GB). */
-  memoryGb = "";
-  /** Why the memory shown differs from the saved / agent value ("" when it does not). */
+  /** Why the memory sent differs from the saved value ("" when it does not): shown under Size. */
   memoryNote = "";
-  /** The vCPUs and timeout fields' text (the request takes them once valid). */
-  cpusText = "";
+  /** The timeout field's text (the request takes it once valid). */
   timeoutText = "";
   /** The timeout field's unit (the request takes seconds). */
   timeoutUnit: TimeoutUnit = "minutes";
-  /**
-   * Resources are open: by Edit, by a value typed in them, or once they
-   * opened by themselves ({@link resourcesShown}); they stay open for this
-   * sheet, so a field never hides while it is being typed in.
-   */
-  resourcesOpen = false;
-  /** Custom was chosen: it stays, also while the numbers are those of a named size. */
-  private customSize = false;
   /** An `agent_check` for the current agent / model / mode is on its way: Credentials says Checking… and Create waits. */
   checking = true;
   /** The Interactive permission level, kept while the mode is Headless. */
@@ -243,8 +231,8 @@ export class NsbNewAgent extends LitElement {
   private lastProject: string | null = null;
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
   private modeTouched = false;
-  /** vCPUs / memory typed in this sheet: an agent switch keeps them (untouched ones follow the agent). */
-  private typed = new Set<"cpus" | "memory">();
+  /** A size was picked in this sheet: an agent switch keeps it. */
+  private sizePicked = false;
   private commandSeq = 0;
   private projectSeq = 0;
   private checkSeq = 0;
@@ -452,8 +440,7 @@ export class NsbNewAgent extends LitElement {
     };
     this.modeTouched = this.initial.project_mode !== undefined;
     this.homeAnswer = this.req.home_volume === "off" ? "off" : "copy";
-    this.typed.clear();
-    this.resourcesOpen = false;
+    this.sizePicked = false;
     // Headless sends no permission level; a prefilled one is the Interactive choice.
     this.interactivePermissions = this.req.permissions;
     if (this.req.headless_prompt !== null) this.req = { ...this.req, permissions: null };
@@ -462,13 +449,7 @@ export class NsbNewAgent extends LitElement {
     const t = timeoutFromSecs(this.req.timeout_secs);
     this.timeoutText = t.text;
     this.timeoutUnit = t.unit;
-    this.syncNumbers();
     this.applyAgentDefaults();
-  }
-
-  /** The vCPUs field shows the request's value, unless it was typed here (kept as typed). */
-  private syncNumbers(): void {
-    if (!this.typed.has("cpus")) this.cpusText = this.req.cpus === null ? "" : String(this.req.cpus);
   }
 
   /**
@@ -485,8 +466,7 @@ export class NsbNewAgent extends LitElement {
       ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
-      ["vCPUs", problem(this.cpusText, RULES.cpus())],
-      ["Memory", problem(this.memoryGb, RULES.memoryGb()) || (r.memory_mb === null ? "" : problem(String(r.memory_mb / 1024), RULES.memoryGb()))],
+      ["Size", this.tooBig() ? TOO_BIG : ""],
       ["Timeout", problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))]
     ];
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
@@ -515,8 +495,9 @@ export class NsbNewAgent extends LitElement {
   }
 
   /**
-   * Model, cpus and memory follow the chosen agent unless set explicitly:
-   * prefilled, or typed in this sheet (a typed value is kept as typed).
+   * The model follows the chosen agent unless it is prefilled. The size is the
+   * one picked in this sheet, else prefilled or saved numbers, else
+   * {@link DEFAULT_SIZE}: no agent has a size of its own here.
    */
   private applyAgentDefaults(): void {
     const a = this.option();
@@ -526,29 +507,24 @@ export class NsbNewAgent extends LitElement {
     }
     const d = this.defaults;
     const before = this.req.model;
+    const cpus = this.initial.cpus ?? d?.cpus ?? null;
+    const memory = this.initial.memory_mb ?? d?.memory_mb ?? null;
+    // Only one of the two saved: the other is the agent's own, as before.
+    const none = cpus === null && memory === null;
+    if (!this.sizePicked) {
+      // The memory is what the runtime takes: off the 0.5 GB step or above this
+      // computer's RAM it is adjusted, with a note under Size.
+      const mem = normalizeMemory(none ? DEFAULT_SIZE.memory_mb : (memory ?? a.memory_mb), hostLimits().memoryGb);
+      this.req = { ...this.req, cpus: none ? DEFAULT_SIZE.cpus : (cpus ?? a.cpus), memory_mb: mem.mb };
+      this.memoryNote = mem.note;
+    }
     this.req = {
       ...this.req,
-      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model)),
-      cpus: this.typed.has("cpus") ? this.req.cpus : (this.initial.cpus ?? d?.cpus ?? a.cpus),
-      memory_mb: this.typed.has("memory") ? this.req.memory_mb : (this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb)
+      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model))
     };
     // Another model needs other credentials: the last answer is stale.
     if (this.req.model !== before) this.markChecking();
-    if (!this.typed.has("memory")) {
-      // The request sends what the field shows: a value off the 0.5 GB step or
-      // above this computer's RAM is adjusted, with a note under the field.
-      const mem = normalizeMemory(this.req.memory_mb ?? a.memory_mb, hostLimits().memoryGb);
-      this.req = { ...this.req, memory_mb: mem.mb };
-      this.memoryGb = mem.text;
-      this.memoryNote = mem.note;
-    }
-    this.syncNumbers();
     this.refresh();
-  }
-
-  /** Resources that opened by themselves stay open (latched before the render). */
-  protected willUpdate(): void {
-    if (!this.resourcesOpen && this.resourcesShown()) this.resourcesOpen = true;
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -799,47 +775,24 @@ export class NsbNewAgent extends LitElement {
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
-  /**
-   * A number field's text: kept as typed; the request takes it only when it
-   * passes its rule (else the field shows why and Create is disabled).
-   */
-  private setNumber(which: "cpus" | "memory" | "timeout", text: string): void {
-    this.resourcesOpen = true;
-    if (which === "cpus") {
-      this.cpusText = text;
-      this.typed.add("cpus");
-      if (problem(text, RULES.cpus()) === "") this.set({ cpus: numberOrNull(text) });
-    } else if (which === "memory") {
-      this.memoryGb = text;
-      this.memoryNote = "";
-      this.typed.add("memory");
-      if (problem(text, RULES.memoryGb()) === "") this.set({ memory_mb: text.trim() === "" ? null : gbToMb(text) });
-    } else {
-      this.timeoutText = text;
-      this.setTimeoutSecs();
-    }
+  /** The timeout's text: kept as typed; the request takes it only when it passes its rule. */
+  private setTimeoutText(text: string): void {
+    this.timeoutText = text;
+    this.setTimeoutSecs();
   }
 
-  /** The size the fields show (a number that breaks its rule belongs to none). */
-  private size(): string {
-    const broken = problem(this.cpusText, RULES.cpus()) !== "" || problem(this.memoryGb, RULES.memoryGb()) !== "";
-    return this.customSize || broken ? CUSTOM : sizeName(this.req.cpus, this.req.memory_mb);
+  /** The numbers are above what this computer has (a saved size of another one, a changed computer). */
+  private tooBig(): boolean {
+    const { cpus, memory_mb } = this.req;
+    return problem(String(cpus ?? ""), RULES.cpus()) !== "" || (memory_mb !== null && problem(String(memory_mb / 1024), RULES.memoryGb()) !== "");
   }
 
-  /** A named size fills in both numbers; Custom opens their fields with what they hold. */
   private setSize(name: string): void {
     const size = SIZES.find((s) => s.name === name);
-    this.customSize = size === undefined;
-    if (size) {
-      this.typed.add("cpus").add("memory");
-      this.cpusText = String(size.cpus);
-      this.memoryGb = mbToGb(size.memory_mb);
-      this.memoryNote = "";
-      this.set({ cpus: size.cpus, memory_mb: size.memory_mb });
-    } else {
-      this.resourcesOpen = true;
-      this.requestUpdate();
-    }
+    if (!size) return;
+    this.sizePicked = true;
+    this.memoryNote = "";
+    this.set({ cpus: size.cpus, memory_mb: size.memory_mb });
   }
 
   /** The request's timeout in seconds, once the field passes its rule in its unit. */
@@ -992,24 +945,6 @@ export class NsbNewAgent extends LitElement {
       ${this.req.project_mode === "folder" ? html`<p class="help">${FOLDER_HELP}</p>` : nothing}`;
   }
 
-  /**
-   * The Resources group's fields are shown after Edit, or by themselves when
-   * a value breaks its rule, has a note, or differs from the defaults (the
-   * saved Settings → Sandboxes values, else the agent's own). A size with a
-   * name shows in the Size choice, so it opens nothing.
-   */
-  resourcesShown(): boolean {
-    if (this.resourcesOpen) return true;
-    if (this.fieldErrors().some((e) => /^(vCPUs|Memory|Timeout): /.test(e))) return true;
-    if (this.memoryNote !== "" || this.check.notes.some((m) => m.field === "cpus" || m.field === "memory")) return true;
-    const a = this.option();
-    const d = this.defaults;
-    if (!a) return false;
-    const memory = normalizeMemory(d?.memory_mb ?? a.memory_mb, hostLimits().memoryGb).mb;
-    const custom = this.size() === CUSTOM && (this.req.cpus !== (d?.cpus ?? a.cpus) || this.req.memory_mb !== memory);
-    return custom || this.req.timeout_secs !== (d?.timeout_secs ?? null);
-  }
-
   /** A titled group of the form (`aria-labelledby` its title). Skills and MCP servers have none: their picker's own heading, with its Add button, is the title. */
   private group(key: string, title: string, body: unknown) {
     return html`<section class="grp ${key}" aria-labelledby="sec-${key}"><h4 id="sec-${key}">${title}</h4>${body}</section>`;
@@ -1148,60 +1083,21 @@ export class NsbNewAgent extends LitElement {
   }
 
   /**
-   * Resources: Size (Small, Standard, Large, Custom), then one line
-   * ("2 vCPU · 4 GB · no timeout") with Edit, or the
-   * fields (each with its label). The fields stay in the page while closed
-   * (hidden, out of the Tab order), so a typed value is kept.
+   * Resources: Size (Small, Standard, Large) and Timeout. What a size has is in
+   * the docs, not here. A saved size with other numbers is kept, by its name in
+   * the line under the choice, until one is picked.
    */
   private renderResourcesGroup() {
-    const shown = this.resourcesShown();
-    const open = async () => {
-      this.resourcesOpen = true;
-      await this.updateComplete;
-      this.renderRoot.querySelector<HTMLElement>("#cpus")?.focus();
-    };
+    const size = sizeName(this.req.cpus, this.req.memory_mb);
+    const notes = [this.memoryNote, checkText(this.check.notes, "cpus"), checkText(this.check.notes, "memory")].filter((n) => n !== "");
     return this.group(
       "resources",
       "Resources",
-      html`<div class="form size">
+      html`<div class="form">
           ${this.lab("Size", "size")}
-          <nsb-segmented
-            id="size"
-            label="Size"
-            .options=${sizeOptions(hostLimits())}
-            .value=${live(this.size())}
-            @change=${(e: Event) => this.setSize(eventValue(e))}
-          ></nsb-segmented>
-        </div>
-        ${shown
-          ? nothing
-          : html`<div class="rsum">
-              <span>${resourcesSummary(this.cpusText, this.memoryGb, this.timeoutText, this.timeoutUnit)}</span>
-              <nsb-button size="sm" variant="outline" label="Edit resources" @click=${() => void open()}>Edit</nsb-button>
-            </div>`}
-        <div class="form res-fields" ?hidden=${!shown}>
-          ${this.lab("vCPUs", "cpus")}
-          <nsb-text-field
-            id="cpus"
-            type="number"
-            label="vCPUs"
-            ${fieldRules(RULES.cpus())}
-            help=${checkText(this.check.notes, "cpus")}
-            .value=${live(this.cpusText)}
-            @input=${(e: Event) => this.setNumber("cpus", eventValue(e))}
-            ><span slot="suffix">vCPU</span></nsb-text-field
-          >
-          ${this.lab("Memory", "memory")}
-          <nsb-text-field
-            id="memory"
-            type="number"
-            label="Memory (GB)"
-            ${fieldRules(RULES.memoryGb())}
-            help=${this.memoryNote || checkText(this.check.notes, "memory")}
-            .value=${live(this.memoryGb)}
-            @input=${(e: Event) => this.setNumber("memory", eventValue(e))}
-            ><span slot="suffix">GB</span></nsb-text-field
-          >
+          <nsb-segmented id="size" label="Size" .options=${sizeOptions(hostLimits())} .value=${live(size)} @change=${(e: Event) => this.setSize(eventValue(e))}></nsb-segmented>
+          ${this.tooBig() ? html`<p class="help size err" role="alert">${TOO_BIG}</p>` : html`<p class="help size">${sizeHelp(size)}</p>`}
+          ${notes.map((n) => html`<p class="help note">${n}</p>`)}
           ${this.lab("Timeout", "timeout")}
           <div class="unit">
             <nsb-text-field
@@ -1211,7 +1107,7 @@ export class NsbNewAgent extends LitElement {
               placeholder="No timeout"
               ${fieldRules(RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))}
               .value=${live(this.timeoutText)}
-              @input=${(e: Event) => this.setNumber("timeout", eventValue(e))}
+              @input=${(e: Event) => this.setTimeoutText(eventValue(e))}
             ></nsb-text-field>
             <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits()} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(eventValue(e))}></nsb-select>
           </div>

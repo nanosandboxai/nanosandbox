@@ -567,28 +567,28 @@ describe("sandbox defaults section", () => {
     change(root?.querySelector("nsb-select#model-claude"), { value: "claude-sonnet-4-5" });
     await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { models: { claude: "claude-sonnet-4-5" } } }));
 
-    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    expect([cpus.type, cpus.placeholder]).toEqual(["number", "Agent default"]);
     // Placeholder and unit are separate: the unit is the field's muted suffix.
-    const unitOf = (id: string) => root?.querySelector(`nsb-text-field#${id} [slot="suffix"]`)?.textContent;
-    expect([unitOf("cpus"), unitOf("memory"), unitOf("timeout")]).toEqual(["vCPU", "GB", "seconds"]);
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.placeholder).toBe("Agent default");
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#timeout")?.placeholder).toBe("No timeout");
-    change(cpus, { value: "4" });
-    await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 4 } }));
-    change(root?.querySelector("nsb-text-field#memory"), { value: "4" });
-    await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { memory_mb: 4096 } }));
+    const timeout = root?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    expect([timeout.type, timeout.placeholder, timeout.querySelector('[slot="suffix"]')?.textContent]).toEqual(["number", "No timeout", "seconds"]);
+    // Size saves both of its numbers at once; none saved: Small.
+    const size = root?.querySelector<HTMLElement & { value: string }>("nsb-segmented#size");
+    expect(size?.value).toBe("Small");
+    change(size, { value: "Standard" });
+    await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 2, memory_mb: 4096 } }));
     await vi.waitFor(() => expect(settings().defaults.memory_mb).toBe(4096));
     await settle(page(el));
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.value).toBe("4");
+    expect(size?.value).toBe("Standard");
+    change(timeout, { value: "60" });
+    await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { timeout_secs: 60 } }));
+    await vi.waitFor(() => expect(settings().defaults.timeout_secs).toBe(60));
     // Out of range: the field says why and nothing is saved (never a silent default).
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     await settle(page(el));
-    expect([cpus.kind, cpus.validationMessage]).toEqual(["integer", "Use at least 1"]);
+    expect([timeout.kind, timeout.validationMessage]).toEqual(["integer", "Use a value from 1 to 4,294,967,295"]);
     expect(b.patches).toHaveLength(4);
-    cpus.value = "";
+    timeout.value = "";
 
     // The kit's segmented control: a click on its "Ask" radio.
     const project = root?.querySelector('nsb-row[data-setting="Project"] nsb-segmented');
@@ -606,27 +606,27 @@ describe("sandbox defaults section", () => {
     await loadSettings();
     const el = await mount("defaults");
     const root = page(el).shadowRoot;
-    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    await cpus.updateComplete;
-    const input = cpus.shadowRoot?.querySelector("input");
+    const timeout = root?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    await timeout.updateComplete;
+    const input = timeout.shadowRoot?.querySelector("input");
     if (!input) throw new Error("no input");
     // ↓ from blank would be -1: the field stops at 1.
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
-    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 1 } }]));
-    expect(cpus.value).toBe("1");
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { timeout_secs: 1 } }]));
+    expect(timeout.value).toBe("1");
     // The stepper's − from 1 stays at 1: nothing changes, nothing is saved.
-    cpus.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
+    timeout.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
     await settle(page(el));
-    expect(cpus.value).toBe("1");
+    expect(timeout.value).toBe("1");
     expect(b.patches).toHaveLength(1);
     // A typed value is not clamped: the field's own message shows once left.
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     input.dispatchEvent(new Event("blur"));
     await settle(page(el));
-    await cpus.updateComplete;
-    expect(cpus.shadowRoot?.querySelector(".help.err")?.textContent?.trim()).toBe("Use at least 1");
+    await timeout.updateComplete;
+    expect(timeout.shadowRoot?.querySelector(".help.err")?.textContent?.trim()).toBe("Use a value from 1 to 4,294,967,295");
     expect(b.patches).toHaveLength(1);
   });
 
@@ -634,18 +634,18 @@ describe("sandbox defaults section", () => {
     const b = backend({ setError: { code: "Conflict", message: "settings.json is read-only" } });
     await loadSettings();
     const el = await mount("defaults");
-    const cpus = page(el).shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    cpus.value = "4";
-    change(cpus, { value: "4" });
-    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 4 } }]));
-    await vi.waitFor(() => expect(cpus.value).toBe(""));
-    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save vCPUs", detail: "settings.json is read-only." });
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    const timeout = page(el).shadowRoot?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    timeout.value = "4";
+    change(timeout, { value: "4" });
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { timeout_secs: 4 } }]));
+    await vi.waitFor(() => expect(timeout.value).toBe(""));
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save timeout", detail: "settings.json is read-only." });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     await settle(page(el));
-    expect(cpus.validationMessage).toBe("Use at least 1");
-    expect(cpus.value).toBe("0");
+    expect(timeout.validationMessage).toBe("Use a value from 1 to 4,294,967,295");
+    expect(timeout.value).toBe("0");
     expect(b.patches).toHaveLength(1);
   });
 

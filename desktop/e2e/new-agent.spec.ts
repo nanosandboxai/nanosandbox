@@ -93,22 +93,21 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
 });
 
 // One control width: every form control of the sheet fills the same field
-// column in every group (Resources opened), so they share a left and a right edge.
+// column in every group so they share a left and a right edge.
 test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
-  await sheet.getByRole("button", { name: "Edit resources" }).click();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
     [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Model · Start with, Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · Size, vCPUs, Memory, Timeout (number + unit).
-  expect(boxes).toHaveLength(12);
+  // Model · Start with, Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · Size, Timeout (number + unit).
+  expect(boxes).toHaveLength(10);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -169,7 +168,7 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
   await expect(as.getByRole("radio", { name: "Folder" })).toHaveAttribute("aria-checked", "true");
   await expect(as.getByRole("radio", { name: "Git repo" })).toHaveAttribute("aria-disabled", "true");
   await expect(sheet.getByLabel("Branch")).toHaveCount(0);
-  await expect(sheet.locator(".form > .help")).toHaveText("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
+  await expect(sheet.locator(".grp.project .form > .help")).toHaveText("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
   await expect(sheet.getByRole("note")).toContainText("/add always works in a git clone of the project");
 
   await sheet.getByRole("button", { name: /Create/ }).click();
@@ -216,6 +215,7 @@ test("a_sandbox_starts_empty_without_a_folder_or_repository", async ({ page }) =
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const start = sheet.getByRole("radiogroup", { name: "Start with" });
+  await expect(start.getByRole("radio")).toHaveText(["Empty sandbox", "Project"]);
   await expect(start.getByRole("radio", { name: "Project" })).toBeChecked();
   await expect(sheet.locator(".cmdline")).toContainText("--project");
   await start.getByRole("radio", { name: "Empty sandbox" }).click();
@@ -233,43 +233,25 @@ test("a_sandbox_starts_empty_without_a_folder_or_repository", async ({ page }) =
   await expect(sheet.locator(".cmdline")).toContainText("haiku");
 });
 
-test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
+test("the_timeout_blocks_letters_and_shows_the_range", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const create = sheet.getByRole("button", { name: /Create/ });
   await expect(create).toBeEnabled();
-  await sheet.getByRole("button", { name: "Edit resources" }).click();
-  const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
+  const timeout = sheet.getByRole("spinbutton", { name: "Timeout", exact: true });
   // Letters never get in.
-  await cpus.fill("");
-  await cpus.pressSequentially("ab");
-  await expect(cpus).toHaveValue("");
-  // 0 and 999 (the stub host has 10 CPUs): the range shows once left, Create is off.
-  for (const v of ["0", "999"]) {
-    await cpus.fill(v);
-    await cpus.press("Tab");
-    await expect(sheet.locator("nsb-text-field#cpus")).toContainText("Use a value from 1 to 10");
-    await expect(cpus).toHaveAttribute("aria-invalid", "true");
-    await expect(create).toBeDisabled();
-  }
-  await cpus.fill("4");
-  await expect(create).toBeEnabled();
-  await expect(sheet.locator("nsb-text-field#cpus")).not.toContainText("Use a value");
-  // Memory: 0.5 GB steps.
-  const memory = sheet.getByRole("spinbutton", { name: "Memory (GB)" });
-  await memory.fill("1.25");
-  await memory.press("Tab");
-  await expect(sheet.locator("nsb-text-field#memory")).toContainText("Use steps of 0.5");
+  await timeout.pressSequentially("ab");
+  await expect(timeout).toHaveValue("");
+  // 0: the range shows once left, Create is off.
+  await timeout.fill("0");
+  await timeout.press("Tab");
+  await expect(sheet.locator("nsb-text-field#timeout")).toContainText("Use at least 1 second");
+  await expect(timeout).toHaveAttribute("aria-invalid", "true");
   await expect(create).toBeDisabled();
-  await memory.fill("2.5");
+  await timeout.fill("4");
   await expect(create).toBeEnabled();
-  // A decimal comma is the separator (2,5 GB, not 25); a second one is refused.
-  await memory.fill("");
-  await memory.pressSequentially("2,5,");
-  await expect(memory).toHaveValue("2.5");
-  await expect(sheet.locator("nsb-text-field#memory")).toContainText("Some characters were left out (digits and one . only)");
-  await expect(create).toBeEnabled();
+  await expect(sheet.locator("nsb-text-field#timeout")).not.toContainText("Use at least");
   // A model outside the agent's list is passed as written, with a note.
   const model = sheet.getByRole("combobox", { name: "Model" });
   await model.fill("claude-next-9");
@@ -532,7 +514,7 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
   await expect(create).toBeEnabled();
 });
 
-// Phase 1 of the sheet review: typed resources survive an agent switch, the
+// Phase 1 of the sheet review: a picked size survives an agent switch, the
 // optional Name is checked against sandboxes in use, the timeout has a unit
 // (the request still sends seconds), and Permissions speak plain words.
 test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
@@ -540,13 +522,10 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const create = sheet.getByRole("button", { name: /Create/ });
-  await sheet.getByRole("button", { name: "Edit resources" }).click();
-  // Edit focuses the first resource.
-  const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
-  await expect(cpus).toBeFocused();
-  await cpus.fill("3");
+  const large = sheet.getByRole("radio", { name: "Large", exact: true });
+  await large.click();
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await expect(cpus).toHaveValue("3");
+  await expect(large).toBeChecked();
   const name = sheet.getByRole("textbox", { name: "Name" });
   await expect(name).toHaveAttribute("placeholder", "automatic (codex-…)");
   await name.fill("claude-a3f9c1");
@@ -563,8 +542,8 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await sheet.getByRole("combobox", { name: "Timeout unit" }).click();
   await page.getByRole("option", { name: "hours" }).click();
   await expect(sheet.locator(".cmdline")).toContainText("--timeout 7200");
-  // vCPUs other than the agent's own have no /add flag: said under the line.
-  await expect(sheet.locator(".cmdline .left-out")).toHaveText("Not in the /add line (no flag for it): vCPUs");
+  // A size other than the agent's own has no /add flag: said under the line.
+  await expect(sheet.locator(".cmdline .left-out")).toHaveText("Not in the /add line (no flag for it): size");
   const perm = sheet.getByRole("combobox", { name: "Permissions" });
   await expect(perm).toContainText("Ask first");
   await expect(sheet.locator("nsb-select#permissions")).toContainText("The agent asks before it edits files or runs commands.");
@@ -622,9 +601,9 @@ test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
   expect(reqs.at(-1)?.use_env).toEqual(["GITHUB_TOKEN"]);
 });
 
-// Phase 3: titled groups top to bottom; Resources a one-line summary with
-// Edit; Tab walks the groups in order and Esc still closes the sheet.
-test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page, browserName }) => {
+// Phase 3: titled groups top to bottom; Resources is a size and a timeout,
+// with no numbers; Tab walks the groups in order and Esc still closes the sheet.
+test("the_form_is_in_titled_groups_and_resources_is_a_size_and_a_timeout", async ({ page, browserName }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
@@ -634,11 +613,13 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   await expect(sheet.getByRole("heading", { name: /^Skills/ })).toHaveCount(1);
   await expect(sheet.getByRole("heading", { name: /^MCP servers/ })).toHaveCount(1);
   const res = host.locator("section.grp.resources");
-  await expect(res.locator(".rsum")).toContainText("2 vCPU · 2 GB · no timeout");
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeHidden();
+  await expect(res.locator(".form > label")).toHaveText(["Size", "Timeout"]);
+  await expect(res.getByRole("radio")).toHaveText(["Small", "Standard", "Large"]);
+  await expect(sheet.getByRole("radio", { name: "Small", exact: true })).toBeChecked();
   await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
-  await expect(res.locator(".rsum")).toContainText("2 vCPU · 4 GB · no timeout");
-  // Tab order follows the groups: Name, then Permissions, Size, then Edit.
+  await expect(res).toContainText("Most projects.");
+  await expect(res).not.toContainText(/vCPU|GB/);
+  // Tab order follows the groups: Name, then Permissions, Size, Timeout.
   await sheet.getByRole("textbox", { name: "Name" }).focus();
   await page.keyboard.press("Tab");
   await expect(sheet.getByRole("combobox", { name: "Permissions" })).toBeFocused();
@@ -647,15 +628,8 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
   await page.keyboard.press(tab);
   await expect(sheet.getByRole("radio", { name: "Standard", exact: true })).toBeFocused();
-  await page.keyboard.press(tab);
-  await expect(sheet.getByRole("button", { name: "Edit resources" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeFocused();
-  await expect(res.locator(".res-fields > label")).toHaveText(["vCPUs", "Memory", "Timeout"]);
-  // Changed from the defaults: the fields stay open after another agent is picked.
-  await sheet.getByRole("spinbutton", { name: "vCPUs" }).fill("4");
-  await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toHaveValue("4");
+  await page.keyboard.press("Tab");
+  await expect(sheet.getByRole("spinbutton", { name: "Timeout", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 });

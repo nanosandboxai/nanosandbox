@@ -98,19 +98,6 @@ export const newAgentStyles = css`
   .grp > nsb-entry-picker {
     margin-bottom: 8px;
   }
-  /* Resources while closed: the one-line summary and Edit at its right end. */
-  .rsum {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding-bottom: 8px;
-    font-size: var(--fs-sm);
-    color: var(--text-subtle);
-  }
-  .rsum nsb-button {
-    flex: none;
-  }
   .agents {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -207,6 +194,12 @@ export const newAgentStyles = css`
     margin: -4px 0 0;
     font-size: var(--fs-xs);
     color: var(--text-muted);
+  }
+  .form > .help.err {
+    color: var(--err);
+  }
+  .form > .help.note {
+    color: var(--warn);
   }
   /* Who uses the project's home, with Open at the right end of the line. */
   .form > .home-used {

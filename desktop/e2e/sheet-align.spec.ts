@@ -30,8 +30,6 @@ async function sheetBoxes(page: Page): Promise<Record<string, Box | null | (Box 
       choose: inner(root.querySelector(".pick nsb-button"), "button"),
       timeout: inner(root.querySelector("#timeout"), ".field"),
       unit: inner(root.querySelector("#timeout-unit"), ".trigger"),
-      summary: box(root.querySelector(".rsum span")),
-      edit: inner(root.querySelector(".rsum nsb-button"), "button"),
       creds: box(root.querySelector(".creds")),
       needs: box(root.querySelector(".creds .needs")),
       openKeys: inner(root.querySelector(".creds nsb-button"), "button"),
@@ -68,16 +66,11 @@ for (const width of [1180, 560]) {
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
     await sheet.getByRole("textbox", { name: "Prompt" }).fill("fix the tests");
     await expect(sheet.locator(".creds.missing")).toBeVisible();
-    await expect(sheet.locator(".rsum")).toBeVisible();
 
-    // Resources closed: the summary and Edit share a centre.
-    let b = await sheetBoxes(page);
+    const b = await sheetBoxes(page);
     const model = one(b.model, "Model");
     const right = model.right;
     const left = all(b.titles, "group titles")[0].left;
-    near(one(b.summary, "summary").mid, one(b.edit, "Edit").mid, "Resources summary vs Edit, centre");
-    near(one(b.edit, "Edit").right, right, "Edit, right edge");
-    near(one(b.summary, "summary").left, left, "Resources summary, left edge");
 
     // Project field and Choose folder: one height, one centre; the button ends on the right edge.
     const project = one(b.project, "Project");
@@ -111,9 +104,7 @@ for (const width of [1180, 560]) {
     near(one(b.fileButton, "Load .env file").right, right, "Load .env file, right edge");
     near(one(b.fileLabel, "Env file").left, left, "Env file, left edge");
 
-    // Resources open: Timeout and its unit share one height and centre and fill the field column.
-    await sheet.getByRole("button", { name: "Edit resources" }).click();
-    b = await sheetBoxes(page);
+    // Timeout and its unit share one height and centre and fill the field column.
     const timeout = one(b.timeout, "Timeout");
     const unit = one(b.unit, "Timeout unit");
     near(unit.top, timeout.top, "unit vs Timeout, top");

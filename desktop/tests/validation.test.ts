@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
 import { entryNameError, validVariable } from "../src/env-vars";
-import { RULES, gbToMb, gitAddressName, hostLimits, mbToGb, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gitAddressName, hostLimits, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -90,17 +90,12 @@ describe("validation table (shared cases with validation.rs)", () => {
   });
 
   it("normalises a saved or agent memory to what the field can hold, with a note", () => {
-    expect(normalizeMemory(4096, 24)).toEqual({ text: "4", mb: 4096, note: "" });
-    expect(normalizeMemory(3000, 24)).toEqual({ text: "3", mb: 3072, note: "Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
-    expect(normalizeMemory(256, 24)).toEqual({ text: "0.5", mb: 512, note: "Set to 0.5 GB (was 0.25 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
+    const note = "The saved memory was adjusted to what this computer can give.";
+    expect(normalizeMemory(4096, 24)).toEqual({ mb: 4096, note: "" });
+    expect(normalizeMemory(3000, 24)).toEqual({ mb: 3072, note });
+    expect(normalizeMemory(256, 24)).toEqual({ mb: 512, note });
     expect(normalizeMemory(64 * 1024, 16).mb).toBe(16 * 1024);
     expect(normalizeMemory(64 * 1024, null).mb).toBe(64 * 1024);
-  });
-
-  it("converts memory between the field (GB) and the request (MiB)", () => {
-    expect(mbToGb(2048)).toBe("2");
-    expect(mbToGb(2560)).toBe("2.5");
-    expect(gbToMb("2.5")).toBe(2560);
   });
 });
 
