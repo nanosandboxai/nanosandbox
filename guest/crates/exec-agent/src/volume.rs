@@ -1,5 +1,4 @@
-//! What a shared volume needs once it is mounted: its first contents, and the
-//! check that it belongs to the user who works in it.
+//! What a shared volume needs once it is mounted: its first contents.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -79,21 +78,6 @@ pub fn fill(
     }
     sync(mounted)?;
     Ok(true)
-}
-
-/// A volume used as the home of `user` must be that user's: with another id
-/// the user could not even read it.
-pub fn check_owner(mounted: &OwnedFd, user: u32) -> Result<(), String> {
-    let owner = exec_agent::tree::stat(mounted)
-        .map_err(|e| e.to_string())?
-        .st_uid;
-    if owner == user {
-        return Ok(());
-    }
-    Err(format!(
-        "it belongs to the user id {owner}, but the user of this image has the id {user}: \
-         use it with an image whose user has the id {owner}"
-    ))
 }
 
 /// Copy all that the folder `from` holds into `to`, the root of an empty volume,
