@@ -12,7 +12,6 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/icon-button";
 import "./nsb-agent-icon";
 import { barIcon, kitIcon } from "./icons";
-import { addProjectMenu } from "./add-project";
 
 /** The columns: the folder takes what is left, and goes first in a narrow window. */
 const COLUMNS = ["project", "folder", "branch", "count", "when", "acts"] as const;
@@ -22,8 +21,7 @@ const COLUMNS = ["project", "folder", "branch", "count", "when", "acts"] as cons
  * copies of Git repositories (shown with their address, or their folders when there are several).
  * Add one, open it in the Workspace, start a sandbox in it, show it in the
  * file manager, or take it off the list (its folder stays). The shell owns
- * the list. Fires `nsb-open-folder`,
- * `nsb-add-repository`, `nsb-open-project`,
+ * the list. Fires `nsb-add-project`, `nsb-open-project`,
  * `nsb-project-sources` and `nsb-forget-project` (detail: the path) and `nsb-new-agent`.
  */
 export class NsbProjects extends LitElement {
@@ -133,7 +131,7 @@ export class NsbProjects extends LitElement {
   }
 
   private renderAdd() {
-    return addProjectMenu(html`<nsb-button slot="trigger" variant="filled">${barIcon("plus")}Add project</nsb-button>`);
+    return html`<nsb-button variant="filled" @click=${() => this.fire("nsb-add-project", null)}>${barIcon("plus")}Add project</nsb-button>`;
   }
 
   private renderRow(p: ProjectRow) {
@@ -148,10 +146,11 @@ export class NsbProjects extends LitElement {
       <td>${(p.last_used_ms > 0 ? ago(p.last_used_ms, Date.now()) : null) ?? html`<span class="muted">—</span>`}</td>
       <td>
         <span class="rowact">
-          <nsb-icon-button label="New sandbox in ${p.name}" ?disabled=${!p.exists} @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${barIcon("plus")}</nsb-icon-button>
-          ${p.sources.length > 0 ? html`<nsb-icon-button label="Repositories of ${p.name}" @click=${() => this.fire("nsb-project-sources", p.path)}>${kitIcon("fork")}</nsb-icon-button>` : nothing}
-          <nsb-icon-button label="Reveal ${p.name}'s folder" ?disabled=${!p.exists} @click=${() => void this.reveal(p)}>${barIcon("folder")}</nsb-icon-button>
+          <nsb-icon-button label="New sandbox in ${p.name}" tip="New sandbox" ?disabled=${!p.exists} @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${barIcon("plus")}</nsb-icon-button>
+          ${p.sources.length > 0 ? html`<nsb-icon-button label="Repositories of ${p.name}" tip="Repositories" @click=${() => this.fire("nsb-project-sources", p.path)}>${kitIcon("fork")}</nsb-icon-button>` : nothing}
+          <nsb-icon-button label="Reveal ${p.name}'s folder" tip="Reveal" ?disabled=${!p.exists} @click=${() => void this.reveal(p)}>${barIcon("folder")}</nsb-icon-button>
           <nsb-icon-button
+            tip=${kept === null ? "Remove" : ""}
             label=${kept ?? `Remove ${p.name} from the list (the folder stays)`}
             ?disabled=${kept !== null}
             @click=${() => this.fire("nsb-forget-project", p.path)}

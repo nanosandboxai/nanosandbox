@@ -1241,8 +1241,8 @@ export class NsbPane extends LitElement {
         <div class="head" role="heading" aria-level="3">${stateHeadline(pane)}</div>
         <div class="msg plain">${by ?? "Another sandbox"} is using it. Only one sandbox can use it at a time. A copy has the same files, and what changes there stays in the copy.</div>
         <div class="foot home">
-          <nsb-button variant="filled" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("copy")}>Start with a copy</nsb-button>
-          <nsb-button variant="outline" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("off")}>Start with an empty home</nsb-button>
+          <nsb-button variant="filled" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("copy")}>Use a copy</nsb-button>
+          <nsb-button variant="outline" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("off")}>Start empty</nsb-button>
           ${by && this.homePane
             ? html`<nsb-button variant="outline" size="sm" @click=${() => this.dispatchEvent(new CustomEvent<string>("nsb-open-pane", { detail: by, bubbles: true, composed: true }))}>Open ${by}</nsb-button>`
             : nothing}

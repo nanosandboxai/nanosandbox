@@ -340,8 +340,8 @@ export class NsbStorePage extends LitElement {
       ${n === 0 ? html`<td class="used muted">—</td>` : html`<td class="used" title=${e.used_by.join(", ")}>${n}</td>`}
       <td>
         <span class="rowact">
-          <nsb-icon-button label="Edit ${e.name}" @click=${() => this.openEdit(e)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${e.name}" @click=${() => this.requestDelete(e)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${() => this.openEdit(e)}>${barIcon("edit")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

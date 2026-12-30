@@ -4,8 +4,7 @@ import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { shortcut } from "../keymap";
-import { KeyHints, keyHint } from "../key-hints";
+import { KeyHints } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
@@ -151,7 +150,7 @@ export class NsbProjectMenu extends LitElement {
     }
     if (row.kind === "open") {
       return html`<button role="menuitem" tabindex="-1" class="it sepd${act}" @click=${click}>
-        ${barIcon("plus")}Open folder<span class="d">${keyHint("open-folder", shortcut("O"))}</span>
+        ${barIcon("plus")}Open folder
       </button>`;
     }
     const { item } = row;

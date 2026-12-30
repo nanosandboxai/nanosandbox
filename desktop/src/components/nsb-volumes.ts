@@ -671,10 +671,10 @@ export class NsbVolumes extends LitElement {
                   { value: "copy", label: "Copy", icon: kitIcon("copy") }
                 ]}
                 @select=${(e: CustomEvent<{ value: string }>) => this.onMenu(v, e.detail.value)}
-                ><nsb-icon-button slot="trigger" label="More for ${v.name}">${barIcon("more")}</nsb-icon-button></nsb-menu
+                ><nsb-icon-button slot="trigger" label="More for ${v.name}" tip="More">${barIcon("more")}</nsb-icon-button></nsb-menu
               >`
-            : html`<nsb-icon-button label="Browse ${v.name}" @click=${() => void this.browse(v)}>${barIcon("folder")}</nsb-icon-button>`}
-          <nsb-icon-button label="Remove ${v.name}" @click=${() => this.requestRemove(v)}>${barIcon("x")}</nsb-icon-button>
+            : html`<nsb-icon-button label="Browse ${v.name}" tip="Browse" @click=${() => void this.browse(v)}>${barIcon("folder")}</nsb-icon-button>`}
+          <nsb-icon-button label="Remove ${v.name}" tip="Remove" @click=${() => this.requestRemove(v)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

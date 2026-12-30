@@ -22,7 +22,7 @@ import "@nanosandbox/ui/text-field";
 
 /** The dialog's title and the Create button, by whether `gh` can open the pull request. */
 export function prButton(info: PrInfo | null): string {
-  return info && !info.gh ? "Push and open on GitHub" : "Create PR";
+  return info && !info.gh ? "Push and open" : "Create PR";
 }
 
 /** The line under the heading: what Create does, and as whom. A changed address is not named here: the ticks below show it. */

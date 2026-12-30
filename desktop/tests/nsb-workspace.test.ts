@@ -101,7 +101,6 @@ vi.mock("../src/components/nsb-pane", () => {
 
 const { DRAWER_WAIT_MS, NsbWorkspace, killedNotice, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
-const { shortcut } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
@@ -386,7 +385,7 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(killDialog(el)?.heading).toBe("Close claude without saving its work?"));
     expect(killDialog(el)?.open).toBe(true);
     expect(killDialog(el)?.textContent).toContain("disk full. Its clone (/c/web) was kept.");
-    expect(killDialog(el)?.querySelector('[data-close="confirm"]')?.textContent?.trim()).toBe("Close pane, keep the clone");
+    expect(killDialog(el)?.querySelector('[data-close="confirm"]')?.textContent?.trim()).toBe("Close pane");
     await confirm();
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneKill(1)", "paneKill(1, keep)"]));
     await vi.waitFor(() => expect(noticeStore.items[0]?.detail).toContain("nanosb cleanup --clone /c/web"));
@@ -729,13 +728,13 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(5)"]));
     // The right-hand icon shows or hides the sandbox panel (same as /mcp).
     const panel = root?.querySelector<HTMLButtonElement>(".r button.drawer");
-    expect([panel?.getAttribute("aria-label"), panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["Sandbox panel", "true", "Hide the sandbox panel (/mcp)"]);
+    expect([panel?.getAttribute("aria-label"), panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["Sandbox panel", "true", "Hide panel"]);
     panel?.click();
     await el.updateComplete;
     expect(el.drawer).toBe(false);
     expect(el.shadowRoot?.querySelector("nsb-ws-drawer")).toBeNull();
     await bar.updateComplete;
-    expect([panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["false", "Show the sandbox panel (/mcp)"]);
+    expect([panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["false", "Show panel"]);
     el.remove();
   });
 
@@ -767,8 +766,8 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector(".mark")).toBeNull();
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      [`New sandbox ${shortcut("N")}`, false],
-      [`Browse sandboxes ${shortcut("2")}`, false]
+      ["New sandbox", false],
+      ["Browse sandboxes", false]
     ]);
     // New sandbox (and a recent project, below) open the sheet via the shell.
     const sheets: unknown[] = [];

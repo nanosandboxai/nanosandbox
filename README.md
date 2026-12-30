@@ -992,8 +992,8 @@ be saved (its project was moved, the disk is full) is kept, with its panel, and
 the message names its path and why. The other repositories of a multi-repo
 project are still saved; the clone goes as a whole, once all of them are.
 `/kill` tries again;
-`/kill --keep-clone` (in the desktop app *Close pane, keep the clone* and
-*Remove, keep the clone*) goes on without saving. Nothing removes such a clone
+`/kill --keep-clone` (in the desktop app *Close pane* and
+*Remove anyway*) goes on without saving. Nothing removes such a clone
 any more but `nanosb cleanup`, which saves it first;
 `nanosb cleanup --clone <path>`, run in the project folder (or with
 `--project`), does that for one clone, also after the project was moved. A save

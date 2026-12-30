@@ -154,7 +154,7 @@ export class NsbWsBar extends LitElement {
   render() {
     const snap = this.snapshot;
     const hidden = snap.panes.filter((p) => snap.hidden.includes(p.id));
-    const drawerLabel = this.drawer ? "Hide the sandbox panel (/mcp)" : "Show the sandbox panel (/mcp)";
+    const drawerLabel = this.drawer ? "Hide panel" : "Show panel";
     return html`<header class="pagehead">
       <h2>Workspace</h2>
       <nsb-project-switch .pill=${this.pill} .recent=${this.recent} .sandboxes=${this.sandboxes}></nsb-project-switch>

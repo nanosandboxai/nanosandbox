@@ -586,7 +586,7 @@ describe("nsb-sandboxes", () => {
     expect(buttons().map((b) => [b.textContent?.trim(), b.getAttribute("variant")])).toEqual([
       ["Cancel", "outline"],
       ["Save and remove", "outline"],
-      ["Remove and lose its work", "danger"]
+      ["Remove without saving", "danger"]
     ]);
     // Save and remove: started, then stopped and removed; still not all saved,
     // so the dialog comes again.
@@ -602,7 +602,7 @@ describe("nsb-sandboxes", () => {
     // What must be fixed in the sandbox: no Save and remove.
     ipc.fail = "win:stuck";
     await ask();
-    expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove and lose its work"]);
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove without saving"]);
     confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
     await vi.waitFor(() => expect(ipc.actions.at(-1)).toEqual(["win", "remove-keeping-clones"]));
     ipc.fail = "";

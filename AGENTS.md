@@ -209,6 +209,15 @@ project skill `.claude/skills/nanosandbox-desktop-ui/SKILL.md` (human version:
   a missing control is added to the kit, not hand-rolled in the app.
 - Row rule: in every Settings section and form, the label (and its help) sits
   on the left and the control at the right end of an `nsb-row`.
+- Labels of buttons and menu items are short: one or two words, three at most
+  ("Create", not "Create & open terminal"). The rest goes into the tooltip, the
+  help or the dialog's text.
+- A button that shows only an icon always has a tooltip of one to three words
+  that says what it does ("Reveal", "New sandbox"), on hover and on keyboard
+  focus, without exception. `title` (or `tip` of `nsb-icon-button`) gives it;
+  `nsb-title-tooltips` draws it.
+- No keyboard shortcuts in labels of buttons or menu items. They belong in
+  tooltips, the command palette and Settings → Keyboard shortcuts.
 - Notifications: report through `notify()` / `notifyError()`
   (`desktop/src/{notices,errors}.ts`), never a page toast or inline
   "saved" / action-error strip.

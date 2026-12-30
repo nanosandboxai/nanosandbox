@@ -209,7 +209,7 @@ export class NsbArtifactPicker extends LitElement {
       ${kitIcon("file")}
       <span class="nm" title=${path}>${f.name}</span>
       <span class="sz ${f.problem !== null ? "bad" : ""}" role=${f.problem !== null ? "alert" : nothing}>${f.problem ?? `${fileSize(f.size)}, only here`}</span>
-      <nsb-icon-button size="sm" label="Leave out ${f.name}" @click=${() => this.emit({ ...this.picks, files: this.picks.files.filter((p) => p !== path) })}>${barIcon("x")}</nsb-icon-button>
+      <nsb-icon-button size="sm" label="Leave out ${f.name}" tip="Leave out" @click=${() => this.emit({ ...this.picks, files: this.picks.files.filter((p) => p !== path) })}>${barIcon("x")}</nsb-icon-button>
     </div>`;
   }
 

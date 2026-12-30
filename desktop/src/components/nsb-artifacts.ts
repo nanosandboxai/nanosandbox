@@ -225,9 +225,9 @@ export class NsbArtifacts extends LitElement {
       <td title=${new Date(e.changed_ms).toLocaleString()}>${ago(e.changed_ms, Date.now())}</td>
       <td>
         <span class="rowact">
-          <nsb-icon-button label="Download ${e.name}" @click=${() => void this.download(e)}>${barIcon("download")}</nsb-icon-button>
-          <nsb-icon-button label="Edit ${e.name}" @click=${edit}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${e.name}" @click=${() => this.requestDelete([r])}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Download ${e.name}" tip="Download" @click=${() => void this.download(e)}>${barIcon("download")}</nsb-icon-button>
+          <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${edit}>${barIcon("edit")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete([r])}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

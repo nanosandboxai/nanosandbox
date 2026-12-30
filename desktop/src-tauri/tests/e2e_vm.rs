@@ -38,7 +38,7 @@
 //! row's state follows a real pause, resume, kill, start, stop and remove.
 //!
 //! Three more cover the panel's changed files: a sandbox with no project on an
-//! Alpine and a Debian image (the listing from the guest, Save to a folder
+//! Alpine and a Debian image (the listing from the guest, Save
 //! byte by byte, Save again, what a remove would lose, the remove), a project
 //! with two repositories (a group for each, the Create PR dialog's data, one
 //! branch pushed to a local bare remote), and Folder sandboxes in a Git
@@ -810,7 +810,7 @@ fn links_and_executable_files_reach_the_project() {
 /// file in Git LFS with its content in the clone's store among it, reaches
 /// the project at the kill, content included and checked; the project stays
 /// shallow and whole. A second sandbox on the saved branch gets the content.
-/// Then a kill whose save the user ends with Close pane, keep the clone: the
+/// Then a kill whose save the user ends with Close pane: the
 /// clone stays, marked as kept.
 #[test]
 #[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, git-lfs and network"]
@@ -2260,7 +2260,7 @@ fn in_guest(name: &str, line: &str) {
 }
 
 /// A sandbox with no project, on an Alpine (BusyBox) and a Debian (GNU)
-/// image: the listing from the guest, Save to a folder byte by byte, Save
+/// image: the listing from the guest, Save byte by byte, Save
 /// again into the app's own folder, what a remove would lose, and the remove.
 #[test]
 #[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
@@ -2325,7 +2325,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
             .map(|l| format!("{}{}", l.kind, l.text))
             .collect();
         assert_eq!(shown, ["+line one", "+line two"], "{image}");
-        // Save to a folder: byte by byte, nothing hidden, nothing executable.
+        // Save: byte by byte, nothing hidden, nothing executable.
         let out = tempfile::tempdir().unwrap();
         let files = save_out::of_group(&listing, "todo-app");
         let from = Guest {

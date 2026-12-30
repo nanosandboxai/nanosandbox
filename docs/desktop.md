@@ -1225,9 +1225,10 @@ A project is a folder on this computer, or a [Git repository](#git-repositories)
 the app keeps a copy of. The Projects page (`nsb-projects`) and
 the menu list the same ones: the CLI's registry (`~/.nanosandbox/projects.json`)
 joined with `recent.json`, as `/projects` does, and any folder that only a
-sandbox names. *Add project* (the page, or the plus on the menu's Projects line) asks
-which of the two. *Folder on this computer* (also ⌘O) picks a folder, adds it to
-both stores and shows it in the Workspace.
+sandbox names. *Add project* (the page, or the plus on the menu's Projects line) opens
+the dialog `nsb-add-project` with both. *Local folder* takes a folder from the
+system's picker, adds it to both stores and shows it in the Workspace (⌘O goes
+straight to the picker).
 *Remove from the list* takes it out of both; the folder is never touched. A
 project with sandboxes can't be removed while it has them, since they would
 bring it back. A folder that is gone says *Folder not found* and can only be
@@ -1240,7 +1241,7 @@ hover opens New sandbox with the project filled in.
 
 #### Git repositories
 
-*Git repository* opens `nsb-repository-dialog`: an https or ssh address, a
+*Git repository* in the same dialog takes an https or ssh address, a
 branch (empty = the repository's default) and the project's name (filled in from
 the address). `git_project.rs` clones it to `$NANOSB_HOME/projects/<name>` with
 the user's own git, so the computer's credential helper or SSH key signs in. The
@@ -1412,7 +1413,7 @@ handles ⌘M / ⌃⌘F); on Linux the page handles Ctrl+Shift+M / Ctrl+Shift+F.
 
 The rest of the strip is empty and drags the window. The search, the account
 button and the notifications bell are in the [menu](#views); the project and
-**New sandbox** (its chevron: *New sandbox ⌘N* and *Import sandbox.yml*, which
+**New sandbox** (its chevron: *New sandbox* and *Import sandbox.yml*, which
 opens the [import sheet](#import-sandboxyml) over the current view) are on the
 title line of the pages they belong to. The bell lists this session's
 notifications as cards above it (see [Notifications](#notifications)), with a
@@ -1507,7 +1508,7 @@ Every choice is saved by the Rust core to `settings.json` (see
   validation](desktop-ui.md#field-validation) rules (vCPUs up to the host's
   CPUs, memory up to its RAM in 0.5 GB steps): an invalid value shows its
   reason under the field and is not saved. The sheet can override every value per sandbox, and doing
-  so never changes the saved defaults. *Reset to built-in defaults* clears
+  so never changes the saved defaults. *Reset defaults* clears
   them. The app has no other create knobs (network policy, …) because `/add`
   has none.
 - **Provider keys** — a short list (Key 34 % / Used by 26 % / Source 16 % /
@@ -1932,13 +1933,13 @@ clone's HEAD the same way, and so are its other branches, tags and stashes
 with commits no ref of the project reaches. A clone whose
 save failed is kept (its path and the reason are in the error, `SaveFailed`)
 and the mount keeps its state for a retry. The app then asks in the same
-confirm dialog (sketch 2c⁗): *Close pane, keep the clone* (`pane_kill`
+confirm dialog (sketch 2c⁗): *Close pane* (`pane_kill`
 `keepClone`, `Teardown::Left`; also `/kill --keep-clone`) and *Remove, keep
 the clone* (`sandbox_stop_and_remove` `keepClones`) go on without saving and
 mark the clone (`sandbox::project::keep_clone`, a `.kept-<id>` file beside
 it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
 `nanosb cleanup` (`--clone <path>` for one, `--no-limits` for a very large one)
-saves and removes it. *Close pane, keep the clone* while a Kill still saves
+saves and removes it. *Close pane* while a Kill still saves
 stops that save first (`Workspace::stop_saving`); what it saved stays.
 
 A clone another sandbox's saved config names too (a fork, a restored snapshot,
@@ -1990,7 +1991,7 @@ clone is gone (`check_restart_mounts`). A Remove of one whose
 work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save and
 remove* (`sandbox_save_work`: a start without its workload that waits for the
 guest, and a stop that saves; then Remove; the dialog comes again while the save
-is not complete), or *Remove and lose its work* (`keepClones`);
+is not complete), or *Remove without saving* (`keepClones`);
 `UnsavedWorkStuck` (what saving again does not change) offers only the latter.
 `SavedWork` (its last save was complete) says what was saved and what a save never
 brings, and offers *Remove anyway*. The folder itself goes only through
@@ -2734,7 +2735,7 @@ and `commands/mcp_auth.rs`. A server that signs in with OAuth is signed in
 sign-in in the VM and no token in the VM.
 
 - **Which servers.** A Remote server (HTTP or SSE) whose **Sign-in** is
-  *OAuth, signed in in the app* (`McpEntry.auth` = `McpAuth::OAuth`). The
+  *OAuth* (`McpEntry.auth` = `McpAuth::OAuth`). The
   saved check switches a server to it on its own when the server asks for
   OAuth and has no secret header and no `Authorization` header; the dialog
   can set it by hand. Its other, non-secret headers are still sent.
@@ -2747,7 +2748,7 @@ sign-in in the VM and no token in the VM.
   (dynamic client registration, RFC 7591, client name "Nanosandbox") on
   every Connect and every Reconnect (each sign-in has a new loopback port,
   so a client registered earlier would not match its redirect URI) unless
-  the server has its own client ID (**Use my own OAuth app**: Client ID and
+  the server has its own client ID (**Use my own**: Client ID and
   an optional Client secret, kept in the secret store as `mcp:<id>`), and opens
   the system browser on the authorization page with PKCE S256, `state` and
   `resource` (RFC 8707, the server's canonical URL). The answer comes to a
@@ -2873,7 +2874,7 @@ sign-in in the VM and no token in the VM.
   each time (`http://127.0.0.1:<port>/callback`), so the provider must
   accept any port on a loopback redirect, as RFC 8252 (section 7.3) asks; a
   provider that pins the exact port registered won't work with the app.
-  Then **Use my own OAuth app** in the dialog. Otherwise use a token in a
+  Then **Use my own** in the dialog. Otherwise use a token in a
   header. Each sign-in (Connect or Reconnect) registers the app again,
   unless you use your own OAuth app.
 - **The bearer is scoped to the server's origin, not its path.** Legacy SSE
@@ -3133,7 +3134,7 @@ does.
 the project menu: a *Filter projects…* field, *All projects* with the total
 sandbox count, the *Recent* projects (`recent.json`; each with its current
 branch and sandbox count, `⎇ main · 3`, or `—`; the branches are read with
-`project_pills` when the menu opens) and *Open folder ⌘O*. ↑/↓ (Tab stays in
+`project_pills` when the menu opens) and *Open folder*. ↑/↓ (Tab stays in
 the menu), Enter and Esc work; an outside click closes it.
 Selecting a project shows only panes whose project is that folder (the others
 keep running, just not placed; ⌘1–9 and the tabs count the shown ones) and makes it New
@@ -3215,7 +3216,7 @@ splitter's 260–560 px:
   goes and its commits. At the row's right end: **Create PR** (the dialog
   below), or **Open PR #n** once one is open, and a menu: *Create draft
   PR*, *Push branch only* (`pane_push_branch`, with the commit the panel
-  showed), *Open branch on GitHub*, *Copy branch name*; with a pull
+  showed), *Open on GitHub*, *Copy branch name*; with a pull
   request open, *Push new changes*, and a note under the row when the
   branch has commits the pull request doesn't have yet (`unpushed`). A push
   works for any remote (GitLab and others); only a pull request needs
@@ -3445,7 +3446,7 @@ splitter's 260–560 px:
   --body [--draft]` in the project repo. A notification says "Pull request
   created for <branch>" with **Open**. Without `gh` (looked up on `PATH`,
   `/opt/homebrew/bin`, `/usr/local/bin`) or not signed in
-  (`gh auth status`), the button is **Push and open on GitHub**: it pushes
+  (`gh auth status`), the button is **Push and open**: it pushes
   and opens the remote's compare page in the browser. A project with no
   `origin`, or one not on GitHub, says so in the dialog and Create stays
   off; git's or gh's own error stays in the dialog.
@@ -3517,7 +3518,7 @@ splitter's 260–560 px:
   files.", one with nothing yet "No files yet. What the agent creates here
   stays only in this sandbox." A click on a file opens it in the editor drawer
   (read with `FsStat` and `FsRead`, a link refused, only a listed path).
-  Each group's row has **Save to a folder** (`pane_save_files(id, group,
+  Each group's row has **Save** (`pane_save_files(id, group,
   dest, replace)` → `SaveResult`): the system's folder dialog, then the group
   is copied there as a folder of its name (the loose files as
   "<sandbox> files"). Each file is read whole through `FsRead` after an
@@ -3536,7 +3537,7 @@ splitter's 260–560 px:
   the group's last save (recorded with its file id and birth time): a folder of
   that name of any other origin gets `<name> 2` (`<name> 3` …), and the
   notification says so. In the app's own folder new files are added, and
-  files that differ only after *Replace the files that differ* (only those
+  files that differ only after *Replace files* (only those
   listed then; else *Choose another*); nothing there is ever deleted, and a
   link there is replaced, never written through. Hidden names (`.git`,
   `.config` …) are never listed or saved, whatever the guest answers, and
@@ -3546,7 +3547,7 @@ splitter's 260–560 px:
   copied, what was left out (`node_modules`, `.git` …) and has *Show in
   Finder* (`pane_saved_reveal`, the remembered folder only); the group's
   line then says where the copy is, and the button is **Save again**
-  (*Save to another folder* in its menu). Where each group was saved, with
+  (*Choose another folder* in its menu). Where each group was saved, with
   each file's size and change time, is kept in
   `$NANOSB_HOME/desktop/saved-files/<sandbox>.json` (0600) until the
   sandbox is removed, so the panel can tell what changed since.
@@ -3777,7 +3778,7 @@ write to. `agent_check` says what it would get (`CreateCheck.home`, `home_volume
 - **Free:** nothing is asked. One line under Project says that the files of the last sandbox are there. The first sandbox of a
   project has no such line.
 - **In use:** a line names the sandbox that uses it, with **Open** when that one has a pane (the sheet closes, nothing is
-  created). **Home** offers *Start with a copy* (chosen) and *Start with an empty home*. The answer is `NewAgentReq.home_volume`
+  created). **Home** offers *Use a copy* (chosen) and *Start empty*. The answer is `NewAgentReq.home_volume`
   (`auto`, `copy`, `off`); a request saved without it reads as `auto`. The `/add` line cannot say it, and says so.
 
 The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.

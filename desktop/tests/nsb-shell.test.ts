@@ -548,7 +548,7 @@ describe("nsb-shell", () => {
       return [...(menu?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
     };
     const items = await open();
-    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder⌘O"]);
+    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder"]);
     // A recent project: selected, saved, shown with its branch; New sandbox starts there.
     items[1]?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/app"));
@@ -739,7 +739,7 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect([el.palette, el.sheet !== null]).toEqual([null, true]);
     const items = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector("nsb-menu")?.items ?? [];
-    expect(items.find((i) => "value" in i && i.value === "palette")).toMatchObject({ shortcut: "Ctrl+Shift+P" });
+    expect(items.find((i) => "value" in i && i.value === "palette")).not.toHaveProperty("shortcut");
     el.remove();
   });
 

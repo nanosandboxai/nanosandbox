@@ -136,7 +136,7 @@ test("the_sandboxes_drawer_has_a_skills_tab", async ({ page }) => {
 
 test("the_new_sandbox_sheet_sends_its_skill_picks", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const picker = sheet.locator("section.grp.skills nsb-skill-picker");
   await expect(picker.locator(".gh")).toContainText("Skills 2 of 4");
@@ -145,7 +145,7 @@ test("the_new_sandbox_sheet_sends_its_skill_picks", async ({ page }) => {
   await box(picker, "k8s-debug").click();
   await expect(picker.locator(".gh")).toContainText("Skills 2 of 4");
   await expect(sheet.locator(".cmdline")).toContainText("skills picked here");
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);

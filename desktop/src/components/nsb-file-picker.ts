@@ -195,7 +195,7 @@ export class NsbFilePicker extends LitElement {
                   <b title=${f.path}>${f.name || baseName(f.path)}</b>
                   ${f.problem !== null ? html`<small class="bad" role="alert">${f.problem}</small>` : html`<small>${fileSize(f.size)}${about ? `, ${about}` : ""}</small>`}
                 </div>
-                ${this.busy ? nothing : html`<nsb-icon-button size="sm" label="Remove ${f.name}" @click=${() => void this.leaveOut(f)}>${barIcon("x")}</nsb-icon-button>`}
+                ${this.busy ? nothing : html`<nsb-icon-button size="sm" label="Remove ${f.name}" tip="Remove" @click=${() => void this.leaveOut(f)}>${barIcon("x")}</nsb-icon-button>`}
               </li>`;
             })}
           </ul>`}`;

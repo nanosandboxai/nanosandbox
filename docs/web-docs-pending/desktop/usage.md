@@ -87,7 +87,7 @@ recreate, a remove and the launch clean-up show it as a notification). So is
 the work of a branch the agent renamed or deleted, and other branches and
 stashes with commits of their own. If the work can't be saved (the project was
 moved, the disk is full) the pane and its clone stay, and the app asks whether
-to **Close pane, keep the clone**, which shows where the clone is; **Remove**
+to **Close pane**, which shows where the clone is; **Remove**
 asks the same. Such a clone stays until you run
 `nanosb cleanup --clone <path>` in the project folder, which saves it first
 (with `--no-limits` also if it is very large). Files in Git LFS are saved with
@@ -245,7 +245,7 @@ tab):
     branch …) it is shown old beside new, and you tick each before you can
     go on. On the default branch of a folder it asks for a new branch name.
   - Its menu: *Create draft PR*, *Push branch only* (any remote, also
-    GitLab and others), *Open branch on GitHub*, *Copy branch name*; once a
+    GitLab and others), *Open on GitHub*, *Copy branch name*; once a
     pull request is open the button is **Open PR #n** and the menu has
     *Push new changes*.
   When a pull request or a push isn't possible (no `origin`, a remote not
@@ -302,7 +302,7 @@ tab):
   asks it what is new in its home folder (hidden files and generated
   folders left out) and lists it under Outputs, with a row for each top
   folder and the line "These files are
-  only in this sandbox". **Save to a folder** copies a group to a folder on
+  only in this sandbox". **Save** copies a group to a folder on
   your computer (a new folder, or the one it made the last time; a folder
   of that name of yours gets `<name> 2`; nothing there is ever deleted);
   then the button is **Save again**. Removing such a sandbox asks first,
@@ -356,8 +356,8 @@ groups start ticked as the last sandbox of that project had them (the line
 under Project says so); this setup is kept after you kill or remove a sandbox.
 
 A new sandbox starts with the home of the project: the files, tools and conversations that the last sandbox left there. Only one sandbox can use
-the home at a time. If another one uses it, the sheet says which, and asks whether to **Start with a copy** or **Start with an
-empty home**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
+the home at a time. If another one uses it, the sheet says which, and asks whether to **Use a copy** or **Start
+empty**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
 
 Every field checks what you type: a number field takes only digits, a value
 out of range (vCPUs above this computer's CPUs, memory above its RAM or not
@@ -996,7 +996,7 @@ matching setting and highlights it. Everything you change is saved at once in
   model for each agent, vCPUs, memory, timeout, permissions, and whether it
   starts in the last used project or asks. Leave a resource blank to use the
   agent's own default. You can still change everything in the sheet for one
-  sandbox without touching these defaults; *Reset to built-in defaults* clears
+  sandbox without touching these defaults; *Reset defaults* clears
   them. If a saved value is no longer valid, the app uses the built-in one and
   tells you.
 - **Provider keys** — the provider API keys agents use, with the agents that

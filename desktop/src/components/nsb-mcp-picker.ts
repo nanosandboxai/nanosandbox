@@ -343,14 +343,14 @@ export class NsbMcpPicker extends LitElement {
             })}
             ${ignorable
               ? html`<nsb-menu class="row-menu" label="Actions for ${s.name}" align="end" .items=${[{ value: "ignore", label: "Ignore", icon: kitIcon("hide") }]} @select=${() => void ignoreSignIn(s)}>
-                  <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
+                  <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" tip="More" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
                 </nsb-menu>`
               : nothing}
             ${panel
               ? html`<nsb-icon-button
                   class="rm"
                   size="sm"
-                  label="Remove ${s.name} from ${this.sandbox || "this sandbox"}"
+                  label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" tip="Remove"
                   ?disabled=${this.disabled}
                   @click=${() => void this.removeRow(s.id, this.listedIds())}
                   >${barIcon("x")}</nsb-icon-button

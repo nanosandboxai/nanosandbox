@@ -17,7 +17,7 @@ import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
 import "./nsb-agent-icon";
-import { modHeld, shortcut } from "../keymap";
+import { modHeld } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -1244,7 +1244,7 @@ export class NsbNewAgent extends LitElement {
       <footer>
         <button class="btn" @click=${() => this.close()}>Cancel</button>
         <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null || this.checking} title=${invalid[0] ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
-          ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
+          ${this.busy ? "Creating…" : "Create"}
         </button>
       </footer>
     </div>`;

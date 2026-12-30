@@ -39,7 +39,8 @@ import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
 import "./nsb-startup";
 import "./nsb-project-sources";
-import "./nsb-repository-dialog";
+import "./nsb-add-project";
+import "./nsb-title-tooltips";
 import {
   RUNTIME_ACTION_EVENT,
   RUNTIME_RESTARTED_EVENT,
@@ -141,7 +142,7 @@ export class NsbShell extends LitElement {
     project: { attribute: false },
     projects: { state: true },
     projectsError: { state: true },
-    addingRepository: { state: true },
+    adding: { state: true },
     addingTo: { state: true },
     sourcesOf: { state: true },
     sheet: { attribute: false },
@@ -188,8 +189,8 @@ export class NsbShell extends LitElement {
   /** Why the projects could not be read. */
   projectsError: string | null = null;
   /** The Add a Git repository dialog is open. */
-  addingRepository = false;
-  /** The path of the project it is for; null makes a project of it. */
+  adding = false;
+  /** The path of the project a repository is for; null makes a project of it. */
   addingTo: string | null = null;
   /** The path of the project whose repositories are shown. */
   sourcesOf: string | null = null;
@@ -491,16 +492,22 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** Ask for a repository's address: for a project of its own, or for the project `to`. */
-  private addRepository(to: string | null): void {
+  /** Ask for a new project, or for a repository for the project `to`. */
+  private addProject(to: string | null): void {
     this.sourcesOf = null;
     this.addingTo = to;
-    this.addingRepository = true;
+    this.adding = true;
+  }
+
+  private async folderAdded(path: string): Promise<void> {
+    this.adding = false;
+    await this.loadProjects();
+    await this.selectProject(path);
   }
 
   /** A repository was copied: list its project and select it. */
   private async repositoryAdded({ path, submodules }: CopiedProject): Promise<void> {
-    this.addingRepository = false;
+    this.adding = false;
     await this.loadProjects();
     if (this.addingTo === null) await this.selectProject(path);
     else this.sourcesOf = path;
@@ -960,7 +967,7 @@ export class NsbShell extends LitElement {
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
-        @nsb-add-repository=${() => this.addRepository(null)}
+        @nsb-add-project=${() => this.addProject(null)}
         @nsb-project-sources=${(e: CustomEvent<string>) => (this.sourcesOf = e.detail)}
         @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
         @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
@@ -1034,16 +1041,17 @@ export class NsbShell extends LitElement {
           ></nsb-startup>`
         : nothing}
       ${this.renderOverlay()}
-      <nsb-repository-dialog
-        .open=${this.addingRepository}
+      <nsb-add-project
+        .open=${this.adding}
         .project=${this.addingTo}
-        @nsb-close=${() => (this.addingRepository = false)}
+        @nsb-close=${() => (this.adding = false)}
+        @nsb-folder-added=${(e: CustomEvent<string>) => void this.folderAdded(e.detail)}
         @nsb-repository-added=${(e: CustomEvent<CopiedProject>) => void this.repositoryAdded(e.detail)}
-      ></nsb-repository-dialog>
+      ></nsb-add-project>
       <nsb-project-sources
         .project=${this.projects?.find((p) => p.path === this.sourcesOf) ?? null}
         @nsb-close=${() => (this.sourcesOf = null)}
-        @nsb-add-repository=${(e: CustomEvent<string>) => this.addRepository(e.detail)}
+        @nsb-add-repository=${(e: CustomEvent<string>) => this.addProject(e.detail)}
         @nsb-repository-removed=${() => void this.loadProjects()}
       ></nsb-project-sources>
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
@@ -1052,6 +1060,7 @@ export class NsbShell extends LitElement {
       })}
       ${renderUnsavedDialog(this.leaveAsk?.name ?? null, (a) => this.leaveAsk?.resolve(a))}
       <nsb-app-toaster></nsb-app-toaster>
+      <nsb-title-tooltips></nsb-title-tooltips>
     `;
   }
 }

@@ -1,7 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing, buttonStyles } from "../styles/shared";
-import { shortcut } from "../keymap";
-import { KeyHints, keyHint } from "../key-hints";
+import { KeyHints } from "../key-hints";
 import logoUrl from "../assets/logo.svg";
 import type { ViewKey } from "./nsb-rail";
 import { barIcon, barIconStyles } from "./icons";
@@ -159,8 +158,8 @@ export class NsbFirstRun extends LitElement {
       <h3>No sandbox running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox ${keyHint("new-sandbox", shortcut("N"))}</button>
-        <button class="btn" @click=${() => this.browse()}>Browse sandboxes ${keyHint("focus-2", shortcut("2"))}</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox</button>
+        <button class="btn" @click=${() => this.browse()}>Browse sandboxes</button>
       </div>
       <div class="more">
         ${this.renderRecent()}

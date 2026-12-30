@@ -119,8 +119,8 @@ export class NsbProjectSources extends LitElement {
       ${p.sources.length < 2
         ? nothing
         : this.asking === s.folder
-          ? html`<nsb-button size="sm" variant="danger" ?loading=${this.removing} ?disabled=${this.removing} @click=${() => void this.removeCopy(p, s.folder)}>Delete the copy</nsb-button>`
-          : html`<nsb-icon-button label="Remove ${name}" ?disabled=${this.removing} @click=${() => void this.removeCopy(p, s.folder)}>${barIcon("x")}</nsb-icon-button>`}
+          ? html`<nsb-button size="sm" variant="danger" ?loading=${this.removing} ?disabled=${this.removing} @click=${() => void this.removeCopy(p, s.folder)}>Delete copy</nsb-button>`
+          : html`<nsb-icon-button label="Remove ${name}" tip="Remove" ?disabled=${this.removing} @click=${() => void this.removeCopy(p, s.folder)}>${barIcon("x")}</nsb-icon-button>`}
     </li>`;
   }
 

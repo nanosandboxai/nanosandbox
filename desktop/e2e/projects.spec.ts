@@ -30,7 +30,12 @@ test("projects_are_added_opened_and_removed", async ({ page }) => {
   await expect(page.locator("nsb-ws-bar .proj")).toContainText("webshop");
 
   await menu.getByRole("button", { name: "Add project" }).click();
-  await menu.getByRole("menuitem", { name: "Folder on this computer" }).click();
+  const dialog = page.locator("nsb-add-project");
+  await expect(dialog.getByRole("radio", { name: "Local folder" })).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Choose folder" }).click();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(menu.locator(".pj.shown")).toHaveCount(1);
 });
 
@@ -38,9 +43,9 @@ test("a_git_repository_is_added_as_a_project", async ({ page }) => {
   const menu = await wideMenu(page);
   const add = async () => {
     await menu.getByRole("button", { name: "Add project" }).click();
-    await menu.getByRole("menuitem", { name: "Git repository" }).click();
+    await dialog.getByRole("radio", { name: "Git repository" }).click();
   };
-  const dialog = page.locator("nsb-repository-dialog");
+  const dialog = page.locator("nsb-add-project");
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
   await add();
   await expect(button("Add")).toBeDisabled();
@@ -87,10 +92,10 @@ test("a_git_repository_is_added_as_a_project", async ({ page }) => {
   await expect(list.getByRole("listitem")).toHaveText([/shop.*acme\/shop · main/s, /api.*github\.com\/acme\/api · main/s]);
   await expect(page.getByRole("table", { name: "Projects" })).toContainText("shop, api");
   await list.getByRole("button", { name: "Remove shop" }).click();
-  await list.getByRole("button", { name: "Delete the copy" }).click();
+  await list.getByRole("button", { name: "Delete copy" }).click();
   await expect(list.getByRole("alert")).toContainText("only on this computer");
   await list.getByRole("button", { name: "Remove api" }).click();
-  await list.getByRole("button", { name: "Delete the copy" }).click();
+  await list.getByRole("button", { name: "Delete copy" }).click();
   await expect(list.getByRole("listitem")).toHaveCount(1);
 });
 

@@ -270,6 +270,31 @@ A 16 px icon sits in a hit target of at least 28 px (never under 24 px); the
 rail uses 18 px. Spinners are the kit's, at 16 px. Every icon-only button has a
 tooltip (`title`) and an accessible name (`label` or `aria-label`).
 
+## Short labels, no shortcuts
+
+A button or menu item has one or two words, three at most, and starts with what
+it does: "Create", not "Create & open terminal". What else happens goes into the
+tooltip, the row's help or the dialog's text. A choice that loses something still
+says so: "Remove without saving".
+
+A label never shows a keyboard shortcut. Shortcuts differ by system (⌘ on macOS,
+Ctrl+Shift elsewhere) and by the user's own bindings. They are in tooltips
+(`withHint()`), in the command palette's list and in Settings → Keyboard shortcuts.
+`desktop/tests/ui-rules.test.ts` checks both rules for labels written in the source.
+
+## Tooltips on icon buttons
+
+A button that shows only an icon has a tooltip of one to three words that says
+what it does. No exceptions. The accessible name may say more: `<nsb-icon-button
+label="Delete orders.csv" tip="Delete">`. On a disabled button the tooltip says why
+it is off.
+
+Give a raw element a `title`; `nsb-icon-button` sets its own. The one
+`nsb-title-tooltips` in the shell draws every `title` in the look of `nsb-tooltip`:
+after 250 ms of hover, at once when another one just closed, and at once on keyboard
+focus. It takes the `title` off meanwhile, so the system doesn't draw a second one.
+`desktop/e2e/tooltips.spec.ts` looks for icon buttons without one on every screen.
+
 ## No "…" on actions
 
 A button or menu item says what it does and never ends in "…": "Pull image",

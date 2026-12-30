@@ -7,12 +7,10 @@ import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { NO_PROJECT, menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
-import { paletteShortcut } from "../keymap";
 import type { SettingsSection } from "../settings-search";
 import { boxSizing } from "../styles/shared";
 import { projectRows } from "../projects";
 import { ICONS, kitIcon } from "./icons";
-import { addProjectMenu } from "./add-project";
 import "./nsb-notifications";
 
 export type ViewKey =
@@ -63,7 +61,7 @@ const TOP = 2;
  * `nsb-navigate` (detail: ViewKey), `nsb-open-section` (detail: a Settings
  * section), `nsb-open-palette` (detail: ""), `nsb-open-sandbox` / `nsb-open-pane`
  * (detail: the sandbox's name), `nsb-open-project` (detail: its path),
- * `nsb-open-folder`, `nsb-add-repository`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
+ * `nsb-add-project`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
  */
 export class NsbRail extends LitElement {
   static properties = {
@@ -456,7 +454,7 @@ export class NsbRail extends LitElement {
     const on = this.active === "projects";
     return html`<div class="line${on ? " on" : ""}">
       <button title="Projects" aria-current=${on ? "page" : "false"} @click=${() => this.select("projects")}>${this.icon(ICONS.folder)}<span>Projects</span></button>
-      ${addProjectMenu(html`<button slot="trigger" class="act" title="Add project" aria-label="Add project">${this.icon(ICONS.plus)}</button>`)}
+      <button class="act" title="Add project" aria-label="Add project" @click=${() => this.fire("nsb-add-project", null)}>${this.icon(ICONS.plus)}</button>
       <button class="act" title=${open ? "Fold projects" : "Unfold projects"} aria-label="Project list" aria-expanded=${open} @click=${() => this.fold("projects")}>${this.icon(ICONS.down, "tw")}</button>
     </div>`;
   }
@@ -468,7 +466,7 @@ export class NsbRail extends LitElement {
         <button class="act" title=${open ? "Fold" : "Unfold"} aria-label="Sandboxes of ${p.name}" aria-expanded=${open} @click=${() => this.fold(p.path)}>${this.icon(ICONS.down, "tw")}</button>
         <button class="project" title=${named ? p.path : NO_PROJECT} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}><span>${p.name}</span></button>
         ${named
-          ? html`<button class="act add" title="New sandbox in ${p.name}" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${this.icon(ICONS.plus)}</button>`
+          ? html`<button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${this.icon(ICONS.plus)}</button>`
           : nothing}
         <span class="count">${p.sandboxes.length}</span>
       </div>
@@ -553,7 +551,7 @@ export class NsbRail extends LitElement {
     return [
       { value: "settings", label: "Settings", icon: kitIcon("sliders") },
       { value: "shortcuts", label: "Keyboard shortcuts", icon: kitIcon("keyboard") },
-      { value: "palette", label: "Command palette", icon: kitIcon("term"), shortcut: paletteShortcut() },
+      { value: "palette", label: "Command palette", icon: kitIcon("term") },
       { separator: true },
       { value: "about", label: "About Nanosandbox", icon: kitIcon("info") }
     ];

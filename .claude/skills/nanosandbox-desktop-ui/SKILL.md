@@ -47,7 +47,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 ### Catalogue (one line each)
 
 - `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act; `text` for a list row's one plain action (Connect, Add token).
-- `nsb-icon-button` glyph-only action; always give it a `label`.
+- `nsb-icon-button` glyph-only action; always give it a `label`, and a `tip` of one to three words when the label is longer.
 - `nsb-text-field` free text, secrets, numbers with units, search, several lines (`multiline`); `kind` + a rule from `validation.ts` (section 6b).
 - `nsb-select` one of a known list; never a native `<select>`.
 - `nsb-combobox` free text with suggestions (model, project, key name), validated like the text field; never a native `<datalist>`.
@@ -55,6 +55,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-checkbox` choices in lists, tables, dialogs; mixed for "some".
 - `nsb-segmented` 2-4 exclusive options side by side.
 - `nsb-slider` bounded number where the range matters.
+- Labels of buttons and menu items: one or two words, three at most, never a keyboard shortcut (tooltip instead).
 - `nsb-shortcut-field` a keyboard shortcut as key caps; click records, Esc cancels, Backspace clears.
 - `nsb-card` group of rows or a stat tile; `empty` for empty states; `heading` / `hint` slots for markup.
 - `nsb-section` screen or Settings section heading with actions.

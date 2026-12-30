@@ -308,13 +308,13 @@ export class NsbSandboxSessions extends LitElement {
         <span class="m">${sessionMeta(s, now)}</span>
       </span>
       <span class="why" title=${isCurrent ? openInTip(pane) : nothing}
-        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} ?disabled=${isCurrent} @click=${() => this.attach(s)}
+        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} tip="Continue" ?disabled=${isCurrent} @click=${() => this.attach(s)}
           >${barIcon("attach")}</nsb-icon-button
         ></span
       >
       ${canDelete
         ? html`<span class="why" title=${deleteTip ?? nothing}
-            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} ?disabled=${deleteTip !== null} @click=${() => this.askDelete(s)}
+            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} tip="Delete" ?disabled=${deleteTip !== null} @click=${() => this.askDelete(s)}
               >${barIcon("trash")}</nsb-icon-button
             ></span
           >`

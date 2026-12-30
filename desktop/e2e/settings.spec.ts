@@ -55,7 +55,7 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
 
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // "Ask": the title bar's project is still used when one is selected.
   await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
@@ -63,7 +63,7 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
 });
 
@@ -339,7 +339,7 @@ test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   }
   // Nothing was saved: New sandbox still starts from the agent's own vCPUs.
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // Resources start as their one-line summary: the agent's own 2 vCPUs.
   await expect(page.locator("nsb-new-agent section.grp.resources .rsum")).toContainText("2 vCPU · ");

@@ -44,6 +44,9 @@ interface Shown {
   error: string;
 }
 
+/** What a file's icons say; their names have the file in them. */
+const TIPS = { term: "Insert path", refresh: "Update", undo: "Add again", bookmark: "Keep", trash: "Delete", x: "Remove" } as const;
+
 /**
  * The panel section **Artifacts**: the files this sandbox was given, from
  * the library or only here. *Choose* takes files of the library, *Upload*
@@ -375,8 +378,8 @@ export class NsbSandboxArtifacts extends LitElement {
     const off = this.blocked !== null || this.working === a.name;
     const why = this.blocked ?? nothing;
     const state = artifactState(a);
-    const button = (icon: "term" | "refresh" | "undo" | "bookmark" | "trash" | "x", label: string, run: () => void) =>
-      html`<nsb-icon-button size="sm" label=${label} title=${why} ?disabled=${off} @click=${run}>${barIcon(icon)}</nsb-icon-button>`;
+    const button = (icon: keyof typeof TIPS, label: string, run: () => void) =>
+      html`<nsb-icon-button size="sm" label=${label} tip=${TIPS[icon]} title=${why} ?disabled=${off} @click=${run}>${barIcon(icon)}</nsb-icon-button>`;
     return html`<div class="it" data-name=${a.name}>
       <div class="lab">
         <button title=${a.path} ?disabled=${off || a.missing} @click=${() => void this.openFile(a)}>${a.name}</button>

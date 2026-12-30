@@ -1009,7 +1009,7 @@ describe("the project's home", () => {
     const el = await open(used);
     expect(el.shadowRoot?.querySelector(".home-used")?.textContent).toContain("web is using the home of shop. Only one sandbox can use it at a time.");
     expect(home(el)?.value).toBe("copy");
-    expect(home(el)?.options.map((o) => o.label)).toEqual(["Start with a copy", "Start with an empty home"]);
+    expect(home(el)?.options.map((o) => o.label)).toEqual(["Use a copy", "Start empty"]);
     await el.submit();
     expect(created.req).toMatchObject({ home_volume: "copy" });
     home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));

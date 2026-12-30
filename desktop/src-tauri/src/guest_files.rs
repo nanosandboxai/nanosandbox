@@ -506,7 +506,7 @@ pub fn read_whole(
     if stat.size > max {
         return Ok((stat.size, None));
     }
-    // Exactly its size (as Save to a folder reads it): an older guest agent
+    // Exactly its size (as Save reads it): an older guest agent
     // answers nothing past the end.
     let data = sb.fs_read_range(&full, 0, stat.size)?;
     if data.len() as u64 != stat.size {

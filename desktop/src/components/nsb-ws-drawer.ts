@@ -161,7 +161,7 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *     first: icon and name (the folder only where names collide), five
  *     rows then Show more (N); a click shows the file beside the panel
  *     (`nsb-open-file`, the Workspace's `nsb-editor-view`, sketch 3s / 3t); a
- *     sandbox with no project keeps Save to a folder on each top folder.
+ *     sandbox with no project keeps Save on each top folder.
  *   - **Changes:** one row for each Git repository (`pane_repos`, sketches
  *     3o / 3p / 3r): name, +/−, Create PR or Open PR #n with a menu: draft,
  *     Push branch only, Open on GitHub, Copy branch name; no file list: a
@@ -777,7 +777,7 @@ export class NsbWsDrawer extends LitElement {
         ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
         ${up ? html`<span class="up">${up}</span>` : html`<span class="up"></span>`}
         <nsb-menu label="Sandbox actions" align="end" .items=${this.menuItems()} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
-          <nsb-icon-button slot="trigger" label="More actions for ${pane.sandbox}">${barIcon("more")}</nsb-icon-button>
+          <nsb-icon-button slot="trigger" label="More actions for ${pane.sandbox}" tip="More">${barIcon("more")}</nsb-icon-button>
         </nsb-menu>
       </div>
       <div class="line where">
@@ -814,7 +814,7 @@ export class NsbWsDrawer extends LitElement {
       <button class="outf ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${o.repo} data-path=${o.path} title=${o.path} @click=${() => this.openOne(o.repo, o.path)}>
         ${barIcon("file")}<span class="nm">${name}</span>${folder ? html`<span class="in">${folder}</span>` : nothing}
       </button>
-      <nsb-icon-button size="sm" label="Keep ${name} in the library" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => void this.keepOutput(o)}>${barIcon("bookmark")}</nsb-icon-button>
+      <nsb-icon-button size="sm" label="Keep ${name} in the library" tip="Keep" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => void this.keepOutput(o)}>${barIcon("bookmark")}</nsb-icon-button>
     </div>`;
   }
 
@@ -845,10 +845,10 @@ export class NsbWsDrawer extends LitElement {
     if (r.files.length === 0 && r.repo === "") return html`<p class="note">${GUEST_NONE}</p>`;
     const { add, del } = totals(r.added, r.removed);
     const busy = this.saving.get(r.repo);
-    const label = r.saved_to ? "Save again" : "Save to a folder";
+    const label = r.saved_to ? "Save again" : "Save";
     const items = r.saved_to
       ? [
-          { value: "other", label: "Save to another folder" },
+          { value: "other", label: "Choose another folder" },
           { value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }
         ]
       : [];
@@ -859,7 +859,7 @@ export class NsbWsDrawer extends LitElement {
           <nsb-button size="sm" class=${items.length > 0 ? "join" : ""} ?loading=${busy !== undefined} ?disabled=${busy !== undefined} title="Copy ${r.name} to a folder on this computer" @click=${() => void this.saveGroup(r, r.saved_to === null)}>${label}</nsb-button>
           ${items.length > 0
             ? html`<nsb-menu label="More ways to save ${r.name}" align="end" .items=${items} @select=${(e: CustomEvent<{ value: string }>) => void this.onSaveMenu(r, e.detail.value)}>
-                <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to save" title="More ways to save">${barIcon("chev")}</nsb-icon-button>
+                <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to save" tip="More" title="More ways to save">${barIcon("chev")}</nsb-icon-button>
               </nsb-menu>`
             : nothing}
         </span>
@@ -947,7 +947,7 @@ export class NsbWsDrawer extends LitElement {
       Replace them with the sandbox's, or choose another folder. Files that are only there stay, and nothing is deleted.
       <div slot="body"><ul class="differs">${(a?.differs ?? []).slice(0, 8).map((d) => html`<li>${d}</li>`)}${n > 8 ? html`<li>and ${n - 8} more</li>` : nothing}</ul></div>
       <nsb-button slot="actions" data-close="other">Choose another</nsb-button>
-      <nsb-button slot="actions" variant="filled" data-close="replace">Replace the files that differ</nsb-button>
+      <nsb-button slot="actions" variant="filled" data-close="replace">Replace files</nsb-button>
     </nsb-dialog>`;
   }
 
@@ -974,7 +974,7 @@ export class NsbWsDrawer extends LitElement {
       const { outputs, changes } = panelSections(groups);
       const guests = groups.filter((g) => g.kind === "Guest");
       const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
-      const refresh = (what: string) => html`<nsb-icon-button slot="actions" label="Refresh ${what}" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>`;
+      const refresh = (what: string) => html`<nsb-icon-button slot="actions" label="Refresh ${what}" tip="Refresh" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>`;
       const none = outputs.length === 0 && changes.length === 0;
       const cut = outputsNote(groups, outputs.length);
       return html`

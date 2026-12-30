@@ -155,7 +155,7 @@ declare global {
     __NSB_SB_DRAWER_WIDTHS__?: number[];
     /** `pane_pr_create` requests, in order. */
     __NSB_PR_CREATES__?: PrRequest[];
-    /** `pane_pr_info` says gh is not installed (Create is Push and open on GitHub). */
+    /** `pane_pr_info` says gh is not installed (Create is Push and open). */
     __NSB_NO_GH__?: boolean;
     /** Every byte sent to a terminal (`pty_input`), in order. */
     __NSB_PTY_INPUT__?: number[];

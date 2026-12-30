@@ -87,6 +87,7 @@ function iconAction(b: HeaderButton, o: HeaderOptions, busy: boolean) {
   return html`<nsb-icon-button
     class="ia"
     label=${pressed ? label : (b.disabled ?? label)}
+    tip=${pressed ? (b.doing ?? "") : b.disabled === null ? b.label : ""}
     aria-busy=${pressed ? "true" : nothing}
     ?disabled=${b.disabled !== null || busy}
     @click=${() => b.action && o.onAction(b.action)}

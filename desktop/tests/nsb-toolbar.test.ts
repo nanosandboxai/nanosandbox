@@ -103,7 +103,7 @@ describe("toolbar", () => {
     bar.addEventListener("nsb-select-project", (e) => picked.push((e as CustomEvent<string | null>).detail));
     const menu = await openMenu(bar);
     expect(ipcCalls.filter((c) => c.startsWith("project_"))).toEqual(["project_pills"]);
-    expect(rows(menu)).toEqual(["All projects4 sandboxes", "nanosandbox⎇ main · 3", "webshop⎇ dev · 1", "docs-site—", "Open folder⌘O"]);
+    expect(rows(menu)).toEqual(["All projects4 sandboxes", "nanosandbox⎇ main · 3", "webshop⎇ dev · 1", "docs-site—", "Open folder"]);
     expect(menu.shadowRoot?.querySelector(".gl")?.textContent).toBe("Recent");
     // The selected project is marked; focus starts in the filter.
     expect(menu.shadowRoot?.querySelector(".it.on")?.textContent).toContain("nanosandbox");
@@ -134,7 +134,7 @@ describe("toolbar", () => {
     input.value = "WEBS";
     input.dispatchEvent(new Event("input"));
     await menu.updateComplete;
-    expect(rows(menu)).toEqual(["All projects4 sandboxes", "webshop⎇ dev · 1", "Open folder⌘O"]);
+    expect(rows(menu)).toEqual(["All projects4 sandboxes", "webshop⎇ dev · 1", "Open folder"]);
     // ↑ from the first row wraps to Open folder
     const opened: string[] = [];
     bar.addEventListener("nsb-open-folder", () => opened.push("open"));
@@ -171,7 +171,7 @@ describe("toolbar", () => {
     more?.click();
     await vi.waitFor(() => expect(root?.querySelector('[role="menu"]')).not.toBeNull());
     const items = () => [...(root?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    expect(items().map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["New sandbox⌘N", "Import sandbox.yml"]);
+    expect(items().map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["New sandbox", "Import sandbox.yml"]);
     expect(more?.getAttribute("aria-expanded")).toBe("true");
     // Keyboard: focus starts on the first item, ↓ moves, Enter (a click) picks.
     await vi.waitFor(() => expect(root?.activeElement).toBe(items()[0]));

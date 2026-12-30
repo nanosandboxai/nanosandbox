@@ -4,7 +4,7 @@ import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   // The sheet starts in the most recent project and previews the /add line.
@@ -13,7 +13,7 @@ test("submit_shows_loading_pane", async ({ page }) => {
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5");
 
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   // The new pane lists its start-up steps as they run (the supervisor's boot
   // phases in between): only the steps done and the running one, in order;
@@ -68,7 +68,7 @@ test("show_log_expands_the_boot_log_of_a_starting_pane", async ({ page }) => {
 
 test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // A branch can't hold a space (the field leaves it out); a project path can.
   await sheet.getByLabel("Branch").fill("my branch");
@@ -84,7 +84,7 @@ test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page 
 test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
   await openScreen(page, "first");
   // The shell is mounted (fonts load first).
-  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New sandbox", exact: true }).first()).toBeVisible();
   await pressAction(page, "new-sandbox");
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
@@ -97,7 +97,7 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
 test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Edit resources" }).click();
@@ -121,7 +121,7 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
 test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const model = sheet.getByRole("combobox", { name: "Model" });
   await expect(model).toHaveValue("claude-opus-4");
@@ -156,7 +156,7 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
   // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
   await posixPage(page);
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // A git project: Git repo, with a branch.
   const as = sheet.getByRole("radiogroup", { name: "Project as" });
@@ -172,7 +172,7 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
   await expect(sheet.locator(".form > .help")).toHaveText("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
   await expect(sheet.getByRole("note")).toContainText("/add always works in a git clone of the project");
 
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   const pane = page.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane).toHaveCount(1);
@@ -183,7 +183,7 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
 
 test("the_sheet_has_no_step_labels", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   // No stepper in the sheet's head or foot (a skill's description may say "Review").
@@ -195,7 +195,7 @@ test("the_sheet_has_no_step_labels", async ({ page }) => {
 
 test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const project = sheet.getByRole("combobox", { name: "Project", exact: true });
   const as = sheet.getByRole("radiogroup", { name: "Project as" });
@@ -213,9 +213,9 @@ test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
 
 test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   await expect(create).toBeEnabled();
   await sheet.getByRole("button", { name: "Edit resources" }).click();
   const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
@@ -265,11 +265,11 @@ test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
 // walks its steps and connects.
 test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await sheet.getByRole("combobox", { name: "Model" }).fill("stub/fail-once");
   await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   const pane = page.locator('nsb-pane[aria-label^="claude"]');
   const view = pane.locator(".loading.centred");
@@ -288,7 +288,7 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
 // value) and the panel's Env sheet shows what the new sandbox uses.
 test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const picker = sheet.locator("nsb-entry-picker");
   await expect(picker.locator(".group.secret .gh")).toContainText("Secrets 1 of 3");
@@ -320,7 +320,7 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   await expect(box("FEATURE_FLAG")).toBeChecked();
   await picker.getByRole("button", { name: "Load .env file" }).click();
   await expect(picker.locator(".file")).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);
@@ -349,7 +349,7 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
 test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet.locator("section.grp.env > h4")).toHaveText("Secrets & variables");
   const picker = sheet.locator("nsb-entry-picker");
@@ -378,14 +378,14 @@ test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
   if (!sheetBox || !cmd) throw new Error("not laid out");
   expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(vh);
   expect(cmd.y + cmd.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
-  await expect(sheet.getByRole("button", { name: /Create & open terminal/ })).toBeInViewport();
+  await expect(sheet.getByRole("button", { name: /Create/ })).toBeInViewport();
 });
 
 /** The sheet's own box, its scrolling fields and the Create button. */
 function sheetParts(page: import("@playwright/test").Page) {
   const host = page.locator("nsb-new-agent");
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  return { host, sheet, body: host.locator("div[role=dialog] > .body"), create: sheet.getByRole("button", { name: /Create & open terminal/ }) };
+  return { host, sheet, body: host.locator("div[role=dialog] > .body"), create: sheet.getByRole("button", { name: /Create/ }) };
 }
 
 async function rect(loc: import("@playwright/test").Locator) {
@@ -414,7 +414,7 @@ async function chromeInside(page: import("@playwright/test").Page): Promise<void
 test("a_short_window_keeps_the_fields_usable_and_the_buttons_reachable", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 500 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const { body, create } = sheetParts(page);
   await expect(body).toBeVisible();
   expect((await rect(body)).height).toBeGreaterThanOrEqual(150);
@@ -438,7 +438,7 @@ test("a_short_window_keeps_the_fields_usable_and_the_buttons_reachable", async (
 test("a_long_error_scrolls_in_its_box_and_never_pushes_the_buttons_away", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const { body, create } = sheetParts(page);
   await expect(body).toBeVisible();
   await page.locator("nsb-new-agent").evaluate((el) => {
@@ -458,7 +458,7 @@ test("parity_new_env", async ({ page }) => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const picker = page.getByRole("dialog", { name: "New sandbox" }).locator("nsb-entry-picker");
   await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
   await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
@@ -472,10 +472,10 @@ test("a_project_folder_that_cant_be_used_says_why_and_blocks_create", async ({ p
   // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
   await posixPage(page);
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const project = sheet.getByRole("combobox", { name: "Project", exact: true });
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   await expect(create).toBeEnabled();
   for (const [path, why] of [
     ["/Users/me", "Choose a project folder inside your home folder, not the home folder itself"],
@@ -496,10 +496,10 @@ test("a_project_folder_that_cant_be_used_says_why_and_blocks_create", async ({ p
 
 test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_note", async ({ page }) => {
   await openScreen(page, "ws");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const branch = sheet.getByRole("textbox", { name: "Branch" });
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   await branch.fill("nanosb/a3f9c1");
   await branch.press("Tab");
   await expect(sheet.getByText("Branch nanosb/a3f9c1 is used by sandbox claude-a3f9c1", { exact: true })).toBeVisible();
@@ -515,9 +515,9 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
 // (the request still sends seconds), and Permissions speak plain words.
 test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await openScreen(page, "ws");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   await sheet.getByRole("button", { name: "Edit resources" }).click();
   // Edit focuses the first resource.
   const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
@@ -553,9 +553,9 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
 // Settings → Provider keys. The sheet has no --use-env field.
 test("credentials_row_and_no_environment_group", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   const creds = sheet.locator(".creds");
   await expect(creds).toHaveText("Uses ANTHROPIC_API_KEY saved in the app (Settings → Provider keys)");
   // Goose has no key the app finds: it signs in inside the terminal...
@@ -576,7 +576,7 @@ test("credentials_row_and_no_environment_group", async ({ page }) => {
   await expect(page.locator("nsb-settings-keys")).toBeVisible();
   // The next New sandbox comes back with what was typed.
   await page.locator("nsb-rail").getByRole("button", { name: "Workspace" }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   await expect(sheet.getByRole("radio", { name: /Goose/ })).toHaveAttribute("aria-checked", "true");
   await expect(sheet.getByRole("textbox", { name: "Prompt" })).toHaveValue("fix the tests");
   // Headless shows what applies and sends no --permissions.
@@ -592,7 +592,7 @@ test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN");
   await expect(sheet.locator("#use-env")).toHaveCount(0);
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Create/ });
   await expect(create).toBeEnabled();
   await create.click();
   await expect(sheet).toBeHidden();
@@ -604,7 +604,7 @@ test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
 // Edit; Tab walks the groups in order and Esc still closes the sheet.
 test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page, browserName }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const host = page.locator("nsb-new-agent");
   await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
@@ -640,7 +640,7 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
 
 test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const picker = sheet.locator("nsb-skill-picker");
   const box = (name: string) => picker.locator(".it", { hasText: name }).locator("nsb-checkbox");
@@ -664,7 +664,7 @@ test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", as
 test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_MCP_CHECK_DELAY_MS__ = 50));
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const picker = sheet.locator("nsb-mcp-picker");
   // Nothing is checked until it is ticked.
@@ -673,7 +673,7 @@ test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async (
   await picker.getByRole("checkbox", { name: "Use sentry", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toEqual(["0000000000000d02"]);
   await expect(picker.getByRole("button", { name: "Connect sentry" })).toBeVisible();
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Create/ }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-app-toaster")).toContainText("sentry needs you to connect");
 });

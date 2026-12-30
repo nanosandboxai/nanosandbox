@@ -113,7 +113,7 @@ test("a_kill_that_cannot_save_offers_to_keep_the_clone", async ({ page }) => {
   await expect(keep.dialog).toBeVisible();
   await expect(keep.host).toContainText("/c/5f1c/a3f9c1e0");
   await expect(panes).toHaveCount(before);
-  await keep.host.getByRole("button", { name: "Close pane, keep the clone" }).click();
+  await keep.host.getByRole("button", { name: "Close pane" }).click();
   await expect(keep.dialog).toBeHidden();
   await expect(panes).toHaveCount(before - 1);
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("nanosb cleanup --clone /c/5f1c/a3f9c1e0");

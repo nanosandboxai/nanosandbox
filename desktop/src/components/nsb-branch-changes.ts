@@ -400,7 +400,7 @@ export class NsbBranchChanges extends LitElement {
     const d = this.data;
     const v = this.viewing;
     return html`<div class="head">
-        <nsb-icon-button label=${v ? "Back to this branch's changes" : "Back to the sandbox panel"} title=${v ? "Back to this branch (Esc)" : "Back to the sandbox panel (Esc)"} @click=${() => this.back()}
+        <nsb-icon-button label=${v ? "Back to this branch's changes" : "Back to the sandbox panel"} tip="Back" @click=${() => this.back()}
           >${barIcon("back")}</nsb-icon-button
         >
         <h3>${v ? v.name : "Changes"}</h3>

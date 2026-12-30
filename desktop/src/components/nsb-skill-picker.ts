@@ -264,7 +264,7 @@ export class NsbSkillPicker extends LitElement {
         ${panel ? nothing : html`<span class="d" title=${s.description}>${s.description}</span>`}
       </div>
       ${panel
-        ? html`<nsb-icon-button class="rm" size="sm" label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" ?disabled=${this.disabled} @click=${() => void this.removeRow(s.id, this.listedIds())}
+        ? html`<nsb-icon-button class="rm" size="sm" label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" tip="Remove" ?disabled=${this.disabled} @click=${() => void this.removeRow(s.id, this.listedIds())}
             >${barIcon("x")}</nsb-icon-button
           >`
         : nothing}

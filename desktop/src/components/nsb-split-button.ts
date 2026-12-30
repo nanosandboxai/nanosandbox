@@ -7,8 +7,8 @@ import { navIndex, toolbarStyles } from "./toolbar.styles";
 
 /** The chevron menu's items: what each fires. */
 export const SPLIT_ITEMS = [
-  { event: "nsb-new-agent", label: "New sandbox", kbd: () => keyHint("new-sandbox", shortcut("N")) },
-  { event: "nsb-import", label: "Import sandbox.yml", kbd: () => "" }
+  { event: "nsb-new-agent", label: "New sandbox" },
+  { event: "nsb-import", label: "Import sandbox.yml" }
 ] as const;
 
 /**
@@ -104,9 +104,8 @@ export class NsbSplitButton extends LitElement {
     return html`<div class="backdrop" @click=${() => (this.open = false)}></div>
       <div class="menu" role="menu" aria-label="New sandbox" @keydown=${(e: KeyboardEvent) => this.onKey(e)}>
         ${SPLIT_ITEMS.map((i) => {
-          const kbd = i.kbd();
           return html`<button role="menuitem" class="it" @click=${() => this.choose(i.event)}>
-            ${i.label}${kbd ? html`<span class="d">${kbd}</span>` : nothing}
+            ${i.label}
           </button>`;
         })}
       </div>`;
@@ -122,7 +121,7 @@ export class NsbSplitButton extends LitElement {
         ${barIcon("plus")}New sandbox</button
       ><button
         class="btn primary more"
-        title="More ways to create a sandbox"
+        title="More"
         aria-label="More ways to create a sandbox"
         aria-haspopup="menu"
         aria-expanded=${this.open ? "true" : "false"}

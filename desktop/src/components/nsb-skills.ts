@@ -471,8 +471,8 @@ export class NsbSkills extends LitElement {
           ${this.updateAvailable(s)
             ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => void this.openUpdate(s)}>Update</nsb-chip>`
             : nothing}
-          <nsb-icon-button label="Edit ${s.name}" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Edit ${s.name}" tip="Edit" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

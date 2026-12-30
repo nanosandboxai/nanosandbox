@@ -883,7 +883,7 @@ export class NsbEditorView extends LitElement {
     const menu = [{ value: "copy", label: "Copy path" }, ...(own ? [{ value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }] : [])];
     const nav = diff && this.changes && this.handle !== null && !this.previewing();
     return html`<div class="head">
-      ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
+      ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" tip="Back" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
       <span class="where">${shortPath(t?.path ?? "", true)}${repo ? html`<span class="repo">&nbsp;· ${repo}</span>` : nothing}${this.dirty
           ? html`<span class="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>`
           : nothing}</span>
@@ -916,11 +916,11 @@ export class NsbEditorView extends LitElement {
             <nsb-icon-button label="Next change" title="Next change" ?disabled=${this.stats.chunks === 0} @click=${() => this.handle?.go(1)}>${barIcon("chev")}</nsb-icon-button>`
         : nothing}
       ${this.editable()
-        ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} kbd=${isMac() ? "⌘S" : "Ctrl+S"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
+        ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
         : nothing}
-      ${own ? html`<nsb-icon-button label="Open in editor" title="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
+      ${own ? html`<nsb-icon-button label="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
       <nsb-menu label="File actions" align="end" .items=${menu} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
-        <nsb-icon-button slot="trigger" label="More" title=${`More: ${menu.map((m) => m.label).join(", ")}`}>${barIcon("more")}</nsb-icon-button>
+        <nsb-icon-button slot="trigger" label="More">${barIcon("more")}</nsb-icon-button>
       </nsb-menu>
       ${this.cover ? nothing : html`<nsb-icon-button label="Close" title="Close (Esc)" @click=${() => void this.closeAsked()}>${barIcon("x")}</nsb-icon-button>`}
     </div>`;

@@ -595,7 +595,7 @@ describe("sandbox defaults section", () => {
     [...(project?.shadowRoot?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((x) => text(x) === "Ask")?.click();
     await vi.waitFor(() => expect(b.patches[4]).toEqual({ defaults: { project: "ask" } }));
 
-    [...(root?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((x) => text(x) === "Reset to built-in defaults")?.click();
+    [...(root?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((x) => text(x) === "Reset defaults")?.click();
     await vi.waitFor(() => expect(b.patches[5]).toEqual({ defaults: null }));
     await vi.waitFor(() => expect(settings().defaults).toEqual(defaultSettings().defaults));
     expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);

@@ -6,7 +6,7 @@ import { interaction, tokens } from "./internal/styles";
  * `<nsb-icon-button label="…">`: a square glyph button, ghost (default) or
  * outline, md 28 px / sm 22 px. `selected` draws the accent tint; `toggle`
  * makes it a toggle button (aria-pressed follows `selected`). `label` is
- * required: it is the aria-label and the tooltip text. `kbd` adds a key
+ * required: it is the aria-label, and the tooltip text unless `tip` is shorter. `kbd` adds a key
  * hint to the tooltip only ("Close details · Esc"), never to the name.
  */
 export class NsbIconButton extends LitElement {
@@ -19,7 +19,9 @@ export class NsbIconButton extends LitElement {
     selected: { type: Boolean, reflect: true },
     toggle: { type: Boolean },
     disabled: { type: Boolean, reflect: true },
-    kbd: {}
+    kbd: {},
+    tip: {},
+    reason: { attribute: "title" }
   };
 
   /** Accessible name and tooltip (required). */
@@ -32,6 +34,10 @@ export class NsbIconButton extends LitElement {
   disabled = false;
   /** Key hint shown after the label in the tooltip (not in the accessible name). */
   kbd = "";
+  /** Shorter tooltip when the name says more: "Delete" for "Delete orders.csv". */
+  tip = "";
+  /** The host's own `title` (why it is off) stands in for the tooltip. */
+  reason: string | null = null;
 
   static styles = [
     tokens,
@@ -121,7 +127,7 @@ export class NsbIconButton extends LitElement {
       type="button"
       ?disabled=${this.disabled}
       aria-label=${this.label}
-      title=${this.kbd ? `${this.label} · ${this.kbd}` : this.label}
+      title=${this.reason === null ? [this.tip || this.label, this.kbd].filter(Boolean).join(" · ") : nothing}
       aria-pressed=${this.toggle ? String(this.selected) : nothing}
     >
       <slot></slot>

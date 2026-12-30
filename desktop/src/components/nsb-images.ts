@@ -494,10 +494,10 @@ export class NsbImages extends LitElement {
               : html`<td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">
-                <nsb-icon-button label="Pull ${r.reference} again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
+                <nsb-icon-button label="Pull ${r.reference} again" tip="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
                   >${barIcon("refresh")}</nsb-icon-button
                 >
-                <nsb-icon-button label="Remove ${r.reference}" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
+                <nsb-icon-button label="Remove ${r.reference}" tip="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
               </span>
             </td>`}
           </tr>`;

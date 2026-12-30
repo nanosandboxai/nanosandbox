@@ -403,8 +403,8 @@ export class NsbMcp extends LitElement {
       </td>
       <td>
         <span class="rowact">
-          <nsb-icon-button label="Edit ${s.name}" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Edit ${s.name}" tip="Edit" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

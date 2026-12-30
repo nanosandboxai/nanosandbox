@@ -344,7 +344,7 @@ In detail:
   `/gc` and the desktop's Remove, Prune and clean-up keep it, and `nanosb apply`
   does not make it again with another project, mount point or `mode: shared`. Start it, then stop it, to
   save its work (the desktop's *Save and remove* does both, then removes it);
-  `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
+  `nanosb rm --discard-unsaved` or the desktop's *Remove without saving*
   removes it anyway.
 
   **What a save does not bring.** A save brings what git has: commits, and what it

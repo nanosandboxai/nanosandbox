@@ -613,7 +613,7 @@ test.describe("parity", () => {
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "New sandbox" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
@@ -658,7 +658,7 @@ test.describe("parity", () => {
     await page.getByRole("button", { name: "New sandbox" }).first().click();
     await page.waitForTimeout(800);
     await used("claude-a3f9c1");
-    await page.getByRole("button", { name: /Create & open terminal/ }).click();
+    await page.getByRole("button", { name: "Create", exact: true }).click();
     await page.waitForTimeout(1200);
     await page.screenshot({ path: "design/parity/pane-home-app.png" });
   });
@@ -954,7 +954,7 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/panel-pr-folder-app.png" });
   });
 
-  // A sandbox with no project (3l) and after Save to a folder (3m).
+  // A sandbox with no project (3l) and after Save (3m).
   for (const [file, saved] of [
     ["panel-nofolder-app.png", false],
     ["panel-nofolder-saved-app.png", true]
@@ -973,7 +973,7 @@ test.describe("parity", () => {
       const row = page.locator("nsb-ws-drawer .brow.onlyin");
       await row.waitFor();
       if (saved) {
-        await row.getByRole("button", { name: "Save to a folder" }).click();
+        await row.getByRole("button", { name: "Save" }).click();
         await page.locator("nsb-app-toaster").getByText("Saved todo-app").waitFor();
       }
       await page.mouse.move(0, 0);

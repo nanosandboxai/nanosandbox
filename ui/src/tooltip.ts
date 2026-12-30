@@ -5,7 +5,7 @@ import { AnchoredPopover } from "./internal/popover";
 import { tokens } from "./internal/styles";
 
 /** Hover delay before a tooltip shows (keyboard focus shows it at once). */
-export const TOOLTIP_DELAY_MS = 400;
+export const TOOLTIP_DELAY_MS = 250;
 
 const FOCUS_VISIBLE = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:focus-visible)");
 
@@ -19,7 +19,7 @@ const TOP_LAYER = typeof HTMLElement !== "undefined" && "showPopover" in HTMLEle
 
 /**
  * `<nsb-tooltip text="New sandbox" kbd="⌘N"><nsb-icon-button …></nsb-tooltip>`:
- * a label (and shortcut) for the slotted element. Shows after 400 ms of
+ * a label (and shortcut) for the slotted element. Shows after 250 ms of
  * hover and at once on keyboard focus (:focus-visible); hides on leave, blur, press, scroll
  * and Esc. Elevated dark in both themes, above the element (below when there
  * is no room), in the top layer. The element gets `aria-describedby`
@@ -218,7 +218,7 @@ export class NsbTooltip extends LitElement {
   }
 
   /** Point the slotted element's aria-describedby at the hidden text. */
-  private link(): void {
+  protected link(): void {
     const a = this.anchor;
     if (!a) return;
     const ids = (a.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);

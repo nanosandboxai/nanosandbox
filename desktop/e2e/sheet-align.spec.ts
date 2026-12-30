@@ -61,7 +61,7 @@ for (const width of [1180, 560]) {
   test(`new_sandbox_sheet_is_aligned_at_${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1600 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "New sandbox" });
     // Goose headless has no key: Credentials shows "Needs one of" with Open Provider keys.
     await sheet.getByRole("radio", { name: /Goose/ }).click();

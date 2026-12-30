@@ -70,7 +70,7 @@ describe("nsb-mcp-dialog sign-in", () => {
     await settle(el);
     const auth = q<HTMLElement & { value: string; options: { value: string; label: string }[] }>(el, "nsb-select.auth")!;
     expect(row(el, "Sign-in")!.getAttribute("help")).toBe("How the app reaches this server");
-    expect(auth.options.map((o) => o.label)).toEqual(["None or headers", "OAuth, signed in in the app"]);
+    expect(auth.options.map((o) => o.label)).toEqual(["None or headers", "OAuth"]);
     expect(auth.value).toBe("none");
     fire(q(el, "nsb-text-field.name"), "input", { value: "linear" });
     fire(q(el, "nsb-text-field.url"), "input", { value: "https://mcp.linear.app/mcp" });
@@ -96,7 +96,7 @@ describe("nsb-mcp-dialog sign-in", () => {
     await settle(el);
     expect(q(el, "nsb-text-field.client-id")).toBeNull();
     const link = q<HTMLElement>(el, "nsb-button.own-app")!;
-    expect(link.textContent?.trim()).toBe("Use my own OAuth app");
+    expect(link.textContent?.trim()).toBe("Use my own");
     link.click();
     await settle(el);
     expect(row(el, "Client ID")).not.toBeNull();

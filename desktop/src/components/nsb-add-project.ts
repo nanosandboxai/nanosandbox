@@ -1,7 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { CopyProgress } from "../ipc/bindings/CopyProgress";
-import { projectCopy, projectCopyCancel } from "../ipc/client";
+import { projectAdd, projectCopy, projectCopyCancel } from "../ipc/client";
 import { errorText } from "../errors";
 import { projectName } from "../projects";
 import { RULES, fieldRules, gitAddressName, problem } from "../validation";
@@ -9,6 +10,8 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/segmented";
+import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/text-field";
 
 interface Form {
@@ -23,17 +26,28 @@ const EMPTY: Form = { address: "", branch: "", name: null };
 /** Each copy's number, for Cancel. */
 let copies = 0;
 
+type From = "folder" | "git";
+const FROM: SegmentedOption[] = [
+  { value: "folder", label: "Local folder" },
+  { value: "git", label: "Git repository" }
+];
+
 /**
- * Add a Git repository as a project, or to `project`: its address, the branch to start from and
+ * Add project: from a folder on this computer or from a Git repository; with
+ * `project`, only a repository, for that project. A folder is chosen with the
+ * system's picker. A repository has its address, the branch to start from and
  * the project's name (the repository's, until it is changed). Add copies the
  * repository (`project_copy`) and shows how far it is; Cancel stops it, and
  * nothing of it stays. An error stays in the dialog. Fires `nsb-close`, and
- * `nsb-repository-added` (detail: a `CopiedProject`) when it is there.
+ * `nsb-folder-added` (detail: its path) or `nsb-repository-added` (detail: a
+ * `CopiedProject`) when it is there.
  */
-export class NsbRepositoryDialog extends LitElement {
+export class NsbAddProject extends LitElement {
   static properties = {
     open: { type: Boolean },
     project: { attribute: false },
+    from: { state: true },
+    folder: { state: true },
     form: { state: true },
     copying: { state: true },
     progress: { state: true },
@@ -43,6 +57,9 @@ export class NsbRepositoryDialog extends LitElement {
   open = false;
   /** The path of the project that gets it; null makes a project of it. */
   project: string | null = null;
+  from: From = "folder";
+  /** The chosen folder. */
+  folder = "";
   form: Form = EMPTY;
   /** The number of the copy that runs. */
   copying: number | null = null;
@@ -52,6 +69,24 @@ export class NsbRepositoryDialog extends LitElement {
   static styles = css`
     nsb-dialog {
       --dialog-width: 560px;
+    }
+    nsb-segmented {
+      display: flex;
+      margin-bottom: 8px;
+    }
+    .picked {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 12px;
+      min-width: 0;
+    }
+    .picked span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-muted);
+      font: var(--fs-xs) var(--mono);
     }
     .notice {
       margin: 8px 0 0;
@@ -76,6 +111,8 @@ export class NsbRepositoryDialog extends LitElement {
 
   protected willUpdate(changed: Map<string, unknown>): void {
     if (!changed.has("open") || !this.open) return;
+    this.from = "folder";
+    this.folder = "";
     this.form = EMPTY;
     this.error = "";
   }
@@ -89,7 +126,12 @@ export class NsbRepositoryDialog extends LitElement {
     this.error = "";
   }
 
+  private get git(): boolean {
+    return this.project !== null || this.from === "git";
+  }
+
   private blocked(): boolean {
+    if (!this.git) return this.folder === "";
     const { address, branch } = this.form;
     return problem(address.trim(), RULES.gitAddress) !== "" || problem(branch.trim(), RULES.branch) !== "" || this.name.trim() === "" || problem(this.name.trim(), RULES.name) !== "";
   }
@@ -100,6 +142,7 @@ export class NsbRepositoryDialog extends LitElement {
 
   private async submit(): Promise<void> {
     if (this.copying !== null || this.blocked()) return;
+    if (!this.git) return this.addFolder();
     const id = (this.copying = ++copies);
     this.progress = null;
     this.error = "";
@@ -110,6 +153,25 @@ export class NsbRepositoryDialog extends LitElement {
       this.error = errorText(err);
     } finally {
       this.copying = null;
+    }
+  }
+
+  private async choose(): Promise<void> {
+    this.error = "";
+    try {
+      const picked = await openDialog({ directory: true, multiple: false, title: "Choose the project folder" });
+      if (typeof picked === "string") this.folder = picked;
+    } catch (err) {
+      this.error = errorText(err);
+    }
+  }
+
+  private async addFolder(): Promise<void> {
+    try {
+      await projectAdd(this.folder);
+      this.fire("nsb-folder-added", this.folder);
+    } catch (err) {
+      this.error = errorText(err);
     }
   }
 
@@ -135,15 +197,17 @@ export class NsbRepositoryDialog extends LitElement {
     </div>`;
   }
 
-  render() {
-    const busy = this.copying !== null;
-    return html`<nsb-dialog heading="Add a Git repository" ?persistent=${busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
-      ${this.project === null
-        ? "The app keeps a copy on this computer, and each sandbox works in a clone of it."
-        : `New sandboxes of ${projectName(this.project)} get it too, and each repository has a folder of its own.`}
-      It uses the Git sign-in you already have here.
-      <div slot="body">
-        <nsb-row label="Address" help="https or ssh">
+  private renderFolder() {
+    return html`<nsb-row label="Folder">
+      <div class="picked">
+        ${this.folder ? html`<span title=${this.folder}>${this.folder}</span>` : nothing}
+        <nsb-button @click=${() => void this.choose()}>${this.folder ? "Change" : "Choose folder"}</nsb-button>
+      </div>
+    </nsb-row>`;
+  }
+
+  private renderRepository(busy: boolean) {
+    return html`<nsb-row label="Address" help="https or ssh">
           <nsb-text-field
             mono
             autofocus
@@ -176,7 +240,36 @@ export class NsbRepositoryDialog extends LitElement {
             @input=${(e: CustomEvent<{ value: string }>) => this.patch({ name: e.detail.value })}
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
           ></nsb-text-field>
-        </nsb-row>
+        </nsb-row>`;
+  }
+
+  private lead(): string {
+    if (!this.git) return "The folder stays where it is. A sandbox works in a clone of it, or in the folder itself when it has no Git.";
+    const what =
+      this.project === null
+        ? "The app keeps a copy on this computer, and each sandbox works in a clone of it."
+        : `New sandboxes of ${projectName(this.project)} get it too, and each repository has a folder of its own.`;
+    return `${what} It uses the Git sign-in you already have here.`;
+  }
+
+  render() {
+    const busy = this.copying !== null;
+    return html`<nsb-dialog heading=${this.project === null ? "Add project" : "Add repository"} ?persistent=${busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
+      ${this.lead()}
+      <div slot="body">
+        ${this.project === null
+          ? html`<nsb-segmented
+              label="From"
+              .options=${FROM}
+              .value=${live(this.from)}
+              ?disabled=${busy}
+              @change=${(e: CustomEvent<{ value: string }>) => {
+                this.from = e.detail.value as From;
+                this.error = "";
+              }}
+            ></nsb-segmented>`
+          : nothing}
+        ${this.git ? this.renderRepository(busy) : this.renderFolder()}
         ${this.renderProgress()}
         ${this.error !== "" ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       </div>
@@ -186,10 +279,10 @@ export class NsbRepositoryDialog extends LitElement {
   }
 }
 
-customElements.define("nsb-repository-dialog", NsbRepositoryDialog);
+customElements.define("nsb-add-project", NsbAddProject);
 
 declare global {
   interface HTMLElementTagNameMap {
-    "nsb-repository-dialog": NsbRepositoryDialog;
+    "nsb-add-project": NsbAddProject;
   }
 }

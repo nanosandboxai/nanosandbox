@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { openScreen } from "./support/app";
-import { hintOf, literally } from "./support/keys";
 
 test("project_switcher_filters_the_workspace", async ({ page }) => {
   await openScreen(page, "ws");
@@ -16,7 +15,7 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
     /nanosandbox\s*⎇ main · 4/,
     /webshop\s*⎇ dev/,
     /docs-site\s*—/,
-    new RegExp(`Open folder\\s*${literally(await hintOf(page, "O"))}`)
+    "Open folder"
   ]);
   await menu.getByRole("menuitem", { name: /Open folder/ }).click();
   await expect(pill).toHaveText(/^\s*new-project\s*$/);

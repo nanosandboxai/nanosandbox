@@ -280,8 +280,8 @@ export class NsbTextField extends KindField {
           : nothing}
         ${isNumber
           ? html`<span class="stepper">
-              <button type="button" tabindex="-1" aria-label="Less" @click=${() => this.stepBy(-1)}>${icons.minus()}</button>
-              <button type="button" tabindex="-1" aria-label="More" @click=${() => this.stepBy(1)}>${icons.plus()}</button>
+              <button type="button" tabindex="-1" aria-label="Less" title="Less" @click=${() => this.stepBy(-1)}>${icons.minus()}</button>
+              <button type="button" tabindex="-1" aria-label="More" title="More" @click=${() => this.stepBy(1)}>${icons.plus()}</button>
             </span>`
           : nothing}
         ${this.descriptionNode()}

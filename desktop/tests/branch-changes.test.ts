@@ -50,7 +50,7 @@ describe("create pr", () => {
   it("the_button_and_lead_follow_whether_gh_can_open_it", () => {
     expect(prButton(null)).toBe("Create PR");
     expect(prButton(info())).toBe("Create PR");
-    expect(prButton(info({ gh: false }))).toBe("Push and open on GitHub");
+    expect(prButton(info({ gh: false }))).toBe("Push and open");
     expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh. git pushes with your own credentials.");
     expect(prLead(info({ gh_account: "jan" }))).toContain("gh opens it as jan.");
     // A changed address is not named before the ticks show it.

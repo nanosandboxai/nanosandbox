@@ -198,8 +198,8 @@ export function projectName(project: string): string {
 export type HomeAnswer = "copy" | "off";
 
 export const HOME_ANSWERS: { value: HomeAnswer; label: string }[] = [
-  { value: "copy", label: "Start with a copy" },
-  { value: "off", label: "Start with an empty home" }
+  { value: "copy", label: "Use a copy" },
+  { value: "off", label: "Start empty" }
 ];
 
 /** Who uses the home of `project`, in a sentence. */

@@ -349,7 +349,7 @@ describe("nsb-ws-drawer", () => {
       const el = await mount({}, outputsOnly(seven(), "Guest"));
       const r = root(el);
       await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(5));
-      expect(r.querySelector("section.files.outs .brow.onlyin nsb-button")?.textContent?.trim()).toBe("Save to a folder");
+      expect(r.querySelector("section.files.outs .brow.onlyin nsb-button")?.textContent?.trim()).toBe("Save");
       expect(r.querySelector("section.files.chgs")).toBeNull();
     });
   });
@@ -359,7 +359,7 @@ describe("nsb-ws-drawer", () => {
     const r = root(el);
     await vi.waitFor(() => expect(text(r.querySelector(".share nsb-button"))).toBe("Open PR #42"));
     const menu = r.querySelector<NsbMenu>(".share nsb-menu")!;
-    expect(menu.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Push new changes", "Open branch on GitHub", "Copy branch name"]);
+    expect(menu.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Push new changes", "Open on GitHub", "Copy branch name"]);
     // No GitHub remote: Create PR off with the reason, the menu only copies.
     stubIpc(handlers({ pane_repos: () => [repo(FILES, { github: null, pr_off: "origin is not on GitHub." })] }));
     await el.refreshFiles();

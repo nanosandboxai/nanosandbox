@@ -417,11 +417,11 @@ describe("a home in use", () => {
     expect(view?.querySelector(".msg")?.textContent).toContain("web is using it. Only one sandbox can use it at a time.");
     expect(view?.querySelector(".st")).toBeNull();
     // web has no pane.
-    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start with a copy", "Start with an empty home", "Close pane"]);
-    button(el, "Start with a copy")?.click();
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Use a copy", "Start empty", "Close pane"]);
+    button(el, "Use a copy")?.click();
     await vi.waitFor(() => expect(ipc.homes).toEqual(["copy"]));
     await el.updateComplete;
-    button(el, "Start with an empty home")?.click();
+    button(el, "Start empty")?.click();
     await vi.waitFor(() => expect(ipc.homes).toEqual(["copy", "off"]));
     expect(ipc.retries).toEqual([7, 7]);
   });

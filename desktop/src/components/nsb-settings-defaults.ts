@@ -208,7 +208,7 @@ export class NsbSettingsDefaults extends LitElement {
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderNew()} ${this.renderModels()} ${this.renderResources()}
       <div class="actions">
-        <nsb-button variant="outline" @click=${() => void this.save({ defaults: null }, "built-in defaults")}>Reset to built-in defaults</nsb-button>
+        <nsb-button variant="outline" @click=${() => void this.save({ defaults: null }, "built-in defaults")}>Reset defaults</nsb-button>
       </div>
     </nsb-section>`;
   }

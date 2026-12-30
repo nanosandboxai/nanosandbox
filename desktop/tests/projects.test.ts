@@ -30,7 +30,6 @@ function heard(el: HTMLElement, name: string): unknown[] {
 }
 
 /** Choose what a project is made from in an Add project menu. */
-const addFrom = (menu: Element, value: string) => menu.dispatchEvent(new CustomEvent("select", { detail: { value } }));
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -70,7 +69,7 @@ describe("nsb-projects", () => {
     const root = el.shadowRoot!;
     const rows = [...root.querySelectorAll("tbody tr")];
     expect(rows.map(text)).toEqual(["web /code/web main 1 —", "old /code/old Folder not found — —"]);
-    const [open, forget, create, add] = ["nsb-open-project", "nsb-forget-project", "nsb-new-agent", "nsb-open-folder"].map((n) => heard(el, n));
+    const [open, forget, create, add] = ["nsb-open-project", "nsb-forget-project", "nsb-new-agent", "nsb-add-project"].map((n) => heard(el, n));
     const icons = (i: number) => [...rows[i].querySelectorAll("nsb-icon-button")];
     rows[0].querySelector<HTMLElement>(".link")!.click();
     icons(0)[0].click();
@@ -79,7 +78,7 @@ describe("nsb-projects", () => {
     expect(icons(0).map((b) => b.disabled)).toEqual([false, false, true]);
     expect(icons(1).map((b) => b.disabled)).toEqual([true, true, false]);
     icons(1)[2].click();
-    addFrom(root.querySelector(".pagehead nsb-menu")!, "nsb-open-folder");
+    root.querySelector<HTMLElement>(".pagehead nsb-button")!.click();
     expect([open, create, forget, add]).toEqual([["/code/web"], [{ project: "/code/web" }], ["/code/old"], [null]]);
     expect(ipcCalls).toContain("project_reveal");
   });
@@ -99,12 +98,9 @@ describe("nsb-projects", () => {
   it("an_empty_page_offers_to_add_one", async () => {
     const el = await mount("nsb-projects", { projects: [] });
     expect(text(el.shadowRoot!.querySelector(".blank h3"))).toBe("No projects yet");
-    const [folder, repository] = ["nsb-open-folder", "nsb-add-repository"].map((n) => heard(el, n));
-    const menu = el.shadowRoot!.querySelector<NsbMenu>(".blank nsb-menu")!;
-    expect(menu.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Folder on this computer", "Git repository"]);
-    addFrom(menu, "nsb-open-folder");
-    addFrom(menu, "nsb-add-repository");
-    expect([folder, repository]).toEqual([[null], [null]]);
+    const add = heard(el, "nsb-add-project");
+    el.shadowRoot!.querySelector<HTMLElement>(".blank nsb-button")!.click();
+    expect(add).toEqual([null]);
   });
 });
 
@@ -114,11 +110,11 @@ describe("the menu", () => {
     const root = el.shadowRoot!;
     const button = (title: string) => root.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!;
     expect([...root.querySelectorAll(".pj")].map(text)).toEqual(["p1 1", "p2 0", "p3 0", "p4 0"]);
-    const [add, page, open, create] = ["nsb-open-folder", "nsb-navigate", "nsb-open-project", "nsb-new-agent"].map((n) => heard(el, n));
-    addFrom(button("Add project").parentElement!, "nsb-open-folder");
+    const [add, page, open, create] = ["nsb-add-project", "nsb-navigate", "nsb-open-project", "nsb-new-agent"].map((n) => heard(el, n));
+    button("Add project").click();
     button("Projects").click();
     button("/code/p2").click();
-    button("New sandbox in p2").click();
+    root.querySelector<HTMLButtonElement>('button[aria-label="New sandbox in p2"]')!.click();
     expect([add, page, open, create]).toEqual([[null], ["projects"], ["/code/p2"], [{ project: "/code/p2" }]]);
     expect(root.querySelectorAll(".sandbox")).toHaveLength(1);
     root.querySelector<HTMLButtonElement>('button[aria-label="Sandboxes of p1"]')!.click();

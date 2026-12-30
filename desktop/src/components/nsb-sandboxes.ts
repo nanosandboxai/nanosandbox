@@ -791,7 +791,7 @@ export class NsbSandboxes extends LitElement {
     return {
       title: saved ? `Remove ${name} and its disk?` : `${name}'s work is only on its disk`,
       body: canSave ? `${why} Save and remove starts it without its workload, stops it to save its work, then removes it.` : why,
-      label: saved ? "Remove anyway" : "Remove and lose its work",
+      label: saved ? "Remove anyway" : "Remove without saving",
       stay: true,
       alt: canSave ? { label: "Save and remove", plain: true, run: saveAndRemove } : undefined,
       run: async (progress) => {
@@ -808,7 +808,7 @@ export class NsbSandboxes extends LitElement {
     return {
       title: `Could not save ${name}'s work`,
       body: why,
-      label: "Remove, keep the clone",
+      label: "Remove anyway",
       stay: true,
       run: async (progress) => {
         progress?.("Removing…");

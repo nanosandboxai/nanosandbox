@@ -925,7 +925,7 @@ export class NsbWorkspace extends LitElement {
           title: `Close ${c.label} without saving its work?`,
           body: c.unsaved,
           ends: endsWith(this.rowOf(c.id)),
-          label: "Close pane, keep the clone",
+          label: "Close pane",
           run: () => this.kill(c.id, c.label, true)
         }
       : c
