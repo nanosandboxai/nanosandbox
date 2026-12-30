@@ -621,9 +621,20 @@ fn recreate(
         clone,
         repos.as_deref(),
     )?;
-    // (Its request holds the choice for the home it was made with.)
+    // (Its request holds the choice for the home it was made with.) One without a
+    // project has a home that ends with it.
+    let nanosb_home = nanosb_host::supervisor::nanosb_home();
+    let alone = req
+        .project
+        .as_deref()
+        .is_some_and(|p| crate::uncategorized::is_in(&nanosb_home, p));
+    let own = if alone {
+        HomeChoice::Off
+    } else {
+        HomeChoice::Auto
+    };
     let req = NewAgentReq {
-        home_volume: home_choice.unwrap_or_default(),
+        home_volume: home_choice.unwrap_or(own),
         ..req
     };
     let retry = RecreateRetry {

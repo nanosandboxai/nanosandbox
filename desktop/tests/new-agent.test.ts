@@ -1,24 +1,26 @@
 import { describe, expect, it } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
-import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
+import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
 import {
   BRANCH_PLACEHOLDER,
-  HEADLESS_HELP,
+  NON_INTERACTIVE_HELP,
   addLineLeavesOut,
   addLineNote,
   agentSubtitle,
-  credentialState,
   emptyRequest,
+  folderHelp,
   namePlaceholder,
   permissionHelp,
   permissionOptions,
+  projectOptions,
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
   convertTimeout,
-  visibleAgents
+  visibleAgents,
+  workingIn
 } from "../src/new-agent";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
@@ -66,11 +68,9 @@ describe("new sandbox sheet wording and units", () => {
       { value: "accept-edits", label: "Accept edits" },
       { value: "allow-all", label: "Allow everything" }
     ]);
-    expect(permissionHelp(null, false)).toBe("The agent asks before it edits files or runs commands.");
-    expect(permissionHelp("accept-edits", false)).toBe("File edits go ahead without asking; commands still ask.");
-    expect(permissionHelp("allow-all", false)).toContain("without asking");
-    // Headless: the runtime always allows everything (Permissions::effective).
-    expect(permissionHelp("default", true)).toBe("Headless runs always allow everything: no one is there to answer.");
+    expect(permissionHelp(null)).toBe("The agent asks before it edits files or runs commands.");
+    expect(permissionHelp("accept-edits")).toBe("File edits go ahead without asking; commands still ask.");
+    expect(permissionHelp("allow-all")).toContain("without asking");
   });
 
   it("timeout_converts_between_seconds_and_the_best_unit_both_ways", () => {
@@ -106,30 +106,31 @@ describe("new sandbox sheet wording and units", () => {
   it("names_branches_and_headless_in_plain_words", () => {
     expect(BRANCH_PLACEHOLDER).toBe("new branch, named automatically");
     expect(namePlaceholder("codex")).toBe("automatic (codex-…)");
-    expect(HEADLESS_HELP).toContain("needs a provider key");
-    expect(HEADLESS_HELP).toContain("read-only log");
+    expect(NON_INTERACTIVE_HELP).toContain("needs a provider key");
   });
 });
 
-describe("credentials row", () => {
-  const st = (over: Partial<CredentialStatus> = {}): CredentialStatus => ({ keys: [], sign_in: false, missing: null, store_problem: null, ...over });
-  it("renders_only_what_rust_resolved_and_the_refusal_wins", () => {
-    expect(credentialState(undefined, true)).toEqual({ kind: "checking" });
-    expect(credentialState(undefined, false)).toEqual({ kind: "unknown" });
-    // Found for the agent, but Rust refuses for this model: the refusal wins.
-    const k = (key: string, source: CredentialStatus["keys"][number]["source"]) => ({ key, source });
-    expect(credentialState(st({ keys: [k("OPENAI_API_KEY", null)], missing: "no key" }), false)).toEqual({ kind: "missing", keys: ["OPENAI_API_KEY"], store: null });
-    // The refusal wins over the store problem (which it then also names);
-    // a found key or a model with no key is not replaced by it.
-    expect(credentialState(st({ keys: [k("A", null)], missing: "no key", store_problem: "bad" }), false)).toEqual({ kind: "missing", keys: ["A"], store: "bad" });
-    expect(credentialState(st({ keys: [k("A", "environment")], store_problem: "bad" }), false)).toEqual({ kind: "found", keys: [k("A", "environment")] });
-    expect(credentialState(st({ store_problem: "bad" }), false)).toEqual({ kind: "none" });
-    expect(credentialState(st({ keys: [k("A", null)], sign_in: true, store_problem: "bad" }), false)).toEqual({ kind: "store", problem: "bad" });
-    expect(credentialState(st(), false)).toEqual({ kind: "none" });
-    expect(credentialState(st({ keys: [k("A", "login_shell"), k("B", null)] }), false)).toEqual({ kind: "found", keys: [k("A", "login_shell")] });
-    expect(credentialState(st({ keys: [k("A", null)], sign_in: true }), false)).toEqual({ kind: "sign-in" });
+describe("project choice", () => {
+  it("always_offers_none_and_tells_two_of_one_name_apart", () => {
+    expect(projectOptions([], null)).toEqual([{ value: "", label: "No project" }]);
+    expect(projectOptions(["/a/web", "/b/web", "/a/api"], "/c/new")).toEqual([
+      { value: "", label: "No project" },
+      { value: "/c/new", label: "new" },
+      { value: "/a/web", label: "web", meta: "/a/web" },
+      { value: "/b/web", label: "web", meta: "/b/web" },
+      { value: "/a/api", label: "api" }
+    ]);
   });
 
+  it("says_who_else_changes_the_same_files", () => {
+    const row = (name: string, over: Partial<SandboxRow> = {}) => ({ name, project: "/a/web", branch: null, state: "running", ...over }) as SandboxRow;
+    const rows = [row("one"), row("clone", { branch: "nanosb/1" }), row("ended", { state: "stopped" }), row("other", { project: "/a/api" })];
+    expect(workingIn(rows, "/a/web")).toEqual(["one"]);
+    expect(workingIn([row("none", { project: null })], null)).toEqual([]);
+    expect(folderHelp([], true)).toBe("The agent changes the files in this folder directly.");
+    expect(folderHelp(["one"], true)).toBe("one works in this folder too, and they all change the same files. Pick Git repo to give this one its own copy.");
+    expect(folderHelp(["one", "two"], false)).toBe("2 sandboxes work in this folder too, and they all change the same files.");
+  });
 });
 
 describe("palette groups", () => {

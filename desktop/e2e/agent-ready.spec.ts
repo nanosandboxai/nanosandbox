@@ -36,9 +36,9 @@ test("create_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => {
   await slowAgent(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await sheet.getByRole("button", { name: /Create/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   // The create's steps stay above it, done.
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
@@ -88,9 +88,9 @@ test("a_static_progress_banner_keeps_the_view_until_the_ui_is_up", async ({ page
   });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await sheet.getByRole("button", { name: /Create/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step.locator(".det")).toHaveText("Starting background server...", { timeout: 10_000 });
@@ -109,7 +109,7 @@ test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ p
   });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await page.evaluate(() => {
     const w = window as unknown as { __bare: number; __connected: boolean };
@@ -132,7 +132,7 @@ test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ p
     };
     sample();
   });
-  await sheet.getByRole("button", { name: /Create/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   await expect.poll(() => bufferText(pane), { timeout: 10_000 }).toContain("Codex: agent ready");
   await expect(pane.locator(".loading")).toHaveCount(0);

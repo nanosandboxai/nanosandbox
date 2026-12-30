@@ -50,10 +50,10 @@ async function failedCreate(page: Page, width: number) {
   await page.setViewportSize({ width, height: 800 });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("combobox", { name: "Model" }).fill("stub/fail-once");
   await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
-  await sheet.getByRole("button", { name: /Create/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const view = page.locator('nsb-pane[aria-label^="claude"] .loading.centred');
   await expect(view.locator(".head")).toHaveText("Could not start", { timeout: 10_000 });

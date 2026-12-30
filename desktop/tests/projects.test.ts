@@ -43,7 +43,7 @@ describe("project lists", () => {
   });
 
   it("joins_the_known_projects_with_those_only_sandboxes_name", () => {
-    const rows = projectRows([entry("web"), entry("api")], [box("a", "/code/web"), box("b", "/code/web"), box("c", "/other/x"), box("d", null)]);
+    const rows = projectRows([entry("web"), entry("api")], [box("a", "/code/web"), box("b", "/code/web"), box("c", "/other/x"), box("d", null), box("e", "/n/uncategorized/e")]);
     expect(rows.map((r) => [r.name, r.sandboxes, r.known])).toEqual([
       ["web", ["a", "b"], true],
       ["api", [], true],
@@ -54,9 +54,9 @@ describe("project lists", () => {
 
   it("the_menu_lists_projects_with_sandboxes_the_selected_one_and_the_last_used", () => {
     const known = ["p1", "p2", "gone", "p3", "p4", "p5"].map((n) => entry(n, { exists: n !== "gone" }));
-    const names = (query = "", selected: string | null = null) => menuProjects([box("a", "/code/p5"), box("b", null)], query, known, selected).map((p) => p.name);
-    expect(names()).toEqual(["p1", "p2", "p3", "p5", "No project"]);
-    expect(names("", "/code/p4")).toEqual(["p1", "p2", "p3", "p4", "p5", "No project"]);
+    const names = (query = "", selected: string | null = null) => menuProjects([box("a", "/code/p5"), box("b", null), box("c", "/n/uncategorized/c"), box("d", "C:\\n\\uncategorized\\d")], query, known, selected).map((p) => p.name);
+    expect(names()).toEqual(["p1", "p2", "p3", "p5", "Uncategorized"]);
+    expect(names("", "/code/p4")).toEqual(["p1", "p2", "p3", "p4", "p5", "Uncategorized"]);
     // The search looks through all of them.
     expect(names("P4")).toEqual(["p4"]);
   });

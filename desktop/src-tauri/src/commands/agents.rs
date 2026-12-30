@@ -207,8 +207,17 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
-    let (prepared, status, skills, mcp) = prepare_create(app, &req, None)?;
     let ws = app.state::<Workspace>();
+    let named = req.name.is_some();
+    let (req, folder) = with_folder(req, &ws)?;
+    let (mut prepared, status, skills, mcp) =
+        prepare_create(app, &req, None).inspect_err(|_| {
+            // Only an empty one goes.
+            let _ = folder.as_deref().map(std::fs::remove_dir);
+        })?;
+    if folder.is_some() && !named {
+        prepared.pane.display_name = None;
+    }
     // The name was free when checked; claim it with the pane under the
     // Workspace lock (another create may have claimed it since).
     let id = ws
@@ -226,6 +235,25 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         created(app, id, name, ok, &req, (skills, mcp), started_ms)
     })?;
     Ok(id)
+}
+
+/// `req` with a folder for its files when it has no project ([`crate::uncategorized`]),
+/// and that folder. Its name is settled here, since the folder has it too.
+fn with_folder(
+    req: NewAgentReq,
+    ws: &Workspace,
+) -> Result<(NewAgentReq, Option<PathBuf>), ApiError> {
+    if req.project.is_some() {
+        return Ok((req, None));
+    }
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let panes = ws.snapshot().panes;
+    let taken = |n: &str| name_taken(&root, &panes, None, n);
+    let name = crate::new_agent::pick_name(&req, &taken)?;
+    let home = nanosb_host::supervisor::nanosb_home();
+    let req = crate::uncategorized::request(&req, &home, &name)?;
+    let folder = req.project.clone();
+    Ok((req, folder))
 }
 
 /// Validate `req` into a create ([`prepare_with`]) against the current
@@ -347,8 +375,10 @@ fn created(
         return;
     }
     app.state::<Workspace>().forget_request(id);
-    if let Some(project) = req.project.as_deref() {
-        let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    let home = nanosb_host::supervisor::nanosb_home();
+    let project = req.project.as_deref();
+    if let Some(project) = project.filter(|p| !crate::uncategorized::is_in(&home, p)) {
+        let desktop = desktop_dir(&home);
         if let Err(e) = crate::project_setup::save_request(
             &desktop,
             project,

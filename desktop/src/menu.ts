@@ -1,7 +1,7 @@
 // The menu's own state and its list of projects (nsb-rail).
 import type { ProjectEntry } from "./ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
-import { projectName } from "./projects";
+import { UNCATEGORIZED, projectName, projectOf } from "./projects";
 import { blocked, isStopped } from "./sandboxes";
 
 const SLIM_KEY = "menu.slim";
@@ -30,9 +30,6 @@ export interface MenuProject {
   sandboxes: MenuSandbox[];
 }
 
-/** The group of the sandboxes that have no project. */
-export const NO_PROJECT = "No project";
-
 function tone(row: SandboxRow): MenuSandbox["tone"] {
   if (row.state === "error") return "failed";
   if (isStopped(row)) return "";
@@ -45,7 +42,7 @@ export const MENU_IDLE = 3;
 /**
  * The menu's projects by name, each with its sandboxes: every one that has a
  * sandbox, the `selected` one, and the {@link MENU_IDLE} last used others
- * whose folder is there. The sandboxes without a project come last. `query`
+ * whose folder is there. The sandboxes without a project come last, as {@link UNCATEGORIZED}. `query`
  * looks through all of them, and keeps the sandboxes whose own or whose
  * project's name contains it.
  */
@@ -53,8 +50,8 @@ export function menuProjects(rows: readonly SandboxRow[], query = "", known: rea
   const q = query.trim().toLowerCase();
   const groups = new Map<string, MenuProject>();
   for (const row of rows) {
-    const path = row.project ?? "";
-    const name = path === "" ? NO_PROJECT : projectName(path);
+    const path = projectOf(row) ?? "";
+    const name = path === "" ? UNCATEGORIZED : projectName(path);
     if (q && !row.name.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue;
     const group = groups.get(path) ?? { path, name, sandboxes: [] };
     group.sandboxes.push({ name: row.name, tone: tone(row), word: row.state, up: blocked("open", row) === null });

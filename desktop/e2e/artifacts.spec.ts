@@ -109,5 +109,6 @@ test("a_new_sandbox_takes_library_files_and_its_own", async ({ page }) => {
   await expect(group).toContainText("2 of 3");
   await group.getByRole("button", { name: "Upload" }).click();
   await expect(group.locator(".own .it").first()).toContainText("only here");
+  await page.locator("nsb-new-agent").getByRole("radio", { name: "Git repo" }).click();
   await expect(page.locator("nsb-new-agent")).toContainText("artifacts picked here");
 });

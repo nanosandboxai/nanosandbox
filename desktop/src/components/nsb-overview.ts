@@ -8,7 +8,7 @@ import { notifyError } from "../errors";
 import { ago, bytes, duration } from "../format";
 import { OPEN_BELL_EVENT, needsUser, noticeStore, type Notice, type NoticeStore } from "../notices";
 import { active, inUse, needs, needsLine, statesLine, type Need } from "../overview";
-import { projectName, projectRows } from "../projects";
+import { projectName, projectOf, projectRows } from "../projects";
 import { blocked, restartConfirm } from "../sandboxes";
 import { boxSizing, pageStyles } from "../styles/shared";
 import { barIcon, barIconStyles } from "./icons";
@@ -280,7 +280,7 @@ export class NsbOverview extends LitElement {
 
   private renderActive(r: SandboxRow, now: number) {
     const m = this.metrics[r.name];
-    const about = [r.project ? projectName(r.project) : null, r.branch, r.state === "running" ? null : r.state].filter(Boolean).join(" · ");
+    const about = [projectOf(r) ? projectName(r.project ?? "") : null, r.branch, r.state === "running" ? null : r.state].filter(Boolean).join(" · ");
     const off = blocked("open", r);
     return html`<div class="ln">
       <nsb-agent-icon .agent=${r.agent}></nsb-agent-icon>

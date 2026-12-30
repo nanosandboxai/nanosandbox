@@ -78,6 +78,7 @@ pub mod store;
 mod test_links;
 pub mod timing;
 pub mod tools;
+pub mod uncategorized;
 pub mod updater;
 pub mod validation;
 pub mod vault;

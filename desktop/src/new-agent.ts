@@ -2,14 +2,12 @@
 import type { AgentOption } from "./ipc/bindings/AgentOption";
 import type { NewAgentReq } from "./ipc/bindings/NewAgentReq";
 import type { CheckField } from "./ipc/bindings/CheckField";
-import type { CredentialKey } from "./ipc/bindings/CredentialKey";
-import type { CredentialSource } from "./ipc/bindings/CredentialSource";
-import type { CredentialStatus } from "./ipc/bindings/CredentialStatus";
-import type { HomeCheck } from "./ipc/bindings/HomeCheck";
+import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { EntryPicks } from "./ipc/bindings/EntryPicks";
 import type { PickRow } from "./ipc/bindings/PickRow";
 import { effectiveIds } from "./entry-picks";
+import { isStopped } from "./sandboxes";
 
 /** The agents shown as cards before "All agents" (sketch screen 3). */
 export const FEATURED_AGENTS: readonly string[] = ["claude", "codex", "goose", "opencode"];
@@ -29,18 +27,14 @@ export function permissionOptions(): { value: string; label: string }[] {
   return PERMISSIONS.map((p) => ({ value: p, label: PERMISSION_TEXT[p]?.label ?? p }));
 }
 
-/**
- * Help under Permissions. A headless run has no one to answer, so the
- * runtime always allows everything there (`Permissions::effective`): said
- * instead of the level's own help.
- */
-export function permissionHelp(value: string | null, headless: boolean): string {
-  if (headless) return "Headless runs always allow everything: no one is there to answer.";
+/** Help under Permissions. */
+export function permissionHelp(value: string | null): string {
   return PERMISSION_TEXT[value ?? "default"]?.help ?? "";
 }
 
-/** Help under Mode in Headless. */
-export const HEADLESS_HELP = "Runs the prompt with no terminal. It needs a provider key (there is no sign-in), and its output shows in the pane as a read-only log.";
+/** Help under Mode, in the web app's words. A run with no one there always allows everything (`Permissions::effective`). */
+export const INTERACTIVE_HELP = "You talk with the agent in its terminal and tell it there what to do.";
+export const NON_INTERACTIVE_HELP = "The agent does one task by itself. Nobody is asked, so its edits and commands all run. It needs a provider key.";
 
 /** The Branch field's placeholder (Git repo). */
 export const BRANCH_PLACEHOLDER = "new branch, named automatically";
@@ -92,8 +86,7 @@ export function convertTimeout(text: string, from: TimeoutUnit, to: TimeoutUnit)
 /**
  * What the form holds that the `/add` line can't say (it has no flag for
  * it): a size other than the agent's own, and picked or left-out
- * store entries, skills, MCP servers or artifacts, and the home chosen when the project's
- * is in use. Empty when the line is the whole request.
+ * store entries, skills, MCP servers or artifacts. Empty when the line is the whole request.
  */
 export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefined): string[] {
   const out: string[] = [];
@@ -103,7 +96,6 @@ export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefine
   if (req.skills.picked.length > 0 || req.skills.excluded.length > 0) out.push("skills picked here");
   if (req.mcp.picked.length > 0 || req.mcp.excluded.length > 0) out.push("MCP servers picked here");
   if (req.artifacts.picked.length > 0 || req.artifacts.excluded.length > 0 || req.artifacts.files.length > 0) out.push("artifacts picked here");
-  if (req.home_volume !== "auto") out.push("the home");
   return out;
 }
 
@@ -118,7 +110,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     agent,
     model: null,
     project: null,
-    project_mode: "git",
+    project_mode: "folder",
     branch: null,
     name: null,
     headless_prompt: null,
@@ -135,7 +127,8 @@ export function emptyRequest(agent: string): NewAgentReq {
     image: null,
     tag: null,
     run_as_root: false,
-    home_volume: "auto"
+    // The project's home, or a copy of it while another sandbox uses it.
+    home_volume: "copy"
   };
 }
 
@@ -173,59 +166,47 @@ export function projectIsGit(info: string | null): boolean | null {
   return info !== "no git";
 }
 
-/** Start with: nothing, or a project. */
-export const STARTS = [
-  { value: "empty", label: "Empty sandbox" },
-  { value: "project", label: "Project" }
-];
-export const EMPTY_HELP = "The agent starts with none of your files. What it makes is gone when you delete the sandbox, unless you save it first.";
+/** Under Project when there is none. */
+export const NO_PROJECT_HELP = "It works in a new folder of its own, which Nanosandbox keeps on this computer. You find it under Uncategorized.";
 
-/** The Project as segments: Git repo (off for a folder with no git repository) | Folder. */
-export function projectModes(git: boolean | null): { value: string; label: string; disabled?: boolean }[] {
+/** Project as, for a git repository. */
+export function projectModes(): { value: string; label: string }[] {
   return [
-    { value: "git", label: "Git repo", disabled: git === false },
-    { value: "folder", label: "Folder" }
+    { value: "folder", label: "Folder" },
+    { value: "git", label: "Git repo" }
   ];
 }
 
-/** Help under Project as in Folder mode. */
+/** The Project choice: none, then the known folders by name (with where they are, when two share it). */
+export function projectOptions(paths: readonly string[], chosen: string | null): { value: string; label: string; meta?: string }[] {
+  const all = [...new Set(chosen === null ? paths : [chosen, ...paths])];
+  const names = all.map(projectName);
+  const twice = (name: string) => names.filter((n) => n === name).length > 1;
+  return [{ value: "", label: "No project" }, ...all.map((value, i) => ({ value, label: names[i], ...(twice(names[i]) ? { meta: value } : {}) }))];
+}
+
+/** The sandboxes that run in the folder `project` itself (one with a branch has a clone). */
+export function workingIn(rows: readonly SandboxRow[], project: string | null): string[] {
+  return rows.filter((r) => r.project === project && project !== null && !r.branch && !isStopped(r)).map((r) => r.name);
+}
+
+/** What Folder means, and who else changes the same files. `git`: a clone can be had instead. */
+export function folderHelp(others: readonly string[], git: boolean): string {
+  if (others.length === 0) return "The agent changes the files in this folder directly.";
+  const who = others.length === 1 ? `${others[0]} works` : `${others.length} sandboxes work`;
+  return `${who} in this folder too, and they all change the same files.${git ? " Pick Git repo to give this one its own copy." : ""}`;
+}
+
 /** The last path part of a project folder (its name in the New sandbox sheet). */
 export function projectName(project: string): string {
   const parts = project.split(/[\\/]/).filter((p) => p !== "");
   return parts[parts.length - 1] ?? project;
 }
 
-/** What to do about a home that another sandbox uses. */
-export type HomeAnswer = "copy" | "off";
-
-export const HOME_ANSWERS: { value: HomeAnswer; label: string }[] = [
-  { value: "copy", label: "Use a copy" },
-  { value: "off", label: "Start empty" }
-];
-
-/** Who uses the home of `project`, in a sentence. */
-export function homeInUse(project: string, by: string | null): string {
-  return `${by ?? "Another sandbox"} is using the home of ${project}. Only one sandbox can use it at a time.`;
-}
-
-/** What `answer` means for the new sandbox. */
-export function homeAnswerHelp(answer: HomeAnswer): string {
-  return answer === "copy"
-    ? "The copy has the same files. What changes there stays in the copy."
-    : "The home starts empty and is removed with the sandbox.";
-}
-
-/** The line about the project's home ("" when there is nothing to say): its files are there again. */
-export function homeKept(home: HomeCheck | undefined): string {
-  return home && !home.in_use ? "Its home still has the files and tools of your last sandbox there." : "";
-}
-
 /** The line under Project when the pickers start as the project's last sandbox had them. */
 export function setupHelp(name: string): string {
   return `Skills, MCP servers, secrets and variables start as in your last sandbox in ${name}.`;
 }
-
-export const FOLDER_HELP = "The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.";
 
 /**
  * Why `--use-env` keys the app can't find refuse Create: the Rust
@@ -258,46 +239,6 @@ export function knownPicks(rows: readonly PickRow[], picks: EntryPicks): EntryPi
 export function droppedPicksNote(n: number): string {
   return n === 1 ? "1 picked entry no longer exists and was removed" : `${n} picked entries no longer exist and were removed`;
 }
-
-/**
- * The Credentials row, from what Rust resolved for the agent, its model and
- * the mode (`agent_check`'s `credentials`): `checking` while a check for the
- * current agent / model / mode is on its way, `missing` when Create would
- * refuse (it wins over everything, and names an unreadable secret store
- * too), `none` when the model takes no key, `found` (the keys found, with
- * where from), `store` when no key is found and the secret store can't be
- * read, `sign-in` (none, and the agent signs in inside its terminal),
- * `unknown` when the check gave no answer (Create checks again).
- */
-export type CredentialState =
-  | { kind: "checking" }
-  | { kind: "store"; problem: string }
-  | { kind: "missing"; keys: string[]; store: string | null }
-  | { kind: "none" }
-  | { kind: "found"; keys: CredentialKey[] }
-  | { kind: "sign-in" }
-  | { kind: "unknown" };
-
-export function credentialState(status: CredentialStatus | undefined, checking: boolean): CredentialState {
-  if (checking) return { kind: "checking" };
-  if (!status) return { kind: "unknown" };
-  if (status.missing !== null) return { kind: "missing", keys: status.keys.map((k) => k.key), store: status.store_problem };
-  if (status.keys.length === 0) return { kind: "none" };
-  const found = status.keys.filter((k) => k.source !== null);
-  if (found.length > 0) return { kind: "found", keys: found };
-  // No key found: an unreadable store may be why.
-  if (status.store_problem) return { kind: "store", problem: status.store_problem };
-  return status.sign_in ? { kind: "sign-in" } : { kind: "unknown" };
-}
-
-/** Where a found key comes from, as the Credentials row says it. */
-export const SOURCE_TEXT: Readonly<Record<CredentialSource, string>> = {
-  environment: "from this computer's environment",
-  login_shell: "from your login shell",
-  stored: "saved in the app (Settings → Provider keys)",
-  sandbox: "from this sandbox's variables or env file",
-  default: "from a default on the Secrets / Environment page"
-};
 
 /** The core's pre-Create check messages for one part of the sheet, joined ("" when none). */
 export function checkText(list: readonly CheckMessage[], field: CheckField): string {

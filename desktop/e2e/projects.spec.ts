@@ -24,7 +24,7 @@ test("projects_are_added_opened_and_removed", async ({ page }) => {
   const line = menu.locator(".pj").filter({ hasText: "webshop" });
   await line.hover();
   await line.getByRole("button", { name: "New sandbox in webshop" }).click();
-  await expect(page.getByRole("dialog", { name: "New sandbox" }).locator(".cmdline")).toContainText("/webshop");
+  await expect(page.getByRole("dialog", { name: "Launch an agent" }).locator("nsb-select#project")).toContainText("webshop");
   await page.keyboard.press("Escape");
   await line.locator(".project").click();
   await expect(page.locator("nsb-ws-bar .proj")).toContainText("webshop");

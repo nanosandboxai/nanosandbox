@@ -26,13 +26,10 @@ async function sheetBoxes(page: Page): Promise<Record<string, Box | null | (Box 
     const picker = root.querySelector("nsb-entry-picker")?.shadowRoot;
     return {
       model: inner(root.querySelector("#model"), ".field"),
-      project: inner(root.querySelector("#project"), ".field"),
+      project: inner(root.querySelector("#project"), ".trigger"),
       choose: inner(root.querySelector(".pick nsb-button"), "button"),
       timeout: inner(root.querySelector("#timeout"), ".field"),
       unit: inner(root.querySelector("#timeout-unit"), ".trigger"),
-      creds: box(root.querySelector(".creds")),
-      needs: box(root.querySelector(".creds .needs")),
-      openKeys: inner(root.querySelector(".creds nsb-button"), "button"),
       titles: [...root.querySelectorAll(".grp > h4")].map((h) => box(h)),
       labels: [...root.querySelectorAll(".form:not([hidden]) > label")].map((l) => box(l)),
       groupTitles: [...(picker?.querySelectorAll(".gh h4") ?? [])].map((h) => box(h)),
@@ -60,12 +57,10 @@ for (const width of [1180, 560]) {
     await page.setViewportSize({ width, height: 1600 });
     await openScreen(page, "first");
     await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-    const sheet = page.getByRole("dialog", { name: "New sandbox" });
-    // Goose headless has no key: Credentials shows "Needs one of" with Open Provider keys.
+    const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
-    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
-    await sheet.getByRole("textbox", { name: "Prompt" }).fill("fix the tests");
-    await expect(sheet.locator(".creds.missing")).toBeVisible();
+    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
+    await sheet.getByRole("textbox", { name: "Task" }).fill("fix the tests");
 
     const b = await sheetBoxes(page);
     const model = one(b.model, "Model");
@@ -80,14 +75,6 @@ for (const width of [1180, 560]) {
     near(choose.height, project.height, "Choose folder vs Project, height");
     near(choose.right, right, "Choose folder, right edge");
     near(project.left, model.left, "Project, left edge");
-
-    // Credentials: the message and Open Provider keys on one line, centred; the box spans the section.
-    const creds = one(b.creds, "Credentials");
-    const open = one(b.openKeys, "Open Provider keys");
-    near(open.mid, one(b.needs, "Needs one of").mid, "Open Provider keys vs its message, centre");
-    expect(open.left, "Open Provider keys sits after its message").toBeGreaterThan(one(b.needs, "Needs one of").right);
-    near(creds.left, left, "Credentials, left edge");
-    near(creds.right, right, "Credentials, right edge");
 
     // The picker: titles and tables on the section's left edge; New secret / New variable centred on their title, ending on the right edge.
     for (const t of all(b.groupTitles, "picker titles")) near(t.left, left, "picker title, left edge");
@@ -106,7 +93,7 @@ for (const width of [1180, 560]) {
 
     // Timeout and its unit share one height and centre and fill the field column.
     const timeout = one(b.timeout, "Timeout");
-    const unit = one(b.unit, "Timeout unit");
+    const unit = one(b.unit, "Unit of the time");
     near(unit.top, timeout.top, "unit vs Timeout, top");
     near(unit.height, timeout.height, "unit vs Timeout, height");
     near(timeout.left, model.left, "Timeout, left edge");

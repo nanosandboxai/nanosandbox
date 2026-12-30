@@ -1,5 +1,5 @@
 // Open the app in a Playwright page on the test-only IPC stub (ipc-stub.ts).
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { DrawerTab } from "../../src/drawer";
 import { STUB_BUNDLE, type StubConfig } from "./config";
 import type { StubScreen } from "./ipc-stub";
@@ -53,4 +53,9 @@ export async function restartFromPanel(page: Page): Promise<void> {
   const panel = page.locator("nsb-ws-drawer");
   await panel.locator('.act[data-action="restart"]').click();
   await panel.locator('nsb-dialog.confirm[heading^="Restart "]').getByRole("button", { name: "Restart", exact: true }).click();
+}
+
+/** Pick `path` as the sheet's project, as Choose folder does ("": No project). */
+export async function pickProject(sheet: Locator, path: string): Promise<void> {
+  await sheet.locator("nsb-select#project").evaluate((el, value) => el.dispatchEvent(new CustomEvent("change", { detail: { value }, bubbles: true })), path);
 }

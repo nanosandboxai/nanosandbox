@@ -171,7 +171,7 @@ describe("new sandbox defaults", () => {
     const el = await mount(defaults());
     const root = el.shadowRoot;
     const mode = root?.querySelector<NsbSegmented>("nsb-segmented#mode");
-    expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Headless (-p)"]);
+    expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Non-interactive"]);
     mode?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
     await el.updateComplete;
     expect(el.req.headless_prompt).toBe("");
@@ -246,137 +246,72 @@ describe("missing runtime files", () => {
 });
 
 describe("project as git repo or folder", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
   const STATUS = (p: string) => (p.endsWith("/notes") ? "no git" : "git, clean");
   const seg = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#project-mode") ?? null;
   const branch = (el: El) => el.shadowRoot?.querySelector("#branch") ?? null;
   const help = (el: El) => el.shadowRoot?.querySelector(".grp.project .form > .help")?.textContent ?? null;
 
-  it("a_git_project_defaults_to_git_repo_with_a_branch", async () => {
+  it("a_project_starts_as_a_folder_and_a_clone_is_picked_by_hand", async () => {
     const el = await mount(defaults(), { project: "/code/app" }, STATUS);
     await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
     await el.updateComplete;
-    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
-      ["Git repo", false],
-      ["Folder", false]
-    ]);
-    expect(seg(el)?.value).toBe("git");
+    expect(seg(el)?.options.map((o) => o.label)).toEqual(["Folder", "Git repo"]);
+    expect([seg(el)?.value, el.req.project_mode]).toEqual(["folder", "folder"]);
+    expect(branch(el)).toBeNull();
+    expect(help(el)).toBe("The agent changes the files in this folder directly.");
+    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "git" } }));
+    await el.updateComplete;
     expect(el.req.project_mode).toBe("git");
     expect(branch(el)).not.toBeNull();
-    expect(help(el)).toBeNull();
-    // Not wrapped in the "Not a git repository" tooltip.
-    expect(el.shadowRoot?.querySelector("nsb-tooltip")).toBeNull();
-
-    // Folder by hand: the branch field goes, the help says what it means.
-    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
+    // Another project is a folder again.
+    el.shadowRoot?.querySelector("#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
     await el.updateComplete;
-    expect(el.req.project_mode).toBe("folder");
-    expect(branch(el)).toBeNull();
-    expect(help(el)).toBe("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
+    expect(el.req).toMatchObject({ project: "/code/other", project_mode: "folder", branch: null });
   });
 
-  it("a_folder_that_is_not_a_git_repository_defaults_to_folder_and_disables_git", async () => {
-    const el = await mount(defaults(), { project: "/home/me/notes" }, STATUS);
+  it("a_folder_that_is_not_a_git_repository_has_no_choice", async () => {
+    const el = await mount(defaults(), { project: "/home/me/notes", project_mode: "git" }, STATUS);
     await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
     await el.updateComplete;
-    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
-      ["Git repo", true],
-      ["Folder", false]
-    ]);
-    const tip = el.shadowRoot?.querySelector<HTMLElement & { text: string }>("nsb-tooltip");
-    expect(tip?.text).toBe("Not a git repository");
-    expect(tip?.querySelector("nsb-segmented#project-mode")).not.toBeNull();
+    expect(seg(el)).toBeNull();
     expect(branch(el)).toBeNull();
-
-    // Back to a git project: Git repo again (Folder was not picked by hand).
-    const project = el.shadowRoot?.querySelector("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/app" } }));
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    await el.updateComplete;
-    expect(branch(el)).not.toBeNull();
-  });
-
-  it("a_new_project_picks_project_as_again", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    await el.updateComplete;
-    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
-    await el.updateComplete;
-    // Picked by hand, then a new project: the new project's kind picks again.
-    const project = el.shadowRoot?.querySelector("#project");
-    expect(el.req.project_mode).toBe("folder");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    expect(el.req.project).toBe("/code/other");
+    expect(help(el)).toBe("The agent changes the files in this folder directly.");
   });
 
   it("choose_folder_fills_project_and_runs_the_same_checks", async () => {
     const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    await el.updateComplete;
     const button = el.shadowRoot?.querySelector<HTMLElement>(".pick nsb-button");
     expect(button?.textContent?.trim()).toBe("Choose folder");
-    // A folder with no git repository: Folder, Git repo off, no branch.
     picked = "/home/me/notes";
     button?.click();
     await vi.waitFor(() => expect(el.req.project).toBe("/home/me/notes"));
     expect(pickerOptions).toMatchObject({ directory: true, multiple: false, defaultPath: "/code/app" });
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
+    await vi.waitFor(() => expect(el.projectInfo).toBe("no git"));
     await el.updateComplete;
-    expect(el.projectInfo).toBe("no git");
-    expect(el.shadowRoot?.querySelector<NsbCombobox>("#project")?.value).toBe("/home/me/notes");
-    expect(seg(el)?.options.map((o) => o.disabled ?? false)).toEqual([true, false]);
-    expect(branch(el)).toBeNull();
-    // A git repository: Git repo again.
-    picked = "/code/other";
-    button?.click();
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    expect(el.req.project).toBe("/code/other");
+    // It is one of the choices now.
+    expect(q<NsbSelect>(el, "#project")?.value).toBe("/home/me/notes");
+    expect(q<NsbSelect>(el, "#project")?.options.map((o) => o.label)).toEqual(["No project", "notes"]);
     // Cancelled: nothing changes.
     picked = null;
     button?.click();
     await new Promise((r) => setTimeout(r, 0));
-    expect(el.req.project).toBe("/code/other");
+    expect(el.req.project).toBe("/home/me/notes");
   });
 
-  it("an_unknown_folder_resets_project_as_to_folder", async () => {
-    const status = (p: string) => {
-      if (p === "/gone") throw { code: "NotFound", message: "no such folder" };
-      return "git, clean";
-    };
-    const el = await mount(defaults(), { project: "/code/app" }, status);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    expect(el.req.project_mode).toBe("git");
-    const project = el.shadowRoot?.querySelector("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/gone" } }));
-    await vi.waitFor(() => expect(el.projectInfo).toBe("not found"));
-    expect(el.req.project_mode).toBe("folder");
-  });
-
-  it("no_project_shows_no_project_as_and_keeps_the_branch", async () => {
-    const el = await mount(defaults({ project: "ask" }), {}, STATUS);
-    expect(el.req.project).toBeNull();
-    expect(seg(el)).toBeNull();
-    expect(branch(el)).not.toBeNull();
-  });
-
-  it("start_empty_puts_the_project_aside_and_brings_it_back", async () => {
+  it("no_project_is_always_a_choice", async () => {
     const el = await mount(defaults(), { project: "/code/app", branch: "fix" }, STATUS);
-    const start = () => el.shadowRoot?.querySelector<HTMLElement & { value: string }>("#start");
-    const pick = async (value: string) => {
-      start()?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
-      await el.updateComplete;
-    };
-    expect(start()?.value).toBe("project");
-    await pick("empty");
+    // A branch means a clone.
+    expect(el.req.project_mode).toBe("git");
+    q(el, "#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: "" } }));
+    await el.updateComplete;
     expect(el.req).toMatchObject({ project: null, branch: null });
-    expect(el.shadowRoot?.querySelector("#project")).toBeNull();
+    expect(seg(el)).toBeNull();
     expect(branch(el)).toBeNull();
+    expect(q(el, ".help.empty")?.textContent).toContain("Uncategorized");
     expect(el.fieldErrors()).toEqual([]);
-    await pick("project");
-    expect(el.req.project).toBe("/code/app");
-    // Kept for the next sheet as it was: empty.
     const again = await mount(defaults(), { project: null }, STATUS);
-    expect(again.shadowRoot?.querySelector<HTMLElement & { value: string }>("#start")?.value).toBe("empty");
+    expect(q<NsbSelect>(again, "#project")?.value).toBe("");
   });
 
   it("a_prefilled_folder_mode_is_kept", async () => {
@@ -456,7 +391,7 @@ describe("checks before create", () => {
       const el = await mount(defaults(), { project }, status);
       await vi.waitFor(() => expect(el.fieldErrors()).toContain(`Project: ${msg}`));
       await el.updateComplete;
-      expect(field<NsbCombobox>(el, "nsb-combobox#project")?.error).toBe(msg);
+      expect(field<NsbCombobox>(el, "nsb-select#project")?.error).toBe(msg);
       expect(create(el)?.disabled).toBe(true);
       expect(create(el)?.title).toBe(`Project: ${msg}`);
     }
@@ -576,7 +511,7 @@ describe("sheet behaviour (phase 1)", () => {
     // The saved default (seconds) shows in its best unit.
     expect(el.timeoutText).toBe("2");
     expect(el.timeoutUnit).toBe("hours");
-    expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No timeout");
+    expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No limit");
     await type(el, "nsb-text-field#timeout", "45");
     expect(el.req.timeout_secs).toBe(45 * 3600);
     // Another unit keeps the same time when it converts exactly.
@@ -605,44 +540,33 @@ describe("sheet behaviour (phase 1)", () => {
     await type(odd, "nsb-text-field#timeout", "0.5");
     expect(odd.req.timeout_secs).toBe(1800);
     await type(odd, "nsb-text-field#timeout", "0.0003");
-    expect(odd.fieldErrors()).toContain("Timeout: Use a value that comes to whole seconds");
+    expect(odd.fieldErrors()).toContain("Lands after: Use a value that comes to whole seconds");
   });
 
-  it("permissions_show_plain_labels_and_help_and_headless_says_it_allows_everything", async () => {
+  it("permissions_are_asked_only_with_someone_there", async () => {
     const el = await mount(defaults());
-    const perm = () => q<NsbSelect>(el, "nsb-select#permissions");
+    const perm = () => q<NsbSegmented>(el, "nsb-segmented#permissions");
+    const mode = async (value: string) => {
+      q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+      await el.updateComplete;
+    };
     expect(perm()?.options.map((o) => o.label)).toEqual(["Ask first", "Accept edits", "Allow everything"]);
-    expect(perm()?.help).toBe("The agent asks before it edits files or runs commands.");
+    expect(q(el, ".help.permissions")?.textContent).toBe("The agent asks before it edits files or runs commands.");
     perm()?.dispatchEvent(new CustomEvent("change", { detail: { value: "accept-edits" } }));
     await el.updateComplete;
     expect(el.req.permissions).toBe("accept-edits");
-    expect(perm()?.help).toBe("File edits go ahead without asking; commands still ask.");
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
-    await el.updateComplete;
-    expect(perm()?.help).toBe("Headless runs always allow everything: no one is there to answer.");
-    expect(perm()?.disabled).toBe(true);
-    // It shows what applies, and sends nothing (the /add line has no --permissions).
-    expect(perm()?.value).toBe("allow-all");
+    expect(q(el, ".help.permissions")?.textContent).toBe("File edits go ahead without asking; commands still ask.");
+    await mode("headless");
+    expect(perm()).toBeNull();
     expect(el.req.permissions).toBeNull();
+    expect(q(el, ".help.mode")?.textContent).toContain("needs a provider key");
     // Back to Interactive: the choice comes back.
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "interactive" } }));
-    await el.updateComplete;
-    expect(el.req.permissions).toBe("accept-edits");
-    expect(perm()?.value).toBe("accept-edits");
-  });
-
-  it("headless_says_it_needs_a_key_and_shows_a_read_only_log", async () => {
-    const el = await mount(defaults());
-    expect(q(el, ".help.headless")).toBeNull();
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
-    await el.updateComplete;
-    const help = q(el, ".help.headless")?.textContent ?? "";
-    expect(help).toContain("needs a provider key");
-    expect(help).toContain("read-only log");
+    await mode("interactive");
+    expect([el.req.permissions, perm()?.value]).toEqual(["accept-edits", "accept-edits"]);
   });
 
   it("the_branch_placeholder_is_plain_words", async () => {
-    const el = await mount(defaults(), { project: "/code/app" });
+    const el = await mount(defaults(), { project: "/code/app", project_mode: "git" });
     expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("new branch, named automatically");
   });
 
@@ -677,7 +601,6 @@ describe("sheet behaviour (phase 1)", () => {
 
 describe("credentials and --use-env names (phase 2)", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
   const alerts = (el: El) => [...(el.shadowRoot?.querySelectorAll(".error.blockers p") ?? [])].map((p) => p.textContent);
   const MISSING = "Agent 'claude' is missing credentials: set one of ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.";
 
@@ -697,36 +620,10 @@ describe("credentials and --use-env names (phase 2)", () => {
     await el.updateComplete;
   };
 
-  it("a_found_key_says_where_it_really_comes_from", async () => {
-    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "environment" }, { key: "CLAUDE_CODE_OAUTH_TOKEN", source: null }], sign_in: true }) };
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.checking).toBe(false));
-    await el.updateComplete;
-    expect(q(el, "section.grp.credentials > h4")?.textContent).toBe("Credentials");
-    expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY from this computer's environment");
-    for (const [source, words] of [
-      ["login_shell", "from your login shell"],
-      ["stored", "saved in the app (Settings → Provider keys)"],
-      ["sandbox", "from this sandbox's variables or env file"],
-      ["default", "from a default on the Secrets / Environment page"]
-    ] as const) {
-      await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source }] }) });
-      expect(creds(el)).toBe(`Uses OPENAI_API_KEY ${words}`);
-    }
-  });
-
-  it("no_key_with_sign_in_says_you_sign_in_inside_the_terminal", async () => {
-    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true }) };
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(creds(el)).toBe("No key set. You sign in, or set a key, inside the terminal."));
-    expect(q(el, ".creds.missing")).toBeNull();
-  });
-
   it("the_refusal_wins_lists_the_models_keys_opens_provider_keys_and_blocks_create", async () => {
     const el = await mount(defaults());
     // A key is found for the agent, but not the one this model needs: the refusal wins.
     await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source: null }], missing: MISSING }) });
-    expect(creds(el)).toContain("Needs one of: OPENAI_API_KEY");
     expect(alerts(el)).toContain(MISSING);
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     const seen: unknown[] = [];
@@ -735,7 +632,7 @@ describe("credentials and --use-env names (phase 2)", () => {
     window.addEventListener("nsb-open-settings", on);
     el.addEventListener("nsb-keep-sheet", (e) => kept.push((e as CustomEvent).detail));
     try {
-      [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".creds nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
+      [...(el.shadowRoot?.querySelectorAll<HTMLElement>("footer nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
       expect(seen).toEqual(["keys"]);
       // The form is kept for the next New sandbox in this session.
       expect(kept).toEqual([el.req]);
@@ -744,30 +641,15 @@ describe("credentials and --use-env names (phase 2)", () => {
     }
   });
 
-  it("an_oauth_only_model_needs_no_key_and_an_unreadable_store_says_so", async () => {
-    const el = await mount(defaults());
-    await answer(el, { errors: [], notes: [], credentials: status() });
-    expect(creds(el)).toBe("This agent needs no provider key with this model.");
-    await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], missing: MISSING, store_problem: "the key file is missing" }) });
-    // The refusal wins and names the store problem too.
-    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY");
-    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
-    // No key found and none refused: the store problem is the reason.
-    await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true, store_problem: "the key file is missing" }) });
-    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
-  });
-
-  it("an_agent_or_mode_switch_shows_checking_and_create_waits_no_stale_answer", async () => {
+  it("create_waits_for_the_answer_about_another_agent", async () => {
     check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "stored" }] }) };
     const el = await mount(defaults());
-    // On first mount: Checking…, never a guess.
-    expect(creds(el)).toBe("Checking…");
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
-    await vi.waitFor(() => expect(creds(el)).toContain("Uses ANTHROPIC_API_KEY"));
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.updateComplete;
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(false);
     [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.includes("codex"))?.click();
     await el.updateComplete;
-    expect(creds(el)).toBe("Checking…");
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     await vi.waitFor(() => expect(el.checking).toBe(false));
   });
@@ -805,30 +687,25 @@ describe("layout in titled groups (phase 3)", () => {
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
     const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
-    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
+    expect(titles).toEqual(["What it gets", "Secrets & variables"]);
+    // The fields, in the web app's order.
+    const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
+    expect(labels).toEqual(["Project", "Project as", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
     // Skills and MCP servers have one title each: their picker's, on the Add button's line.
     for (const [sec, tag, title, add] of [["skills", "nsb-skill-picker", "Skills", "Add skills"], ["mcp", "nsb-mcp-picker", "MCP servers", "Add servers"]] as const) {
-      expect(q(el, `section.grp.${sec} > h4`)).toBeNull();
-      const head = q(el, `section.grp.${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");
+      const head = q(el, `section.grp.gets .${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");
       expect(head?.querySelector("h4")?.firstChild?.textContent?.trim()).toBe(title);
       expect(head?.querySelector("nsb-button")?.textContent?.trim()).toBe(add);
     }
-    const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
-    expect(ids("agent")).toEqual(["model"]);
-    expect(ids("project")).toEqual(["start", "project", "project-mode", "branch"]);
-    expect(ids("run")).toEqual(["mode", "name", "permissions"]);
-    expect(q(el, "section.grp.agent .agents")).not.toBeNull();
-    expect(q(el, "section.grp.credentials .creds")).not.toBeNull();
     expect(q(el, "section.grp.env nsb-entry-picker")).not.toBeNull();
-    expect(q(el, "section.grp.skills nsb-skill-picker")).not.toBeNull();
-    // Each group is named by its title.
-    expect(q(el, "section.grp.run")?.getAttribute("aria-labelledby")).toBe("sec-run");
+    expect(q(el, "section.grp.gets")?.getAttribute("aria-labelledby")).toBe("sec-gets");
+    expect(q(el, ".creds, #home, #start")).toBeNull();
   });
 
   it("resources_are_a_size_and_a_timeout_without_numbers", async () => {
     const el = await mount(defaults());
     const res = q(el, "section.grp.resources")!;
-    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Timeout"]);
+    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Lands after"]);
     expect(q<NsbSegmented>(el, "#size")?.value).toBe("Small");
     expect(q(el, ".help.size")?.textContent).toBe("Quick fixes and scripts.");
     expect(res.textContent).not.toMatch(/[0-9]|vCPU|GB/);
@@ -892,7 +769,6 @@ describe("review fixes", () => {
 
 describe("review fixes, round 2", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
 
   it("cmd_enter_waits_while_checking", async () => {
     Object.assign(created, { req: null });
@@ -914,8 +790,6 @@ describe("review fixes, round 2", () => {
       q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
       expect(el.checking).toBe(true);
       await vi.waitFor(() => expect(el.checking).toBe(false), { timeout: 2000 });
-      await el.updateComplete;
-      expect(creds(el)).toBe("Checked again when you create the sandbox.");
     } finally {
       hang = false;
       NsbNewAgentClass.checkTimeoutMs = before;
@@ -963,62 +837,14 @@ describe("agent_check timing", () => {
 });
 
 describe("the project's home", () => {
-  const used = { volume: "shop", in_use: true, by: "web", has_pane: true };
-  const home = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#home") ?? null;
-  const open = async (h: CreateCheck["home"]) => {
-    check = { errors: [], notes: [], home: h };
+  it("is_never_asked_about_a_copy_is_used_while_it_is_in_use", async () => {
+    check = { errors: [], notes: [], home: { volume: "shop", in_use: true, by: "web", has_pane: true } };
     const el = await mount(defaults(), { project: "/code/shop" });
     await vi.waitFor(() => expect(el.checking).toBe(false));
     await el.updateComplete;
-    return el;
-  };
-
-  afterEach(() => {
-    check = { errors: [], notes: [] };
-  });
-
-  it("asks_when_another_sandbox_uses_it_with_the_copy_chosen", async () => {
-    const el = await open(used);
-    expect(el.shadowRoot?.querySelector(".home-used")?.textContent).toContain("web is using the home of shop. Only one sandbox can use it at a time.");
-    expect(home(el)?.value).toBe("copy");
-    expect(home(el)?.options.map((o) => o.label)).toEqual(["Use a copy", "Start empty"]);
+    expect(el.shadowRoot?.querySelector(".body")?.textContent).not.toMatch(/home/i);
     await el.submit();
     expect(created.req).toMatchObject({ home_volume: "copy" });
-    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
-    await el.updateComplete;
-    await el.submit();
-    expect(created.req).toMatchObject({ home_volume: "off" });
-  });
-
-  it("another_project_is_asked_about_again", async () => {
-    const el = await open(used);
-    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
     check = { errors: [], notes: [] };
-    const project = el.shadowRoot?.querySelector<NsbCombobox>("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
-    expect(el.checking, "Create waits for the new project's answer").toBe(true);
-    await vi.waitFor(() => expect(el.checking).toBe(false));
-    expect([el.req.home_volume, el.homeAnswer]).toEqual(["auto", "copy"]);
-    await el.updateComplete;
-    expect(home(el)).toBeNull();
-  });
-
-  it("opens_the_sandbox_that_uses_it_instead", async () => {
-    const el = await open(used);
-    const asked: string[] = [];
-    el.addEventListener("nsb-open-pane", (e) => asked.push((e as CustomEvent<string>).detail));
-    el.shadowRoot?.querySelector<HTMLElement>(".home-used nsb-button")?.click();
-    expect(asked).toEqual(["web"]);
-    const none = await open({ ...used, has_pane: false });
-    expect(none.shadowRoot?.querySelector(".home-used nsb-button")).toBeNull();
-  });
-
-  it("asks_nothing_when_it_is_free", async () => {
-    const el = await open({ volume: "shop", in_use: false, by: null, has_pane: false });
-    expect(home(el)).toBeNull();
-    expect(el.shadowRoot?.querySelector(".help.home")?.textContent).toBe("Its home still has the files and tools of your last sandbox there.");
-    expect(el.req.home_volume).toBe("auto");
-    const first = await open(undefined);
-    expect(first.shadowRoot?.querySelector(".help.home")).toBeNull();
   });
 });

@@ -1924,7 +1924,7 @@ front, before anything is stopped:
   run-as-root to the defaults;
 - a Git repo sandbox on a project that is not a git repository (the project
   folder detects as no git, or the pane's clone is its own repository; a
-  [Folder](#project-as-git-repo-or-folder) sandbox is never refused for
+  [Folder](#the-launch-form) sandbox is never refused for
   this): "This sandbox's project
   folder isn't a git repository, so its work can't be carried over.
   Recreating would discard it." — a plain folder is copied into the clone,
@@ -3529,7 +3529,7 @@ splitter's 260–560 px:
   unreadable file shows none; the counts never fail the list), all through
   the hardened `nanosb_host::gitcmd::host_git` with `--no-ext-diff
   --no-textconv` and literal pathspecs. A
-  pane with no project clone says so. A [Folder](#project-as-git-repo-or-folder)
+  pane with no project clone says so. A [Folder](#the-launch-form)
   pane, which has no clone and maybe no git history, lists what changed in
   the folder **since its sandbox started** (`folder_changes.rs`): when the
   app first sees the sandbox it records every file's size and modification
@@ -3688,55 +3688,47 @@ sandbox starts with is saved:
 - A sandbox keeps its size for its whole life. Its Overview shows the name with
   the numbers it really has, or *Custom (8 vCPU, 16 GB)* when no size has them.
 
-### Project as: Git repo or Folder
+### Project as: Git repo or ### The launch form
 
-The sheet has no step labels: its fields are in titled groups, top to
-bottom (the Tab order follows): **Agent** (the cards, Model) · **Project**
-(the folder, Project as, Branch) · **Run** (Mode, the Prompt in Headless,
-Name, Permissions) · **Resources** (Size, Timeout, each with its own
-label) · **Credentials** · **Secrets & variables**. The groups scroll inside
-the sheet; the header, the `/add` line, the error box and the buttons stay
-in view, and ⌘↵ creates, Esc closes. Every line is aligned (the skill's
-§3a, checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px, also for the
-panel's Env sheet): Project and *Choose folder*, Timeout and its unit share
-one height and centre; *Open Provider keys* (on its message's line),
-*New secret* / *New variable* and *Load .env file* are centred on their line
-and end on the section's right edge; titles, labels, the picker's tables and
-the Credentials box start on one left edge. **Resources** is **Size** and
-**Timeout**. See [Sandbox sizes](#sandbox-sizes). The text fields that commit on `change`
-(Model, Project, Branch, Prompt, Name) bind their value without `live()`, so
-a render while one is typed in (an `agent_check` answer) never puts the last
-committed value back. **Project** is
-an `nsb-combobox` (recent projects as suggestions) with **Choose folder** next
-to it: the system folder picker (`@tauri-apps/plugin-dialog`
-`open({ directory: true })`, starting at the current project); the chosen path
-fills the field and gets the same `project_status` check as a typed one, so
-Project as follows it as below. A cancelled pick changes nothing.
+New sandbox opens **Launch an agent** (`nsb-new-agent`): the fields of the web app's launch form, in its order and words, a label above
+each, and what only this computer has beside them. Top to bottom, as Tab goes: **Project** (with *Choose folder*), **Project as** (a git
+repository only; with *Git repo*, the name of its branch), **Name**, **Agent**, **Model**, **Mode**, **Task** (*Non-interactive*) or
+**Permissions** (*Interactive*), **Size**, **Lands after**, **What it gets** (Skills, MCP servers, Artifacts) and **Secrets &
+variables**. The fields scroll inside the sheet; the header, the `/add` line, the error box and the buttons stay in view. ⌘↵ launches, Esc
+closes. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Model, Branch,
+Task, Name) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
+value back.
 
-Once the New sandbox sheet has a project, **Project as** (`nsb-segmented`)
-picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |
-`"folder"`; serde default `"git"`, so older callers and saved requests are
-Git; saved with the creation request, so a recreate keeps it):
+**Project** is one choice (`projectOptions`): *No project*, which is always there, then the known projects by name, with the path beside
+two of one name. The path and its git status stand under it. *Choose folder* opens the system folder picker
+(`@tauri-apps/plugin-dialog` `open({ directory: true })`, starting at the current project); the folder joins the choices and gets the same
+`project_status` check. A cancelled pick changes nothing. Another project starts as a folder again.
 
-- **Git repo** — the project is cloned (`git clone --local`) and the clone,
-  on its `nanosb/<id>` branch, is what the sandbox mounts at its project
-  folder (below) (`nanosb_host::agent::deploy_plan_with_clone`: the
-  workspace mount is `ProjectMount::worktree_base`, also for a multi-repo
-  clone base or a plain folder's copy), so the folder changes only through
-  `/sync` / `/apply`; review, `/discard` and teardown work on that clone
-  (Branch shown). Disabled, with
-  the tooltip "Not a git repository", when the project's status
-  (`project_status`) is `no git`.
-- **Folder** — the agent works directly in the folder: no clone, no branch
-  (Branch hidden; help: "The agent edits files in this folder directly.
-  Nothing is copied, and there is no branch to review."). `prepare` keeps the
+**No project.** The agent works in a folder of its own, `$NANOSB_HOME/uncategorized/<sandbox name>` (`uncategorized.rs`), mounted like
+any project used as a folder. The name is settled first, since the folder has it. The folder is made when the create starts, and is removed again
+when the create is refused and it is empty. It gets no home volume, is not a recent project, and **stays when its sandbox is deleted**: it can
+hold the only copy of the work. The Workspace menu, the project switcher and Overview treat such a sandbox as one without a project
+(`projectOf` in `src/projects.ts`) and list it under **Uncategorized**, the last group.
+
+**Project as** (`NewAgentReq.project_mode`, `"git"` | `"folder"`; serde default `"git"`, so older callers and saved requests are Git; saved
+with the creation request, so a recreate keeps it). *Folder* is picked when the form opens, unless it opens with a branch:
+
+- **Folder** — the agent works directly in the folder: no clone, no branch. `prepare` keeps the
   project (path, mount point: its project folder, below) and sets the
   runtime config's existing `workspace_mode: shared`;
   `nanosb_host::agent::create_agent` skips the project mount for a shared
   workspace (`create_project_mount`: no clone, no branch; the host writes
   nothing into the folder), so the deploy plan mounts the folder itself
-  read-write there. No runtime or protocol change; the TUI's own create path
-  (`setup_project_mount`) is unchanged.
+  read-write there. **Two sandboxes that use one project as a folder change the same files.** The form says so when a running one already works
+  there (`workingIn`, `folderHelp`), and that *Git repo* gives this one its own copy.
+- **Git repo** — the project is cloned (`git clone --local`) and the clone,
+  on its `nanosb/<id>` branch, is what the sandbox mounts at its project
+  folder (below) (`nanosb_host::agent::deploy_plan_with_clone`: the
+  workspace mount is `ProjectMount::worktree_base`, also for a multi-repo
+  clone base or a plain folder's copy), so the folder changes only through
+  `/sync` / `/apply`; review, `/discard` and teardown work on that clone.
+
+A folder that is no git repository has no *Project as*: it is used as a folder.
 
 **The project's folder.** A new sandbox mounts its project
 (clone or folder) in a folder of its own under the guest home, named after
@@ -3762,9 +3754,7 @@ resets the clone in the guest at that folder and `/mounts` shows it
 `/home/developer`; `nanosb apply` keeps it for them too
 (`nanosb_host::agent::keep_place`).
 
-The default follows the folder: Git repo for a git repository (one or several
-repos), Folder otherwise, until Project as is picked by hand; a new project
-picks again. A folder that is not a git repository is always worked on in
+A folder that is not a git repository is always worked on in
 place, also from `/add` in the palette and in the TUI
 (`nanosb_host::agent::works_in_folder`: an isolated plain folder is shared):
 a copy would be the only copy of the agent's work, deleted at teardown. A
@@ -3784,8 +3774,8 @@ repository in <folder> — the sandbox works in the folder directly".
   (from `agent_check`).
 - **Size** starts at Settings → Sandboxes, else *Small*, for every agent. A size
   picked in this sheet stays when the agent changes.
-- **Timeout**: a number with a unit (*seconds* / *minutes* / *hours*;
-  placeholder "No timeout" = none). The request still sends seconds
+- **Lands after** (the timeout): a number with a unit (*seconds* / *minutes* / *hours*;
+  placeholder "No limit" = none). The request still sends seconds
   (`timeout_secs`); a saved default shows in the largest unit it is a whole
   number of (7200 → 2 hours, 90 → 90 seconds). Another unit keeps the same
   time when it converts exactly (90 seconds → 1.5 minutes, `convertTimeout`),
@@ -3795,48 +3785,22 @@ repository in <folder> — the sandbox works in the folder directly".
   (`RULES.timeoutIn`, `wholeSecondsError`; Rust checks the seconds).
 - **Permissions** in plain words, with one line of help for the selected
   level: *Ask first* (`default`), *Accept edits* (`accept-edits`), *Allow
-  everything* (`allow-all`). In Headless the runtime always allows everything
-  (`Permissions::effective(auto_mode)`; `prepare` also sets `AllowAll` when
-  none is picked), so the select is off and shows *Allow everything*, its
-  help says "Headless runs always allow everything: no one is there to
-  answer.", the request sends no level (the `/add` line has no
-  `--permissions`), and the Interactive choice comes back with Interactive.
-- **Mode → Headless** says under it that the run needs a provider key (there
-  is no sign-in) and that its output shows in the pane as a read-only log.
+  everything* (`allow-all`). A non-interactive run always allows everything (`Permissions::effective(auto_mode)`; `prepare` also sets
+  `AllowAll` when none is picked), so the field is not shown, the request sends no level (the `/add` line has no `--permissions`), and the
+  choice comes back with *Interactive*.
+- **Mode → Non-interactive** (`--prompt`) says under it that nobody is asked and that it needs a provider key. Its output shows in the pane
+  as a read-only log.
 - **Branch** (Git repo) placeholder: "new branch, named automatically".
 - **Project** starts empty when Settings → Sandboxes → Project is *Ask*
   (the shell passes no project, and the sheet's own fallback to the most
   recent project honours it too).
-- **Credentials** (it replaces the *Provider keys* row): what the core
-  resolved for the agent, its model and the mode — `agent_check`'s
-  `CreateCheck.credentials` (`new_agent::credential_status`:
-  `credential_keys(agent, model)`, so OpenCode with `openai/…` needs
-  `OPENAI_API_KEY`, Goose's bare model collapses to `OPENROUTER_API_KEY`, an
-  OAuth-only model needs none; each key with where it is found, names only;
-  whether the agent signs in in an interactive terminal; Create's refusal;
-  why the secret store can't be read). The row renders only that
-  (`credentialState` in `desktop/src/new-agent.ts`), in this order:
-  "Checking…" right after the agent, model or mode changes (also when the
-  catalog changes the model) and on opening (the last answer is dropped;
-  Create and ⌘↵ wait; an answer that takes over 10 s is given up on and the
-  row says "Checked again when you create the sandbox."); Create would
-  refuse → an error box "Needs one of: <the model's keys>" (plus "The secret
-  store can't be read: <why>." when it can't) with **Open Provider keys** and
-  Create blocked with Create's own message; no key applies → "This agent
-  needs no provider key with this model."; keys found → "Uses <KEY>" and its
-  source: "from this computer's environment", "from your login shell",
-  "saved in the app (Settings → Provider keys)", "from this sandbox's
-  variables or env file" (an entry it picks, its env file), "from a default
-  on the Secrets / Environment page"; none found and the store can't be read
-  → "The secret store can't be read: <why>. Saved keys show as missing until
-  it is fixed or reset." (also when the sandbox's entries can't be resolved:
-  `credential_status_unresolved`); none found, an agent that signs in → "No
-  key set. You sign in, or set a key, inside the terminal.". **Open Provider
-  keys** shows Settings (which replaces the sheet) and keeps the form
-  (`nsb-keep-sheet`, in Headless with the Interactive permission choice): the
-  next plain New sandbox in this app session starts from it; a New sandbox
-  opened with a prefill (a recent project, a pane's project) starts fresh and
-  drops it.
+- **Provider keys** have no field. `agent_check` still says what the core resolved for the agent, its model and the mode
+  (`new_agent::credential_status`: OpenCode with `openai/…` needs `OPENAI_API_KEY`, Goose's bare model collapses to `OPENROUTER_API_KEY`,
+  an OAuth-only model needs none). Only a launch that would be refused says something: Create's own message above the buttons, with
+  **Open Provider keys** beside them. That shows Settings (which replaces the sheet) and keeps the form (`nsb-keep-sheet`, with the Interactive
+  permission choice): the next plain New sandbox in this app session starts from it; one opened with a prefill starts fresh and drops
+  it. An agent that signs in in its terminal starts without a key, and nothing is said. After the agent, model or mode changes, and on
+  opening, Launch and ⌘↵ wait for the answer; one that takes over 10 s is given up on (Launch checks again).
 - **`--use-env` names** (`req.use_env`, unchanged): the sheet has no field
   for them (the *From this computer's environment* group was removed), and
   nothing in the app opens it with names. The palette's `/add …
@@ -3853,27 +3817,18 @@ repository in <folder> — the sandbox works in the folder directly".
   no flag for, and a line under it names what is left out: a size
   other than the agent's own, and secrets & variables picked (or left out)
   here ("Not in the /add line (no flag for it): size"). A form with
-  no `/add` line at all (Folder, a value with spaces) still shows only its
-  note, with Copy off.
-
-**Start with** is *Empty sandbox* or *Project*, and *Project* is picked when the
-form opens. An empty sandbox has no folder, no repository and no branch: the agent
-starts in it with a task or without. *Project* brings the folder back that was there.
+  no `/add` line at all (a git repository as a folder, a value with spaces) shows none.
 
 #### The project's home
 
 A new sandbox of a project gets the project's [home volume](decisions/shared-volumes.md#home-volumes), which only one sandbox can
-write to. `agent_check` says what it would get (`CreateCheck.home`, `home_volume::check`; nothing is made):
-
-- **Free:** nothing is asked. One line under Project says that the files of the last sandbox are there. The first sandbox of a
-  project has no such line.
-- **In use:** a line names the sandbox that uses it, with **Open** when that one has a pane (the sheet closes, nothing is
-  created). **Home** offers *Use a copy* (chosen) and *Start empty*. The answer is `NewAgentReq.home_volume`
-  (`auto`, `copy`, `off`); a request saved without it reads as `auto`. The `/add` line cannot say it, and says so.
+write to. The form does not ask about it: it sends `NewAgentReq.home_volume` `copy`, which is the home itself while it is free, and a copy
+of it while another sandbox uses it. A sandbox without a project has none (`off`). A request saved without the field reads as `auto`, which
+asks. `agent_check` says what a create would get (`CreateCheck.home`, `home_volume::check`; nothing is made).
 
 The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
 
-A create that meets a home in use without an answer (another start was faster, `/add` in the palette, a recreate) stops before
+A create that meets a home in use without an answer (`auto`: a request of an earlier version, a recreate) stops before
 anything is made, with the error code `HomeInUse`. Its pane then asks the same (`Pane.startup.home_in_use`), under the heading
 *The home of shop is in use*, and one notification points to it. The buttons call `pane_retry` with the answer, which later Retries keep.
 
@@ -3969,9 +3924,7 @@ folder they start at: its pane has no Start, and says the command that does it,
 
 `/add` has no flag to choose Folder mode for a git repository (a git
 repository always gets a clone; a non-git folder is always used in place),
-so for a git repository in Folder mode the sheet's command line shows "Can't
-be expressed as a single /add line: /add always works in a git clone of the
-project".
+so for a git repository in Folder mode the sheet shows no command line.
 
 A Folder pane (`Pane.folder`, saved in `workspace.json` as `folder`) has no
 clone: `/kill` and a recreate stop the sandbox and never touch the folder;

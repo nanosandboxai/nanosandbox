@@ -18,6 +18,18 @@ export function projectName(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
+/** Where the sandboxes without a project are listed. */
+export const UNCATEGORIZED = "Uncategorized";
+
+/**
+ * The project of a sandbox, or null. One without a project works in a folder of its own,
+ * `…/uncategorized/<its name>` (`uncategorized.rs`), which is no project.
+ */
+export function projectOf(row: Pick<SandboxRow, "name" | "project">): string | null {
+  const [name, parent] = (row.project ?? "").split(/[\\/]/).reverse();
+  return row.project && !(parent === "uncategorized" && name === row.name) ? row.project : null;
+}
+
 /** A repository's address as the page shows it: without `https://` and `.git`. */
 export function shortAddress(address: string): string {
   return address.replace(/^https:\/\//, "").replace(/\.git\/?$/, "");
@@ -34,7 +46,10 @@ export function madeFrom(p: { path: string; sources: ProjectEntry["sources"] }):
 /** The known projects in their order, then the folders that only sandboxes name. */
 export function projectRows(projects: readonly ProjectEntry[], sandboxes: readonly SandboxRow[]): ProjectRow[] {
   const names = new Map<string, string[]>();
-  for (const s of sandboxes) if (s.project) names.set(s.project, [...(names.get(s.project) ?? []), s.name]);
+  for (const s of sandboxes) {
+    const project = projectOf(s);
+    if (project) names.set(project, [...(names.get(project) ?? []), s.name]);
+  }
   const known = projects.map((p) => ({ ...p, sandboxes: names.get(p.path) ?? [], known: true }));
   const listed = new Set(projects.map((p) => p.path));
   const others = [...names]

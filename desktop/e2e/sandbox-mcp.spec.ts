@@ -199,13 +199,14 @@ test("the_sandboxes_drawer_has_an_mcp_tab", async ({ page }) => {
 test("the_new_sandbox_sheet_sends_its_mcp_picks", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  const picker = sheet.locator("section.grp.mcp nsb-mcp-picker");
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  const picker = sheet.locator(".gets .mcp nsb-mcp-picker");
   await expect(picker.locator(".gh")).toContainText("MCP servers 1 of 4");
   await box(picker, "github").click();
   await box(picker, "sentry").click();
+  await sheet.getByRole("radio", { name: "Git repo" }).click();
   await expect(sheet.locator(".cmdline")).toContainText("MCP servers picked here");
-  await sheet.getByRole("button", { name: /Create/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);

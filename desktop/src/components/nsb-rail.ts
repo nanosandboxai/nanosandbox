@@ -6,7 +6,7 @@ import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { NO_PROJECT, menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
+import { menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
 import type { SettingsSection } from "../settings-search";
 import { boxSizing } from "../styles/shared";
 import { projectRows } from "../projects";
@@ -466,10 +466,8 @@ export class NsbRail extends LitElement {
     const named = p.path !== "";
     return html`<div class="line pj${named && p.path === this.project && this.active === "workspace" ? " shown" : ""}">
         <button class="act" title=${open ? "Fold" : "Unfold"} aria-label="Sandboxes of ${p.name}" aria-expanded=${open} @click=${() => this.fold(p.path)}>${this.icon(ICONS.down, "tw")}</button>
-        <button class="project" title=${named ? p.path : NO_PROJECT} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}><span>${p.name}</span></button>
-        ${named
-          ? html`<button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: p.path })}>${this.icon(ICONS.plus)}</button>`
-          : nothing}
+        <button class="project" title=${named ? p.path : p.name} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}><span>${p.name}</span></button>
+        <button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: named ? p.path : null })}>${this.icon(ICONS.plus)}</button>
         <span class="count">${p.sandboxes.length}</span>
       </div>
       ${!open

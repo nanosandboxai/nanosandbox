@@ -355,7 +355,7 @@ restarts.
 
 ## New sandbox
 
-The sheet covers everything `/add` does: agent, model (from the provider
+The form, **Launch an agent**, covers everything `/add` does: agent, model (from the provider
 catalog), project and branch, size, timeout, permissions, environment
 (key names the app resolves — environment, login shell or secret store — or an env file) and a custom
 image. It shows the equivalent `/add` command line, so you can copy it into the
@@ -372,17 +372,14 @@ When you pick a project, the Skills, MCP servers and Secrets & variables
 groups start ticked as the last sandbox of that project had them (the line
 under Project says so); this setup is kept after you kill or remove a sandbox.
 
-A new sandbox starts with the home of the project: the files, tools and conversations that the last sandbox left there. Only one sandbox can use
-the home at a time. If another one uses it, the sheet says which, and asks whether to **Use a copy** or **Start
-empty**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
+A new sandbox starts with the files, tools and conversations that the last sandbox of the project left in its home folder. While another
+sandbox uses them, the new one gets a copy.
 
 Every field checks what you type: a number field takes only digits, a value
-out of range (a timeout of 0) shows the reason under the field, and **Create** stays
+out of range (a timeout of 0) shows the reason under the field, and **Launch** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
-The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
-**Resources**, **Credentials**, **Secrets & variables** and **Skills**. Under
-Resources, pick a **Size**:
+The form has the same fields as the web app, in the same order, and what only your computer has. Pick a **Size**:
 
 | Size | vCPUs | Memory | For |
 |---|---|---|---|
@@ -396,43 +393,41 @@ other numbers there before, they are kept until you pick one of the three.
 
 **Name** is optional: leave it blank and the sandbox is named after the
 agent with a short id. The size you pick stays when you switch to
-another agent. **Timeout** takes seconds, minutes or
-hours (blank: no timeout). **Permissions** are *Ask first*, *Accept edits*
-and *Allow everything*, each with a line saying what it does; a **Headless**
-run always allows everything (no one is there to answer), needs a provider
-key, and shows its output in the pane as a read-only log. When the form holds
+another agent. **Lands after** ends the sandbox after some seconds, minutes or
+hours (blank: no limit). **Mode** is *Interactive* (you talk with the agent in its terminal) or *Non-interactive* (it does one **Task**
+by itself, may do everything because no one is there to answer, needs a provider key, and shows its output in the pane as a
+read-only log). **Permissions**, for *Interactive*, are *Ask first*, *Accept edits* and *Allow everything*. When the form holds
 something the `/add` line can't say (the size, picked secrets and
 variables), a line under it names what is left out; the line can still be
 copied.
 
-Type a project path, pick a recent project from the field's suggestions, or
-click **Choose folder** to pick one with your system's folder picker; a picked
-folder is checked like a typed one. The home folder itself, a sandbox's own
-working copy (under `~/.nanosandbox/clones`), a folder the app can't read and
-a path that is no folder each say why under **Project**, and Create waits.
+Pick a **Project** you used before, click **Choose folder** for another folder, or take **No project**. Without a project the agent works in
+a new folder that Nanosandbox makes for it, `~/.nanosandbox/uncategorized/<sandbox name>`, and the sandbox is listed under
+**Uncategorized**. That folder stays when you delete the sandbox. The home folder itself, a sandbox's own working copy (under
+`~/.nanosandbox/clones`) and a folder the app can't read each say why under **Project**, and Launch waits.
 
-Before **Create**, the sheet also tells you what the app would refuse, in the
+Before **Launch**, the form also tells you what the app would refuse, in the
 same words: a sandbox name already in use (also from `/add --name`), a branch
 another sandbox is working on ("Branch feat/x is used by sandbox claude-1"),
 provider keys the app can't find, an env file it can't read, and a picked
 secret whose value is missing. A branch that already exists gets a note
 ("Exists — the sandbox will use feat/x-2"), and a size above what
-the running sandboxes leave free gets a note too; neither stops Create.
+the running sandboxes leave free gets a note too; neither stops Launch.
 `/add` in the ⌘K palette on a folder that is not a git repository works in
 the folder directly, as in the TUI, and a notification says so.
 
-With a project chosen, **Project as** says how the agent works on it:
+For a git repository, **Project as** says how the agent works on it:
 
-- **Git repo** — the agent works in an isolated copy (a git clone) on its own
+- **Folder** (picked when the form opens) — the agent edits the files in your folder directly: nothing is
+  copied and there is no branch to review. Two sandboxes that use the same folder change the same files; the form says so when one already
+  works there. Killing or recreating the sandbox
+  never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
+  `/add` has no option for this, so the form shows no `/add` line.
+- **Git repo** — the agent works in its own copy (a git clone) on its own
   `nanosb/<id>` branch, which you review, sync and apply: your folder changes
-  only through `/sync` or `/apply`. Only for git
-  repositories (otherwise it is disabled: "Not a git repository").
+  only through `/sync` or `/apply`. Pick this to run several agents on one project.
   The files in the copy have the line ends they have in git (LF, unless
   `.gitattributes` says otherwise), so `git status` in the sandbox starts empty.
-- **Folder** — the agent edits the files in your folder directly: nothing is
-  copied and there is no branch to review. Killing or recreating the sandbox
-  never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
-  `/add` has no option for this, so the sheet shows no `/add` line.
 
 On **Windows** both work as on macOS and Linux, and the project's files stay on
 your Windows drive. Expect projects with many small files (`node_modules`) to be slower
@@ -452,8 +447,7 @@ whether you trust a folder (Claude Code, Codex) don't ask: the sandbox is
 created with that folder trusted. Sandboxes created with an earlier version
 keep the project at `/home/developer` until you recreate them.
 
-It starts as Git repo for a git repository and Folder for any other folder;
-a folder that is not a git repository is always used as a folder (also from
+A folder that is not a git repository is always used as a folder (also from
 `/add`), so nothing the agent does there is lost. For a folder holding several
 git repositories, each repository is cloned and the top-level files are
 copied: changes to files outside the repositories (top-level files) are not
@@ -477,14 +471,8 @@ name the app can't find refuses it. If such a create fails and you choose
 app finds the key (set it in Settings → Provider keys); otherwise close the
 pane and create the sandbox again without that name.
 
-**Credentials** says whether the agent has a provider key for the model you
-chose: the key it uses and where it comes from (this computer's environment,
-your login shell, saved in the app, or this sandbox's variables), that you
-sign in inside the terminal, that the model needs no key, or, for a headless
-run or an agent with no sign-in, "Needs one of: …" with a button that opens
-Settings → Provider keys (the next New sandbox starts with what you typed);
-Create waits until a key is set. Right after you change the agent, model or
-mode it says "Checking…".
+Provider keys are set in **Settings → Provider keys**. The form says something about them only when the agent can't start without one, with
+a button that opens that page (the next New sandbox starts with what you typed).
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
 palette, which adds a secret named `KEY` for this sandbox and never changes a

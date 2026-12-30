@@ -56,14 +56,16 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
 
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // "Ask": the title bar's project is still used when one is selected.
+  await sheet.getByRole("radio", { name: "Git repo" }).click();
   await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
   // Overriding in the sheet leaves the saved defaults alone.
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await sheet.getByRole("radio", { name: "Git repo" }).click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
 });
 
@@ -197,7 +199,7 @@ test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
   await field.click();
   await expect(field).toHaveAccessibleName("New sandbox, Press keys");
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // The recorder takes the combination: the app does not act on it.
   await page.keyboard.press(next.press);
   await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
@@ -339,7 +341,7 @@ test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   await view.getByRole("radio", { name: "Large", exact: true }).click();
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("radio", { name: "Large", exact: true })).toBeChecked();
-  await expect(sheet.getByRole("spinbutton", { name: "Timeout", exact: true })).toHaveValue("");
+  await expect(sheet.getByRole("spinbutton", { name: "Lands after", exact: true })).toHaveValue("");
 });

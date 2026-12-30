@@ -602,25 +602,25 @@ test.describe("parity", () => {
   test("parity_new_model_open_app", async ({ page }) => {
     await openScreen(page, "new");
     await page.waitForTimeout(1200);
-    await page.getByRole("dialog", { name: "New sandbox" }).getByRole("combobox", { name: "Model" }).click();
+    await page.getByRole("dialog", { name: "Launch an agent" }).getByRole("combobox", { name: "Model" }).click();
     await page.waitForTimeout(400);
     await page.screenshot({ path: "design/parity/new-model-open-app.png" });
   });
 
   // Sketch 3e: Resources (Standard, a 2 hour timeout), a
-  // headless Goose with no key (Credentials: Needs one of, Create off).
+  // Goose alone with no key (Open Provider keys, Launch off).
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "first");
     await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-    const sheet = page.getByRole("dialog", { name: "New sandbox" });
+    const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
-    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
-    await sheet.getByRole("textbox", { name: "Prompt" }).fill("bump deps and run the tests");
+    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
+    await sheet.getByRole("textbox", { name: "Task" }).fill("bump deps and run the tests");
     await sheet.getByRole("textbox", { name: "Name" }).fill("deps-bump");
     await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
-    await sheet.getByRole("spinbutton", { name: "Timeout", exact: true }).fill("2");
-    await sheet.getByRole("combobox", { name: "Timeout unit" }).click();
+    await sheet.getByRole("spinbutton", { name: "Lands after", exact: true }).fill("2");
+    await sheet.getByRole("combobox", { name: "Unit of the time" }).click();
     await page.getByRole("option", { name: "hours" }).click();
     await page.locator("nsb-new-agent").evaluate((el) => {
       const resources = el.shadowRoot?.querySelector<HTMLElement>("section.grp.resources");
@@ -640,20 +640,15 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/vol-versions-app.png" });
   });
 
-  // The project's home is in use (3e′): the sheet, and the pane of a create that only then finds out.
-  test("parity_new_home_app", async ({ page }) => {
+  // The project's home is in use (3e′): the pane of a start that wants an answer.
+  test("parity_pane_home_app", async ({ page }) => {
     await openScreen(page, "ws-grid");
-    const used = (by: string | null) => page.evaluate((b) => { window.__NSB_HOME__ = { by: b }; }, by);
-    await used("claude-a3f9c1");
-    await page.getByRole("button", { name: "New sandbox" }).first().click();
+    await page.locator("nsb-rail").evaluate((el) =>
+      el.dispatchEvent(new CustomEvent("nsb-new-agent", { detail: { project: "~/devdone-labs/nanosandbox", home_volume: "auto" }, bubbles: true, composed: true }))
+    );
     await page.waitForTimeout(800);
-    await page.screenshot({ path: "design/parity/new-home-app.png" });
-    await page.keyboard.press("Escape");
-    await used(null);
-    await page.getByRole("button", { name: "New sandbox" }).first().click();
-    await page.waitForTimeout(800);
-    await used("claude-a3f9c1");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.evaluate(() => { window.__NSB_HOME__ = { by: "claude-a3f9c1" }; });
+    await page.getByRole("button", { name: "Launch", exact: true }).click();
     await page.waitForTimeout(1200);
     await page.screenshot({ path: "design/parity/pane-home-app.png" });
   });

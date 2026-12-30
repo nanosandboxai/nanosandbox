@@ -220,7 +220,7 @@ impl NewAgentReq {
             image,
             tag,
             run_as_root,
-            home_volume: HomeChoice::Auto,
+            home_volume: HomeChoice::Copy,
         })
     }
 
@@ -465,7 +465,7 @@ fn credentials_check(
     credential_status(req, host, custom, layers, &|_| None, None).and_then(|s| s.missing)
 }
 
-fn conflict(message: impl Into<String>) -> ApiError {
+pub(crate) fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
 }
 
@@ -972,6 +972,21 @@ pub fn prepare(
 /// How many fresh names [`prepare_with`] tries before it gives up.
 const NAME_TRIES: usize = 16;
 
+/// The request's name, or a new one; an error when it is `taken`.
+pub(crate) fn pick_name(
+    req: &NewAgentReq,
+    taken: &dyn Fn(&str) -> bool,
+) -> Result<String, ApiError> {
+    match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) if taken(n) => Err(conflict(name_taken_message(n))),
+        Some(n) => Ok(n.to_string()),
+        None => (0..NAME_TRIES)
+            .map(|_| generate_name(req.agent.trim()))
+            .find(|n| !taken(n))
+            .ok_or_else(|| conflict("Could not find a free sandbox name — try again")),
+    }
+}
+
 /// The default vCPUs and memory of the request's agent.
 fn compute_of(req: &NewAgentReq) -> sandbox::AgentComputeDefaults {
     req.agent
@@ -1104,14 +1119,7 @@ pub fn prepare_with(
         return Err(conflict(msg));
     }
 
-    let name = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) if taken(n) => return Err(conflict(name_taken_message(n))),
-        Some(n) => n.to_string(),
-        None => (0..NAME_TRIES)
-            .map(|_| generate_name(agent))
-            .find(|n| !taken(n))
-            .ok_or_else(|| conflict("Could not find a free sandbox name — try again"))?,
-    };
+    let name = pick_name(req, taken)?;
     let project = req.project.as_deref().map(expand_home);
 
     let folder = stays_in_folder(req);
@@ -1663,7 +1671,9 @@ pub fn finish_create(
     for note in boot_notices(&name) {
         (env.notice)(note);
     }
-    if let Some(source) = source {
+    let home = env.recent_file.parent().and_then(Path::parent);
+    let project = |p: &String| !home.is_some_and(|h| crate::uncategorized::is_in(h, Path::new(p)));
+    if let Some(source) = source.filter(project) {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
         }
@@ -1733,6 +1743,7 @@ mod tests {
     fn req(agent: &str) -> NewAgentReq {
         NewAgentReq {
             agent: agent.into(),
+            home_volume: HomeChoice::Copy,
             ..NewAgentReq::default()
         }
     }

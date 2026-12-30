@@ -50,7 +50,7 @@ import {
   setCurrentCanRepair,
   setCurrentRuntimeState
 } from "../runtime-state";
-import { PROJECTS_SOURCE, projectName } from "../projects";
+import { PROJECTS_SOURCE, projectName, projectOf } from "../projects";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -590,8 +590,10 @@ export class NsbShell extends LitElement {
       this.sheet = kept;
       return;
     }
-    const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;
-    const project = prefill.project ?? this.project?.path ?? lastUsed;
+    // The own folder of a sandbox without a project is none to start another one in.
+    const own = this.sandboxes.some((r) => r.project === this.focusProject && projectOf(r) === null);
+    const lastUsed = settings().defaults.project === "last_used" ? ((own ? null : this.focusProject) ?? this.recentEntries[0]?.path ?? null) : null;
+    const project = prefill.project !== undefined ? prefill.project : (this.project?.path ?? lastUsed);
     this.sheet = { project, ...prefill };
   }
 
@@ -736,6 +738,7 @@ export class NsbShell extends LitElement {
           .initial=${this.sheet}
           .defaults=${settings().defaults}
           .recent=${this.recentEntries}
+          .sandboxes=${this.sandboxes}
           @nsb-close=${() => (this.sheet = null)}
           @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}

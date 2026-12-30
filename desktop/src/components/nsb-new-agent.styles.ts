@@ -77,24 +77,21 @@ export const newAgentStyles = css`
   header .more + nsb-icon-button {
     margin-left: 0;
   }
-  /* The form's titled groups, top to bottom: Agent, Project, Run, Resources, Credentials, Secrets & variables. */
+  /* The form's groups, one below the other as in the web app: a label above each field, no lines between them. */
   .grp {
-    padding: 18px 24px 8px;
-    border-top: 1px solid var(--border);
+    padding: 10px 24px;
   }
   .grp:first-child {
     padding-top: 0;
-    border-top: 0;
   }
-  .grp:last-child {
-    padding-bottom: 8px;
+  .grp.gets > div + div {
+    margin-top: 16px;
   }
   .grp > h4 {
-    margin: 0 0 12px;
-    font-size: var(--fs-md);
+    margin: 0 0 8px;
+    font-size: var(--fs-sm);
     font-weight: 600;
   }
-  .grp > .creds,
   .grp > nsb-entry-picker {
     margin-bottom: 8px;
   }
@@ -103,6 +100,9 @@ export const newAgentStyles = css`
     grid-template-columns: repeat(4, 1fr);
     gap: 8px;
     margin-bottom: 10px;
+  }
+  .form > .agents {
+    margin-bottom: 0;
   }
   .ag {
     display: grid;
@@ -150,25 +150,25 @@ export const newAgentStyles = css`
   }
   .form {
     display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 10px 14px;
-    padding: 0 0 8px;
-    align-items: center;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
     font-size: var(--fs-sm);
   }
   .form[hidden] {
     display: none;
   }
   .form > label {
-    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .form > :not(label) + label {
+    margin-top: 12px;
   }
   /* A hand-rolled form grid: every kit control fills the field column (one
      width, one left and right edge), in every group. */
   .form > nsb-combobox,
   .form > nsb-text-field,
   .form > nsb-segmented,
-  .form > nsb-select,
-  .form > nsb-tooltip > nsb-segmented {
+  .form > nsb-select {
     width: 100%;
   }
   /* Project: the field takes the column, Choose folder sits at its right end. */
@@ -178,20 +178,16 @@ export const newAgentStyles = css`
     gap: 6px;
     min-width: 0;
   }
-  .pick nsb-combobox {
+  .pick nsb-select {
     flex: 1 1 auto;
+    width: auto;
     min-width: 0;
   }
   .pick nsb-button {
     flex: none;
   }
-  .form > nsb-tooltip {
-    display: flex;
-    width: 100%;
-  }
   .form > .help {
-    grid-column: 2;
-    margin: -4px 0 0;
+    margin: 0;
     font-size: var(--fs-xs);
     color: var(--text-muted);
   }
@@ -201,31 +197,10 @@ export const newAgentStyles = css`
   .form > .help.note {
     color: var(--warn);
   }
-  /* Who uses the project's home, with Open at the right end of the line. */
-  .form > .home-used {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 0;
-    color: var(--warn);
-  }
-  .home-used nsb-button {
-    flex: none;
-  }
   .grp > .help {
     margin: 0 0 8px;
     font-size: var(--fs-xs);
     color: var(--text-muted);
-  }
-  .muted {
-    color: var(--text-muted);
-  }
-  .info {
-    margin-left: 6px;
-    white-space: nowrap;
-    color: var(--text-muted);
-    font: var(--fs-xs) var(--sans);
   }
   /* Timeout: the number and its unit share the field column. */
   .form > .unit {
@@ -249,37 +224,6 @@ export const newAgentStyles = css`
     margin: 4px 0 0;
     font: var(--fs-xs) var(--sans);
     color: var(--text-muted);
-  }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-  }
-  nsb-chip .i {
-    width: 10px;
-    height: 10px;
-  }
-  /* Credentials: one line of status for the chosen agent. */
-  .creds {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .creds.missing {
-    padding: 6px 6px 6px 10px;
-    border-radius: var(--radius-sm);
-    background: rgba(var(--err-rgb), 0.1);
-  }
-  /* The message takes the room left of Open Provider keys (wrapping there), so the button stays on its line, centred on it, at the right end. */
-  .creds.missing .needs {
-    flex: 1 1 0;
-    min-width: 0;
-    color: var(--err);
-    font-size: var(--fs-sm);
-    overflow-wrap: anywhere;
   }
   .cmdline {
     flex: none;
@@ -341,5 +285,8 @@ export const newAgentStyles = css`
     padding: 16px 24px;
     border-top: 1px solid var(--border);
     margin-top: 14px;
+  }
+  footer .keys {
+    margin-right: auto;
   }
 `;
