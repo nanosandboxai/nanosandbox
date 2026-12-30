@@ -367,7 +367,7 @@ disabled until it is fixed; nothing is silently replaced by a default.
 The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
 **Resources**, **Credentials**, **Secrets & variables** and **Skills**. Under
 Resources, pick a **Size**: *Small* (1 vCPU, 2 GB), *Standard* (2 vCPU, 4 GB),
-*Large* (4 vCPU, 8 GB) or *Custom* to type your own numbers. The line below shows
+*Large* (4 vCPU, 8 GB), *Extra large* (8 vCPU, 16 GB), *2X large* (16 vCPU, 32 GB) or *Custom* to type your own numbers. The line below shows
 the numbers and the timeout, with **Edit** to change them.
 
 **Name** is optional: leave it blank and the sandbox is named after the

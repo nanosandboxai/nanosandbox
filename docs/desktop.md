@@ -3606,7 +3606,7 @@ one height and centre; *Edit*, *Open Provider keys* (on its message's line),
 and end on the section's right edge; titles, labels, the picker's tables and
 the Credentials box start on one left edge. **Resources** starts with
 **Size** (`src/sizes.ts`): Small (1 vCPU, 2 GB), Standard (2 vCPU, 4 GB), Large
-(4 vCPU, 8 GB), or Custom for any other numbers. A name needs both numbers to
+(4 vCPU, 8 GB), Extra large (8 vCPU, 16 GB), 2X large (16 vCPU, 32 GB), or Custom for any other numbers. A name needs both numbers to
 match, fills both in, and is off when this computer has less. Below it is one line ("2 vCPU ·
 2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
 until it is opened, and opens by itself when a value breaks its rule, has a

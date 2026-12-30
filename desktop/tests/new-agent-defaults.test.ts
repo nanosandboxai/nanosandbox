@@ -849,7 +849,7 @@ describe("layout in titled groups (phase 3)", () => {
       };
       // The agent's own 2 vCPU and 2 GB have no name; Large needs more memory than there is.
       expect(size.value).toBe("Custom");
-      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true], ["Custom", false]]);
+      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true], ["Extra large", true], ["2X large", true], ["Custom", false]]);
       await choose("Small");
       expect([el.req.cpus, el.req.memory_mb, size.value, summary(el)]).toEqual([1, 2048, "Small", "1 vCPU · 2 GB · no timeout"]);
       expect(fields(el)?.hidden).toBe(true);

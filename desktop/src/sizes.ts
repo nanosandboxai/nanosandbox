@@ -9,7 +9,9 @@ export interface Size {
 export const SIZES: readonly Size[] = [
   { name: "Small", cpus: 1, memory_mb: 2048 },
   { name: "Standard", cpus: 2, memory_mb: 4096 },
-  { name: "Large", cpus: 4, memory_mb: 8192 }
+  { name: "Large", cpus: 4, memory_mb: 8192 },
+  { name: "Extra large", cpus: 8, memory_mb: 16384 },
+  { name: "2X large", cpus: 16, memory_mb: 32768 }
 ];
 
 /** Every other pair of numbers. */
