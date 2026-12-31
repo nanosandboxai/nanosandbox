@@ -64,6 +64,10 @@ pub struct Entry {
     pub value: Option<String>,
     /// Every sandbox gets it unless it excludes it.
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     /// When the value, variable or default last changed (ms since the epoch).
     #[ts(type = "number")]
     pub changed_ms: u64,
@@ -84,6 +88,10 @@ pub struct StoreEntry {
     /// An Environment entry's value; always `None` for a Secret entry.
     pub value: Option<String>,
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     #[ts(type = "number")]
     pub changed_ms: u64,
     /// A Secret entry whose value the secret store does not have.
@@ -268,6 +276,7 @@ pub fn rows(
             variable: e.variable,
             value: e.value,
             default: e.default,
+            projects: e.projects,
             changed_ms: e.changed_ms,
         })
         .collect()
@@ -442,6 +451,7 @@ pub fn save(
                 variable: input.variable.clone(),
                 value,
                 default: input.default,
+                projects: Vec::new(),
                 changed_ms: now,
                 extra: Map::new(),
             },

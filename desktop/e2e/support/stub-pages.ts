@@ -8,6 +8,13 @@ import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { CopiedProject } from "../../src/ipc/bindings/CopiedProject";
 import type { ProjectFolder } from "../../src/ipc/bindings/ProjectFolder";
+import type { AddOnGets } from "../../src/ipc/bindings/AddOnGets";
+import type { AddOnGetsEntry } from "../../src/ipc/bindings/AddOnGetsEntry";
+import type { AddOnField } from "../../src/ipc/bindings/AddOnField";
+import type { AddOnProject } from "../../src/ipc/bindings/AddOnProject";
+import type { PlaceProjectSheet } from "../../src/ipc/bindings/PlaceProjectSheet";
+import type { PlaceProjectForm } from "../../src/ipc/bindings/PlaceProjectForm";
+import type { ProjectLeft } from "../../src/ipc/bindings/ProjectLeft";
 import type { ProjectForm } from "../../src/ipc/bindings/ProjectForm";
 import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
 import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
@@ -68,8 +75,34 @@ const SHOP: ProjectEntry = {
   last_used_ms: Date.now() - 5 * 3_600_000
 };
 
+declare global {
+  interface Window {
+    /** The projects asked for in a place, in order. */
+    __NSB_PLACE_PROJECTS__?: PlaceProjectForm[];
+    /** The name that a project of a place got elsewhere before the next change of it. */
+    __NSB_PLACE_CHANGED__?: string;
+    /** Each change of what a project gets. */
+    __NSB_GIVEN__?: { project: string; picks: Record<string, boolean> }[];
+    /** The next `project_give` fails. */
+    __NSB_GIVE_FAILS__?: boolean;
+  }
+}
+
 /** Window commands are recorded, never acted on. */
 const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
+
+/** What a project can get; `given`: the ids that it gets beside what all get. */
+function getsOf(given: readonly string[]): AddOnGets[] {
+  const e = (id: string, about: string | null, more: Partial<AddOnGetsEntry> = {}): AddOnGetsEntry => ({ id, name: id, about, secret: false, given: null, on: given.includes(id), slot: null, held: null, ...more });
+  const held = { on: true, held: "All sandboxes get it. Change that where it is listed in the library." };
+  return [
+    { kind: "skills", off: null, entries: [e("release-notes", "Writes release notes from commits", held), e("sql-conventions", "How we name tables and columns")] },
+    { kind: "mcp", off: null, entries: [e("github", "Issues and pull requests"), e("sentry", "Errors of our apps")] },
+    { kind: "variables", off: null, entries: [e("staging key", "API_KEY", { secret: true, slot: "API_KEY" }), e("test key", "API_KEY", { slot: "API_KEY" })] },
+    { kind: "artifacts", off: null, entries: [e("logo.png", null)] }
+  ];
+}
+
 
 /** Stateful page data: the selected project sticks. */
 export class PagesStub {
@@ -133,6 +166,9 @@ export class PagesStub {
 
   private pill(id: string): ProjectPill {
     const p = this.projects.find((x) => x.id === id);
+    const [place, its] = id.split("/");
+    const away = window.__NSB_ADDON__?.places.find((x) => x.id === place)?.projects?.find((x) => x.id === its);
+    if (away) return { path: id, name: away.name, branch: null };
     return { ...pill(id), ...(p ? { name: p.name, branch: p.folders.length === 1 ? p.folders[0].branch : null } : {}) };
   }
 
@@ -142,6 +178,62 @@ export class PagesStub {
     const saved: ProjectEntry = { id, name: form.name, folders: form.folders.map((f) => folder(f)), repositories: form.repositories.map(repository), last_used_ms: 0 };
     this.projects = form.id === null ? [saved, ...this.projects] : this.projects.map((p) => (p.id === id ? { ...saved, last_used_ms: p.last_used_ms } : p));
     return { id, projects: this.projects };
+  }
+
+  /** `place_project_new`: the add-on shows it at once. A name that is there already, or has "taken" in it, is refused. */
+  private placeNew(form: PlaceProjectForm): SavedProject {
+    (window.__NSB_PLACE_PROJECTS__ ??= []).push(form);
+    if (form.name.includes("taken")) throw { code: "Conflict", message: "Another project has this name. Choose another one." } satisfies ApiError;
+    const view = window.__NSB_ADDON__;
+    const its = { id: "p-new", name: form.name, revision: "1", agent: form.agent || null, repositories: form.repositories, last_used_ms: null };
+    if (view) {
+      window.__NSB_ADDON__ = { ...view, places: view.places.map((p) => (p.id === form.place ? { ...p, projects: [...(p.projects ?? []), its] } : p)) };
+      window.__NSB_ADDON_SHOW__?.(window.__NSB_ADDON__);
+    }
+    this.projects = this.projects.map((p) => (p.id === form.from ? { ...p, moved: { place: form.place, project: its.id } } : p));
+    return { id: form.from ?? `${form.place}/${its.id}`, projects: this.projects };
+  }
+
+  /** What was given to each project. */
+  private gives: Record<string, string[]> = {};
+
+  private give(project: string, picks: Record<string, boolean>): null {
+    const kept = (this.gives[project] ?? []).filter((id) => picks[id] !== false);
+    this.gives[project] = [...new Set([...kept, ...Object.keys(picks).filter((id) => picks[id])])];
+    (window.__NSB_GIVEN__ ??= []).push({ project, picks });
+    return null;
+  }
+
+  /** The project `id` of a place, put as `next` says; null deletes it. */
+  private placePut(place: string, id: string, next: Partial<AddOnProject> | null): void {
+    const view = window.__NSB_ADDON__;
+    if (!view) return;
+    const put = (list: AddOnProject[]) => list.flatMap((p) => (p.id !== id ? [p] : next === null ? [] : [{ ...p, ...next }]));
+    window.__NSB_ADDON__ = { ...view, places: view.places.map((p) => (p.id === place ? { ...p, projects: put(p.projects ?? []) } : p)) };
+    window.__NSB_ADDON_SHOW__?.(window.__NSB_ADDON__);
+  }
+
+  /** `place_project_form`, _change and _delete; `__NSB_PLACE_CHANGED__` is a name it got elsewhere before the next change. */
+  private placeAct(cmd: string, args: Record<string, unknown>): unknown {
+    const form = args.form as PlaceProjectForm | undefined;
+    const [place, id] = [String(form?.place ?? args.place), String(form?.id ?? args.project)];
+    const size: AddOnField = { id: "size", label: "Size", help: null, problem: null, kind: "choice", choices: [{ value: "", label: "Chosen at each launch" }, { value: "2x4096", label: "2 CPU, 4 GB" }], value: "" };
+    const its = window.__NSB_ADDON__?.places.find((p) => p.id === place)?.projects?.find((p) => p.id === id);
+    if (cmd === "place_project_form") {
+      return { name: its?.name ?? "", repositories: its?.repositories ?? [], revision: its?.revision ?? null, agents: ["claude", "codex"], agent: its?.agent ?? null, image: null, fields: [size], gets: getsOf(this.gives[`${place}/${id}`] ?? []) } satisfies PlaceProjectSheet;
+    }
+    if (form) {
+      (window.__NSB_PLACE_PROJECTS__ ??= []).push(form);
+      if (its?.revision === args.revision) this.give(`${place}/${id}`, form.picks);
+    }
+    const elsewhere = window.__NSB_PLACE_CHANGED__;
+    if (elsewhere !== undefined) {
+      delete window.__NSB_PLACE_CHANGED__;
+      this.placePut(place, id, { name: elsewhere, revision: "9" });
+    }
+    if (elsewhere !== undefined || its?.revision !== args.revision) throw { code: "Changed", message: "The project was changed meanwhile." } satisfies ApiError;
+    this.placePut(place, id, form ? { name: form.name, agent: form.agent || null, repositories: form.repositories, revision: "10" } : null);
+    return null;
   }
 
   /** Answer this module's commands; `undefined` for any other. */
@@ -165,8 +257,33 @@ export class PagesStub {
         this.projects = [project(path, 0), ...this.projects.filter((p) => p.id !== path)];
         return this.projects;
       }
+      case "project_gets":
+        return getsOf(this.gives[String(args.project)] ?? []);
+      case "project_give":
+        if (window.__NSB_GIVE_FAILS__) {
+          delete window.__NSB_GIVE_FAILS__;
+          throw { code: "NotFound", message: "One of the chosen entries is no longer in the library" } satisfies ApiError;
+        }
+        return this.give(String(args.project), args.picks as Record<string, boolean>);
       case "project_save":
         return this.save(args.form as ProjectForm);
+      case "place_project_new":
+        return this.placeNew(args.form as PlaceProjectForm);
+      case "place_project_form":
+      case "place_project_change":
+      case "place_project_delete":
+        return this.placeAct(cmd, args);
+      case "place_project_back":
+        this.projects = this.projects.map(({ moved, ...p }) => (p.id === args.id ? p : { ...p, ...(moved ? { moved } : {}) }));
+        return this.projects;
+      case "project_left": {
+        const p = this.projects.find((x) => x.id === args.id);
+        return {
+          folders: (p?.folders ?? []).map((f, i) => ({ path: f.path, address: i === 0 ? "https://github.com/acme/webshop" : null, stays: i === 0 ? ["2 commits that aren't pushed"] : [] })),
+          repositories: (p?.repositories ?? []).map((r) => r.address),
+          only_here: []
+        } satisfies ProjectLeft;
+      }
       case "project_folder_look": {
         const path = String(args.folder);
         if (path.includes("nowhere")) throw { code: "NotFound", message: "Folder: No folder at this path" } satisfies ApiError;

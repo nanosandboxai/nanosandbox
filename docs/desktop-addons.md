@@ -1,0 +1,308 @@
+# Desktop add-ons (format 1)
+
+An add-on is a separate, signed program that adds to the desktop app: lines in
+the account menu, a box at the foot of the left panel, a dialog, and places
+where sandboxes run besides this computer. Without an add-on the app shows
+nothing about add-ons.
+
+The app draws everything itself with its own controls. An add-on sends data,
+never HTML, scripts or styles, and gets no access to the app's window.
+
+## Where it is, and what is checked
+
+The app looks in two folders: `addon/` among its own resources (put there by an
+installer) and `$NANOSB_HOME/desktop/addon/`. Of the add-ons that pass every
+check it takes the one with the higher `release`; it runs at most one.
+
+    addon.json        what it is
+    addon.json.sig    signature of addon.json (minisign)
+    bin/acme-lab      its program
+
+    {
+      "kind": "nanosandbox-desktop-addon",
+      "format": 1,
+      "id": "acme-lab",
+      "name": "Acme Lab",
+      "version": "1.2.0",
+      "release": 14,
+      "system": "macos-arm64",
+      "program": "bin/acme-lab",
+      "pages": ["example.test"],
+      "files": { "bin/acme-lab": "<sha256>" }
+    }
+
+The app checks this before every start of the program and
+does not start it otherwise:
+
+- the signature over the bytes read, which are the bytes then parsed, against
+  the add-on key built into the app (`addon.pub`, not the updater's key). An app
+  built without one takes no add-ons. Only a development build, or a
+  trial build made with `NSB_TRIAL_BUILD=1`, also takes a test key
+  (`NSB_ADDON_TEST_PUBKEY`); Settings → About then says so. A key given twice in the file is refused.
+- every file's sha256, and that `program` is one of `files`. A file that is not
+  listed is refused, except `.DS_Store`. So are links and any path that is not
+  plain (`..`, an absolute one, `:`, a trailing dot or space, two that differ
+  only in case).
+- On macOS and Linux, that no other user can change its folder, anything in it,
+  or the two folders above it. (A program of the same user could swap a file
+  between the check and the start. It could also do anything the add-on can.)
+- `system` is this computer's.
+- `release`, a number that only goes up, is not below the minimum built into the
+  app (`addon.min`, raised by hand to block a bad one) nor below the highest
+  this computer has run. The second is kept in the user's own files, apart for
+  each `id` and key, once the program has said `ready`; it guards against mistakes, only the first is firm.
+
+A refused add-on leaves one line in the app's log, and nothing on screen.
+
+**An add-on is not sandboxed.** It runs as the user and could read what the app
+reads. The signature is what decides that it is trusted.
+
+An update is written into a new folder and put in place by renaming, while no
+program of the add-on runs. The app does not look for add-on updates.
+
+## How they talk
+
+The app starts `<program> --format 1` at launch and ends it by closing its
+input. The environment is cleared except for `NANOSB_HOME` and what a program of
+the system needs: `HOME`, `LANG`, `TMPDIR`; on Windows `SYSTEMROOT`,
+`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `TEMP`; on Linux
+`DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`; a `PATH` of the system's own folders; and `HTTPS_PROXY`, `HTTP_PROXY`,
+`ALL_PROXY`, `NO_PROXY`, which can hold a password, because no program behind such a proxy
+works without them. Both sides write one JSON object per line, at most
+1 MiB. A line with an unknown `is` or field is ignored. A program that ends by
+itself is started again after 1, 5 and 30 seconds, then left alone until the
+next launch. What it writes to its error output is not kept.
+
+### From the app
+
+| Line | Meaning |
+|---|---|
+| `{"is":"hello","format":1,"app":"0.5.0"}` | First line |
+| `{"is":"focus","on":true}` | The window got or lost the focus: do work in the background only while it has it |
+| `{"is":"chosen","item":"sign-in"}` | A menu line, the box, or a button of the dialog was chosen |
+| `{"is":"ask","id":7,"do":"stop","place":"lab","sandbox":"a1"}` | A question about a place; exactly one `answer` with the same `id` follows |
+
+### From the add-on
+
+| Line | Meaning |
+|---|---|
+| `{"is":"ready","format":1}` | First line, within 10 s |
+| `{"is":"view", …}` | All that the app shows now; replaces the last one |
+| `{"is":"notice","tone":"success","title":"…","detail":"…"}` | One notification (`info`, `success`, `warning`, `error`); at most one in 2 s, more are dropped |
+| `{"is":"open","page":"https://…"}` | Open a page in the person's browser. Only `https` to a host in the signed `pages`, exactly, on the default port, without a user name or control characters; one page for each thing the person chose (closing a dialog is none), within 60 s of it, and only while the window has the focus. The address is never logged or shown to the window. With the test key also `http://127.0.0.1` with any port |
+| `{"is":"sandboxes","place":"lab","list":[…]}` | The sandboxes of a place shown in the last `view`; replaces the last list |
+| `{"is":"projects","place":"lab","list":[…],"old":null}` | The projects of a place shown in the last `view`; replaces the last list |
+| `{"is":"progress","id":7,"text":"…"}` | What a `create` is doing |
+| `{"is":"answer","id":7,"ok":{}}` / `{"is":"answer","id":7,"error":"…"}` | `error` is a sentence for the person. With `"unsure": true` it may have been done all the same: a `create` pressed again then has the same `request`. With `"over": true` this `request` is finished: the next press gets a new one |
+
+`view`:
+
+    {
+      "is": "view",
+      "account": { "name": "Dana", "detail": "dana@example.test" },
+      "menu": [{ "item": "sign-out", "label": "Sign out of Acme Lab", "icon": "plug" }, { "heading": "Signed in on two computers" }],
+      "box": { "label": "Hours left", "value": "12", "short": "12", "tone": "info", "note": null, "item": null },
+      "dialog": { "title": "Finish in your browser", "text": "…", "buttons": [{ "item": "again", "label": "Open the page again" }], "close": "cancel" },
+      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null }]
+    }
+
+Every part can be `null` or missing. Texts are shown as plain text, without
+control characters and characters that turn the direction, and cut at a fixed
+length; dialogs and notifications carry the add-on's `name`; `icon` is one
+of the app's own names (`BAR_ICONS`). A menu line with `off` is shown but can't
+be chosen, and `off` says why. `close` is the item chosen when the person closes
+the dialog, which is always possible. An `item` has letters, digits,
+`-` and `_`, starts with a letter or digit and has at most 64. `off` of a place says why no
+new sandbox can be made there now; for its sandboxes, `can` alone decides. At most 8 menu lines, 4 buttons, 4 places, 500 sandboxes a
+place and 50 lines a second: the app reads on more slowly then, and drops none.
+
+### Sandboxes in a place
+
+One in a list has `id`, `name`, `agent`, `state` (`starting`, `running`,
+`stopping`, `stopped`, `error`), `project` (its name, for the person), `project_id`, `branch`, `started_ms`, `ends_ms`
+(when it ends by itself), `note`, `paused` (it is `running`, and stands still)
+and `can`: what the person can do with it now, of `start`, `stop`, `remove`,
+`pause`, `resume`, `restart`, `retry` (try the failed step of its start again), `extend` (it ends an hour later), `terminal`, `shell` (one
+beside its agent), `logs`, `files`, `changes`, `sessions`, `outputs`, `artifacts`, `gets`, `usage` and `page` (open its page in the
+browser, for what the app can't do with it). An entry or a `can` the app does not know is left out. They stand
+in the app's one Sandboxes list, after this computer's, with the place's name
+beside them, and count in its totals. They have no tick box and no details. An
+`id` follows the rule for an `item`. The app asks the person before `stop`
+(files that are only in the sandbox can be lost), `restart` and `remove`, and shows the `error` of an answer. An answer that never comes changes nothing:
+the list says what a sandbox does. The list of a place that leaves the `view` is
+forgotten. Of two with one `id` the first counts, also among places and fields.
+
+`steps` are those of its start, at most 20, in order: `id`, `label`, `state` (`pending`, `active`,
+`done`, `failed`), `started_ms`, `elapsed_ms`, `detail` (why it failed), `bytes_done` and
+`bytes_total`. The app draws them as it draws the start of a sandbox on this computer. `problem` says why it
+does not work. `facts` are more lines of its Details, `{ "label", "value" }`, at most 12.
+
+### Projects of a place
+
+A place that sent `projects` has projects of its own: `{ "id", "name", "revision",
+"agent", "repositories": [{ "address", "branch" }], "last_used_ms" }`, at most 500 with
+50 repositories each. They stand in the app's one list of projects, with the
+place's `icon` and name. `old` says why the list may be out of date: the app then
+shows it in grey, and nothing can be launched in it. An empty list hides them.
+
+The project decides where a new sandbox runs. `form` and `create` have the `id`
+of the place's project as `project`, or `null` when the person chose none: the
+place then keeps the sandbox without a project, and must not choose or make one.
+A sandbox belongs to the project whose `id` is its `project_id`. The app never
+matches a name, a folder or a repository. Without a `project_id` it stands under
+Uncategorized.
+
+`project_new` makes a project. Its `project` is a UUID that the app chose: the same
+question again, after an answer was lost, must not make a second one. The add-on
+sends `projects` with the new one right after its answer. The app can keep with a
+project of this computer that it now runs in a place. Its folders then stay on
+this computer unused, and the place isn't told about them.
+
+`revision` says which state of the project the list shows, by the rule for an `item`.
+It goes back with `project_change` and `project_delete`. When the project has another
+one by then, nothing may be done, and the answer is an `error` with `"changed": true`:
+the app shows the project as it is now, and asks the person to repeat the change. A
+project without a `revision` can't be changed in the app. The add-on sends `projects`
+right after a change. The sandboxes of a deleted project go on without one.
+
+`project_form` answers with what can be chosen: `agents` (ids), and `fields` like those
+of a launch, of which the app shows the `choice` ones. For a `project` that is there it
+also has `name`, `revision`, `repositories`, and `agent`, which is `custom` with an
+`image` that was set elsewhere. The value `""` leaves a choice open for each launch; an
+`agent` that comes back as `custom` leaves the image as it is.
+
+Its `gets` is what each new sandbox of the project gets, in the groups of a launch. An
+entry with `held` can't be changed here, and the text says why. What the person ticks or
+unticks goes back as `picks` (`true` or `false` by id), only where it changed. When the
+project was saved but not all of what it gets, the `error` says so, and the app may send
+the same again.
+
+`do` is one of:
+
+| `do` | With | Answer |
+|---|---|---|
+| `project_form` | `place`, `project` (`null` for a new one) | `name`, `revision`, `repositories`, `agents`, `agent`, `image`, `fields`, `gets` |
+| `project_new` | `place`, `project`, `name`, `repositories`, `agent`, `values`, `picks` | `{ "id" }` of the new project |
+| `project_change` | the same, and `revision` | `{}` |
+| `project_delete` | `place`, `project`, `revision` | `{}`, also when it is already gone |
+| `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
+| `create` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `variables`, `request` | `{ "id" }` of the new sandbox, which the app then opens; without it the app shows the list |
+| `start`, `stop`, `remove`, `pause`, `resume`, `restart`, `retry`, `extend` | `place`, `sandbox` | `{}` |
+| `forget` | `place`, `sandbox`, `session` | `{}`: this saved conversation is deleted. Asked only with `sessions` in `can` |
+| `page` | `place`, `sandbox` | `{}`, after an `open` with the page |
+| `look` | `place`, `sandbox`, `look` | what was looked at |
+
+`look` only reads. The app asks for it when the person opens a view, and again
+every 10 seconds while the logs are shown. The side panel asks for the last five and `changes`
+once a minute while it is on screen, and for `usage` twice. A path is one inside the sandbox's
+home, which is `.`:
+
+| `look` | Needs in `can` | Answer |
+|---|---|---|
+| `{"do":"logs"}` | `logs` | `text`, the last lines |
+| `{"do":"folder","path":"."}` | `files` | `entries` (`name`, `kind`: `folder`, `file` or `other`, `size`, `link`) and `more` |
+| `{"do":"file","path":"a.txt"}` | `files` | `size`, `text` (`null` when it is no text or too long), `too_long` |
+| `{"do":"changes"}` | `changes` | `repositories`: `path`, `branch`, `files` (`path`, `added`, `removed`, `status`: `added`, `changed` or `deleted`) and `more` |
+| `{"do":"diff","repository":"shop","file":"a.ts"}` | `changes` | `text` as git writes it, `binary`, `more` (it was cut) |
+| `{"do":"sessions"}` | `sessions` | `supported`, `can_delete`, `sessions` (`id`, `title`, `updated_ms`, `messages`), the newest first |
+| `{"do":"outputs"}` | `outputs` | `files` (`path`, `size`, `updated_ms`) that it made and that are no code |
+| `{"do":"artifacts"}` | `artifacts` | `files` that it was given, the same |
+| `{"do":"gets"}` | `gets` | `entries`: `id`, `kind` (`skill`, `mcp`, `variable`), `name`, `about`, `state` (what is the matter with it), `secret`. Never a value |
+| `{"do":"usage"}` | `usage` | `cpus` that are busy, `of_cpus`, `memory`, `of_memory` in bytes |
+
+`more` says that there is more than was sent. The app shows all of it as plain
+text, at most 5000 entries or files.
+
+### In the Workspace
+
+A sandbox with `terminal`, `shell`, `files`, `logs` or `changes` opens from its
+row as a tab or panel of the Workspace, beside this computer's, with a view for
+each of these. While it starts, and when it failed or ended, the pane shows its `steps` first. The side
+panel is that of this computer's sandboxes, from the same parts. Closing the tab leaves the sandbox running. The app does not
+open these tabs again at its next start.
+
+### The terminal of a sandbox
+
+For `terminal` the app starts the program once more, checked again and with the
+same environment: `<program> --format 1 terminal <place> <sandbox>`. For `shell`
+it adds the word `shell`. For another conversation it adds `session <id>`, or `new`: the person was asked, so
+the program ends the agent that runs and starts it with that one. It ends when
+the terminal does. At most 8 run at a time. Again one JSON object per line.
+
+From the app:
+
+| Line | Meaning |
+|---|---|
+| `{"is":"size","cols":80,"rows":24}` | First line, and at each change |
+| `{"is":"data","b64":"…"}` | What was typed or pasted. Only while the last state is `live`, and never a second time |
+
+From the program:
+
+| Line | Meaning |
+|---|---|
+| `{"is":"live"}` | Connected: it takes what is typed |
+| `{"is":"again"}` | Not connected, and it tries again by itself. The app says so |
+| `{"is":"data","b64":"…","replayed":false}` | Output, base64. With `replayed` it was on a screen before: the app draws it, but doesn't send the answers that a terminal gives to questions in it |
+| `{"is":"reset","modes":"…"}` | Output was lost: the app empties the screen and writes `modes` to it |
+| `{"is":"end","code":0,"error":null}` | The last line: the exit code, or a sentence for the person |
+
+The app reads on while it has less than 4 MiB that is not on the screen yet;
+then the program waits. When the person closes the terminal, the app closes the
+program's input. The program then has 5 seconds to end, and the sandbox goes on.
+
+### A new sandbox in a place
+
+New sandbox asks first where it runs: on this computer, or in a place without
+`off`. For a place it shows the agent, the project with its Git repositories, and the `fields`:
+`{ "id", "label", "help", "kind": "choice" | "text" | "lines" | "switch", "choices":
+[{ "value", "label" }], "value", "problem" }`, at most 12 with 100 choices each. A `text` is one line of at most 256 bytes; `lines` is a text of more lines, at most 128 KiB. An app that doesn't know a kind leaves the field out. The app
+asks `form` again when a value, the agent, the project or its repositories change, sends the
+`values` by field `id`, and shows the values that come back; an answer to an
+older `form` is dropped. `notes` (at most 8) are lines under the fields, such as
+a hint. `cost` is one line of text about what the sandbox costs with these values, or `null`. With `"variables": true` the place takes variables only for this
+sandbox. They can be secrets: only `create` has them, as `"variables": { "NAME": "value" }`, and an add-on must not
+write them down or repeat them in a message. `gets` is what the sandbox gets, in the kinds `skills`,
+`mcp`, `variables` and `artifacts`: `{ "kind", "off", "entries": [{ "id", "name", "about", "secret", "given", "on",
+"slot" }] }`, at most 500 of a kind and never a value. With `off` nothing of the kind can be chosen there, and it
+says why. `given` says who gets the entry anyway, and of the entries with the same `slot` only one can be `on`. What
+the person ticks or unticks comes back as `"picks": { "id": true }`; the place answers with the new `on`. `problem` keeps the button off and says why. A field's own `problem` does too, and stands
+under it once it has a value.
+
+`volumes` is what can be a volume beside the home: `{ "value", "label", "held" }`, at most 200. `held` says why one can
+only be read now. Without `volumes` the place takes none. Those that the person adds come back as
+`"extras": [{ "name", "path", "readonly" }]`, `name` being the `value`, and `extras_problem` says by name what is wrong
+with one. `links` (at most 4) are `{ "item", "label" }`: a click sends `chosen` with the `item`, and the place opens its page.
+
+The app draws the list of repositories: those of the project, and those that the person adds
+only for this sandbox. The place gets each as `{ "address", "ticked", "start", "branch",
+"commit", "unpushed" }`. `start` is the branch to start from, or `null` until one is picked.
+`branch`, `commit` and `unpushed` (the number of commits no branch of `origin` has, as last
+fetched) say what the project's folder on this computer has of it; each is `null` when that is
+not known. A user name, password, token or query in an address is removed, and a repository
+that is only on this computer isn't sent. A `create` gets only the ticked ones, each with its
+`start`. `home_volume` is the name of the project's home volume on this computer, or `null`.
+The app sends all this only once the person has picked the place, and says itself which work
+stays behind.
+
+The place answers with `repositories`, one for each `address` as it was sent:
+`{ "address", "access": "public" | "private" | "none" | null, "problem", "branches", "base" }`.
+`private` is one that the place read with the person's own login, `none` one it can't read,
+and `null` one it knows nothing of now; `problem` says why. `branches` has at most 100 names,
+and `base` is the one to start from when none is picked. `most` is how many one sandbox takes;
+without it, one. The button stays off while a ticked one can't be read, is still being
+checked, or there are more than `most`. With `"again": true` the person asks to look again at
+those that could not be read.
+
+`request` is a UUID for one press of the button. A `create` may say nothing for 2
+minutes; after that the app says that it doesn't know whether there is a sandbox,
+and the same create, pressed again, has the same `request`: the add-on must never
+make two for one, and what came with the first counts. Every other question
+has 30 seconds. A create goes on when the
+person closes the form.
+
+## What the app never does
+
+- It asks an add-on for no key, password or token, and has no field for one.
+- It sends an add-on no secret, sign-in, variable or file content.
+- It takes no decision from an add-on's word about rights or limits; these are
+  for the add-on to check.

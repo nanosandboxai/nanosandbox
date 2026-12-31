@@ -192,6 +192,13 @@ export const newAgentStyles = css`
   .file code {
     font-family: var(--mono);
   }
+  .links {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 24px 0;
+  }
   /* What is being done, above the buttons. */
   .doing {
     flex: none;

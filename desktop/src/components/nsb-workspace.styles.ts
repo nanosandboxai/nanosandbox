@@ -20,7 +20,8 @@ export const workspaceStyles = css`
     /* panes · the splitter (12 px) · the panel (--drawer-w, set from the splitter) */
     grid-template-columns: minmax(0, 1fr) 12px var(--drawer-w, 340px);
   }
-  .ws > nsb-ws-drawer {
+  .ws > nsb-ws-drawer,
+  .ws > nsb-place-panel {
     min-width: 0;
   }
   .ws > nsb-splitter {
@@ -55,7 +56,9 @@ export const workspaceStyles = css`
     gap: 12px;
     min-height: 0;
   }
-  .grid > nsb-pane[hidden] {
+  .grid > nsb-pane[hidden],
+  .grid > nsb-place-pane[hidden],
+  .ws > nsb-ws-drawer[hidden] {
     display: none;
   }
   .none {

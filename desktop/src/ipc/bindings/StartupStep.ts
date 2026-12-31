@@ -2,7 +2,7 @@
 import type { StartupStepState } from "./StartupStepState";
 
 /**
- * One step of [`StartupProgress`].
+ * One step of [`StartupProgress`], or of a start in an add-on's place.
  */
 export type StartupStep = { 
 /**

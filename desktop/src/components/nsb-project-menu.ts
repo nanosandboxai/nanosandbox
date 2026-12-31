@@ -6,7 +6,7 @@ import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { KeyHints } from "../key-hints";
 import { projectOf } from "../projects";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, whereIcon, whereIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
 /** One recent project in the menu: `nanosandbox   ⎇ main · 3`. */
@@ -15,6 +15,8 @@ export interface ProjectMenuItem {
   name: string;
   /** Its branch and sandbox count (`⎇ main · 3`, `⎇ dev`, `2`), or `—`. */
   detail: string;
+  /** The name of the place it is in, when that is not this computer. */
+  away?: string;
 }
 
 /** The detail of a project row: `⎇ <branch> · <n>` (parts left out when unknown / zero), else `—`. */
@@ -82,6 +84,7 @@ export class NsbProjectMenu extends LitElement {
   static styles = [
     toolbarStyles,
     barIconStyles,
+    whereIconStyles,
     css`
       ${boxSizing}
       :host {
@@ -158,8 +161,8 @@ export class NsbProjectMenu extends LitElement {
       </button>`;
     }
     const { item } = row;
-    return html`<button role="menuitem" tabindex="-1" class="it${item.path === this.current ? " on" : ""}${act}" title=${item.path} @click=${click}>
-      ${barIcon("folder")}<span class="n">${item.name}</span><span class="d">${item.detail}</span>
+    return html`<button role="menuitem" tabindex="-1" class="it${item.path === this.current ? " on" : ""}${act}" title=${item.away ?? item.path} @click=${click}>
+      ${item.away ? whereIcon("cloud", item.away) : barIcon("folder")}<span class="n">${item.name}</span><span class="d">${item.detail}</span>
     </button>`;
   }
 

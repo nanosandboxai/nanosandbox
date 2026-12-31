@@ -37,6 +37,12 @@ pub enum ApiErrorCode {
     /// What the app sent can't be used (a value of the wrong form, text an
     /// action refuses): the message says what.
     InvalidInput,
+    /// What was asked got no answer: it may have been done.
+    NoAnswer,
+    /// It isn't any more as the person saw it, so nothing was done.
+    Changed,
+    /// The request asked for again is finished: the next try is a new one.
+    RequestOver,
     Internal,
 }
 

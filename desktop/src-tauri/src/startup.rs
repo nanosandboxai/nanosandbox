@@ -10,7 +10,7 @@
 
 use nanosb_host::agent::{CreateProgress, CreateStep};
 use nanosb_host::supervisor::boot;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::store::ATTACH_STEP;
@@ -21,7 +21,7 @@ pub const AGENT: &str = "agent";
 pub const ATTACH: &str = "attach";
 
 /// A step's state in the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum StartupStepState {
@@ -31,8 +31,8 @@ pub enum StartupStepState {
     Failed,
 }
 
-/// One step of [`StartupProgress`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+/// One step of [`StartupProgress`], or of a start in an add-on's place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct StartupStep {
     /// Stable id: `clone`, `prepare`, a boot phase id, `agent`, `attach`.

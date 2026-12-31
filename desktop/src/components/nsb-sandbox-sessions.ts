@@ -18,17 +18,15 @@ import {
   UNSAVED_TITLE,
   cantDeleteOpenTip,
   deleteBody,
-  deleteLabel,
   inUseTip,
   openInTip,
-  sessionMeta,
   shownSessions,
-  switchLabel,
   type ConversationChangedDetail
 } from "../conversations";
 import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { rowStyles, sessionRow } from "./panel-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -131,6 +129,7 @@ export class NsbSandboxSessions extends LitElement {
   static styles = [
     boxSizing,
     barIconStyles,
+    rowStyles,
     css`
       :host {
         display: flex;
@@ -139,54 +138,6 @@ export class NsbSandboxSessions extends LitElement {
       }
       :host([hidden]) {
         display: none;
-      }
-      .rows {
-        display: flex;
-        flex-direction: column;
-      }
-      .it {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        min-width: 0;
-        padding: 5px 0;
-        border-top: 1px solid var(--border-subtle);
-      }
-      .it:first-child {
-        border-top: 0;
-      }
-      .lab {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-      }
-      .tl {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-      }
-      .t {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--fs-sm);
-        color: var(--text);
-      }
-      .why {
-        display: inline-flex;
-        flex: none;
-      }
-      .tl nsb-chip {
-        flex: none;
-      }
-      .m {
-        font-size: var(--fs-xs);
-        color: var(--text-muted);
-        white-space: nowrap;
       }
       .note {
         margin: 0;
@@ -302,25 +253,15 @@ export class NsbSandboxSessions extends LitElement {
     // Written since the pane's session opened: the agent may be on it (a /clear or /resume inside it).
     const busy = !isCurrent && inUse.includes(s.id);
     const pane = this.paneName;
-    const deleteTip = isCurrent ? cantDeleteOpenTip(pane) : busy ? inUseTip(agentName(this.agent)) : null;
-    return html`<div class="it" data-session=${s.id}>
-      <span class="lab">
-        <span class="tl"><span class="t" title=${s.title}>${s.title}</span>${isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : busy ? html`<nsb-chip class="in-use">In use</nsb-chip>` : nothing}</span>
-        <span class="m">${sessionMeta(s, now)}</span>
-      </span>
-      <span class="why" title=${isCurrent ? openInTip(pane) : nothing}
-        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} tip="Continue" ?disabled=${isCurrent} @click=${() => this.attach(s.id)}
-          >${barIcon("attach")}</nsb-icon-button
-        ></span
-      >
-      ${canDelete
-        ? html`<span class="why" title=${deleteTip ?? nothing}
-            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} tip="Delete" ?disabled=${deleteTip !== null} @click=${() => this.askDelete(s)}
-              >${barIcon("trash")}</nsb-icon-button
-            ></span
-          >`
-        : nothing}
-    </div>`;
+    return sessionRow({
+      pane,
+      session: s,
+      now,
+      chip: isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : busy ? html`<nsb-chip class="in-use">In use</nsb-chip>` : nothing,
+      open: isCurrent ? openInTip(pane) : null,
+      attach: () => this.attach(s.id),
+      remove: canDelete ? { off: isCurrent ? cantDeleteOpenTip(pane) : busy ? inUseTip(agentName(this.agent)) : null, run: () => this.askDelete(s) } : null
+    });
   }
 
   private renderBody() {

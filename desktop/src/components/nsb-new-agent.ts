@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from "lit";
-import { errorText, openSettings } from "../errors";
+import { errorText, notifyError, openSettings } from "../errors";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
@@ -15,6 +16,8 @@ import type { ProjectSetup } from "../ipc/bindings/ProjectSetup";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
+import "./nsb-gets";
+import type { GetsEvent } from "../gets";
 import "./nsb-launch-library";
 import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
 import "./nsb-launch-volumes";
@@ -29,13 +32,12 @@ import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { CopyProgress } from "../ipc/bindings/CopyProgress";
 import type { SavedProject } from "../ipc/bindings/SavedProject";
 import type { Sources } from "../ipc/bindings/Sources";
-import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import "./nsb-project-dialog";
-import { NsbSourceList, type SourceFacts, type SourceStart, type SourceTick } from "./nsb-source-list";
+import { NsbSourceList, type RepositoryChip, type SourceFacts, type SourceStart, type SourceTick } from "./nsb-source-list";
 import { type Choice, NO_CHOICE, type Source, type SourceKind, type Starts, add, choiceFrom, choiceOf, drop, helpOf, requestOf, startsOf, tick, ticked } from "../launch-sources";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
-import { agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError, volumeList } from "../ipc/client";
+import { addonChoose, agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError, volumeList } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
@@ -50,6 +52,13 @@ import { effectiveMcpIds } from "../mcp-picks";
 import { connectNotice } from "../mcp-check";
 import { MCP_CHANGED_EVENT, type McpChangedDetail } from "../mcp-sync";
 import { notify } from "../notices";
+import { HERE, PlaceForm, runsOnOptions, staysText } from "../place-form";
+import type { AddOnAccess } from "../ipc/bindings/AddOnAccess";
+import type { AddOnField } from "../ipc/bindings/AddOnField";
+import type { AddOnListed } from "../ipc/bindings/AddOnListed";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import "@nanosandbox/ui/switch";
+import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import { skillsList } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import {
@@ -85,7 +94,7 @@ import {
   timeParts,
   workingIn
 } from "../new-agent";
-import { isHere, projectAt } from "../projects";
+import { isHere, projectAt, repositoryName, idHere, joinProjects, type Project } from "../projects";
 import { RepositoryLooks, lookAt, repositoryLook } from "../repository-looks";
 import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
 import { RULES, fieldRules, hostLimits, normalizeMemory, problem } from "../validation";
@@ -119,10 +128,25 @@ export type KeptForm = NewAgentReq & { own?: readonly OwnVar[] };
 /** Shown when the numbers a sandbox would get are more than this computer has. */
 const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
 
+/** The fields of a place that are pills, as the form's own ones. */
+const PILL_FIELDS: readonly string[] = ["permissions", "home", "size", "time"];
+
+/** The fields of a place that have their own spot in the form; the others follow the time. */
+const KNOWN_FIELDS: readonly string[] = ["branch", "name", "image", "model", "task", "home_volume", "home_name", ...PILL_FIELDS];
+
 const TASK_PLACEHOLDER = "Fix the failing tests and explain the cause";
+const PLACEHOLDERS: Readonly<Record<string, string>> = { name: NAME_PLACEHOLDER, image: IMAGE_PLACEHOLDER, branch: BRANCH_PLACEHOLDER, task: TASK_PLACEHOLDER };
+
+/** The chip of a repository, as a place sees it. */
+const ACCESS_CHIPS: Record<AddOnAccess, RepositoryChip> = {
+  public: { text: "Public", tone: "ok" },
+  private: { text: "Private", tone: "info" },
+  none: { text: "No access", tone: "warn" }
+};
+
 /**
  * The Launch an agent sheet: the web app's launch form, with the same fields in the same order and
- * words, and beside them what only this computer has: folders, no time limit and an env file.
+ * words, and beside them what only this computer has: Runs on, folders, no time limit and an env file.
  * Project (one of the known ones, or none) / works with (the folders or the Git repositories
  * it starts with, ticked from the project's or added only for this sandbox) / name / agent / model /
  * mode / task or permissions / size / time / what it gets ({@link NsbLaunchLibrary}) / the variables
@@ -131,12 +155,16 @@ const TASK_PLACEHOLDER = "Fix the failing tests and explain the cause";
  * Settings → Provider keys. Create sends the picks as ids, never a value; the values of the
  * sandbox's own variables travel beside the request. Create never waits for the check of a server,
  * and afterwards one notification names the servers still waiting for the user.
- * Fires `nsb-close`, `nsb-created` (detail: {@link CreatedDetail}) and
+ * With an add-on that has places, Runs on comes first. In a place the fields that it asks for are
+ * drawn where the form has them ({@link PlaceForm}); nothing else of the sheet is sent there.
+ * Fires `nsb-close`, `nsb-created-away` (made in a place), `nsb-created` (detail: {@link CreatedDetail}) and
  * `nsb-keep-sheet` (detail: the form, while Settings is open) and `nsb-project-added` (a project was made).
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
     catalog: { attribute: false },
+    places: { attribute: false },
+    runsOn: { state: true },
     starts: { state: true },
     initial: { attribute: false },
     defaults: { attribute: false },
@@ -145,6 +173,7 @@ export class NsbNewAgent extends LitElement {
     time: { state: true },
     typingModel: { state: true },
     own: { state: true },
+    alone: { state: true },
     checking: { state: true },
     choice: { state: true },
     copying: { state: true },
@@ -169,7 +198,7 @@ export class NsbNewAgent extends LitElement {
   /** The sandboxes there are: who else works in the folder. */
   sandboxes: SandboxRow[] = [];
   /** The known projects; null while they are read. */
-  projects: ProjectEntry[] | null = null;
+  projects: Project[] | null = null;
   /** The New project dialog is open. */
   addingProject = false;
 
@@ -178,8 +207,17 @@ export class NsbNewAgent extends LitElement {
 
   /** Agents to offer; loaded on connect when not given. */
   catalog: AgentOption[] = [];
-  /** The branches that were chosen to start from, by the address of their repository. */
-  private starts: Starts = {};
+  /** The add-on's places, where a sandbox can run too: none without one. */
+  places: AddOnPlace[] = [];
+  /** Runs on: {@link HERE}, or a place's id. */
+  runsOn: string = HERE;
+  /** A project that was made here, until the list has it. */
+  private addedProject: string | null = null;
+  /** The branch picked for a repository in a place, by its address. */
+  private starts: Readonly<Record<string, string>> = {};
+  /** The extra volumes for the place: it has its own ones. */
+  private placeExtras: ExtraVolume[] = [];
+  private readonly placeForm = new PlaceForm(() => this.requestUpdate());
   /** Prefill (e.g. a project picked from Recent projects). */
   initial: Partial<KeptForm> = {};
   /**
@@ -197,6 +235,8 @@ export class NsbNewAgent extends LitElement {
   typingModel = false;
   /** Only for this sandbox: its variables, each with its value. */
   own: readonly OwnVar[] = NO_ROWS;
+  /** In a place: the agent does one task alone. */
+  alone = false;
   /** An `agent_check` for the current agent / model / mode is on its way: Credentials says Checking… and Create waits. */
   checking = true;
   /** The Interactive permission level, kept while the mode is Headless. */
@@ -369,6 +409,7 @@ export class NsbNewAgent extends LitElement {
     window.removeEventListener(MCP_CHANGED_EVENT, this.onMcpChanged);
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
+    this.placeForm.stop();
   }
 
   private async loadFiles(): Promise<void> {
@@ -511,8 +552,18 @@ export class NsbNewAgent extends LitElement {
     // The projects are known only now: the one that was asked for has its folders and repositories.
     if (changed.has("projects") && changed.get("projects") === null && !this.choiceTouched) {
       this.choose(choiceFrom(this.initial, this.projects ?? []));
+      if (this.initial.agent === undefined) this.takeAgent();
       void this.loadSetup();
     }
+    const saved = projectAt(this.addedProject, this.projects ?? []);
+    if (saved) {
+      this.addedProject = null;
+      this.pickProject(saved.id);
+    }
+    const { place, req } = this;
+    // The check names the project's home, so it comes first.
+    if (!place) this.placeForm.follow(null);
+    else if (!this.checking) this.placeForm.follow({ place: place.id, agent: req.agent, project: idHere(this.choice.project), place_project: this.project?.away?.project ?? null, repositories: this.placeRepositories(), extras: this.placeExtras, home_volume: this.check.home?.volume ?? null });
     if (changed.has("catalog") && changed.get("catalog") !== undefined) {
       // A saved default agent the catalog does not offer falls back to the first.
       const first = this.catalog[0];
@@ -520,6 +571,7 @@ export class NsbNewAgent extends LitElement {
         this.req = { ...this.req, agent: first.name, model: null };
       }
       this.applyAgentDefaults();
+      if (this.initial.agent === undefined) this.takeAgent();
     }
   }
 
@@ -604,7 +656,7 @@ export class NsbNewAgent extends LitElement {
    */
   private async loadSetup(): Promise<void> {
     const seq = ++this.setupSeq;
-    const id = this.choice.project;
+    const id = idHere(this.choice.project);
     let setup: ProjectSetup | null = null;
     try {
       setup = id ? await projectSetupGet(id) : null;
@@ -612,7 +664,8 @@ export class NsbNewAgent extends LitElement {
       console.warn(`nanosb: could not read the project's setup: ${toApiError(err).message}`);
     }
     if (seq !== this.setupSeq) return;
-    if (setup?.sources && !this.choiceTouched) this.startAsBefore(setup.sources);
+    // (Its last one here says nothing of a place.)
+    if (setup?.sources && !this.choiceTouched && !this.project?.away) this.startAsBefore(setup.sources);
     const i = this.initial;
     if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
     if (setup) {
@@ -629,11 +682,11 @@ export class NsbNewAgent extends LitElement {
   private startAsBefore(last: Sources): void {
     this.starts = { ...this.starts, ...startsOf(last) };
     const next = choiceOf(this.project, last, this.choice);
-    this.choose(next);
+    this.choose(this.place ? { ...next, kind: "repositories" } : next);
   }
 
   /** The chosen project, once the projects are known. */
-  private get project(): ProjectEntry | undefined {
+  private get project(): Project | undefined {
     return projectAt(this.choice.project, this.projects ?? []);
   }
 
@@ -768,8 +821,232 @@ export class NsbNewAgent extends LitElement {
     openSettings("keys");
   }
 
+  /** The place it will run in; null: this computer. A project says it; one that is gone or off is no longer picked. */
+  private get place(): AddOnPlace | null {
+    const at = this.placed ? (this.placed.away?.place ?? HERE) : this.runsOn;
+    return this.places.find((p) => p.id === at && p.off === null) ?? null;
+  }
+
+  /** The chosen project, when it says where its sandboxes run: where a place has projects of its own. */
+  private get placed(): Project | undefined {
+    return this.project?.away || this.places.some((p) => p.projects) ? this.project : undefined;
+  }
+
+  /** Why the chosen project can't be launched where it is, or null. */
+  private get awayOff(): string | null {
+    return this.project?.away?.off ?? null;
+  }
+
+  /** What is wrong for a create in `place`, but for what stands under a field of its own. */
+  private placeError(): string | null {
+    return this.placeForm.error ?? this.placeForm.form?.problem ?? null;
+  }
+
+  /** The listed repositories, as a place gets them. */
+  private placeRepositories(): AddOnListed[] {
+    const known = this.placeForm.repositories;
+    // One from a launch here may be a branch that the place doesn't have.
+    const start = (address: string) => (known[address]?.branches.includes(this.starts[address]) ? this.starts[address] : null);
+    return this.choice.repositories.map((s) => ({ address: s.value, ticked: s.ticked && !this.placeForm.onlyHere(s.value), branch: start(s.value) }));
+  }
+
+  /** Why a ticked repository can't go along, or null. */
+  private repositoryProblem(): string | null {
+    // An image of the user's own gets none.
+    if (this.custom) return null;
+    const known = this.placeForm.repositories;
+    for (const { address } of this.placeRepositories().filter((r) => r.ticked)) {
+      const facts = known[address];
+      if (!facts) return `${repositoryName(address)}: not checked yet.`;
+      if (facts.problem !== null) return `${repositoryName(address)}: ${facts.problem}`;
+    }
+    return null;
+  }
+
+  /** What keeps a create in `place` off. */
+  private placeProblem(): string | null {
+    const repository = this.repositoryProblem();
+    if (repository !== null) return repository;
+    const { form } = this.placeForm;
+    const field = form?.fields.find((f) => f.problem !== null);
+    const task = this.placeForm.value("task");
+    if (this.placeAlone && (typeof task !== "string" || task.trim() === "")) return "Task: Say what the agent should do.";
+    if (this.placeForm.takesVariables && rowsError(this.own) !== "") return `Only for this sandbox: ${rowsError(this.own)}`;
+    const extra = Object.entries(this.placeForm.extrasProblem)[0];
+    if (extra) return `${extra[0]}: ${extra[1]}`;
+    return this.placeError() ?? (field ? `${field.label}: ${field.problem}` : null);
+  }
+
+  /** Make it in `place`. It goes on when the sheet is closed; its end is then notified. */
+  private async createIn(place: AddOnPlace): Promise<void> {
+    if (this.busy || this.checking || this.awayOff !== null || this.placeForm.asking || this.placeForm.form === null || this.placeProblem() !== null) return;
+    this.busy = true;
+    this.error = null;
+    // (Another one can be chosen while it is made.)
+    const project = this.placed?.away?.place === place.id ? this.placed.id : null;
+    try {
+      const sandbox = await this.placeForm.create(place.name, this.placeForm.takesVariables ? Object.fromEntries(filled(this.own).map((v) => [v.name, v.value])) : {});
+      notify({ tone: "success", title: `The new sandbox is in ${place.name}`, source: "addon" });
+      this.dispatchEvent(new CustomEvent("nsb-created-away", { detail: { place: place.id, sandbox, project }, bubbles: true, composed: true }));
+    } catch (err) {
+      if (this.isConnected) this.error = errorText(err);
+      else notifyError(`Could not create the sandbox in ${place.name}`, err, { source: "addon" });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private renderRunsOn() {
+    const project = this.placed;
+    if (this.places.length === 0 && !project?.away) return nothing;
+    const off = project ? [] : this.places.filter((p) => p.off !== null);
+    const options = runsOnOptions(this.places);
+    const at = project?.away;
+    if (at && !options.some((o) => o.value === at.place)) options.push({ value: at.place, label: at.name });
+    return this.group(
+      "runs-on",
+      "",
+      html`<div class="form">${this.lab("Runs on", "runs-on")}
+        <nsb-segmented
+          pills
+          id="runs-on"
+          label="Runs on"
+          .options=${options}
+          .value=${at?.place ?? this.place?.id ?? HERE}
+          ?disabled=${this.busy || project !== undefined}
+          @change=${(e: Event) => {
+            this.runsOn = eventValue(e);
+            this.placeExtras = [];
+            this.error = null;
+            // A folder of this computer is nowhere else.
+            if (this.place) this.choose({ ...this.choice, kind: "repositories" });
+          }}
+        ></nsb-segmented>
+        ${project ? html`<p class="help">Set by the project ${project.name}.</p>` : nothing}
+        ${off.map((p) => html`<p class="help">${p.name}: ${p.off}</p>`)}</div>`
+    );
+  }
+
+  /** The agent works alone in the place: a task is typed there, or about to be. */
+  private get placeAlone(): boolean {
+    const task = this.placeForm.value("task");
+    return (this.alone || (typeof task === "string" && task !== "")) && !!this.placeForm.form?.fields.some((f) => f.id === "task");
+  }
+
+  /** Mode, then the task or the permissions, where the place asks for a task. */
+  private renderPlaceRun(fields: readonly AddOnField[]) {
+    const task = fields.find((f) => f.id === "task");
+    const permissions = fields.find((f) => f.id === "permissions");
+    if (!task) return permissions ? this.renderPlaceField(permissions) : nothing;
+    const alone = this.placeAlone;
+    return html`${this.renderMode(alone, (is) => {
+      this.alone = is;
+      if (!is && this.placeForm.value("task")) this.placeForm.set("task", "");
+    })}
+    ${alone ? this.renderPlaceField(task) : permissions ? this.renderPlaceField(permissions) : nothing}`;
+  }
+
+  private renderPlaceField(f: AddOnField) {
+    const value = this.placeForm.value(f.id);
+    const set = (e: Event, typing = false) => this.placeForm.set(f.id, eventValue(e), typing);
+    const text = typeof value === "string" ? value : "";
+    const id = `place-${f.id}`;
+    // An empty field isn't wrong yet: it only keeps Launch off.
+    const wrong = f.problem !== null && text.trim() !== "";
+    const error = wrong && !this.placeForm.asking ? f.problem : "";
+    const help = wrong && this.placeForm.asking ? "Checking…" : (f.help ?? "");
+    if (f.id === "model" && f.kind === "text") return this.renderModel(text, (model) => this.placeForm.set(f.id, model ?? "", this.typingModel), error || help);
+    switch (f.kind) {
+      case "choice":
+        if (PILL_FIELDS.includes(f.id)) {
+          return html`${this.lab(f.label, id)}<nsb-segmented pills id=${id} label=${f.label} .options=${f.choices} .value=${live(text)} ?disabled=${this.busy} @change=${set}></nsb-segmented>
+            ${error ? html`<p class="help err">${error}</p>` : help ? html`<p class="help">${help}</p>` : nothing}`;
+        }
+        return html`${this.lab(f.label, id)}<nsb-select id=${id} label=${f.label} .options=${f.choices} .value=${text} help=${help} .error=${error} ?disabled=${this.busy} @change=${set}></nsb-select>`;
+      case "text":
+        // free text: the place checks it and answers with its `problem`.
+        return html`${this.lab(f.label, id)}<nsb-text-field id=${id} mono label=${f.label} placeholder=${PLACEHOLDERS[f.id] ?? nothing} .value=${live(text)} help=${help} .error=${error} ?disabled=${this.busy} @input=${(e: Event) => set(e, true)}></nsb-text-field>`;
+      case "lines":
+        // free text: as above, with more lines.
+        return html`${this.lab(f.label, id)}<nsb-text-field id=${id} multiline label=${f.label} placeholder=${PLACEHOLDERS[f.id] ?? nothing} .value=${live(text)} help=${help} .error=${error} ?disabled=${this.busy} @input=${(e: Event) => set(e, true)}></nsb-text-field>`;
+      case "switch":
+        return html`${this.lab(f.label, id)}<nsb-switch id=${id} label=${f.label} .checked=${live(value === true)} ?disabled=${this.busy} @change=${(e: Event) => this.placeForm.set(f.id, (e.currentTarget as NsbSwitch).checked)}></nsb-switch>
+          ${f.problem ? html`<p class="help err">${f.problem}</p>` : f.help ? html`<p class="help">${f.help}</p>` : nothing}`;
+    }
+  }
+
+  private renderPlaceFields(fields: readonly AddOnField[]) {
+    return repeat(fields, (f) => f.id, (f) => this.renderPlaceField(f));
+  }
+
+  /** The chosen project is in a place that can't be used now. */
+  private renderAwayOff(why: string) {
+    return html`${this.renderRunsOn()}${this.group("project", "", html`<div class="form">${this.renderProjectPick()}<p class="help err" role="alert">${why}</p></div>`)}`;
+  }
+
+  /** The form for a sandbox in a place: the fields it asks for, where the other one has them. */
+  private renderPlaceForm() {
+    const { form } = this.placeForm;
+    const stays = staysText(form?.stays ?? []);
+    const fields = form?.fields ?? [];
+    const only = (...ids: string[]) => this.renderPlaceFields(ids.flatMap((id) => fields.filter((f) => f.id === id)));
+    const gets = this.placeForm.gets;
+    return html`${this.renderRunsOn()}
+    ${this.group("project", "", html`<div class="form">${this.renderProjectPick()}${this.custom ? nothing : this.renderPlaceSources()}${stays ? html`<p class="help stays" role="note">${stays}</p>` : nothing}${only("branch")}</div>`)}
+    ${this.group("place", "", html`<div class="form">
+        ${only("name")}<label>Agent</label>${this.renderAgents()}
+        ${form ? html`${only("image", "model")}${this.renderPlaceRun(fields)}${only("home", "home_volume", "home_name")}${this.renderPlaceVolumes()}${only("size", "time")}${this.renderPlaceFields(fields.filter((f) => !KNOWN_FIELDS.includes(f.id)))}` : this.placeForm.asking || this.checking ? html`<p class="help">Checking…</p>` : nothing}
+      </div>`)}
+    ${gets.length > 0
+      ? this.group("gets", "What it gets", html`<nsb-gets .groups=${gets} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.placeForm.pick(e.detail)}></nsb-gets>`)
+      : nothing}
+    ${this.placeForm.takesVariables ? this.renderOwn() : nothing}
+    ${this.group("notes", "", html`${form?.notes.map((n) => html`<p class="help">${n}</p>`)}<p class="help">This computer's secrets, sign-ins, skills and MCP servers are not sent there.</p>`)}`;
+  }
+
+  private renderPlaceVolumes() {
+    const { volumes, extrasProblem } = this.placeForm;
+    if (volumes === null) return nothing;
+    return html`<nsb-launch-volumes
+      .volumes=${volumes}
+      .extras=${this.placeExtras}
+      .problems=${extrasProblem}
+      ?disabled=${this.busy}
+      @nsb-extras=${(e: CustomEvent<ExtraVolume[]>) => {
+        this.placeExtras = e.detail;
+        this.requestUpdate();
+      }}
+    ></nsb-launch-volumes>`;
+  }
+
+  /** Pages of the place's web app that help with what is wrong. */
+  private renderPlaceLinks() {
+    const { links } = this.placeForm;
+    if (links.length === 0) return nothing;
+    const open = (item: string) => addonChoose(item).catch((err: unknown) => (this.error = errorText(err)));
+    return html`<div class="links">${links.map((l) => html`<nsb-button size="sm" @click=${() => void open(l.item)}>${l.label}</nsb-button>`)}</div>`;
+  }
+
+  /** The buttons and what is wrong, for a sandbox in `place`. */
+  private renderPlaceFoot(place: AddOnPlace) {
+    const wrong = this.error ?? (this.placeForm.asking ? null : this.placeError());
+    const off = this.busy || this.checking || this.placeForm.asking || this.placeForm.form === null || this.placeProblem() !== null;
+    const known = this.placeForm.repositories;
+    const bad = this.repositoriesWrong(this.placeRepositories().filter((r) => r.ticked && known[r.address]?.problem).length);
+    return html`${wrong ? html`<div class="error" role="alert">${wrong}</div>` : nothing}
+      ${this.renderPlaceLinks()}
+      ${this.busy ? html`<div class="doing" role="status">${this.placeForm.progress || "Launching…"} You can close this: it goes on.</div>` : nothing}
+      <footer>
+        ${bad ? html`<small class="err" role="status">${bad}</small>` : html`<small>${this.placeForm.form?.cost ?? nothing}</small>`}
+        <button class="btn" @click=${() => this.close()}>${this.busy ? "Close" : "Cancel"}</button>
+        <button class="btn primary" ?disabled=${off} title=${this.placeProblem() ?? nothing} @click=${() => void this.createIn(place)}>${this.busy ? "Launching…" : "Launch"}</button>
+      </footer>`;
+  }
+
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
+    if (this.awayOff !== null) return;
+    if (this.place) return this.createIn(this.place);
     if (this.busy || this.checking || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
     if (this.fieldErrors().length > 0 || this.blockers().length > 0 || this.wrongRepositories().length > 0) {
       // Show each field's reason (also the ones not left yet).
@@ -849,9 +1126,22 @@ export class NsbNewAgent extends LitElement {
     this.choiceTouched = false;
     this.kept = {};
     this.req = { ...this.req, home_name: null };
-    const next = choiceOf(projectAt(value, this.projects ?? []), null, this.choice);
+    this.placeExtras = [];
+    this.error = null;
+    const project = projectAt(value, this.projects ?? []);
+    // Without a project it stays where the last one was.
+    if (!project && this.placed) this.runsOn = this.placed.away?.place ?? HERE;
+    const next = choiceOf(project, null, this.choice);
     this.choose(next);
+    if (this.place) this.choose({ ...next, kind: "repositories" });
+    this.takeAgent();
     void this.loadSetup();
+  }
+
+  /** The agent that a project in a place was given there. */
+  private takeAgent(): void {
+    const agent = this.project?.away?.agent;
+    if (agent && agent !== this.req.agent && this.catalog.some((a) => a.name === agent)) this.chooseAgent(agent);
   }
 
   /** What was changed under Works with. */
@@ -864,6 +1154,8 @@ export class NsbNewAgent extends LitElement {
   private renderNewProject() {
     return html`<nsb-project-dialog
       .open=${this.addingProject}
+      .places=${this.places}
+      .place=${this.place?.id ?? HERE}
       @nsb-close=${(e: Event) => {
         // Not the sheet's own.
         e.stopPropagation();
@@ -872,8 +1164,8 @@ export class NsbNewAgent extends LitElement {
       @nsb-project-saved=${(e: CustomEvent<SavedProject>) => {
         e.stopPropagation();
         this.addingProject = false;
-        this.projects = e.detail.projects;
-        this.pickProject(e.detail.id);
+        this.addedProject = e.detail.id;
+        this.projects = joinProjects(e.detail.projects, this.places);
         this.dispatchEvent(new CustomEvent("nsb-project-added", { bubbles: true, composed: true }));
       }}
     ></nsb-project-dialog>`;
@@ -885,20 +1177,20 @@ export class NsbNewAgent extends LitElement {
         <nsb-select
           id="project"
           label="Project"
-          .options=${projectOptions(this.projects ?? [])}
+          .options=${projectOptions(this.projects ?? [], this.places.length > 0)}
           .value=${live(this.project?.id ?? "")}
           ?disabled=${this.busy}
           @change=${(e: Event) => this.pickProject(eventValue(e))}
         ></nsb-select>`;
   }
 
-  private renderSourceList(kind: SourceKind, items: readonly Source[], known: (address: string) => Known) {
+  private renderSourceList(kind: SourceKind, items: readonly Source[], known: (address: string) => Known, chips?: Readonly<Record<string, RepositoryChip>>) {
     const facts = (s: Source): SourceFacts => {
       const at = known(s.value);
       const branches = at?.branches ?? [];
       const start = branches.includes(this.starts[s.value]) ? this.starts[s.value] : (at?.base ?? null);
       // One with a copy on this computer starts from that.
-      return { branches, start, problem: s.copy === null || isHere(s.value) ? (at?.problem ?? null) : null };
+      return { branches, start, problem: chips || s.copy === null || isHere(s.value) ? (at?.problem ?? null) : null };
     };
     return html`<nsb-source-list
         id=${kind}
@@ -906,8 +1198,9 @@ export class NsbNewAgent extends LitElement {
         .kind=${kind}
         .items=${items}
         .from=${this.projectLabel()}
+        .chips=${chips ?? {}}
         .facts=${kind === "repositories" ? Object.fromEntries(items.map((s) => [s.value, facts(s)])) : {}}
-        check
+        ?check=${chips === undefined}
         ?disabled=${this.busy}
         @nsb-source-tick=${(e: CustomEvent<SourceTick>) => this.change(tick(this.choice, e.detail.value, e.detail.on))}
         @nsb-source-add=${(e: CustomEvent<Source>) => this.change(add(this.choice, e.detail))}
@@ -916,7 +1209,7 @@ export class NsbNewAgent extends LitElement {
           this.starts = { ...this.starts, [e.detail.value]: e.detail.branch };
           this.change(this.choice);
         }}
-        @nsb-source-again=${(e: CustomEvent<string>) => lookAt([e.detail], true)}
+        @nsb-source-again=${(e: CustomEvent<string>) => (chips ? this.placeForm.again() : lookAt([e.detail], true))}
       ></nsb-source-list>`;
   }
 
@@ -948,6 +1241,20 @@ export class NsbNewAgent extends LitElement {
     return Object.fromEntries(Object.entries(this.starts).filter(there));
   }
 
+  /** The Git repositories for a place: who can read each one there, and the branch to start from. */
+  private renderPlaceSources() {
+    const { choice, placeForm } = this;
+    const known = placeForm.repositories;
+    const chips = Object.fromEntries(Object.entries(known).flatMap(([address, { access }]) => (access ? [[address, ACCESS_CHIPS[access]]] : [])));
+    const items = choice.repositories.map((s) => (placeForm.onlyHere(s.value) ? { ...s, ticked: false, off: "Only on this computer, so it can't be used there" } : s));
+    const chosen = items.filter((s) => s.ticked);
+    const checking = chosen.filter((s) => !known[s.value]);
+    return html`${this.lab("Git repositories", "repositories")}
+      <p class="help sources">${placeForm.most > 1 ? helpOf("repositories") : "The sandbox gets its own copy and branch of it. Choose one, or none to start empty."}</p>
+      ${this.renderSourceList("repositories", items, (address) => known[address], chips)}
+      ${placeForm.asking && checking.length > 0 ? html`<p class="help" role="status">Checking ${checking.map((s) => s.name).join(", ")}…</p>` : nothing}`;
+  }
+
   /** The branch of its clone (Git repo). */
   private renderBranch() {
     return html`${this.lab("Name of the new branch", "branch")}
@@ -971,7 +1278,7 @@ export class NsbNewAgent extends LitElement {
   }
 
   /** The model: the agent's default, one that is known for it, or any other by its name. */
-  private renderModel(value: string, onPick: (model: string | null) => void) {
+  private renderModel(value: string, onPick: (model: string | null) => void, help = "") {
     const models = this.option()?.models ?? [];
     const typing = this.typingModel || (value !== "" && !models.includes(value));
     return html`${this.lab("Model", "model")}
@@ -1001,7 +1308,8 @@ export class NsbNewAgent extends LitElement {
               onPick(optional(eventValue(e)));
             }}
           ></nsb-text-field>`
-        : nothing}`;
+        : nothing}
+      ${help ? html`<p class="help">${help}</p>` : nothing}`;
   }
 
   /** Agent (the cards), then Model, or the image of the user's own. */
@@ -1206,9 +1514,9 @@ export class NsbNewAgent extends LitElement {
         )}
         <div class="acts">
           <nsb-button class="another" size="sm" ?disabled=${this.busy} @click=${() => (this.own = [...own, { name: "", value: "" }])}>Add another</nsb-button>
-          <nsb-button class="env-file" size="sm" ?disabled=${this.busy} @click=${() => void this.loadEnvFile()}>Load .env file</nsb-button>
+          ${this.place ? nothing : html`<nsb-button class="env-file" size="sm" ?disabled=${this.busy} @click=${() => void this.loadEnvFile()}>Load .env file</nsb-button>`}
         </div>
-        ${this.req.env_file
+        ${this.req.env_file && !this.place
           ? html`<p class="help file"><span>Read each time it is made: <code>${this.req.env_file}</code></span><nsb-button variant="text" size="sm" label="Remove the .env file" @click=${() => this.set({ env_file: null })}>Remove</nsb-button></p>`
           : nothing}`
     );
@@ -1221,20 +1529,25 @@ export class NsbNewAgent extends LitElement {
    * arriving) must not put the last committed value back over the typing.
    */
   private renderForm() {
-    return html`${this.renderProjectGroup()} ${this.renderName()} ${this.renderAgentGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
+    return html`${this.renderRunsOn()} ${this.renderProjectGroup()} ${this.renderName()} ${this.renderAgentGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
     ${this.group("gets", "What it gets", html`${this.renderLibrary()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`)}
     ${this.renderOwn()}`;
   }
 
   render() {
+    const { place } = this;
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header>
         <h3 id="new-title">Launch an agent</h3>
         <nsb-icon-button label="Close" title="Close (Esc)" @click=${() => this.close()}>${barIcon("x")}</nsb-icon-button>
       </header>
       ${this.renderNewProject()}
-      <div class="body">${this.renderForm()}</div>
-      ${this.renderFoot()}
+      <div class="body">${this.awayOff !== null ? this.renderAwayOff(this.awayOff) : place ? this.renderPlaceForm() : this.renderForm()}</div>
+      ${this.awayOff !== null
+        ? html`<footer><button class="btn" @click=${() => this.close()}>Cancel</button><button class="btn primary" disabled title=${this.awayOff}>Launch</button></footer>`
+        : place
+          ? this.renderPlaceFoot(place)
+          : this.renderFoot()}
     </div>`;
   }
 

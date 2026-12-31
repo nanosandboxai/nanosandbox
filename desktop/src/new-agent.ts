@@ -6,7 +6,9 @@ import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { EntryPicks } from "./ipc/bindings/EntryPicks";
 import type { PickRow } from "./ipc/bindings/PickRow";
 import { effectiveIds } from "./entry-picks";
-import type { ProjectEntry } from "./ipc/bindings/ProjectEntry";
+import type { SelectOption } from "@nanosandbox/ui/select";
+import { isMac } from "./keymap";
+import type { Project } from "./projects";
 import { isStopped } from "./sandboxes";
 
 /** Permission levels `/add --permissions` accepts. */
@@ -146,9 +148,16 @@ export const WORKS_WITH: { value: string; label: string }[] = [
 /** The project list's last choice, which is no path. */
 export const NEW_PROJECT = "new";
 
-/** The Project choice: none, the projects by name, and a new one. */
-export function projectOptions(projects: readonly Pick<ProjectEntry, "id" | "name">[]): { value: string; label: string }[] {
-  return [{ value: "", label: "No project" }, ...projects.map((p) => ({ value: p.id, label: p.name })), { value: NEW_PROJECT, label: "New project" }];
+/** The Project choice: none, the projects by name, and a new one. With `places` they stand under where they run. */
+export function projectOptions(projects: readonly Pick<Project, "id" | "name" | "away">[], places = false): SelectOption[] {
+  const none = { value: "", label: "No project" };
+  const more = { value: NEW_PROJECT, label: "New project" };
+  const option = (p: (typeof projects)[number]) => ({ value: p.id, label: p.name });
+  if (!places && !projects.some((p) => p.away)) return [none, ...projects.map(option), more];
+  const here = projects.filter((p) => !p.away).map((p) => ({ ...option(p), group: isMac() ? "On this Mac" : "On this computer" }));
+  const names = [...new Set(projects.flatMap((p) => (p.away ? [p.away.name] : [])))];
+  const there = names.flatMap((name) => projects.filter((p) => p.away?.name === name).map((p) => ({ ...option(p), group: `In ${name}`, disabled: p.away?.off != null })));
+  return [none, more, ...here, ...there];
 }
 
 /** The sandboxes that work in the folder `path` itself (one with a branch has a clone). */

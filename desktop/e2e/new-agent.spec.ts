@@ -200,7 +200,7 @@ test("a_new_project_is_the_forms_project", async ({ page }) => {
   await dialog.getByRole("button", { name: "Add folder" }).click();
   // The (stubbed) system folder picker answers a folder.
   await dialog.getByRole("button", { name: "Choose a folder" }).click();
-  await expect(dialog.getByRole("listitem")).toContainText("/Users/me/code/new-project");
+  await expect(dialog.locator("nsb-source-list").getByRole("listitem")).toContainText("/Users/me/code/new-project");
   await capture(page, "project-new-app");
   await dialog.getByRole("button", { name: "Create project" }).click();
   await expect(sheet.locator("nsb-select#project")).toContainText("My new shop");

@@ -8,9 +8,9 @@ import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
 import { projectName, projectOf, repositoriesOf } from "../projects";
 import { boxSizing } from "../styles/shared";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIconStyles, kitIcon } from "./icons";
+import { factLine as line, factStyles, idLine } from "./panel-parts";
 import "@nanosandbox/ui/disclosure";
-import "@nanosandbox/ui/icon-button";
 
 /**
  * The sandbox panel's Details section: what the sandbox was made from and
@@ -35,38 +35,12 @@ export class NsbPanelDetails extends LitElement {
   static styles = [
     boxSizing,
     barIconStyles,
+    factStyles,
     css`
       :host {
         display: block;
         min-width: 0;
         flex: none;
-      }
-      dl {
-        display: grid;
-        grid-template-columns: 64px minmax(0, 1fr);
-        gap: 6px 10px;
-        align-items: baseline;
-        margin: 0;
-        font-size: var(--fs-sm);
-      }
-      dt,
-      dd {
-        margin: 0;
-        min-width: 0;
-      }
-      dt {
-        color: var(--text-muted);
-      }
-      dd {
-        overflow-wrap: anywhere;
-      }
-      .mono {
-        font: var(--fs-xs) var(--mono);
-      }
-      .id {
-        display: flex;
-        align-items: center;
-        gap: 4px;
       }
     `
   ];
@@ -103,7 +77,6 @@ export class NsbPanelDetails extends LitElement {
     const { row, details: d } = this;
     const home = d?.home ?? null;
     const project = row ? projectOf(row) : null;
-    const line = (name: string, value: unknown) => (value ? html`<dt>${name}</dt><dd>${value}</dd>` : nothing);
     const list = (name: string, values: readonly string[]) => line(name, values.length > 0 ? values.map((v) => html`<div class="mono">${tilde(v, home)}</div>`) : null);
     const ports = d && d.ports.length > 0 ? d.ports : (row?.ports ?? []);
     return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
@@ -117,8 +90,7 @@ export class NsbPanelDetails extends LitElement {
         ${list("Ports", ports)}
         ${list("Volumes", d?.volumes ?? [])}
         ${line("Image", row?.image ? html`<span class="mono">${row.image}</span>` : null)}
-        <dt>ID</dt>
-        <dd class="id"><span class="mono">${this.sandbox}</span><nsb-icon-button size="sm" label="Copy ID" @click=${() => void this.copy()}>${barIcon("copy")}</nsb-icon-button></dd>
+        ${idLine(this.sandbox, () => void this.copy())}
       </dl>
     </nsb-disclosure>`;
   }

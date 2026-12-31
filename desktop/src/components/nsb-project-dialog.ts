@@ -1,15 +1,25 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
+import type { AddOnGets } from "../ipc/bindings/AddOnGets";
+import type { AddOnField } from "../ipc/bindings/AddOnField";
+import type { AddOnValue } from "../ipc/bindings/AddOnValue";
 import type { SavedProject } from "../ipc/bindings/SavedProject";
-import { projectSave } from "../ipc/client";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import type { PlaceProjectSheet } from "../ipc/bindings/PlaceProjectSheet";
+import { placeProjectChange, placeProjectForm, placeProjectNew, projectGets, projectGive, projectSave, projectsList, toApiError } from "../ipc/client";
 import { errorText } from "../errors";
 import { folderSource, repositorySource, type Source, type SourceKind } from "../launch-sources";
-import { knownProjects } from "../projects";
+import { HERE, newRequest, runsOnOptions } from "../place-form";
+import { changedBy, groupsOf, type GetsEvent } from "../gets";
+import { agentName } from "../mcp";
+import { knownProjects, thisComputer, type Project } from "../projects";
 import { RULES, fieldRules, problem } from "../validation";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
+import "./nsb-gets";
 import "./nsb-source-list";
 
 const SECTIONS: readonly { kind: SourceKind; title: string }[] = [
@@ -17,31 +27,68 @@ const SECTIONS: readonly { kind: SourceKind; title: string }[] = [
   { kind: "repositories", title: "Git repositories (optional)" }
 ];
 
+/** What the web app says for a choice that a project leaves open. */
+const ANY = "Chosen at each launch";
+
+/** Why a project in `place` ({@link HERE}: on this computer) can't have this name, or "". A name is there once in each. */
+export function nameTaken(name: string, place: string, id: string | null): string {
+  const wanted = name.trim().toLowerCase();
+  const taken = knownProjects().some((p) => p.id !== id && (p.away?.place ?? HERE) === place && p.name.toLowerCase() === wanted);
+  return taken ? "Another project already has this name." : "";
+}
+
 /**
  * New project, or Edit project for `project`: its name, and the folders and Git repositories
  * its sandboxes can start with. Only the name is needed. Nothing is copied or changed: the
- * lists are what a launch offers. Why the core refuses it stays in the dialog. Fires
+ * lists are what a launch offers. It can be in one of `places` instead, which takes repositories
+ * only, and says which agent and which of its own fields can be chosen. Why the core refuses it stays in the dialog. Fires
  * `nsb-close`, and `nsb-project-saved` (detail: a `SavedProject`).
  */
 export class NsbProjectDialog extends LitElement {
   static properties = {
     open: { type: Boolean },
     project: { attribute: false },
+    places: { attribute: false },
+    place: {},
+    at: { state: true },
     name: { state: true },
     folders: { state: true },
     repositories: { state: true },
+    sheet: { state: true },
+    agent: { state: true },
+    values: { state: true },
+    gets: { state: true },
+    picks: { state: true },
     busy: { state: true },
     error: { state: true }
   };
 
   open = false;
   /** The project to change; null makes one. */
-  project: ProjectEntry | null = null;
+  project: Project | null = null;
+  places: readonly AddOnPlace[] = [];
+  /** Where a new one is at first: a place's id, or {@link HERE}. */
+  place: string = HERE;
+  /** Where the new one will be. */
+  at: string = HERE;
+  /** The id of a new one in a place, the same at each try. */
+  private request = "";
+  /** The new one that was saved here, when the rest of it failed. */
+  private made: string | null = null;
   name = "";
   folders: Source[] = [];
   repositories: Source[] = [];
+  /** The project as its place has it now, and what can be chosen; null: on this computer, or not read yet. */
+  sheet: PlaceProjectSheet | null = null;
+  agent = "";
+  values: Record<string, AddOnValue> = {};
+  /** What its new sandboxes get now; null: not read yet. */
+  gets: AddOnGets[] | null = null;
+  /** What was ticked or unticked of it. */
+  picks: Record<string, boolean> = {};
   busy = false;
   error = "";
+  private asked = 0;
 
   static styles = css`
     nsb-dialog {
@@ -70,6 +117,14 @@ export class NsbProjectDialog extends LitElement {
       color: var(--text-muted);
       font-size: var(--fs-xs);
     }
+    ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text-muted);
+    }
+    .help.on {
+      margin: 0;
+    }
     .notice {
       margin: 8px 0 0;
       padding: 6px 10px;
@@ -89,6 +144,41 @@ export class NsbProjectDialog extends LitElement {
     this.folders = (p?.folders ?? []).map((f) => folderSource(f, false));
     this.repositories = (p?.repositories ?? []).map((r) => repositorySource(r, false));
     this.error = "";
+    this.at = p ? (p.away?.place ?? HERE) : this.takers().some((t) => t.id === this.place) ? this.place : HERE;
+    this.request = newRequest();
+    this.made = null;
+    void this.read();
+  }
+
+  /** Ask the place for the project as it is now, or for what a new one can have. */
+  private async read(): Promise<void> {
+    const turn = ++this.asked;
+    this.sheet = null;
+    this.gets = null;
+    this.picks = {};
+    try {
+      if (this.at === HERE) {
+        const gets = await projectGets(this.project?.id ?? null);
+        if (turn === this.asked) this.gets = gets;
+        return;
+      }
+      const sheet = await placeProjectForm(this.at, this.project?.away?.project ?? null);
+      if (turn !== this.asked) return;
+      this.sheet = sheet;
+      this.gets = sheet.gets;
+      this.agent = sheet.agent ?? "";
+      this.values = Object.fromEntries(sheet.fields.flatMap((f) => (f.value === null ? [] : [[f.id, f.value]])));
+      if (this.project === null) return;
+      this.name = sheet.name;
+      this.repositories = sheet.repositories.map((r) => repositorySource({ address: r.address, copy: null }, false));
+    } catch (err) {
+      if (turn === this.asked) this.error = errorText(err);
+    }
+  }
+
+  /** The places that can have projects. */
+  private takers(): AddOnPlace[] {
+    return this.places.filter((p) => p.projects !== undefined || p.off !== null);
   }
 
   private fire<T>(name: string, detail: T): void {
@@ -97,9 +187,7 @@ export class NsbProjectDialog extends LitElement {
 
   /** Why it can't have this name. */
   private nameError(): string {
-    const name = this.name.trim().toLowerCase();
-    const taken = knownProjects().some((p) => p.id !== this.project?.id && p.name.toLowerCase() === name);
-    return taken ? "Another project already has this name." : "";
+    return nameTaken(this.name, this.at, this.project?.id ?? null);
   }
 
   private async submit(): Promise<void> {
@@ -107,14 +195,90 @@ export class NsbProjectDialog extends LitElement {
     this.busy = true;
     this.error = "";
     try {
-      const values = (list: readonly Source[]) => list.map((s) => s.value);
-      const saved = await projectSave({ id: this.project?.id ?? null, name: this.name.trim(), folders: values(this.folders), repositories: values(this.repositories) });
-      this.fire<SavedProject>("nsb-project-saved", saved);
+      this.fire<SavedProject>("nsb-project-saved", this.at === HERE ? await this.saveHere() : await this.saveAway());
     } catch (err) {
-      this.error = errorText(err);
+      const changed = toApiError(err).code === "Changed";
+      if (changed) await this.read();
+      this.error = changed && this.sheet ? `${errorText(err)} This is how it is now. Make your change again.` : errorText(err);
     } finally {
       this.busy = false;
     }
+  }
+
+  private async saveHere(): Promise<SavedProject> {
+    const values = (list: readonly Source[]) => list.map((s) => s.value);
+    const saved = await projectSave({ id: this.project?.id ?? this.made, name: this.name.trim(), folders: values(this.folders), repositories: values(this.repositories) });
+    if (Object.keys(this.picks).length === 0) return saved;
+    try {
+      await projectGive(saved.id, this.picks);
+    } catch (err) {
+      // A new one is there now: the next try changes it.
+      this.made = saved.id;
+      throw toApiError({ ...toApiError(err), message: `The project is saved, but not what it gets. ${errorText(err)}` });
+    }
+    return saved;
+  }
+
+  private async saveAway(): Promise<SavedProject> {
+    const { project, sheet } = this;
+    // The branch that work is based on stays with its repository.
+    const branch = (address: string) => sheet?.repositories.find((r) => r.address === address)?.branch ?? null;
+    const repositories = this.repositories.map((r) => ({ address: r.value, branch: branch(r.value) }));
+    const form = { place: this.at, id: project?.away?.project ?? this.request, name: this.name.trim(), repositories, agent: this.agent, values: this.values, picks: this.picks, from: null };
+    if (project === null) return placeProjectNew(form);
+    await placeProjectChange(form, sheet?.revision ?? "");
+    return { id: project.id, projects: await projectsList() };
+  }
+
+  private renderSelect(id: string, label: string, options: { value: string; label: string }[], value: string, set: (value: string) => void, help = "") {
+    return html`<h5>${label}</h5>
+      <nsb-select id=${id} label=${label} .options=${options} .value=${live(value)} help=${help} ?disabled=${this.busy} @change=${(e: CustomEvent<{ value: string }>) => set(e.detail.value)}></nsb-select>`;
+  }
+
+  /** What a launch in this project of a place starts with. */
+  private renderSheet() {
+    if (this.at === HERE) return nothing;
+    const sheet = this.sheet;
+    if (!sheet) return this.error === "" ? html`<p class="help on" role="status">Checking…</p>` : nothing;
+    const place = this.places.find((p) => p.id === this.at)?.name ?? "";
+    const own = sheet.image !== null && sheet.agent !== null;
+    const agents = [{ value: "", label: ANY }, ...sheet.agents.map((a) => ({ value: a, label: agentName(a) })), ...(own ? [{ value: sheet.agent ?? "", label: sheet.image ?? "" }] : [])];
+    const choice = (f: AddOnField) => {
+      const value = this.values[f.id];
+      return this.renderSelect(`field-${f.id}`, f.label, f.choices, typeof value === "string" ? value : "", (v) => (this.values = { ...this.values, [f.id]: v }), f.help ?? "");
+    };
+    return html`${this.renderSelect("agent", "Agent", agents, this.agent, (v) => (this.agent = v), own ? `Another image is set in ${place}'s web app.` : "A launch in this project starts with these choices. You can change them each time.")}
+      ${sheet.fields.filter((f) => f.kind === "choice").map(choice)}`;
+  }
+
+  /** What its new sandboxes get, with what was changed here. */
+  private get getsNow(): AddOnGets[] {
+    return (this.gets ?? []).map((g) => ({ ...g, entries: g.entries.map((e) => ({ ...e, on: this.picks[e.id] ?? e.on })) }));
+  }
+
+  private pick(done: GetsEvent): void {
+    const picks = { ...this.picks, ...changedBy(this.getsNow, done) };
+    const was = new Map((this.gets ?? []).flatMap((g) => g.entries.map((e) => [e.id, e.on])));
+    this.picks = Object.fromEntries(Object.entries(picks).filter(([id, on]) => was.get(id) !== on));
+  }
+
+  private renderGets() {
+    // (An image of the user's own takes nothing of the library.)
+    const own = this.sheet !== null && this.sheet.image !== null && this.agent === this.sheet.agent;
+    if (own || this.gets === null || this.gets.length === 0) return nothing;
+    return html`<h5>What it gets</h5>
+      <p class="help on">Each new sandbox in this project gets it. You can change it for one when you launch it.</p>
+      <nsb-gets whose="this project" .groups=${groupsOf(this.getsNow)} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.pick(e.detail)} @close=${(e: Event) => e.stopPropagation()}></nsb-gets>`;
+  }
+
+  /** The folders of a project that moved: they stay here. */
+  private renderKept() {
+    const kept = this.project?.away ? this.folders : [];
+    if (kept.length === 0) return nothing;
+    return html`<h5>Only on ${thisComputer().replace("This", "this")}, not used in ${this.project?.away?.name}</h5>
+      <ul>
+        ${kept.map((f) => html`<li>${f.value}</li>`)}
+      </ul>`;
   }
 
   private renderList(kind: SourceKind) {
@@ -128,9 +292,34 @@ export class NsbProjectDialog extends LitElement {
     ></nsb-source-list>`;
   }
 
+  /** Where its sandboxes run; one that is there already says it elsewhere. */
+  private renderRunsOn() {
+    const places = this.takers();
+    if (this.project !== null || places.length === 0) return nothing;
+    const at = places.find((p) => p.id === this.at);
+    const help = at ? `Sandboxes run in ${at.name}, also while this computer is off. It takes Git repositories, no folders.` : `Sandboxes run on ${thisComputer().replace("This", "this")} and can use its folders.`;
+    return html`<h5>Runs on</h5>
+      <nsb-segmented
+        pills
+        label="Runs on"
+        .options=${runsOnOptions(places)}
+        .value=${this.at}
+        ?disabled=${this.busy}
+        @change=${(e: CustomEvent<{ value: string }>) => {
+          this.at = e.detail.value;
+          this.error = "";
+          void this.read();
+        }}
+      ></nsb-segmented>
+      <p class="help on">${help}</p>
+      ${places.filter((p) => p.off !== null).map((p) => html`<p class="help on">${p.name}: ${p.off}</p>`)}`;
+  }
+
   render() {
-    const off = this.nameError() !== "" || problem(this.name, RULES.projectName) !== "";
-    return html`<nsb-dialog heading=${this.project ? "Edit project" : "New project"} ?persistent=${this.busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
+    // Until it is read, what is typed would be lost.
+    const reading = this.project !== null && this.at !== HERE && this.sheet === null;
+    const off = (this.at !== HERE && this.sheet === null) || this.nameError() !== "" || problem(this.name, RULES.projectName) !== "";
+    return html`<nsb-dialog heading=${this.project ? (this.project.away ? `Edit project in ${this.project.away.name}` : "Edit project") : "New project"} ?persistent=${this.busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
       A project keeps the sandboxes of one piece of work together, with the folders and repositories they can start with.
       <div slot="body">
         ${this.open
@@ -142,7 +331,7 @@ export class NsbProjectDialog extends LitElement {
                 placeholder="like Web shop"
                 ${fieldRules(RULES.projectName)}
                 .error=${this.nameError()}
-                ?disabled=${this.busy}
+                ?disabled=${this.busy || reading}
                 .value=${live(this.name)}
                 @input=${(e: CustomEvent<{ value: string }>) => {
                   this.name = e.detail.value;
@@ -154,7 +343,9 @@ export class NsbProjectDialog extends LitElement {
                   void this.submit();
                 }}
               ></nsb-text-field>
-              ${SECTIONS.map(({ kind, title }) => html`<h5>${title}</h5>${this.renderList(kind)}`)}
+              ${this.renderRunsOn()}
+              ${SECTIONS.filter((s) => this.at === HERE || s.kind === "repositories").map(({ kind, title }) => html`<h5>${title}</h5>${this.renderList(kind)}`)}
+              ${this.renderKept()} ${this.renderSheet()} ${this.renderGets()}
             </div>
             <p class="help">Only the name is needed.${this.project ? " Changes here apply to new sandboxes only." : ""}</p>`
           : nothing}

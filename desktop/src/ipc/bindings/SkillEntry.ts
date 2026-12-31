@@ -18,6 +18,10 @@ name: string, description: string, source: SkillSource,
  */
 default: boolean, 
 /**
+ * The projects whose new sandboxes get it ([`crate::project_gets`]).
+ */
+projects?: Array<string>, 
+/**
  * Lowercase hex sha256 of the stored `SKILL.md`.
  */
 content_hash: string, 

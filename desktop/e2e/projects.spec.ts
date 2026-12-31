@@ -39,7 +39,7 @@ test("a_project_opens_beside_the_list_and_can_be_deleted", async ({ page }) => {
   await row(page, "old-demo").click();
   await page.getByRole("button", { name: "Delete project" }).click();
   const ask = page.locator("nsb-projects > nsb-dialog, nsb-projects nsb-dialog").last();
-  await expect(ask).toContainText("stay on this computer");
+  await expect(ask).toContainText(/stay on this (Mac|computer)/);
   await ask.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(row(page, "old-demo")).toHaveCount(0);
   await expect(page.locator("nsb-toaster")).toContainText("old-demo deleted");
@@ -105,7 +105,7 @@ test("a_project_needs_only_a_name_and_gets_folders_and_repositories", async ({ p
   await expect(dialog.getByRole("option", { name: /acme\/billing/ })).toContainText("Private");
   await capture(page, "project-pick-app");
   await dialog.getByRole("option", { name: /acme\/billing/ }).click();
-  await expect(dialog.getByRole("listitem")).toHaveText([/notes.*\/Users\/me\/notes/s, /new-project/, /acme\/billing.*Private/s]);
+  await expect(dialog.locator("nsb-source-list").getByRole("listitem")).toHaveText([/notes.*\/Users\/me\/notes/s, /new-project/, /acme\/billing.*Private/s]);
   await capture(page, "project-edit-app");
   await button("Remove new-project").click();
   await button("Save").click();
@@ -127,4 +127,55 @@ test("the_account_menu_opens_above_its_button", async ({ page }) => {
   await account.click();
   await items.filter({ hasText: "About" }).click();
   await expect(page.locator("nsb-settings").getByRole("heading", { name: "About" })).toBeVisible();
+});
+
+test("a_project_says_what_its_new_sandboxes_get", async ({ page }) => {
+  const menu = await wideMenu(page);
+  await menu.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "New project" }).last().click();
+  const form = page.locator("nsb-project-dialog").first();
+  await form.getByRole("textbox", { name: "Name" }).fill("Site");
+  const skills = form.getByRole("region", { name: "Skills" });
+  // What all sandboxes get can't be left out here.
+  await expect(skills.getByRole("listitem")).toHaveText(["release-notes"]);
+  await expect(skills.getByRole("button", { name: "Leave out release-notes" })).toHaveCount(0);
+  await skills.getByRole("button", { name: "Choose Skills" }).click();
+  const choose = form.locator("nsb-sheet");
+  await expect(page.getByRole("dialog", { name: "Skills for this project" })).toBeVisible();
+  await expect(choose.getByRole("checkbox", { name: "Use release-notes" })).toBeDisabled();
+  await capture(page, "project-gets-choose-app");
+  await choose.getByRole("checkbox", { name: "Use sql-conventions" }).click();
+  await choose.getByRole("button", { name: "Use these" }).click();
+  await expect(page.getByRole("dialog", { name: "Skills for this project" })).toHaveCount(0);
+  await expect(form.getByRole("textbox", { name: "Name" })).toHaveValue("Site");
+  // Of two that set one variable, one.
+  await form.getByRole("button", { name: "Choose Secrets & variables" }).click();
+  await choose.getByRole("checkbox", { name: "Use staging key" }).click();
+  await choose.getByRole("checkbox", { name: "Use test key" }).click();
+  await expect(choose.getByRole("status")).toHaveText("1 of 2 selected");
+  await choose.getByRole("button", { name: "Use these" }).click();
+  await form.getByRole("region", { name: "Secrets & variables" }).scrollIntoViewIfNeeded();
+  await capture(page, "project-gets-app");
+
+  // The project is there when only this fails, and the next try goes on with it.
+  await page.evaluate(() => (window.__NSB_GIVE_FAILS__ = true));
+  await form.getByRole("button", { name: "Create project" }).click();
+  await expect(form.getByRole("alert")).toHaveText(/The project is saved, but not what it gets.*no longer in the library/);
+  await form.getByRole("button", { name: "Create project" }).click();
+  await expect(form.getByRole("textbox", { name: "Name" })).toHaveCount(0);
+  await expect(row(page, "Site")).toHaveCount(1);
+  expect((await page.evaluate(() => window.__NSB_GIVEN__))?.map((g) => g.picks)).toEqual([{ "sql-conventions": true, "test key": true }]);
+
+  // Taken away again. A choice that was taken back is no change.
+  await row(page, "Site").click();
+  await page.getByRole("button", { name: "Edit project" }).click();
+  const edit = form;
+  await edit.getByRole("button", { name: "Leave out sql-conventions" }).click();
+  await edit.getByRole("button", { name: "Leave out test key" }).click();
+  await edit.getByRole("button", { name: "Choose Secrets & variables" }).click();
+  await choose.getByRole("checkbox", { name: "Use test key" }).click();
+  await choose.getByRole("button", { name: "Use these" }).click();
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(form.getByRole("textbox", { name: "Name" })).toHaveCount(0);
+  expect((await page.evaluate(() => window.__NSB_GIVEN__))?.at(-1)?.picks).toEqual({ "sql-conventions": false });
 });

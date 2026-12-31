@@ -12,6 +12,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { onPtyExit, paneNewConversation, ptyAck, ptyClose, ptyInput, ptyOpen, ptyResize, toApiError } from "../ipc/client";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
+import { isWebUrl } from "../panes";
 import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
 import { THEME_EVENT } from "../theme";
 import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
@@ -29,10 +30,10 @@ export const RESUME_FALLBACK_MS = 10_000;
 /** Exit status of a process ended by Ctrl-C (128 + SIGINT). */
 const SIGINT_EXIT = 130;
 /** Escape sequences (the terminal's own reports, keys such as arrows): not counted as typing. */
-const ESCAPE_SEQ = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|O.|.)/g;
+const ESCAPE_SEQ = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|P[^\x1b]*(?:\x1b\\)?|O.|.)/g;
 
 /** Whether input is the user's typing: anything left once escape sequences are dropped (Ctrl-C included). */
-function isTyping(bytes: Uint8Array): boolean {
+export function isTyping(bytes: Uint8Array): boolean {
   return new TextDecoder().decode(bytes).replace(ESCAPE_SEQ, "").length > 0;
 }
 
@@ -57,7 +58,7 @@ const LEAVE_MODES = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b
 /** Back to the normal screen; only sent from the alternate one (it restores the saved cursor). */
 const LEAVE_ALT_SCREEN = "\x1b[?1049l";
 /** A full reset (RIS), queued after any output still being written. */
-const FULL_RESET = "\x1bc";
+export const FULL_RESET = "\x1bc";
 
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
 const ACK_BYTES = 256 * 1024;
@@ -147,7 +148,7 @@ function concat(chunks: Uint8Array[]): Uint8Array {
 }
 
 /** xterm colours from the current theme tokens (sketch `.term`). */
-function xtermTheme(el: Element): ITheme {
+export function xtermTheme(el: Element): ITheme {
   const css = getComputedStyle(el);
   // Unset (no token sheet, as in a unit test): xterm's own colour.
   const v = (name: string) => css.getPropertyValue(name).trim() || undefined;
@@ -164,6 +165,47 @@ function xtermTheme(el: Element): ITheme {
     magenta: v("--accent-2"),
     brightBlack: v("--text-muted")
   };
+}
+
+/** WebGL renderer; on failure or context loss xterm's DOM renderer takes over. */
+function loadWebgl(term: Terminal): void {
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch (err) {
+    console.warn(`nanosb: WebGL renderer unavailable, using the DOM renderer: ${String(err)}`);
+  }
+}
+
+/**
+ * An xterm.js terminal in `host` with the app's look (`el`'s tokens) and
+ * settings. `onLink`: an address in the text was clicked. `onMarked`: one the
+ * program put behind a text of its own, which the person must see first.
+ */
+export function newTerminal(el: Element, host: HTMLElement, onLink: (url: string) => void, onMarked: (url: string, host: string) => void): { term: Terminal; fit: FitAddon } {
+  const term = new Terminal({
+    allowProposedApi: true, // unicode11
+    ...xtermOptions(settings().terminal),
+    fontFamily: getComputedStyle(el).getPropertyValue("--mono").trim() || "ui-monospace, monospace",
+    lineHeight: 1.2,
+    theme: xtermTheme(el),
+    // A link the program marks (OSC 8) can have any text: its address is shown first.
+    linkHandler: {
+      activate: (_event, uri) => {
+        const host = isWebUrl(uri) ? URL.parse(uri)?.host : undefined;
+        if (host) onMarked(uri, host);
+      }
+    }
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = "11";
+  term.loadAddon(new WebLinksAddon((_event, uri) => onLink(uri)));
+  term.open(host);
+  loadWebgl(term);
+  return { term, fit };
 }
 
 /**
@@ -300,24 +342,12 @@ export class NsbTerminal extends LitElement {
   firstUpdated(): void {
     const host = this.renderRoot.querySelector<HTMLDivElement>(".host");
     if (!host) return;
-    const term = new Terminal({
-      allowProposedApi: true, // unicode11
-      ...xtermOptions(settings().terminal),
-      fontFamily: getComputedStyle(this).getPropertyValue("--mono").trim() || "ui-monospace, monospace",
-      lineHeight: 1.2,
-      theme: xtermTheme(this)
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.loadAddon(new Unicode11Addon());
-    term.unicode.activeVersion = "11";
-    term.loadAddon(
-      new WebLinksAddon((_event, uri) => {
-        this.dispatchEvent(new CustomEvent<string>("nsb-open-url", { detail: uri, bubbles: true, composed: true }));
-      })
+    const openLink = (uri: string) => {
+      this.dispatchEvent(new CustomEvent<string>("nsb-open-url", { detail: uri, bubbles: true, composed: true }));
+    };
+    const { term, fit } = newTerminal(this, host, openLink, (uri, at) =>
+      notify({ tone: "info", title: `Open ${at}?`, detail: uri, action: { label: "Open in browser", run: () => openLink(uri) }, source: "pane" })
     );
-    term.open(host);
-    this.loadWebgl(term);
     this.term = term;
     this.fit = fit;
     fit.fit();
@@ -338,17 +368,6 @@ export class NsbTerminal extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("active") && this.active && this.listening && !this.everOpened && !this.closed) {
       void this.open();
-    }
-  }
-
-  /** WebGL renderer; on failure or context loss xterm's DOM renderer takes over. */
-  private loadWebgl(term: Terminal): void {
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
-      term.loadAddon(webgl);
-    } catch (err) {
-      console.warn(`nanosb: WebGL renderer unavailable, using the DOM renderer: ${String(err)}`);
     }
   }
 

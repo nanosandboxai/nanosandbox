@@ -161,6 +161,26 @@ pub fn update(
     store(desktop, f)
 }
 
+/// A launch in `project` no longer starts with the entries that `gone` says yes to.
+pub fn drop_picks(
+    desktop: &Path,
+    project: &Path,
+    gone: &dyn Fn(&String) -> bool,
+) -> Result<(), ApiError> {
+    let mut f = load(desktop);
+    let Some(entry) = f.projects.get_mut(&key(project)) else {
+        return Ok(());
+    };
+    let before = entry.clone();
+    for picks in [&mut entry.skills, &mut entry.mcp, &mut entry.picks] {
+        picks.picked.retain(|id| !gone(id));
+    }
+    if *entry == before {
+        return Ok(());
+    }
+    store(desktop, f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

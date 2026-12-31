@@ -93,6 +93,10 @@ pub struct SkillEntry {
     pub source: SkillSource,
     /// Every sandbox gets it unless it excludes it.
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     /// Lowercase hex sha256 of the stored `SKILL.md`.
     pub content_hash: String,
     /// When the content or the default last changed (ms since the epoch).
@@ -450,6 +454,7 @@ fn put(
                 description: def.description.clone(),
                 source: source.clone().unwrap_or_default(),
                 default,
+                projects: Vec::new(),
                 content_hash: hash.clone(),
                 changed_ms: now,
                 extra: Map::new(),

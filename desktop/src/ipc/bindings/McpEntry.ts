@@ -21,6 +21,10 @@ name: string, description: string, source: McpSource, transport: McpTransportSet
  */
 default: boolean, 
 /**
+ * The projects whose new sandboxes get it ([`crate::project_gets`]).
+ */
+projects?: Array<string>, 
+/**
  * When what the agent gets from it, or the default, last changed.
  */
 changed_ms: number, 

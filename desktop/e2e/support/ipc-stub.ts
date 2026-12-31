@@ -44,6 +44,7 @@ import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
 import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
+import { AddOnStub } from "./stub-addon";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { DISK_SAVED, SettingsStub } from "./stub-settings";
@@ -958,6 +959,7 @@ class StubBackend {
   /** The rows' revision (watchers.rs `SandboxList`). */
   private revision = 1;
   private nextId = 6;
+  private readonly addon = new AddOnStub();
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
@@ -1765,6 +1767,8 @@ class StubBackend {
         if (runtime !== undefined) return runtime;
         const update = this.updates.handle(cmd);
         if (update !== undefined) return update;
+        const addon = this.addon.handle(cmd, args);
+        if (addon !== undefined) return addon;
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const volume = this.volumes.handle(cmd, args);

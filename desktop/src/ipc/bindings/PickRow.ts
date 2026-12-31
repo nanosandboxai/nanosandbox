@@ -14,6 +14,10 @@ value: string | null,
  */
 default: boolean, 
 /**
+ * The projects whose new sandboxes get it ([`crate::project_gets`]).
+ */
+projects?: Array<string>, 
+/**
  * The sandbox uses it ([`crate::entry_store::effective`]).
  */
 ticked: boolean, 

@@ -602,6 +602,10 @@ pub struct PickRow {
     pub value: Option<String>,
     /// A default for all sandboxes.
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     /// The sandbox uses it ([`crate::entry_store::effective`]).
     pub ticked: bool,
     /// A Secret entry whose value the secret store does not have.
@@ -1451,6 +1455,7 @@ impl SandboxEnvStore {
                 StoreKind::Secret => None,
             },
             default: e.default,
+            projects: e.projects.clone(),
             ticked: used.iter().any(|u| u.id == e.id),
             missing: kind == StoreKind::Secret
                 && present

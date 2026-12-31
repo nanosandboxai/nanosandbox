@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::addon_place_project::{Moves, ProjectMoved};
 use crate::commands::project::{current_branch_of_project, project_name, MAX_PILLS};
 use crate::commands::projects_cmd::{list_projects, ProjectStores};
 use crate::error::{ApiError, ApiErrorCode};
@@ -85,10 +86,20 @@ pub struct ProjectEntry {
     /// Unix epoch ms (0 = unknown).
     #[ts(type = "number")]
     pub last_used_ms: u64,
+    /// Its new sandboxes run in a place of the add-on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved: Option<ProjectMoved>,
 }
 
 fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
+}
+
+/// The folder of the app's own files.
+pub fn desktop_of(stores: &ProjectStores) -> PathBuf {
+    let file = file_of(stores);
+    file.parent().unwrap_or_else(|| Path::new(".")).to_owned()
 }
 
 fn file_of(stores: &ProjectStores) -> PathBuf {
@@ -240,11 +251,12 @@ fn records(home: &Path, stores: &ProjectStores) -> Vec<Own> {
 pub fn entries(home: &Path, stores: &ProjectStores) -> Vec<ProjectEntry> {
     let copies = git_project::copies(home);
     let all = records(home, stores).into_iter().enumerate();
-    all.map(|(i, own)| entry(own, &copies, i < MAX_PILLS))
+    let moves = Moves::of(&desktop_of(stores));
+    all.map(|(i, own)| entry(own, &copies, &moves, i < MAX_PILLS))
         .collect()
 }
 
-fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry {
+fn entry(own: Own, copies: &[(String, PathBuf)], moves: &Moves, branches: bool) -> ProjectEntry {
     let repository = |a: &String| ProjectRepository {
         address: without_secrets(a),
         name: repository_name(&without_secrets(a)),
@@ -253,6 +265,7 @@ fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry
     ProjectEntry {
         folders: own.folders.iter().map(|f| look(f, branches)).collect(),
         repositories: own.repositories.iter().map(repository).collect(),
+        moved: moves.get(&own.id),
         id: own.id,
         name: own.name,
         last_used_ms: own.last_used_ms,
@@ -263,7 +276,8 @@ fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry
 pub fn project(home: &Path, stores: &ProjectStores, id: &str) -> Result<ProjectEntry, ApiError> {
     let all = records(home, stores);
     let own = find(&all, id)?.clone();
-    Ok(entry(own, &git_project::copies(home), true))
+    let moves = Moves::of(&desktop_of(stores));
+    Ok(entry(own, &git_project::copies(home), &moves, true))
 }
 
 fn find<'a>(all: &'a [Own], id: &str) -> Result<&'a Own, ApiError> {

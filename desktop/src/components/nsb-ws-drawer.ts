@@ -68,6 +68,9 @@ import { changesBar, changesRestartTitle, savedTitle, type Applied, type Section
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { shareControl } from "./share-control";
+import { NARROW_PANEL, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, type PanelAction } from "./panel-parts";
+
+export { NARROW_PANEL } from "./panel-parts";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
 export interface ShowDetail {
@@ -80,9 +83,6 @@ export interface PanelActionDetail {
   action: "kill" | "start";
   id: number;
 }
-
-/** Below this panel width the actions bar shows icons only (with tooltips). */
-export const NARROW_PANEL = 300;
 
 /** A Folder pane's Changed files with nothing changed since its sandbox started. */
 export const FOLDER_NO_CHANGES = "No changes since the sandbox started.";
@@ -791,7 +791,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   /** The title's icons, by the state the sandbox is in, as in the web app: Pause or Resume, Restart, Stop, Delete; Start for a stopped one. */
-  private titleActions(pane: Pane): { value: string; label: string; icon: BarIconName; off: string | null; busy: boolean }[] {
+  private titleActions(pane: Pane): PanelAction[] {
     const row = this.row;
     // A failed create has no sandbox to act on.
     if (createFailed(pane)) return [];
@@ -810,14 +810,6 @@ export class NsbWsDrawer extends LitElement {
     ];
   }
 
-  private renderTitleActions(pane: Pane) {
-    return this.titleActions(pane).map(
-      (a) => html`<nsb-icon-button size="sm" class="act" data-action=${a.value} label="${a.label} ${pane.sandbox}" tip=${a.label} ?disabled=${a.off !== null || a.busy} title=${a.off ?? nothing} @click=${() => void this.onMenu(a.value)}
-        >${a.busy ? html`<nsb-progress circular plain size="14" label="${a.label}"></nsb-progress>` : barIcon(a.icon)}</nsb-icon-button
-      >`
-    );
-  }
-
   private renderMeters() {
     if (!this.has("metrics")) return nothing;
     // Metrics only arrive for a running sandbox: show them even before its row is loaded.
@@ -825,16 +817,10 @@ export class NsbWsDrawer extends LitElement {
     const cpu = m ? Math.round(m.cpu_pct) : null;
     const total = m && m.mem_total_bytes > 0 ? m.mem_total_bytes : null;
     const mem = m ? (total ? `${bytes(m.mem_bytes)} / ${bytes(total)}` : bytes(m.mem_bytes)) : "—";
-    return html`<div class="meters">
-      <div>
-        <span title=${m ? cpuTitle(m) : nothing}>CPU ${cpu === null ? "—" : `${cpu} %`}</span>
-        <nsb-progress .value=${cpu === null ? 0 : Math.min(100, cpu)} label="CPU"></nsb-progress>
-      </div>
-      <div>
-        <span title=${m ? memTitle(m) : nothing}>RAM ${mem}</span>
-        <nsb-progress .value=${m && total ? Math.min(100, (m.mem_bytes / total) * 100) : 0} label="Memory"></nsb-progress>
-      </div>
-    </div>`;
+    return panelMeters(
+      { text: cpu === null ? "—" : `${cpu} %`, title: m ? cpuTitle(m) : null, pct: cpu ?? 0 },
+      { text: mem, title: m ? memTitle(m) : null, pct: m && total ? (m.mem_bytes / total) * 100 : 0 }
+    );
   }
 
   private renderSummary(pane: Pane) {
@@ -842,25 +828,23 @@ export class NsbWsDrawer extends LitElement {
     const doing = this.doing();
     const id = projectOf({ ...pane, name: pane.sandbox });
     const project = id ? projectName(id) : null;
-    return html`<section class="summary" aria-label="Summary">
-      <div class="line top">
-        ${this.width < NARROW_PANEL ? nothing : html`<nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>`}
-        <nsb-status-dot tone=${panelTone(pane, this.row)} label=${this.row?.state ?? pane.status.kind.toLowerCase()}></nsb-status-dot>
-        <span class="name" title=${pane.sandbox}>${name}</span>
-        <span class="acts">${this.renderTitleActions(pane)}</span>
-        <nsb-menu label="Sandbox actions" align="end" .items=${this.menuItems()} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
-          <nsb-icon-button slot="trigger" size="sm" label="More actions for ${pane.sandbox}" tip="More">${barIcon("more")}</nsb-icon-button>
-        </nsb-menu>
-      </div>
-      <div class="line where">
-        ${project ? html`<span class="proj" title=${this.whereFrom(pane).join("\n")}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
+    return panelHead({
+      width: this.width,
+      agent: pane.agent ?? null,
+      tone: panelTone(pane, this.row),
+      state: this.row?.state ?? pane.status.kind.toLowerCase(),
+      name,
+      sandbox: pane.sandbox,
+      actions: this.titleActions(pane),
+      menu: this.menuItems(),
+      run: (value) => void this.onMenu(value),
+      where: html`${project ? html`<span class="proj" title=${this.whereFrom(pane).join("\n")}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
         ${this.renderWhere(pane)}
         ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
-        ${doing ? html`<span class="up">${doing}</span>` : nothing}
-      </div>
-      ${this.renderMeters()}
-    </section>`;
+        ${doing ? html`<span class="up">${doing}</span>` : nothing}`,
+      meters: this.renderMeters()
+    });
   }
 
   /** The folders or repositories it works in. */
@@ -892,12 +876,10 @@ export class NsbWsDrawer extends LitElement {
     const on = this.openFile?.repo === o.repo && this.openFile.path === o.path && this.openFile.reference === null;
     const { name, folder } = outputName(o.path, all);
     const off = this.filesOff();
-    return html`<div class="outr">
-      <button class="outf ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${o.repo} data-path=${o.path} title=${o.path} @click=${() => this.openOne(o.repo, o.path)}>
-        ${barIcon("file")}<span class="nm">${name}</span>${folder ? html`<span class="in">${folder}</span>` : nothing}
-      </button>
-      <nsb-icon-button size="sm" label="Keep ${name} in the library" tip="Keep" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => void this.keepOutput(o)}>${barIcon("bookmark")}</nsb-icon-button>
-    </div>`;
+    return outputRow(
+      { repo: o.repo, path: o.path, name, folder, on, open: () => this.openOne(o.repo, o.path) },
+      html`<nsb-icon-button size="sm" label="Keep ${name} in the library" tip="Keep" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => void this.keepOutput(o)}>${barIcon("bookmark")}</nsb-icon-button>`
+    );
   }
 
   /** A repository's actions: Open PR #n, else Create PR, with the menu of the rest. */
@@ -908,14 +890,8 @@ export class NsbWsDrawer extends LitElement {
   /** A repository's row: its name, totals and Create PR; a click opens its Changes screen (sketch 3r). */
   private renderChange(r: RepoChanges) {
     const { add, del } = totals(r.added, r.removed);
-    const tot = html`<span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>`;
     return html`<div class="group">
-      <div class="brow repo ${this.width < NARROW_PANEL ? "narrow" : ""}">
-        <button class="bmain" title=${groupTitle(r)} @click=${() => (this.screen = { repo: r.repo })}>
-          ${barIcon("fork")}<span class="nm">${r.name}</span>${r.on_default ? html`<span class="on">On ${r.branch}</span>` : nothing}${tot}
-        </button>
-        ${r.error ? nothing : this.renderShare(r)}
-      </div>
+      ${repositoryRow({ width: this.width, name: r.name, title: groupTitle(r), on: r.on_default ? r.branch : null, add, del, open: () => (this.screen = { repo: r.repo }) }, r.error ? nothing : this.renderShare(r))}
       ${r.error ? html`<p class="note" role="alert">${r.error}</p>` : nothing}
       ${rowNote(r) ? html`<p class="note why">${withCode(rowNote(r) ?? "")}</p>` : nothing}
     </div>`;
@@ -1094,13 +1070,8 @@ export class NsbWsDrawer extends LitElement {
     </div></nsb-disclosure></section>`;
   }
 
-  private renderAction(icon: BarIconName, label: string, title: string, run: () => void, disabled = false) {
-    if (this.width < NARROW_PANEL) {
-      return html`<nsb-tooltip text=${title}>
-        <nsb-button icon-only label=${label} ?disabled=${disabled} @click=${run}>${kitIcon(icon, "icon")}</nsb-button>
-      </nsb-tooltip>`;
-    }
-    return html`<nsb-button title=${title} ?disabled=${disabled} @click=${run}>${kitIcon(icon, "icon")}${label}</nsb-button>`;
+  private renderAction(icon: BarIconName, label: string, title: string, run: () => void, off = false) {
+    return panelBarButton(this.width, { icon, label, title, run, off });
   }
 
   private renderBar(pane: Pane) {

@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from "lit";
-import { ProjectNames, projectName, projectOf } from "../projects";
+import { ProjectNames, projectName, projectOf, projectOfPlaceRow } from "../projects";
 import { notify, notifyText, type NotifyOptions } from "../notices";
 import { notifyError } from "../errors";
 import { REMOVING_EVENT, type RemovingDetail } from "../quit-guard";
@@ -18,6 +18,7 @@ import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
+  addonAct,
   commandConfirm,
   commandRun,
   drawerWidthGet,
@@ -45,6 +46,7 @@ import {
   clampDrawer,
   currentPane,
   drawerBounds,
+  gridDims,
   projectView,
   shownPanes,
   visiblePanes,
@@ -59,6 +61,12 @@ import type { PanelConversationDetail } from "./nsb-sandbox-sessions";
 import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
+import type { AddOnAct } from "../ipc/bindings/AddOnAct";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import { conversationQuestion, placeRows, removeQuestion, restartQuestion, stopQuestion, type PlaceActDetail, type PlaceConversationDetail, type PlaceOpenDetail, type PlaceRow, type PlaceView } from "../places";
+import type { NsbPlacePane, PlacePaneAction } from "./nsb-place-pane";
+import "./nsb-place-pane";
+import "./nsb-place-panel";
 import { asksHome, createFailed, failureCause, newCreateFailures, showsPaused, stateHeadline } from "../panes";
 import "./nsb-pane";
 import "./nsb-ws-tabs";
@@ -189,6 +197,11 @@ export class NsbWorkspace extends LitElement {
     runtime: { attribute: false },
     recentProjects: { attribute: false },
     sandboxes: { attribute: false },
+    places: { attribute: false },
+    openPlaces: { state: true },
+    placeOn: { state: true },
+    placeZoom: { state: true },
+    placeBusy: { state: true },
     metrics: { attribute: false },
     project: { attribute: false },
     pill: { attribute: false },
@@ -243,6 +256,15 @@ export class NsbWorkspace extends LitElement {
   recentProjects: RecentProject[] = [];
   /** Every sandbox (from the shell), for the drawer's uptime. */
   sandboxes: SandboxRow[] = [];
+  /** The add-on's places (from the shell). */
+  places: AddOnPlace[] = [];
+  /** Their sandboxes that have a pane, by row key, in the order they were opened. */
+  openPlaces: string[] = [];
+  /** The one the keyboard and the panel act on; null: a pane of this computer. */
+  placeOn: string | null = null;
+  placeZoom = false;
+  /** What was asked of a place's sandbox, by row key, until its answer. */
+  placeBusy: Record<string, AddOnAct> = {};
   /** Latest live metrics by sandbox name (from the shell), for the panel's meters. */
   metrics: Record<string, MetricsEvent> = {};
   /** The title line's selected project path; null = all projects. */
@@ -318,6 +340,11 @@ export class NsbWorkspace extends LitElement {
       }
       notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: failureCause(pane) }, { source: "workspace" });
     }
+    const { focused, panes } = this.snapshot;
+    const had = (id: number | null) => panes.some((p) => p.id === id);
+    // Another pane was opened or chosen, such as from the Sandboxes list. (Not
+    // when the last one went, and the focus fell to the next.)
+    if (snap.focused !== focused && snap.focused !== null && (!had(snap.focused) || snap.panes.some((p) => p.id === focused))) this.leavePlace();
     this.snapshot = snap;
     this.dropGoneFile();
   }
@@ -338,9 +365,10 @@ export class NsbWorkspace extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     this.flushFocus();
-    if (!changed.has("snapshot") && !changed.has("project") && !changed.has("drawer")) return;
+    if (!["snapshot", "project", "drawer", "places", "openPlaces", "placeOn"].some((p) => changed.has(p))) return;
     const pane = this.focusedPane();
-    const project = pane ? projectOf({ ...pane, name: pane.sandbox }) : null;
+    const away = this.currentPlace();
+    const project = away ? (projectOfPlaceRow(away)?.id ?? null) : pane ? projectOf({ ...pane, name: pane.sandbox }) : null;
     if (project !== this.reportedProject) {
       this.reportedProject = project;
       this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
@@ -366,9 +394,119 @@ export class NsbWorkspace extends LitElement {
 
   /** The pane the keyboard and drawer act on: the active tab, or the grid's focused pane. */
   private focusedPane(): Pane | null {
+    return this.currentPlace() ? null : this.localPane();
+  }
+
+  /** The same among this computer's panes, also while a place's is focused. */
+  private localPane(): Pane | null {
     const view = this.view();
     const id = currentPane(view);
     return id === null ? null : (view.panes.find((p) => p.id === id) ?? null);
+  }
+
+  // ── the add-on's places ─────────────────────────────────────────────────
+
+  /** Those of them that the selected project shows. */
+  private placePanes(): PlaceRow[] {
+    const open = this.allPlacePanes();
+    return this.project === null ? open : open.filter((r) => projectOfPlaceRow(r)?.id === this.project);
+  }
+
+  /** The open sandboxes that their place still lists. */
+  private allPlacePanes(): PlaceRow[] {
+    if (this.openPlaces.length === 0) return [];
+    const rows = new Map(placeRows(this.places).map((r) => [r.key, r]));
+    return this.openPlaces.flatMap((key) => rows.get(key) ?? []);
+  }
+
+  /** The one the keyboard acts on, if it is a place's and not this computer's. */
+  private currentPlace(): PlaceRow | null {
+    const rows = this.placePanes();
+    const on = rows.find((r) => r.key === this.placeOn);
+    return on ?? (visiblePanes(this.view()).length === 0 ? (rows[0] ?? null) : null);
+  }
+
+  private placePane(key: string): NsbPlacePane | null {
+    return [...this.renderRoot.querySelectorAll("nsb-place-pane")].find((p) => p.row?.key === key) ?? null;
+  }
+
+  /** Show a sandbox of a place, with the keyboard in its terminal. */
+  async openPlace(key: string, view: PlaceView | null = null): Promise<void> {
+    if (!this.openPlaces.includes(key)) this.openPlaces = [...this.openPlaces, key];
+    this.placeOn = key;
+    await this.updateComplete;
+    const pane = this.placePane(key);
+    if (view) pane?.show(view);
+    pane?.focusTerminal();
+  }
+
+  /** This computer's pane is the one to act on again. */
+  leavePlace(): void {
+    this.placeOn = null;
+    this.placeZoom = false;
+  }
+
+  private closePlace(key: string): void {
+    const at = this.openPlaces.indexOf(key);
+    const current = this.currentPlace()?.key === key;
+    this.openPlaces = this.openPlaces.filter((k) => k !== key);
+    if (!current) return;
+    this.leavePlace();
+    this.placeOn = this.openPlaces[at] ?? this.openPlaces[at - 1] ?? null;
+  }
+
+  private zoomPlace(): void {
+    const zoomed = this.view().zoomed;
+    if (zoomed !== null) paneZoom(zoomed).catch((err: unknown) => this.report("Could not end the zoom", err));
+    this.placeZoom = zoomed === null && !this.placeZoom;
+  }
+
+  private onPlacePane({ key, action }: PlacePaneAction): void {
+    if (action === "close") this.closePlace(key);
+    else {
+      this.placeOn = key;
+      if (action === "zoom") this.zoomPlace();
+    }
+  }
+
+  /** Asks the add-on; what ends something only after the app's own confirm. */
+  private actPlace(asked: PlaceActDetail): void {
+    if (this.placeBusy[asked.row.key]) return;
+    const run = (): Promise<void> => this.runPlace(asked);
+    const question = { stop: stopQuestion, restart: restartQuestion, remove: removeQuestion }[asked.act as string];
+    if (question) this.confirmEnd = { ...question(asked.row), run };
+    else void run();
+  }
+
+  /** The panel shows something in the pane. */
+  private async lookPlace({ row, view, file }: PlaceOpenDetail): Promise<void> {
+    await this.openPlace(row.key, view);
+    await this.placePane(row.key)?.look(view, file);
+  }
+
+  /** Another conversation: the agent that runs is ended, so it is asked first. */
+  private conversePlace({ row, session }: PlaceConversationDetail): void {
+    this.confirmEnd = {
+      ...conversationQuestion(row, session),
+      run: async () => {
+        await this.openPlace(row.key);
+        await this.placePane(row.key)?.converse(session?.id ?? null);
+      }
+    };
+  }
+
+  private async runPlace({ row, act }: PlaceActDetail): Promise<void> {
+    const { key, place, box } = row;
+    if (this.placeBusy[key]) return;
+    this.placeBusy = { ...this.placeBusy, [key]: act };
+    try {
+      await addonAct(place.id, box.id, act);
+    } catch (err) {
+      this.report(act === "extend" ? `Could not add time to ${box.name}` : act === "page" ? `Could not open the page of ${box.name}` : `Could not ${act} ${box.name}`, err);
+    } finally {
+      const { [key]: _done, ...rest } = this.placeBusy;
+      this.placeBusy = rest;
+    }
   }
 
   private show(text: string, error = false): void {
@@ -390,25 +528,32 @@ export class NsbWorkspace extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const view = this.view();
-    const focused = currentPane(view);
+    const away = this.currentPlace();
+    // (Never this computer's pane behind it.)
+    const focused = away ? null : currentPane(view);
     switch (key.kind) {
       case "focus": {
         // The empty state's "Browse sandboxes ⌘2".
-        if (view.panes.length === 0 && key.index === 1) {
+        if (view.panes.length === 0 && !away && key.index === 1) {
           this.navigate("sandboxes");
           return;
         }
-        const pane = visiblePanes(view)[key.index];
+        const panes = visiblePanes(view);
+        const pane = panes[key.index];
+        const row = this.placePanes()[key.index - panes.length];
         if (pane) void this.focusPane(pane.id, true);
+        else if (row) void this.openPlace(row.key);
         return;
       }
       case "tab":
         this.cycleTab(key.step);
         return;
       case "zoom":
+        if (away) this.zoomPlace();
         if (focused !== null) paneZoom(focused).catch((err: unknown) => this.report("Could not zoom the pane", err));
         return;
       case "hide":
+        if (away) this.closePlace(away.key);
         if (focused !== null) paneHide(focused).catch((err: unknown) => this.report("Could not hide the pane", err));
         return;
       case "kill":
@@ -423,6 +568,16 @@ export class NsbWorkspace extends LitElement {
 
   /** Activate the next (1) or previous (-1) tab, wrapping (Ctrl+Tab, the TUI's Tab). */
   cycleTab(step: 1 | -1): void {
+    const rows = this.placePanes();
+    if (rows.length > 0) {
+      const view = this.view();
+      const all: (number | string)[] = [...visiblePanes(view).map((p) => p.id), ...rows.map((r) => r.key)];
+      const at = all.indexOf(this.currentPlace()?.key ?? currentPane(view) ?? "");
+      const next = all[at < 0 ? (step === 1 ? 0 : all.length - 1) : (at + step + all.length) % all.length];
+      if (typeof next === "string") void this.openPlace(next);
+      else void this.focusPane(next, true);
+      return;
+    }
     const id = adjacentTab(this.view(), step);
     if (id !== null) void this.focusPane(id, true);
   }
@@ -436,6 +591,7 @@ export class NsbWorkspace extends LitElement {
   /** Show tabs or the grid; picking a layout also ends a zoom (the toolbar's Tabs | Grid). */
   async setLayout(layout: Layout): Promise<void> {
     const zoomed = this.view().zoomed;
+    this.placeZoom = false;
     try {
       if (zoomed !== null) await paneZoom(zoomed);
       if (this.snapshot.layout !== layout) await layoutSet(layout);
@@ -445,6 +601,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   private async focusPane(id: number, terminal: boolean): Promise<void> {
+    this.leavePlace();
     if (terminal) this.pendingFocus = id;
     try {
       await paneFocus(id);
@@ -620,6 +777,8 @@ export class NsbWorkspace extends LitElement {
 
   /** Run a palette line (a slash command) through `command_run` and act on the outcome. */
   async run(line: string): Promise<void> {
+    // Commands act on this computer's panes: the one they mean is shown.
+    this.leavePlace();
     let outcome: CommandOutcome;
     try {
       outcome = await commandRun(line);
@@ -775,14 +934,25 @@ export class NsbWorkspace extends LitElement {
 
   private renderDrawer(width: number) {
     if (!this.drawer) return nothing;
-    const pane = this.focusedPane();
-    return html`<nsb-ws-drawer
+    const away = this.currentPlace();
+    // Under a place's panel it stays, hidden, with what was staged in it.
+    const pane = this.localPane();
+    return html`${away ? html`<nsb-place-panel
+          .row=${away}
+          .busy=${this.placeBusy[away.key] ?? null}
+          .width=${width}
+          .active=${this.active}
+          @nsb-place-open=${(e: CustomEvent<PlaceOpenDetail>) => void this.lookPlace(e.detail)}
+          @nsb-place-conversation=${(e: CustomEvent<PlaceConversationDetail>) => this.conversePlace(e.detail)}
+        ></nsb-place-panel>` : nothing}
+    <nsb-ws-drawer
+      ?hidden=${away !== null}
       .pane=${pane}
       .row=${pane ? (this.sandboxes.find((r) => r.name === pane.sandbox) ?? null) : null}
       .metrics=${pane ? (this.metrics[pane.sandbox] ?? null) : null}
       .capabilities=${this.runtime?.capabilities ?? []}
       .width=${width}
-      .active=${this.active}
+      .active=${this.active && !away}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
       @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.panelConversation(e.detail)}
@@ -872,7 +1042,9 @@ export class NsbWorkspace extends LitElement {
 
   private onTab(a: TabAction): void {
     if (a.kind === "select") void this.focusPane(a.id, true);
-    else paneHide(a.id).catch((err: unknown) => this.report("Could not hide the pane", err));
+    else if (a.kind === "place") void this.openPlace(a.key);
+    else if (a.kind === "leave") this.closePlace(a.key);
+    else if (a.kind === "hide") paneHide(a.id).catch((err: unknown) => this.report("Could not hide the pane", err));
   }
 
   /** The tab strip (Tabs layout): one tab per visible pane, numbered by its index among all panes. */
@@ -880,29 +1052,44 @@ export class NsbWorkspace extends LitElement {
     const view = this.view();
     if (view.layout !== "tabs") return nothing;
     const all = this.snapshot.panes;
+    const away = this.currentPlace();
     const tabs: TabItem[] = visiblePanes(view).map((pane) => ({
       pane,
       index: all.findIndex((p) => p.id === pane.id),
       paused: showsPaused(pane, this.sandboxes.find((r) => r.name === pane.sandbox) ?? null)
     }));
-    return html`<nsb-ws-tabs .tabs=${tabs} .active=${activeTab(view)} @nsb-tab=${(e: CustomEvent<TabAction>) => this.onTab(e.detail)}></nsb-ws-tabs>`;
+    return html`<nsb-ws-tabs
+      .tabs=${tabs}
+      .active=${away ? null : activeTab(view)}
+      .places=${this.placePanes()}
+      .activePlace=${away?.key ?? null}
+      @nsb-tab=${(e: CustomEvent<TabAction>) => this.onTab(e.detail)}></nsb-ws-tabs>`;
   }
 
   private renderGrid() {
     const snap = this.snapshot;
     const view = this.view();
-    const current = currentPane(view);
-    const shown = shownPanes(view);
-    const layout = gridLayout(shown.length, view.rows, view.cols);
-    const place = new Map(shown.map((p, i) => [p.id, layout.cells[i]]));
+    const rows = this.placePanes();
+    const away = this.currentPlace();
+    const current = away ? null : currentPane(view);
+    const tabs = view.layout === "tabs";
+    const alone = away !== null && (tabs || this.placeZoom || view.zoomed !== null);
+    const shown = alone ? [] : shownPanes(view);
+    const shownRows = alone ? [away] : tabs || view.zoomed !== null ? [] : rows;
+    const count = shown.length + shownRows.length;
+    const { rows: down, cols } = shownRows.length > 0 ? gridDims(count) : view;
+    const layout = gridLayout(count, down, cols);
+    const place = new Map<number | string, (typeof layout.cells)[number]>([...shown.map((p) => p.id), ...shownRows.map((r) => r.key)].map((id, i) => [id, layout.cells[i]]));
+    const styleOf = (id: number | string) => {
+      const cell = place.get(id);
+      return cell ? `grid-row: ${cell.row}; grid-column: ${cell.col} / span ${cell.span};` : "";
+    };
     const gridStyle = `grid-template-columns: repeat(${layout.tracks}, minmax(0, 1fr)); grid-template-rows: repeat(${layout.rows}, minmax(0, 1fr));`;
     return html`<div class="grid" style=${gridStyle} @nsb-pane-action=${(e: CustomEvent<PaneActionDetail>) => this.onPaneAction(e.detail)}>
       ${repeat(
         snap.panes,
         (p) => p.id,
         (p) => {
-          const cell = place.get(p.id);
-          const style = cell ? `grid-row: ${cell.row}; grid-column: ${cell.col} / span ${cell.span};` : "";
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
@@ -911,14 +1098,30 @@ export class NsbWorkspace extends LitElement {
             ?homePane=${snap.panes.some((o) => o.sandbox === asksHome(p)?.by)}
             ?focused=${p.id === current}
             ?zoomed=${p.id === view.zoomed}
-            ?tabbed=${view.layout === "tabs"}
-            ?hidden=${!cell}
-            style=${style}
+            ?tabbed=${tabs}
+            ?hidden=${!place.has(p.id)}
+            style=${styleOf(p.id)}
           ></nsb-pane>`;
         }
       )}
-      ${view.panes.length === 0
-        ? html`<p class="none">No panes in ${projectName(this.project ?? "")}. Choose All projects in the title line to see all ${snap.panes.length}.</p>`
+      ${repeat(
+        // (One of another project is only hidden: its terminal goes on.)
+        this.allPlacePanes(),
+        (r) => r.key,
+        (r) => html`<nsb-place-pane
+          .row=${r}
+          .busy=${this.placeBusy[r.key] ?? null}
+          ?active=${this.active}
+          ?focused=${r.key === away?.key}
+          ?zoomed=${alone && !tabs}
+          ?tabbed=${tabs}
+          ?hidden=${!place.has(r.key)}
+          style=${styleOf(r.key)}
+          @nsb-place-pane-action=${(e: CustomEvent<PlacePaneAction>) => this.onPlacePane(e.detail)}
+        ></nsb-place-pane>`
+      )}
+      ${view.panes.length === 0 && rows.length === 0
+        ? html`<p class="none">No panes in ${projectName(this.project ?? "")}. Choose All projects in the title line to see all ${snap.panes.length + this.allPlacePanes().length}.</p>`
         : nothing}
     </div>`;
   }
@@ -973,16 +1176,17 @@ export class NsbWorkspace extends LitElement {
     return html`<nsb-ws-bar
       .snapshot=${this.view()}
       .drawer=${this.drawer}
-      ?empty=${this.snapshot.panes.length === 0}
+      ?empty=${this.snapshot.panes.length === 0 && this.allPlacePanes().length === 0}
       .pill=${this.pill}
       .recent=${this.recentEntries}
       .sandboxes=${this.sandboxes}
+      .places=${this.places}
       @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
     ></nsb-ws-bar>`;
   }
 
   render() {
-    if (this.snapshot.panes.length === 0) {
+    if (this.snapshot.panes.length === 0 && this.allPlacePanes().length === 0) {
       // The empty state fills the view under the title line (no layouts or panel).
       return html`${this.renderBar()}
         <nsb-first-run .recent=${this.recentProjects}></nsb-first-run>
@@ -994,7 +1198,7 @@ export class NsbWorkspace extends LitElement {
     const drawerW = clampDrawer(this.dragWidth ?? this.drawerWidth, this.wsWidth);
     return html`
       ${this.renderBar()}
-      <div class="ws ${this.drawer ? "" : "nodrawer"}" style=${`--drawer-w: ${drawerW}px`}>
+      <div class="ws ${this.drawer ? "" : "nodrawer"}" @nsb-place-act=${(e: CustomEvent<PlaceActDetail>) => this.actPlace(e.detail)} style=${`--drawer-w: ${drawerW}px`}>
         <div class="col ${this.view().layout === "tabs" ? "tabbed" : ""}">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>

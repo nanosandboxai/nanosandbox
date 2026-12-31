@@ -62,7 +62,7 @@ export function tick(rows: readonly PickRow[], picks: EntryPicks, id: string, on
 
 /** One store entry as a picker row (`ticked` false until computed). */
 export function pickRow(kind: StoreKind, e: StoreEntry): PickRow {
-  return { id: e.id, kind, name: e.name, variable: e.variable, value: kind === "secret" ? null : e.value, default: e.default, ticked: false, missing: e.missing };
+  return { id: e.id, kind, name: e.name, variable: e.variable, value: kind === "secret" ? null : e.value, default: e.default, projects: e.projects, ticked: false, missing: e.missing };
 }
 
 /** The picker's rows before a sandbox exists (`store_list` of both stores): Secrets, then Environment. */

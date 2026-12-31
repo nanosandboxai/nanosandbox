@@ -2,9 +2,11 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectPills, toApiError } from "../ipc/client";
-import { ProjectNames, projectName } from "../projects";
+import { placeRows, type PlaceRow } from "../places";
+import { ProjectNames, projectAt, projectName, projectOfPlaceRow } from "../projects";
 import { barIcon, barIconStyles } from "./icons";
 import { projectDetail, sandboxCounts, type ProjectMenuItem } from "./nsb-project-menu";
 import { toolbarStyles } from "./toolbar.styles";
@@ -22,9 +24,13 @@ export function switcherProjects(pill: ProjectPill | null, recent: readonly Rece
  * The menu's rows for `paths`: name, and `⎇ branch · n` from the branches
  * read so far (`branches`, path → branch) and the sandboxes per project.
  */
-export function menuItems(paths: readonly string[], branches: ReadonlyMap<string, string | null>, rows: readonly SandboxRow[]): ProjectMenuItem[] {
+export function menuItems(paths: readonly string[], branches: ReadonlyMap<string, string | null>, rows: readonly SandboxRow[], boxes: readonly PlaceRow[] = []): ProjectMenuItem[] {
   const counts = sandboxCounts(rows);
-  return paths.map((path) => ({ path, name: projectName(path), detail: projectDetail(branches.get(path), counts.get(path) ?? 0) }));
+  for (const id of boxes.map((b) => projectOfPlaceRow(b)?.id)) if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return paths.map((path) => {
+    const away = projectAt(path)?.away;
+    return { path, name: projectName(path), detail: projectDetail(branches.get(path), counts.get(path) ?? 0), ...(away ? { away: away.name } : {}) };
+  });
 }
 
 /**
@@ -39,6 +45,7 @@ export class NsbProjectSwitch extends LitElement {
     pill: { attribute: false },
     recent: { attribute: false },
     sandboxes: { attribute: false },
+    places: { attribute: false },
     open: { state: true },
     branches: { state: true }
   };
@@ -49,6 +56,7 @@ export class NsbProjectSwitch extends LitElement {
   recent: RecentProject[] = [];
   /** Every sandbox (the menu's counts). */
   sandboxes: SandboxRow[] = [];
+  places: AddOnPlace[] = [];
   /** The project menu is open. */
   open = false;
   /** The menu's projects' branches (path → branch, null when not git), read when it opens. */
@@ -139,9 +147,9 @@ export class NsbProjectSwitch extends LitElement {
     if (!this.open) return nothing;
     return html`<div class="backdrop" @click=${() => (this.open = false)}></div>
       <nsb-project-menu
-        .projects=${menuItems(switcherProjects(this.pill, this.recent), this.branches, this.sandboxes)}
+        .projects=${menuItems(switcherProjects(this.pill, this.recent), this.branches, this.sandboxes, placeRows(this.places))}
         .current=${this.pill?.path ?? null}
-        .total=${this.sandboxes.length}
+        .total=${this.sandboxes.length + placeRows(this.places).length}
         @nsb-select-project=${(e: CustomEvent<string | null>) => {
           e.stopPropagation();
           this.choose("nsb-select-project", e.detail);
@@ -160,7 +168,7 @@ export class NsbProjectSwitch extends LitElement {
         class="proj"
         aria-haspopup="menu"
         aria-expanded=${this.open ? "true" : "false"}
-        title=${pill ? pill.path : "Show the panes of every project"}
+        title=${pill ? (projectAt(pill.path)?.away?.name ?? pill.path) : "Show the panes of every project"}
         @click=${() => void this.toggleMenu()}
       >
         <b>${pill ? projectName(pill.path) : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}

@@ -1,14 +1,15 @@
 import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
-import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { sandboxAction } from "../ipc/client";
 import { notifyError } from "../errors";
 import { ago, bytes, duration } from "../format";
 import { OPEN_BELL_EVENT, needsUser, noticeStore, type Notice, type NoticeStore } from "../notices";
 import { active, inUse, needs, needsLine, statesLine, type Need } from "../overview";
-import { projectName, projectOf, projectRows } from "../projects";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import { placeRows, placesRunning } from "../places";
+import { projectName, projectOf, projectRows, type Project } from "../projects";
 import { blocked, restartConfirm } from "../sandboxes";
 import { boxSizing, pageStyles } from "../styles/shared";
 import { barIcon, barIconStyles } from "./icons";
@@ -34,6 +35,7 @@ export class NsbOverview extends LitElement {
   static properties = {
     sandboxes: { attribute: false },
     projects: { attribute: false },
+    places: { attribute: false },
     metrics: { attribute: false },
     capabilities: { attribute: false },
     notices: { state: true },
@@ -41,8 +43,9 @@ export class NsbOverview extends LitElement {
   };
 
   sandboxes: SandboxRow[] = [];
+  places: readonly AddOnPlace[] = [];
   /** The known projects, or null before they are read. */
-  projects: ProjectEntry[] | null = null;
+  projects: Project[] | null = null;
   metrics: Record<string, MetricsEvent> = {};
   capabilities: string[] = [];
   /** The store it follows (the app's one by default). */
@@ -299,8 +302,8 @@ export class NsbOverview extends LitElement {
     const need = needs(this.sandboxes, this.notices);
     const latest = this.notices.filter((n) => !needsUser(n));
     const use = inUse(up, this.metrics);
-    const projects = projectRows(this.projects ?? [], this.sandboxes);
-    const busy = projects.filter((p) => up.some((r) => projectOf(r) === p.id)).length;
+    const projects = projectRows(this.projects ?? [], this.sandboxes, placeRows(this.places));
+    const busy = projects.filter((p) => up.some((r) => projectOf(r) === p.id) || placesRunning(p.boxes) > 0).length;
     return html`
       <div class="pagehead">
         <h2>Overview</h2>

@@ -14,6 +14,7 @@ import "@nanosandbox/ui/segmented";
 import "./nsb-agent-icon";
 import "./nsb-split-button";
 import {
+  addonAct,
   sandboxAction,
   sandboxStopAndRemove,
   sandboxesUnsavedFiles,
@@ -31,6 +32,9 @@ import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxesPatch } from "../ipc/bindings/SandboxesPatch";
+import type { AddOnAct } from "../ipc/bindings/AddOnAct";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import { OPEN_PLACE_EVENT, PLACE_ACT, filterPlaceRows, placeLine, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
 import { bytes, cpuTitle, duration, memTitle } from "../format";
 import {
   FILTERS,
@@ -135,6 +139,8 @@ export function needsConfirm(action: SandboxAction): boolean {
 export class NsbSandboxes extends LitElement {
   static properties = {
     rows: { attribute: false },
+    places: { attribute: false },
+    placeBusy: { state: true },
     metrics: { attribute: false },
     capabilities: { attribute: false },
     filter: {},
@@ -156,6 +162,10 @@ export class NsbSandboxes extends LitElement {
   };
 
   rows: SandboxRow[] = [];
+  /** The add-on's places: their sandboxes follow this computer's. */
+  places: AddOnPlace[] = [];
+  /** What was asked of a place's sandbox, by row key, until its answer. */
+  placeBusy: Record<string, AddOnAct> = {};
   metrics: Record<string, MetricsEvent> = {};
   capabilities: string[] = [];
   filter: SandboxFilter = "all";
@@ -267,6 +277,24 @@ export class NsbSandboxes extends LitElement {
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .place {
+      flex: none;
+      padding: 1px 7px;
+      border-radius: var(--radius-full);
+      background: var(--bg-app);
+      font-size: var(--fs-xs);
+      color: var(--text-subtle);
+    }
+    tr.away {
+      cursor: default;
+    }
+    .line {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: var(--fs-xs);
+      color: var(--text-muted);
     }
     .mono {
       font: var(--fs-xs) var(--mono);
@@ -612,7 +640,8 @@ export class NsbSandboxes extends LitElement {
       const css = getComputedStyle(td);
       const range = document.createRange();
       range.selectNodeContents(b);
-      need = Math.max(need, range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + NAME_ICON + 1);
+      const place = b.closest(".nm")?.querySelector(".place")?.getBoundingClientRect().width;
+      need = Math.max(need, (place ? place + 16 : 0) + range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + NAME_ICON + 1);
     }
     const width = table.getBoundingClientRect().width;
     if (Math.abs(need - this.nameFit.need) > 0.5 || Math.abs(width - this.nameFit.table) > 0.5) this.nameFit = { need, table: width };
@@ -848,6 +877,88 @@ export class NsbSandboxes extends LitElement {
     </tr>`;
   }
 
+  /** Ask the add-on; a stop or a remove only after the app's own confirm. A remove's keeps a refusal. */
+  private requestPlace(row: PlaceRow, act: AddOnAct): void {
+    const { place, box, key } = row;
+    if (this.placeBusy[key]) return;
+    const view = viewOf(act);
+    if (view) {
+      this.dispatchEvent(new CustomEvent<OpenPlaceDetail>(OPEN_PLACE_EVENT, { detail: { key, view }, bubbles: true, composed: true }));
+      return;
+    }
+    const ask = async (): Promise<void> => {
+      this.placeBusy = { ...this.placeBusy, [key]: act };
+      try {
+        await addonAct(place.id, box.id, act);
+      } finally {
+        const { [key]: _done, ...rest } = this.placeBusy;
+        this.placeBusy = rest;
+      }
+    };
+    if (act !== "remove") {
+      const run = (): Promise<void> => this.run(`Could not ${act} ${box.name}`, ask);
+      if (act === "stop") this.confirm = { ...stopQuestion(row), run };
+      else void run();
+      return;
+    }
+    this.confirm = {
+      ...removeQuestion(row),
+      stay: true,
+      run: async (progress) => {
+        progress?.("Removing…");
+        const at = this.rowEls().findIndex((tr) => tr.dataset.name === key);
+        try {
+          await ask();
+        } finally {
+          this.focusAfterConfirm(key, false, at);
+        }
+      }
+    };
+  }
+
+  private renderPlaceRow(row: PlaceRow) {
+    const { place, box, key } = row;
+    const asked = this.placeBusy[key];
+    const spinning = SPINNING[box.state];
+    const line = placeLine(row, this.now);
+    const uptime = box.started_ms !== null && (box.state === "running" || box.state === "starting") ? duration(this.now - box.started_ms) : "—";
+    return html`<tr class="away" tabindex="0" data-name=${key}>
+      <td class="pk"></td>
+      <td><span class="nm"><nsb-agent-icon .agent=${box.agent}></nsb-agent-icon><span><b>${box.name}</b></span><span class="place">${place.name}</span></span></td>
+      <td>
+        <span class="mono">${[box.agent, box.project, box.branch].filter(Boolean).join(" · ") || "—"}</span>
+        ${line ? html`<span class="line" title=${line}>${line}</span>` : nothing}
+      </td>
+      <td>${spinning
+        ? html`<span class="st" role="status"><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
+        : html`<span class="st"><span class="dot ${dotClass(box.state)}"></span>${box.state}</span>`}</td>
+      <td class="muted">—</td>
+      <td class="muted">—</td>
+      <td class="muted">—</td>
+      <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
+      <td class="acts">
+        <span class="rowact">
+          ${repeat(rowActs(row), (act) => act, (act) => {
+            const { label, doing, icon } = PLACE_ACT[act];
+            const busy = asked === act;
+            const name = `${busy ? doing : label} ${box.name}`;
+            return html`<button
+              class="ib"
+              data-action=${act}
+              aria-label=${name}
+              aria-busy=${busy ? "true" : nothing}
+              title=${asked ? `${PLACE_ACT[asked].doing} ${box.name}` : name}
+              ?disabled=${asked !== undefined}
+              @click=${() => this.requestPlace(row, act)}
+            >
+              ${busy ? html`<nsb-progress circular plain size="14" aria-hidden="true"></nsb-progress>` : barIcon(icon)}
+            </button>`;
+          })}
+        </span>
+      </td>
+    </tr>`;
+  }
+
   private renderConfirm() {
     return renderConfirmDialog(
       this,
@@ -878,7 +989,9 @@ export class NsbSandboxes extends LitElement {
   }
 
   render() {
-    const rows = this.visibleRows;
+    const away = placeRows(this.places);
+    const rows = [...this.visibleRows, ...filterPlaceRows(away, this.filter, this.query)];
+    const total = this.rows.length + away.length;
     const shown = this.pages.rows(rows);
     const ids = this.pickable.filter((r) => shown.includes(r)).map((r) => r.name);
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
@@ -887,7 +1000,7 @@ export class NsbSandboxes extends LitElement {
     return html`
       <div class="pagehead">
         <h2>Sandboxes</h2>
-        <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
+        <span class="sub">${total} total · ${runningCount(this.rows) + placesRunning(away)} running</span>
         <div class="r">
           ${renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = []))}
           <nsb-button class="prune" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</nsb-button>
@@ -923,12 +1036,12 @@ export class NsbSandboxes extends LitElement {
           ${rows.length === 0
             ? html`<div class="blank">
                 <nsb-agent-icon></nsb-agent-icon>
-                <p>${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</p>
+                <p>${total === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</p>
               </div>`
             : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
                 <colgroup class="pick">${fitName(COLUMN_WIDTHS, this.nameFit.table, this.nameFit.need).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
                 <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}</th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
-                <tbody>${shown.map((r) => this.renderRow(r))}</tbody>
+                <tbody>${shown.map((r) => ("box" in r ? this.renderPlaceRow(r) : this.renderRow(r)))}</tbody>
               </table>`}
         </div>
         ${this.pages.render()}

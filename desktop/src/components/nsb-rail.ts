@@ -4,13 +4,15 @@ import "@nanosandbox/ui/menu";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
-import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
+import type { AddOnView } from "../ipc/bindings/AddOnView";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { menuProjects, saveSlim, savedSlim, type MenuProject } from "../menu";
+import { addonMenu, chosenItem, initial, person } from "../addon";
+import { menuProjects, saveSlim, savedSlim, type MenuProject, type MenuSandbox } from "../menu";
 import type { SettingsSection } from "../settings-search";
 import { boxSizing } from "../styles/shared";
-import { projectRows } from "../projects";
-import { ICONS, kitIcon } from "./icons";
+import { projectRows, thisComputer, type Project } from "../projects";
+import { OPEN_PLACE_EVENT, PLACE_VIEWS, placeRows, type OpenPlaceDetail } from "../places";
+import { ICONS, kitIcon, whereIcon, whereIconStyles } from "./icons";
 import "./nsb-notifications";
 
 export type ViewKey =
@@ -63,7 +65,8 @@ export const TOP = 3;
  * `nsb-navigate` (detail: ViewKey), `nsb-open-section` (detail: a Settings
  * section), `nsb-open-palette` (detail: ""), `nsb-open-sandbox` / `nsb-open-pane`
  * (detail: the sandbox's name), `nsb-open-project` (detail: its path),
- * `nsb-add-project`, `nsb-new-agent` and `nsb-menu-slim` (detail: slim or not).
+ * `nsb-add-project`, `nsb-new-agent`, `nsb-addon-choose` (detail: the
+ * add-on's item) and `nsb-menu-slim` (detail: slim or not).
  */
 export class NsbRail extends LitElement {
   static properties = {
@@ -72,6 +75,7 @@ export class NsbRail extends LitElement {
     sandboxes: { attribute: false },
     projects: { attribute: false },
     project: { attribute: false },
+    addon: { attribute: false },
     slim: { type: Boolean, reflect: true },
     query: { state: true },
     folded: { state: true }
@@ -83,9 +87,11 @@ export class NsbRail extends LitElement {
   /** Every sandbox (the projects' lists). */
   sandboxes: SandboxRow[] = [];
   /** The known projects, most recent first. */
-  projects: ProjectEntry[] = [];
+  projects: Project[] = [];
   /** The selected project's path, or null for all. */
   project: string | null = null;
+  /** What the add-on shows, or null without one. */
+  addon: AddOnView | null = null;
   slim = savedSlim();
   /** The menu's search. */
   query = "";
@@ -287,6 +293,12 @@ export class NsbRail extends LitElement {
       color: var(--text-muted);
       font-size: var(--fs-sm);
     }
+    .project.off span {
+      color: var(--text-muted);
+    }
+    .project {
+      gap: 8px;
+    }
     .dot {
       width: 8px;
       height: 8px;
@@ -320,6 +332,20 @@ export class NsbRail extends LitElement {
     }
     .who nsb-notifications {
       flex: none;
+    }
+    /* The signed-in person's first letter. */
+    button > .face {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      margin: 0 -3px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-size: var(--fs-xs);
+      font-weight: 600;
     }
     .who .widen {
       flex: none;
@@ -358,7 +384,7 @@ export class NsbRail extends LitElement {
       min-height: 40px;
       padding: 0;
     }
-    :host([slim]) button > span:not(.badge) {
+    :host([slim]) button > span:not(.badge, .face) {
       display: none;
     }
     :host([slim]) .shelf {
@@ -381,6 +407,14 @@ export class NsbRail extends LitElement {
       height: 1px;
       margin: 5px 8px;
       background: var(--border);
+    }
+    ${whereIconStyles}
+    svg.where {
+      width: 15px;
+      height: 15px;
+    }
+    .sandbox svg.where {
+      margin-left: auto;
     }
     @media (prefers-reduced-motion: reduce) {
       svg.tw {
@@ -466,31 +500,46 @@ export class NsbRail extends LitElement {
     const named = p.path !== "";
     return html`<div class="line pj${named && p.path === this.project && this.active === "workspace" ? " shown" : ""}">
         <button class="act" title=${open ? "Fold" : "Unfold"} aria-label="Sandboxes of ${p.name}" aria-expanded=${open} @click=${() => this.fold(p.path)}>${this.icon(ICONS.down, "tw")}</button>
-        <button class="project" title=${named ? p.path : p.name} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}><span>${p.name}</span></button>
-        <button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" @click=${() => this.fire("nsb-new-agent", { project: named ? p.path : null })}>${this.icon(ICONS.plus)}</button>
+        <button class="project${p.off ? " off" : ""}" title=${p.off ?? (named && p.icon !== "cloud" ? p.path : p.name)} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}>${p.icon ? whereIcon(p.icon, this.where(p.icon, p.path)) : nothing}<span>${p.name}</span></button>
+        <button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" ?disabled=${p.off !== null} @click=${() => this.fire("nsb-new-agent", { project: named ? p.path : null })}>${this.icon(ICONS.plus)}</button>
         <span class="count">${p.sandboxes.length}</span>
       </div>
       ${!open
         ? nothing
         : p.sandboxes.map(
-            (s) => html`<button class="sandbox" title=${`${s.name} · ${s.word}`} @click=${() => this.fire(s.up ? "nsb-open-pane" : "nsb-open-sandbox", s.name)}>
-              <span class="dot ${s.tone}"></span><span>${s.name}</span>
+            (s) => html`<button class="sandbox" title=${`${s.name} · ${s.word}`} @click=${() => this.openSandbox(s)}>
+              <span class="dot ${s.tone}"></span><span>${s.name}</span>${s.icon ? whereIcon(s.icon, s.away?.place.name ?? thisComputer()) : nothing}
             </button>`
           )}`;
+  }
+
+  /** The name of where the project `id` has its new sandboxes. */
+  private where(icon: MenuProject["icon"], id: string): string {
+    return (icon === "cloud" && this.projects.find((p) => p.id === id)?.away?.name) || thisComputer();
+  }
+
+  /** Its terminal, or what else it shows; one in a place that shows nothing now is in the list. */
+  private openSandbox({ name, up, away }: MenuSandbox): void {
+    if (!away) this.fire(up ? "nsb-open-pane" : "nsb-open-sandbox", name);
+    else {
+      const view = PLACE_VIEWS.find((v) => away.box.can.includes(v.act))?.value;
+      if (view) this.fire<OpenPlaceDetail>(OPEN_PLACE_EVENT, { key: away.key, view });
+      else this.select("sandboxes");
+    }
   }
 
   /** The projects under their line, and the way to those left out. */
   private renderProjects(projects: readonly MenuProject[]) {
     if (!this.open("projects")) return nothing;
     if (projects.length === 0) return this.query ? nothing : html`<p class="none">No projects yet</p>`;
-    const total = projectRows(this.projects, this.sandboxes).length;
+    const total = projectRows(this.projects, this.sandboxes, placeRows(this.addon?.places ?? [])).length;
     const more = !this.query && total > projects.filter((p) => p.path !== "").length;
     return html`${projects.map((p) => this.renderProject(p))}
     ${more ? html`<button class="all" @click=${() => this.select("projects")}><span>Show all ${total}</span></button>` : nothing}`;
   }
 
   private renderWide() {
-    const projects = menuProjects(this.sandboxes, this.query, this.projects, this.project);
+    const projects = menuProjects(this.sandboxes, this.query, this.projects, this.project, this.addon?.places);
     const library = RAIL_ITEMS.slice(TOP).filter((i) => this.found(i.title));
     return html`
       <!-- free text: a filter matches any typed text -->
@@ -548,17 +597,22 @@ export class NsbRail extends LitElement {
   }
 
   private accountMenu(): MenuEntry[] {
+    const who = person(this.addon);
     return [
+      ...(who ? [{ heading: this.addon?.account?.detail ?? who }] : []),
       { value: "settings", label: "Settings", icon: kitIcon("sliders") },
       { value: "shortcuts", label: "Keyboard shortcuts", icon: kitIcon("keyboard") },
       { value: "palette", label: "Command palette", icon: kitIcon("term") },
       { separator: true },
-      { value: "about", label: "About Nanosandbox", icon: kitIcon("info") }
+      { value: "about", label: "About Nanosandbox", icon: kitIcon("info") },
+      ...addonMenu(this.addon)
     ];
   }
 
   private onAccount(value: string): void {
-    if (value === "settings") this.select("settings");
+    const item = chosenItem(value);
+    if (item) this.fire("nsb-addon-choose", item);
+    else if (value === "settings") this.select("settings");
     else if (value === "palette") this.fire("nsb-open-palette", "");
     else if (value === "shortcuts" || value === "about") this.fire<SettingsSection>("nsb-open-section", value);
   }
@@ -566,8 +620,9 @@ export class NsbRail extends LitElement {
   /** The account button stays in place whatever the search says. */
   private renderAccount() {
     const on = this.active === "settings";
+    const who = person(this.addon);
     return html`<nsb-menu label="Account" .items=${this.accountMenu()} @select=${(e: CustomEvent<ValueDetail>) => this.onAccount(e.detail.value)}>
-      <button slot="trigger" class=${on ? "on" : ""} title="Account and settings" aria-label="Account and settings">${this.icon(ICONS.user)}<span>Account</span></button>
+      <button slot="trigger" class=${on ? "on" : ""} title=${who ? `${who} · Account and settings` : "Account and settings"} aria-label="Account and settings">${who ? html`<span class="face" aria-hidden="true">${initial(who)}</span>` : this.icon(ICONS.user)}<span>${who ?? "Account"}</span></button>
     </nsb-menu>`;
   }
 }

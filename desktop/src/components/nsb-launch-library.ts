@@ -196,7 +196,8 @@ export class NsbLaunchLibrary extends LitElement {
   private groups(): GetsGroup[] {
     const { picked } = this;
     const all = { choose: true, new: true, import: true, edit: true };
-    const given = (is: boolean) => (is ? { given: "given to all sandboxes" } : {});
+    const mine = (projects: readonly string[] | undefined) => this.project !== null && (projects ?? []).includes(this.project);
+    const given = (e: { default: boolean; projects?: readonly string[] | null }) => (e.default ? { given: "given to all sandboxes" } : mine(e.projects ?? []) ? { given: "given to this project" } : {});
     const skills = effectiveSkillIds(this.skills, picked.skills);
     const servers = effectiveMcpIds([...this.servers], picked.mcp);
     const rows = effectiveIds(this.rows, picked.picks);
@@ -206,13 +207,13 @@ export class NsbLaunchLibrary extends LitElement {
         kind: "skills",
         can: all,
         ...(skillsSupported(this.agent) ? {} : { off: UNSUPPORTED_AGENT }),
-        entries: this.skills.map((s) => ({ id: s.id, name: s.name, about: s.description, on: skills.has(s.id), ...given(s.default) }))
+        entries: this.skills.map((s) => ({ id: s.id, name: s.name, about: s.description, on: skills.has(s.id), ...given(s) }))
       },
       {
         kind: "mcp",
         can: all,
         ...(agentHasMcp(this.agent) ? {} : { off: NO_MCP_TEXT }),
-        entries: this.servers.map((s) => ({ id: s.id, name: s.name, about: s.description, on: servers.has(s.id), ...given(s.default), ...(servers.has(s.id) ? { needs: needsOf(this.actionOf(s)) } : {}) }))
+        entries: this.servers.map((s) => ({ id: s.id, name: s.name, about: s.description, on: servers.has(s.id), ...given(s), ...(servers.has(s.id) ? { needs: needsOf(this.actionOf(s)) } : {}) }))
       },
       {
         kind: "variables",
@@ -224,7 +225,7 @@ export class NsbLaunchLibrary extends LitElement {
           secret: r.kind === "secret",
           slot: r.variable,
           on: rows.has(r.id),
-          ...given(r.default),
+          ...given(r),
           ...(r.missing ? { problem: "It has no value any more. Edit it to set one." } : {})
         }))
       },

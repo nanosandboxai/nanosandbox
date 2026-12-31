@@ -60,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
@@ -87,7 +87,7 @@ pub const TITLE_CHARS: usize = 80;
 pub const UNTITLED: &str = "Untitled";
 
 /// One saved conversation of a pane's agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct AgentSession {
     /// The agent's own id for it (what resume by id passes).

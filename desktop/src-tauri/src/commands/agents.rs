@@ -170,15 +170,18 @@ pub(crate) fn remember_setup(
     }
 }
 
-/// The setup saved for `project` (what its last sandbox used), if any:
-/// the New sandbox sheet starts its pickers with it.
+/// What a launch in `project` starts with, if anything is known: what its last sandbox used, and
+/// what is given to the project. The New sandbox sheet starts its pickers with it.
 #[tauri::command]
 pub async fn project_setup_get(
+    app: AppHandle,
     project: String,
 ) -> Result<Option<crate::project_setup::ProjectSetup>, ApiError> {
     blocking(move || {
         let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
-        Ok(crate::project_setup::get(&desktop, Path::new(&project)))
+        let last = crate::project_setup::get(&desktop, Path::new(&project));
+        let settings = app.state::<SettingsStore>().get();
+        Ok(crate::project_gets::start(&settings, &project, last))
     })
     .await
 }

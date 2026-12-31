@@ -118,7 +118,10 @@ export const BAR_ICONS = {
   keyboard: svg`<rect x="1.700" y="4" width="12.600" height="8" rx="1.300"/><path d="M4.300 6.700h.01M6.700 6.700h.01M9 6.700h.01M11.700 6.700h.01M5.300 9.300h5.300"/>`,
   key: svg`<circle cx="5.300" cy="10" r="2.700"/><path d="m7.300 8 6-6M11.300 4l2 2"/>`,
   disk: svg`<ellipse cx="8" cy="4" rx="5.300" ry="2"/><path d="M2.700 4v8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2V4M2.700 8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2"/>`,
-  box: svg`<path d="M14 5.300 8 2 2 5.300v5.400L8 14l6-3.300z"/><path d="m2 5.300 6 3.400 6-3.400M8 8.700V14"/>`
+  box: svg`<path d="M14 5.300 8 2 2 5.300v5.400L8 14l6-3.300z"/><path d="m2 5.300 6 3.400 6-3.400M8 8.700V14"/>`,
+  /** Where a project or a sandbox runs: this computer, or a place. */
+  laptop: svg`<rect x="3" y="3.300" width="10" height="7" rx="1.200"/><path d="M1.700 12.700h12.600"/>`,
+  cloud: svg`<path d="M4.700 12.300a3 3 0 0 1-.3-5.970 3.800 3.800 0 0 1 7.250-.6 3.300 3.300 0 0 1-.35 6.570z"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;
@@ -151,6 +154,28 @@ export function kitIcon(name: BarIconName, slot?: string) {
 }
 
 /** The toolbar's icon look: 16 px, `currentColor` stroke 1.6, round caps. */
+/** The icon of where something runs ({@link whereIconStyles}). */
+export function whereIcon(name: "laptop" | "cloud", title: string) {
+  return html`<svg class="where ${name}" viewBox="0 0 16 16" role="img" aria-label=${title}><title>${title}</title>${BAR_ICONS[name]}</svg>`;
+}
+
+export const whereIconStyles = css`
+  svg.where {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    color: var(--text-muted);
+  }
+  svg.where.cloud {
+    color: var(--accent-2);
+  }
+`;
+
 export const barIconStyles = css`
   svg.i {
     width: 16px;
