@@ -44,6 +44,7 @@ pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
 pub mod preflight;
+pub mod project_list;
 pub mod project_setup;
 pub mod pty_bridge;
 pub mod pull_request;
@@ -69,6 +70,7 @@ pub mod sessions;
 pub mod sessions_watch;
 pub mod settings_store;
 pub mod skill_store;
+pub mod sources;
 pub mod start_env;
 pub mod startup;
 pub mod stopped;
@@ -413,10 +415,11 @@ pub fn run() {
             commands::project::project_pills,
             commands::project::projects_list,
             commands::project::project_add,
+            commands::project::project_save,
+            commands::project::project_folder_look,
             commands::project::project_copy,
             commands::project::project_copy_cancel,
             commands::project::project_repositories,
-            commands::project::project_source_remove,
             commands::project::project_forget,
             commands::project::project_reveal,
         ])

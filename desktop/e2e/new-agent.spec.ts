@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { capture, openScreen, pickProject, posixPage } from "./support/app";
+import { addSource, capture, openScreen, pickProject, posixPage } from "./support/app";
 import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
@@ -7,11 +7,11 @@ test("submit_shows_loading_pane", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
-  // The sheet starts in the most recent project, as a folder: no /add line says that.
+  // The sheet starts in the most recent project, in its folder: no /add line says that.
   await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
   await expect(sheet.locator(".cmdline")).toHaveCount(0);
   // A clone has one. `~` is expanded: the shared parser needs an absolute --project.
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   await expect(sheet.locator(".cmdline")).toContainText("$ /add claude --model claude-opus-4 --project /Users/me/devdone-labs/nanosandbox");
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5");
@@ -73,13 +73,13 @@ test("a_value_with_spaces_shows_no_broken_line", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "/Users/me/app");
   await expect(sheet.locator(".cmdline")).toBeVisible();
-  // A branch can't hold a space (the field leaves it out); a project path can.
+  // A branch can't hold a space (the field leaves it out); a repository's path can.
   await sheet.getByLabel("Name of its branch").fill("my branch");
   await expect(sheet.getByLabel("Name of its branch")).toHaveValue("mybranch");
-  await pickProject(sheet, "/Users/me/my project");
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await sheet.getByRole("button", { name: "Remove app" }).click();
+  await addSource(sheet, "Git repositories", "/Users/me/my project");
   await expect(sheet.locator(".cmdline")).toHaveCount(0);
 });
 
@@ -103,13 +103,13 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-source-list, .form > nsb-text-field, .form > nsb-segmented, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Project (field + Choose folder), Project as, Name, Model, Mode, Permissions, Size, Lands after (number + unit).
-  expect(boxes).toHaveLength(8);
+  // Project, Works with (the switch and its list), Name, Model, Mode, Permissions, Size, Lands after (number + unit).
+  expect(boxes).toHaveLength(9);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -152,26 +152,34 @@ test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
   await expect(sheet).toBeHidden();
 });
 
-test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page }) => {
-  // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
+test("a_sandbox_starts_with_the_ticked_folders", async ({ page }) => {
   await posixPage(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  // A git project: Folder too, and Git repo brings a branch.
-  const as = sheet.getByRole("radiogroup", { name: "Project as" });
-  await expect(as.getByRole("radio", { name: "Folder" })).toBeChecked();
+  const list = sheet.locator("nsb-source-list[pick]");
+  const box = (name: string) => list.getByRole("checkbox", { name, exact: true });
+  // The one folder of a project is ticked.
+  await expect(box("nanosandbox")).toBeChecked();
   await expect(sheet.getByLabel("Name of its branch")).toHaveCount(0);
-  await as.getByRole("radio", { name: "Git repo" }).click();
-  await expect(sheet.getByLabel("Name of its branch")).toBeVisible();
-
-  await pickProject(sheet, "/Users/me/notes");
-  await expect(as).toHaveCount(0);
-  await expect(sheet.getByLabel("Name of its branch")).toHaveCount(0);
-  await expect(sheet.locator(".help.folder")).toHaveText("The agent changes the files in this folder directly.");
-
+  // Of several, the ones of its last sandbox are.
+  await pickProject(sheet, "web-shop");
+  await expect(box("webshop-api")).toBeChecked();
+  await expect(box("webshop")).not.toBeChecked();
+  await box("webshop").click();
+  // One only for this sandbox: it can be taken out again.
+  await addSource(sheet, "Folders", "/Users/me/notes");
+  await expect(list.getByRole("listitem")).toHaveText([/webshop\s*From Web shop/, /webshop-api\s*From Web shop/, /notes\s*Only for this sandbox/]);
+  await expect(list.getByRole("button", { name: /^Remove/ })).toHaveCount(1);
+  await expect(sheet.locator(".help.sources")).toContainText("changes these files directly");
+  await capture(page, "new-folders-app");
   await sheet.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({
+    project: null,
+    project_mode: "folder",
+    sources: { project: "web-shop", folders: ["~/devdone-labs/webshop", "~/devdone-labs/webshop-api", "/Users/me/notes"], repositories: [] }
+  });
   const pane = page.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane).toHaveCount(1);
   // Nothing is cloned: no Cloning project step.
@@ -191,16 +199,30 @@ test("the_sheet_has_no_step_labels", async ({ page }) => {
   }
 });
 
-test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
+test("a_new_project_is_the_forms_project", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  // The (stubbed) system folder picker answers a git repository.
-  await sheet.getByRole("button", { name: "Choose folder" }).click();
-  const project = sheet.locator("nsb-select#project");
-  await expect(project).toContainText("new-project");
-  await expect(project).toContainText("/Users/me/code/new-project · git");
-  await expect(sheet.getByRole("radiogroup", { name: "Project as" }).getByRole("radio", { name: "Folder" })).toBeChecked();
+  const dialog = sheet.locator("nsb-project-dialog");
+  const create = async () => {
+    await sheet.getByRole("combobox", { name: "Project" }).click();
+    await sheet.getByRole("option", { name: "New project" }).click();
+  };
+  await create();
+  // Esc closes the dialog, not the form, and the project is as it was.
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByRole("textbox", { name: "Name" })).toHaveCount(0);
+  await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
+  await create();
+  await dialog.getByRole("textbox", { name: "Name" }).fill("My new shop");
+  await dialog.getByRole("button", { name: "Add folder" }).click();
+  // The (stubbed) system folder picker answers a folder.
+  await dialog.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(dialog.getByRole("listitem")).toContainText("/Users/me/code/new-project");
+  await capture(page, "project-new-app");
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(sheet.locator("nsb-select#project")).toContainText("My new shop");
+  await expect(sheet.locator("nsb-source-list[pick]").getByRole("checkbox", { name: "new-project" })).toBeChecked();
 });
 
 test("no_project_is_always_a_choice", async ({ page }) => {
@@ -211,8 +233,8 @@ test("no_project_is_always_a_choice", async ({ page }) => {
   await sheet.getByRole("combobox", { name: "Project" }).click();
   await expect(sheet.getByRole("option").first()).toHaveText("No project");
   await sheet.getByRole("option", { name: "No project" }).click();
-  await expect(sheet.getByRole("radiogroup", { name: "Project as" })).toHaveCount(0);
-  await expect(sheet).toContainText("You find it under Uncategorized.");
+  await expect(sheet.locator("nsb-source-list[pick]").getByRole("listitem")).toHaveCount(0);
+  await expect(sheet.locator(".help.sources")).toContainText("or none to start empty");
   await expect(sheet.locator(".cmdline")).toContainText("/add claude");
   await expect(sheet.locator(".cmdline")).not.toContainText("--project");
   await expect(launch).toBeEnabled();
@@ -252,7 +274,7 @@ test("the_timeout_blocks_letters_and_shows_the_range", async ({ page }) => {
   await expect(sheet.locator("nsb-combobox#model")).toContainText("Not in this agent's model list. It's passed to the agent as written.");
   await expect(create).toBeEnabled();
   // A branch never gets a space.
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   const branch = sheet.getByRole("textbox", { name: "Name of its branch" });
   await branch.pressSequentially("feat x");
   await expect(branch).toHaveValue("featx");
@@ -371,7 +393,7 @@ test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
   expect(fileBox.y).toBeGreaterThanOrEqual(lastTable.y + lastTable.height);
   // The /add line and the footer are whole and inside the sheet.
   const sheetBox = await page.locator("nsb-new-agent").boundingBox();
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   const cmd = await sheet.locator(".cmdline").boundingBox();
   const vh = page.viewportSize()?.height ?? 0;
   if (!sheetBox || !cmd) throw new Error("not laid out");
@@ -467,34 +489,31 @@ test("parity_new_env", async ({ page }) => {
   await page.screenshot({ path: "design/parity/new-env-app.png" });
 });
 
-test("a_project_folder_that_cant_be_used_says_why_and_blocks_create", async ({ page }) => {
+test("a_folder_that_cant_be_used_says_why_and_isnt_added", async ({ page }) => {
   // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
   await posixPage(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const create = sheet.getByRole("button", { name: /Launch/ });
-  await expect(create).toBeEnabled();
-  for (const [path, why] of [
-    ["/Users/me", "Choose a project folder inside your home folder, not the home folder itself"],
-    ["/Users/me/.nanosandbox/clones/8f3a/a3f9c1", "This folder is a sandbox's working copy — choose the original project"],
-    ["/Users/me/README.md", "No folder at this path"]
-  ]) {
-    await pickProject(sheet, path);
-    await expect(sheet.getByText(why, { exact: true })).toBeVisible();
-    await expect(create).toBeDisabled();
-  }
-  // A usable folder again: the reason goes, Create is back.
-  await pickProject(sheet, "/Users/me/code/app");
-  await expect(sheet.getByText("No folder at this path")).toHaveCount(0);
-  await expect(create).toBeEnabled();
+  const list = sheet.locator("nsb-source-list[pick]");
+  await addSource(sheet, "Folders", "/nowhere");
+  await expect(list).toContainText("No folder at this path");
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  // Esc closes the field, not the form.
+  await list.getByRole("combobox").press("Escape");
+  await expect(list.getByRole("combobox")).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  // A project's folder that is gone can't be ticked.
+  await pickProject(sheet, "~/devdone-labs/old-demo");
+  await expect(list.getByRole("checkbox", { name: "old-demo" })).toBeDisabled();
+  await expect(list).toContainText("Folder not found");
 });
 
 test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_note", async ({ page }) => {
   await openScreen(page, "ws");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   const branch = sheet.getByRole("textbox", { name: "Name of its branch" });
   const create = sheet.getByRole("button", { name: /Launch/ });
   await branch.fill("nanosb/a3f9c1");
@@ -516,7 +535,7 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const create = sheet.getByRole("button", { name: /Launch/ });
   // Only a clone has an /add line.
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   const large = sheet.getByRole("radio", { name: "Large", exact: true });
   await large.click();
   await sheet.getByRole("radio", { name: /Codex/ }).click();
@@ -579,7 +598,7 @@ test("a_missing_key_is_said_above_the_buttons_with_the_way_to_the_keys", async (
 test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
   await openScreen(page, "new");
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN");
   await expect(sheet.locator("#use-env")).toHaveCount(0);
   const create = sheet.getByRole("button", { name: /Launch/ });
@@ -598,7 +617,7 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const host = page.locator("nsb-new-agent");
   await expect(host.locator("section.grp > h4")).toHaveText(["What it gets", "Secrets & variables"]);
-  await expect(host.locator(".form > label")).toHaveText(["Project", "Project as", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
+  await expect(host.locator(".form > label")).toHaveText(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
   // Skills and MCP servers: one title each, on the line of its Add button.
   await expect(sheet.getByRole("heading", { name: /^Skills/ })).toHaveCount(1);
   await expect(sheet.getByRole("heading", { name: /^MCP servers/ })).toHaveCount(1);
@@ -631,8 +650,8 @@ test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", as
   await expect(box("release-notes")).toHaveAttribute("checked", "");
   await expect(sheet.locator(".help.setup")).toHaveCount(0);
   // A project with one: its last sandbox's ticks, said under Project.
-  await pickProject(sheet, "~/devdone-labs/webshop");
-  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in webshop.");
+  await pickProject(sheet, "web-shop");
+  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in Web shop.");
   await expect(box("sql-conventions")).toHaveAttribute("checked", "");
   await expect(box("release-notes")).not.toHaveAttribute("checked", "");
   // Back to a project with none: the defaults again.
@@ -656,4 +675,34 @@ test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async (
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-app-toaster")).toContainText("sentry needs you to connect");
+});
+
+test("a_repository_is_copied_to_this_computer_first", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await pickProject(sheet, "web-shop");
+  await sheet.getByRole("radio", { name: "Git repositories" }).click();
+  const list = sheet.locator("nsb-source-list[pick]");
+  await expect(list.getByRole("listitem")).toHaveText([/acme\/shop.*Public/s, /acme\/billing.*Private/s]);
+  await expect(sheet.getByLabel("Name of its branch")).toHaveCount(0);
+  await list.getByRole("checkbox", { name: "acme/billing" }).click();
+  await expect(sheet.getByLabel("Name of its branch")).toBeVisible();
+  await capture(page, "new-git-app");
+  const launch = sheet.getByRole("button", { name: "Launch", exact: true });
+  await launch.click();
+  await expect(sheet.getByRole("status")).toContainText("Copying acme/billing to this computer: Copying the repository… 40%");
+  // Cancel stops the copy, and closes only then.
+  await sheet.locator("footer").getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet.locator(".cmdline.note")).toHaveCount(0);
+  await expect(launch).toBeEnabled();
+  await launch.click();
+  await expect(sheet.locator(".cmdline.note")).toContainText("40%");
+  await page.evaluate(() => window.__NSB_COPY_GO__?.());
+  await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({
+    project: expect.stringMatching(/projects\/billing$/),
+    project_mode: "git",
+    sources: { project: "web-shop", folders: [], repositories: [{ address: "https://github.com/acme/billing.git", branch: null }] }
+  });
 });

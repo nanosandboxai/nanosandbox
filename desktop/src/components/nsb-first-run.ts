@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { ProjectNames, projectName } from "../projects";
 import { boxSizing, buttonStyles } from "../styles/shared";
 import { KeyHints } from "../key-hints";
 import logoUrl from "../assets/logo.svg";
@@ -30,6 +31,9 @@ function splitPath(path: string): [string, string] {
  * prefill, `{ project }` for a recent project) from New sandbox / a project.
  */
 export class NsbFirstRun extends LitElement {
+  /** Draws again when a project is renamed. */
+  protected readonly names = new ProjectNames(this);
+
   /** Re-render when the shortcuts change (the hints are read at render time). */
   protected readonly hints = new KeyHints(this);
 
@@ -143,10 +147,10 @@ export class NsbFirstRun extends LitElement {
     return html`<div class="label">Recent projects</div>
       <div class="list">
         ${this.recent.map((p) => {
-          const [name, dir] = splitPath(p.path);
+          const [, dir] = splitPath(p.path);
           const detail = [dir, p.detail].filter((v): v is string => !!v).join(" · ");
           return html`<button class="it" title=${`New sandbox in ${p.path}`} @click=${() => this.newAgent(p.path)}>
-            <code>${name}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
+            <code>${projectName(p.path)}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
           </button>`;
         })}
       </div>`;

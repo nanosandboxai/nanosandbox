@@ -39,7 +39,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     agent: "codex",
     display_name: null,
     model: null,
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: null,
     folder: false,
     mode: "Headless",

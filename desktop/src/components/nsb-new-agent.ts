@@ -1,7 +1,6 @@
 import { LitElement, html, nothing } from "lit";
 import { errorText, openSettings } from "../errors";
 import { live } from "lit/directives/live.js";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
@@ -20,10 +19,16 @@ import "./nsb-agent-icon";
 import { modHeld } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
-import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { CopyProgress } from "../ipc/bindings/CopyProgress";
+import type { SavedProject } from "../ipc/bindings/SavedProject";
+import type { Sources } from "../ipc/bindings/Sources";
+import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import "./nsb-project-dialog";
+import { NsbSourceList, type RepositoryChip, type SourceTick } from "./nsb-source-list";
+import { type Choice, NO_CHOICE, type Source, type SourceKind, add, choiceFrom, choiceOf, drop, helpOf, requestOf, tick, ticked } from "../launch-sources";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
-import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectSetupGet, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
+import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
@@ -51,7 +56,6 @@ import {
   BRANCH_PLACEHOLDER,
   INTERACTIVE_HELP,
   NON_INTERACTIVE_HELP,
-  NO_PROJECT_HELP,
   type TimeoutUnit,
   UNIT_SECS,
   addLineLeavesOut,
@@ -69,10 +73,9 @@ import {
   optional,
   permissionHelp,
   permissionOptions,
-  projectIsGit,
-  projectName,
   setupHelp,
-  projectModes,
+  NEW_PROJECT,
+  WORKS_WITH,
   projectOptions,
   workingIn,
   timeoutFromSecs,
@@ -80,8 +83,12 @@ import {
   timeoutUnits,
   visibleAgents
 } from "../new-agent";
+import { projectAt } from "../projects";
 import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
 import { RULES, fieldRules, hostLimits, modelNote, normalizeMemory, problem } from "../validation";
+
+/** Each copy's number, for Cancel (apart from the ones of other lists). */
+let copies = 1_000_000;
 
 /** How long the sheet waits after a change before `agent_check`. */
 const CHECK_DELAY_MS = 300;
@@ -106,8 +113,8 @@ const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
 /**
  * The Launch an agent sheet: `/add` as a form, with the fields of the web app's
  * launch form in its order and words, and what only this computer has beside them.
- * Project (one of the known ones, another folder, or none) / project as (the folder
- * itself, or a clone on a branch; only for a git repository) / name / agent / model /
+ * Project (one of the known ones, or none) / works with (the folders or the Git repositories
+ * it starts with, ticked from the project's or added only for this sandbox) / name / agent / model /
  * mode / task / permissions / size / time / what it gets, then the `/add …` line where
  * there is one, and Launch. The fields scroll inside the sheet; the header, the
  * `/add` line and the buttons stay in view.
@@ -124,12 +131,11 @@ const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
  * Create never waits for a check, and afterwards one notification names
  * the servers still waiting for the user.
  * Fires `nsb-close`, `nsb-created` (detail: {@link CreatedDetail}) and
- * `nsb-keep-sheet` (detail: the form, while Settings is open).
+ * `nsb-keep-sheet` (detail: the form, while Settings is open) and `nsb-project-added` (a project was made).
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
     catalog: { attribute: false },
-    recent: { attribute: false },
     initial: { attribute: false },
     defaults: { attribute: false },
     req: { state: true },
@@ -139,8 +145,9 @@ export class NsbNewAgent extends LitElement {
     checking: { state: true },
     command: { state: true },
     commandNote: { state: true },
-    projectInfo: { state: true },
-    projectProblem: { state: true },
+    choice: { state: true },
+    copying: { state: true },
+    copyProgress: { state: true },
     artifactsProblem: { state: true },
     check: { state: true },
     droppedPicks: { state: true },
@@ -153,18 +160,23 @@ export class NsbNewAgent extends LitElement {
     mcpServers: { state: true },
     setupFrom: { state: true },
     files: { state: true },
-    sandboxes: { attribute: false }
+    sandboxes: { attribute: false },
+    projects: { attribute: false },
+    addingProject: { state: true }
   };
 
   /** The sandboxes there are: who else works in the folder. */
   sandboxes: SandboxRow[] = [];
+  /** The known projects; null while they are read. */
+  projects: ProjectEntry[] | null = null;
+  /** The New project dialog is open. */
+  addingProject = false;
 
   /** The runtime files sandboxes need that are missing (`runtime_files`): Create waits for them. */
   files: RuntimeFiles | null = null;
 
   /** Agents to offer; loaded on connect when not given. */
   catalog: AgentOption[] = [];
-  recent: RecentProjectEntry[] = [];
   /** Prefill (e.g. a project picked from Recent projects). */
   initial: Partial<NewAgentReq> = {};
   /**
@@ -191,9 +203,13 @@ export class NsbNewAgent extends LitElement {
    * has no quoting), shown instead of a broken line; copy is disabled.
    */
   commandNote: string | null = null;
-  projectInfo: string | null = null;
-  /** Why the project folder can't be used ("" when it can): `project_status`'s refusal. */
-  projectProblem = "";
+  /** The project, and what the sandbox starts with: the request's `sources` ({@link requestOf}). */
+  choice: Choice = NO_CHOICE;
+  /** The choice was changed by hand (or prefilled): what the project's last sandbox had no longer replaces it. */
+  private choiceTouched = false;
+  /** The repository that is being copied to this computer first: its number and name. */
+  copying: { id: number; name: string } | null = null;
+  copyProgress: CopyProgress | null = null;
   /** Files picked under Artifacts that can't be used ("" when all can). */
   artifactsProblem = "";
   /** The core's pre-Create check (`agent_check`): errors block Create, notes do not. */
@@ -222,7 +238,6 @@ export class NsbNewAgent extends LitElement {
   /** A size was picked in this sheet: an agent switch keeps it. */
   private sizePicked = false;
   private commandSeq = 0;
-  private projectSeq = 0;
   private checkSeq = 0;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
@@ -316,7 +331,7 @@ export class NsbNewAgent extends LitElement {
   private renderArtifacts() {
     return html`<nsb-artifact-picker
       .picks=${this.req.artifacts}
-      .project=${this.req.project}
+      .project=${this.choice.project}
       .note=${this.req.headless_prompt === null ? "" : "A headless agent starts at once, so it may begin before its files are there."}
       @change=${(e: CustomEvent<ArtifactPicks>) => {
         if (e.target === e.currentTarget && e.detail && "files" in e.detail) this.set({ artifacts: e.detail });
@@ -340,19 +355,6 @@ export class NsbNewAgent extends LitElement {
       }}
       @nsb-skills-added=${() => void this.loadSkills()}
     ></nsb-skill-picker>`;
-  }
-
-  /**
-   * Choose folder: the system folder picker; the chosen path fills Project
-   * and gets the same checks as a typed one (git repo → Git repo, else Folder).
-   */
-  async chooseFolder(): Promise<void> {
-    try {
-      const picked = await openDialog({ directory: true, multiple: false, title: "Choose the project folder", defaultPath: this.req.project ?? undefined });
-      if (typeof picked === "string") this.set({ project: picked });
-    } catch (err) {
-      this.error = `Could not open the folder picker: ${errorText(err)}`;
-    }
   }
 
   /** Load .env file: kept as the sandbox's env file (read when it starts), once it can be read. */
@@ -418,13 +420,13 @@ export class NsbNewAgent extends LitElement {
     const agent = this.initial.agent ?? saved ?? this.catalog[0]?.name ?? "claude";
     this.req = {
       ...emptyRequest(agent),
-      ...(this.initial.branch ? { project_mode: "git" as const } : {}),
-      // Settings → Sandboxes → Project "Ask": no project until one is chosen.
-      project: d?.project === "ask" ? null : (this.recent[0]?.path ?? null),
       timeout_secs: d?.timeout_secs ?? null,
       permissions: d?.permissions ?? null,
       ...this.initial
     };
+    this.choice = choiceFrom(this.initial, this.projects ?? []);
+    this.choiceTouched = this.initial.sources != null;
+    this.req = { ...this.req, ...requestOf(this.choice) };
     this.sizePicked = false;
     // Headless sends no permission level; a prefilled one is the Interactive choice.
     this.interactivePermissions = this.req.permissions;
@@ -444,11 +446,9 @@ export class NsbNewAgent extends LitElement {
    */
   fieldErrors(): string[] {
     const r = this.req;
-    const folder = r.project !== null && r.project_mode === "folder";
     const all: [string, string][] = [
       ["Model", problem(r.model ?? "", RULES.model)],
-      ["Project", problem(r.project ?? "", RULES.project) || this.projectMissing()],
-      ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
+      ["Branch", r.project_mode === "folder" ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
       ["Size", this.tooBig() ? TOO_BIG : ""],
@@ -468,11 +468,6 @@ export class NsbNewAgent extends LitElement {
     // A branch or name in use shows under its own field.
     const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
     return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
-  }
-
-  /** Why the project folder can't be used (missing, the home folder, a clone, unreadable). */
-  private projectMissing(): string {
-    return this.req.project !== null ? this.projectProblem : "";
   }
 
   private option(): AgentOption | undefined {
@@ -513,6 +508,11 @@ export class NsbNewAgent extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    // The projects are known only now: the one that was asked for has its folders and repositories.
+    if (changed.has("projects") && changed.get("projects") === null && !this.choiceTouched) {
+      this.choose(choiceFrom(this.initial, this.projects ?? []));
+      void this.loadSetup();
+    }
     if (changed.has("catalog") && changed.get("catalog") !== undefined) {
       // A saved default agent the catalog does not offer falls back to the first.
       const first = this.catalog[0];
@@ -524,11 +524,9 @@ export class NsbNewAgent extends LitElement {
   }
 
   private set(patch: Partial<NewAgentReq>): void {
-    // Another project starts as a folder again.
-    if ("project" in patch && !("project_mode" in patch)) patch = { ...patch, project_mode: "folder", branch: null };
     // A new model or mode changes the credentials that apply: the last answer is stale.
     const modeChanged = "headless_prompt" in patch && (patch.headless_prompt === null) !== (this.req.headless_prompt === null);
-    if ("model" in patch || "project" in patch || modeChanged) this.markChecking();
+    if ("model" in patch || "sources" in patch || modeChanged) this.markChecking();
     this.req = { ...this.req, ...patch };
     this.error = null;
     this.refresh(patch);
@@ -550,10 +548,7 @@ export class NsbNewAgent extends LitElement {
         // A Conflict here is the app's own sentence ("Can't be expressed as a single /add line: …").
         this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${errorText(e)}`;
       });
-    if (!patch || "project" in patch) {
-      void this.loadProjectInfo();
-      void this.loadSetup();
-    }
+    if (!patch) void this.loadSetup();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
     this.scheduleCheck();
   }
@@ -606,26 +601,36 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
+  /** Another project, or other folders or repositories: the request follows. */
+  private choose(choice: Choice): void {
+    this.choice = choice;
+    const next = requestOf(choice);
+    // Only a copy of a repository has a branch.
+    this.set(next.project_mode === "git" ? next : { ...next, branch: null });
+  }
+
   /**
-   * Tick the Skills, MCP servers and Secrets & variables pickers as the
-   * project's last sandbox had them (`project_setup_get`), until one is
-   * ticked by hand; a project with none goes back to the store defaults.
+   * Start as the project's last sandbox did (`project_setup_get`): its folders or
+   * repositories until they are changed here, and its skills, MCP servers and Secrets &
+   * variables until one of them is ticked by hand; a project with none goes back to the
+   * store defaults.
    */
   private async loadSetup(): Promise<void> {
     const seq = ++this.setupSeq;
-    const i = this.initial;
-    if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
-    const project = this.req.project;
+    const id = this.choice.project;
     let setup: ProjectSetup | null = null;
     try {
-      setup = project ? await projectSetupGet(project) : null;
+      setup = id ? await projectSetupGet(id) : null;
     } catch (err) {
       console.warn(`nanosb: could not read the project's setup: ${toApiError(err).message}`);
     }
-    if (seq !== this.setupSeq || this.picksTouched) return;
+    if (seq !== this.setupSeq) return;
+    if (setup?.sources && !this.choiceTouched) this.startAsBefore(setup.sources);
+    const i = this.initial;
+    if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
     if (setup) {
       const picks = this.envRows.length > 0 ? knownPicks(this.envRows, setup.picks) : setup.picks;
-      this.setupFrom = projectName(project ?? "");
+      this.setupFrom = this.projectLabel();
       this.set({ skills: setup.skills, mcp: setup.mcp, picks });
     } else if (this.setupFrom !== null) {
       this.setupFrom = null;
@@ -634,34 +639,18 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  private async loadProjectInfo(): Promise<void> {
-    const seq = ++this.projectSeq;
-    const project = this.req.project;
-    if (!project) {
-      this.projectInfo = null;
-      this.projectProblem = "";
-      return;
-    }
-    try {
-      const info = await projectStatus(project);
-      if (seq === this.projectSeq) {
-        this.projectInfo = info;
-        this.projectProblem = "";
-        this.followProject();
-      }
-    } catch (err) {
-      if (seq !== this.projectSeq) return;
-      const e = toApiError(err);
-      this.projectInfo = e.code === "NotFound" ? "not found" : null;
-      // NotFound: no folder; Conflict: the home folder, a sandbox's clone, unreadable.
-      this.projectProblem = e.code === "NotFound" ? "No folder at this path" : e.code === "Conflict" ? e.message : "";
-    }
+  private startAsBefore(last: Sources): void {
+    const next = choiceOf(this.project, last, this.choice);
+    this.choose(next);
   }
 
-  /** A folder that is no git repository (any more) can only be used as a folder. */
-  private followProject(): void {
-    if (projectIsGit(this.projectInfo) !== false || this.req.project_mode === "folder") return;
-    this.set({ project_mode: "folder", branch: null });
+  /** The chosen project, once the projects are known. */
+  private get project(): ProjectEntry | undefined {
+    return projectAt(this.choice.project, this.projects ?? []);
+  }
+
+  private projectLabel(): string {
+    return this.project?.name ?? "";
   }
 
   private async loadEnvStatus(): Promise<void> {
@@ -687,6 +676,8 @@ export class NsbNewAgent extends LitElement {
     // Esc in an open suggestion list or select closes that list (the control handles it), not the sheet.
     const listOpen = e.composedPath().some((n) => (n instanceof NsbCombobox || n instanceof NsbSelect) && n.expanded);
     if (e.key === "Escape" && listOpen) return;
+    // So does the field that adds a folder or a repository.
+    if (e.key === "Escape" && e.composedPath().some((n) => n instanceof NsbSourceList && n.adding)) return;
     // A dialog opened from the sheet (Add variable) handles its own keys.
     if (e.composedPath().some((n) => n instanceof Element && n.localName === "nsb-dialog")) return;
     if (e.key === "Escape") {
@@ -785,6 +776,7 @@ export class NsbNewAgent extends LitElement {
     this.busy = true;
     this.error = null;
     try {
+      if (!(await this.copyFirst())) return;
       const req = this.req;
       const paneId = await agentCreate(req);
       // Never waits for a server's check: what is known now.
@@ -795,6 +787,31 @@ export class NsbNewAgent extends LitElement {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** The copies on this computer that the sandbox's clones come from: each repository without one is copied now. False when that was cancelled. */
+  private async copyFirst(): Promise<boolean> {
+    if (this.choice.kind !== "repositories") return true;
+    try {
+      for (const s of ticked(this.choice).filter((r) => r.copy === null)) {
+        this.copyProgress = null;
+        this.copying = { id: ++copies, name: s.name };
+        const copied = await projectCopy(this.copying.id, s.value, (p) => (this.copyProgress = p));
+        if (copied === null) return false;
+        const repositories = this.choice.repositories.map((r) => (r.value === s.value ? { ...r, copy: copied.path } : r));
+        this.choice = { ...this.choice, repositories };
+        this.req = { ...this.req, ...requestOf(this.choice) };
+      }
+      return true;
+    } finally {
+      this.copying = null;
+    }
+  }
+
+  /** Stop the copy that runs; else close. */
+  private cancel(): void {
+    if (this.copying === null) return this.close();
+    projectCopyCancel(this.copying.id).catch((err: unknown) => (this.error = errorText(err)));
   }
 
   private async copyCommand(): Promise<void> {
@@ -826,23 +843,89 @@ export class NsbNewAgent extends LitElement {
     return html`<label @click=${() => this.renderRoot.querySelector<HTMLElement>(`#${id}`)?.focus()}>${text}</label>`;
   }
 
-  /** Project as: Folder | Git repo, only for a git repository. In a folder it says who else works there. */
-  private renderProjectMode() {
-    if (projectIsGit(this.projectInfo) === false) return this.renderFolderHelp();
-    return html`${this.lab("Project as", "project-mode")}
-      <nsb-segmented
-        id="project-mode"
-        label="Project as"
-        .options=${projectModes()}
-        .value=${this.req.project_mode}
-        @change=${(e: Event) => this.set({ project_mode: eventValue(e) === "git" ? "git" : "folder", branch: null })}
-      ></nsb-segmented>
-      ${this.req.project_mode === "folder" ? this.renderFolderHelp() : this.renderBranch()}`;
+  /** The project list: another project offers its own folders and repositories. */
+  private pickProject(value: string): void {
+    if (value === NEW_PROJECT) {
+      // The field shows the project again.
+      this.requestUpdate();
+      this.addingProject = true;
+      return;
+    }
+    this.choiceTouched = false;
+    const next = choiceOf(projectAt(value, this.projects ?? []), null, this.choice);
+    this.choose(next);
+    void this.loadSetup();
   }
 
-  private renderFolderHelp() {
-    const others = workingIn(this.sandboxes, this.req.project);
-    return html`<p class="help folder ${others.length > 0 ? "note" : ""}">${folderHelp(others, projectIsGit(this.projectInfo) !== false)}</p>`;
+  /** What was changed under Works with. */
+  private change(choice: Choice): void {
+    this.choiceTouched = true;
+    this.choose(choice);
+  }
+
+  /** New project: it is the form's project then. */
+  private renderNewProject() {
+    return html`<nsb-project-dialog
+      .open=${this.addingProject}
+      @nsb-close=${(e: Event) => {
+        // Not the sheet's own.
+        e.stopPropagation();
+        this.addingProject = false;
+      }}
+      @nsb-project-saved=${(e: CustomEvent<SavedProject>) => {
+        e.stopPropagation();
+        this.addingProject = false;
+        this.projects = e.detail.projects;
+        this.pickProject(e.detail.id);
+        this.dispatchEvent(new CustomEvent("nsb-project-added", { bubbles: true, composed: true }));
+      }}
+    ></nsb-project-dialog>`;
+  }
+
+  /** Project: none, one of the known ones by name, or a new one. */
+  private renderProjectPick() {
+    return html`${this.lab("Project", "project")}
+        <nsb-select
+          id="project"
+          label="Project"
+          .options=${projectOptions(this.projects ?? [])}
+          .value=${live(this.project?.id ?? "")}
+          ?disabled=${this.busy}
+          @change=${(e: Event) => this.pickProject(eventValue(e))}
+        ></nsb-select>`;
+  }
+
+  private renderSourceList(kind: SourceKind, items: readonly Source[], chips: Readonly<Record<string, RepositoryChip>> = {}) {
+    return html`<nsb-source-list
+        id=${kind}
+        pick
+        .kind=${kind}
+        .items=${items}
+        .from=${this.projectLabel()}
+        .chips=${chips}
+        ?disabled=${this.busy}
+        @nsb-source-tick=${(e: CustomEvent<SourceTick>) => this.change(tick(this.choice, e.detail.value, e.detail.on))}
+        @nsb-source-add=${(e: CustomEvent<Source>) => this.change(add(this.choice, e.detail))}
+        @nsb-source-drop=${(e: CustomEvent<string>) => this.change(drop(this.choice, e.detail))}
+      ></nsb-source-list>`;
+  }
+
+  /** Works with: folders or Git repositories, one or more or none of them. */
+  private renderSources() {
+    const { choice } = this;
+    const others = choice.kind === "folders" ? ticked(choice).map((s) => ({ name: s.name, who: workingIn(this.sandboxes, s.value) })).filter((o) => o.who.length > 0) : [];
+    return html`${this.lab("Works with", "works-with")}
+      <nsb-segmented
+        id="works-with"
+        label="Works with"
+        .options=${WORKS_WITH}
+        .value=${choice.kind}
+        ?disabled=${this.busy}
+        @change=${(e: Event) => this.change({ ...choice, kind: eventValue(e) as SourceKind })}
+      ></nsb-segmented>
+      <p class="help sources">${helpOf(choice.kind)}</p>
+      ${this.renderSourceList(choice.kind, choice[choice.kind])}
+      ${others.map((o) => html`<p class="help folder note">${folderHelp(o.name, o.who)}</p>`)}`;
   }
 
   /** The branch of its clone (Git repo). */
@@ -891,33 +974,14 @@ export class NsbNewAgent extends LitElement {
     );
   }
 
-  /** The project: one of the known ones, another folder, or none. */
-  private renderFolder() {
-    const { project } = this.req;
-    const about = [project, this.projectInfo].filter(Boolean).join(" · ");
-    return html`${this.lab("Project", "project")}
-        <div class="pick">
-          <nsb-select
-            id="project"
-            label="Project"
-            .error=${this.projectMissing()}
-            help=${project === null ? "" : about}
-            .options=${projectOptions(this.recent.map((p) => p.path), project)}
-            .value=${live(project ?? "")}
-            @change=${(e: Event) => this.set({ project: optional(eventValue(e)) })}
-          ></nsb-select>
-          <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
-        </div>`;
-  }
-
-  /** Project, and how the agent works on it; with none, where its files are. */
+  /** Project, and what the agent works with. */
   private renderProjectGroup() {
     return this.group(
       "project",
       "",
       html`<div class="form">
-        ${this.renderFolder()}
-        ${this.req.project === null ? html`<p class="help empty">${NO_PROJECT_HELP}</p>` : this.renderProjectMode()}
+        ${this.renderProjectPick()} ${this.renderSources()}
+        ${this.req.project_mode === "git" ? this.renderBranch() : nothing}
         ${this.setupFrom ? html`<p class="help setup">${setupHelp(this.setupFrom)}</p>` : nothing}
       </div>`
     );
@@ -1047,6 +1111,7 @@ export class NsbNewAgent extends LitElement {
           : nothing}
         <nsb-icon-button label="Close" title="Close (Esc)" @click=${() => this.close()}>${barIcon("x")}</nsb-icon-button>
       </header>
+      ${this.renderNewProject()}
       <div class="body">${this.renderForm()}</div>
       ${this.renderFoot()}
     </div>`;
@@ -1063,20 +1128,24 @@ export class NsbNewAgent extends LitElement {
     const leftOut = addLineNote(addLineLeavesOut(this.req, this.option()));
     // A missing key can be set: the way there stands with the reason.
     const keys = !this.checking && this.check.errors.some((e) => e.field === "credentials");
-    return html`${this.commandNote === null
+    // The line has one folder or repository at most.
+    const whole = this.req.project !== null || ticked(this.choice).length === 0;
+    return html`${this.commandNote === null && whole
         ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button>${leftOut ? html`<p class="left-out">${leftOut}</p>` : nothing}</div>`
         : nothing}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}
       ${blockers.length > 0 && !this.error ? html`<div class="error blockers" role="alert">${blockers.map((m) => html`<p>${m}</p>`)}</div>` : nothing}
+      ${this.copying
+        ? html`<div class="cmdline note" role="status">Copying ${this.copying.name} to this computer: ${this.copyProgress?.step ?? "Connecting"}…${this.copyProgress?.percent == null ? "" : ` ${this.copyProgress.percent}%`}</div>`
+        : nothing}
       <footer>
         ${keys ? html`<nsb-button class="keys" variant="outline" @click=${() => this.openProviderKeys()}>Open Provider keys</nsb-button>` : nothing}
-        <button class="btn" @click=${() => this.close()}>Cancel</button>
+        <button class="btn" @click=${() => this.cancel()}>Cancel</button>
         <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null || this.checking} title=${invalid[0] ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
           ${this.busy ? "Launching…" : "Launch"}
         </button>
-      </footer>
-    </div>`;
+      </footer>`;
   }
 }
 

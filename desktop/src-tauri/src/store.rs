@@ -82,6 +82,10 @@ pub struct Pane {
     pub model: Option<String>,
     /// Host project path, when the sandbox mounts one.
     pub project: Option<String>,
+    /// The app's project it is of: `""` for none, `None` when `project` tells.
+    pub project_id: Option<String>,
+    /// The folders beside `project` it works in, when it has several.
+    pub folders: Vec<String>,
     /// The project clone's branch (`nanosb/<id>` by default).
     pub branch: Option<String>,
     /// The sandbox works directly in `project` (no clone, no branch):
@@ -116,6 +120,10 @@ pub struct NewPane {
     pub display_name: Option<String>,
     pub model: Option<String>,
     pub project: Option<String>,
+    /// See [`Pane::project_id`].
+    pub project_id: Option<String>,
+    /// See [`Pane::folders`].
+    pub folders: Vec<String>,
     pub branch: Option<String>,
     /// See [`Pane::folder`].
     pub folder: bool,
@@ -237,6 +245,8 @@ impl Store {
             display_name: new.display_name,
             model: new.model,
             project: new.project,
+            project_id: new.project_id,
+            folders: new.folders,
             branch: new.branch,
             folder: new.folder,
             mode: new.mode,

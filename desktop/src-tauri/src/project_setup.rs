@@ -20,6 +20,8 @@ use ts_rs::TS;
 
 use crate::entry_store::EntryPicks;
 use crate::error::ApiError;
+use crate::new_agent::NewAgentReq;
+use crate::sources::Sources;
 
 /// The file, under the app's data folder.
 pub const FILE: &str = "project-setup.json";
@@ -41,6 +43,9 @@ pub struct ProjectSetup {
     /// Secrets and Environment entries.
     #[serde(default)]
     pub picks: EntryPicks,
+    /// The folders or the repositories it started with.
+    #[serde(default)]
+    pub sources: Option<Sources>,
     #[ts(type = "number")]
     pub saved_ms: u64,
 }
@@ -116,9 +121,7 @@ pub fn save_request(
     desktop: &Path,
     project: &Path,
     sandbox: &str,
-    skills: &EntryPicks,
-    mcp: &EntryPicks,
-    picks: &EntryPicks,
+    req: &NewAgentReq,
     now_ms: u64,
 ) -> Result<(), ApiError> {
     let mut f = load(desktop);
@@ -126,9 +129,10 @@ pub fn save_request(
         key(project),
         ProjectSetup {
             sandbox: sandbox.to_string(),
-            skills: skills.clone(),
-            mcp: mcp.clone(),
-            picks: picks.clone(),
+            skills: req.skills.clone(),
+            mcp: req.mcp.clone(),
+            picks: req.picks.clone(),
+            sources: req.sources.clone(),
             saved_ms: now_ms,
         },
     );
@@ -168,6 +172,15 @@ mod tests {
         }
     }
 
+    fn req(skills: EntryPicks, mcp: EntryPicks, picks: EntryPicks) -> NewAgentReq {
+        NewAgentReq {
+            skills,
+            mcp,
+            picks,
+            ..NewAgentReq::default()
+        }
+    }
+
     #[test]
     fn a_create_saves_the_projects_setup_and_a_later_apply_replaces_one_part() {
         let dir = tempfile::tempdir().unwrap();
@@ -177,9 +190,11 @@ mod tests {
             dir.path(),
             project,
             "claude-1",
-            &picks(&["s1"], &[]),
-            &picks(&["m1"], &["m0"]),
-            &picks(&["e1"], &[]),
+            &req(
+                picks(&["s1"], &[]),
+                picks(&["m1"], &["m0"]),
+                picks(&["e1"], &[]),
+            ),
             10,
         )
         .unwrap();

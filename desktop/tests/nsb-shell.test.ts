@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapFixture, setPlatform } from "./fixtures";
 import { takeManualRestart } from "../src/runtime-actions";
 import type { ApiError } from "../src/ipc/bindings/ApiError";
-import type { ProjectSource } from "../src/ipc/bindings/ProjectSource";
+import type { ProjectEntry } from "../src/ipc/bindings/ProjectEntry";
 import type { AppBootstrap } from "../src/ipc/bindings/AppBootstrap";
 
 const boot = vi.hoisted(() => ({
@@ -22,11 +22,14 @@ const boot = vi.hoisted(() => ({
   /** `runtime_info`'s `fresh` argument, per call. */
   infoFresh: [] as boolean[],
   /** The known projects. */
-  projects: [] as { path: string; name: string; branch: string | null; exists: boolean; sources: ProjectSource[]; last_used_ms: number }[],
+  projects: [] as ProjectEntry[],
   onRuntimeState: null as ((s: unknown) => void) | null,
   /** `runtime_files`: the missing runtime files (none by default). */
   files: { problems: [], fix: "", can_repair: false } as Record<string, unknown>
 }));
+
+/** A project that is one folder. */
+const known = (path: string, last_used_ms: number): ProjectEntry => ({ id: path, name: path.split("/").pop() ?? path, folders: [{ path, exists: true, git: true, address: null, branch: "main" }], repositories: [], last_used_ms });
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => boot.dialog }));
 
@@ -78,7 +81,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return 1;
     },
     paneChangedFiles: async () => [],
-    recentProjects: async () => [{ path: "/Users/me/code/app", last_used_ms: Date.now() - 2 * 3_600_000 }],
     agentsCatalog: async () => [],
     agentAddCommand: async () => "/add claude",
     projectStatus: async () => "git, clean",
@@ -86,8 +88,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paletteComplete: async () => [],
     projectCurrent: async () => boot.project,
     projectsList: async () => boot.projects,
-    projectAdd: async (path: string) => (boot.projects = [{ path, name: path.split("/").pop() ?? path, branch: null, exists: true, sources: [], last_used_ms: 1 }, ...boot.projects]),
-    projectForget: async (path: string) => (boot.projects = boot.projects.filter((p) => p.path !== path)),
+    projectAdd: async (path: string) => (boot.projects = [known(path, 1), ...boot.projects]),
+    projectForget: async (path: string) => (boot.projects = boot.projects.filter((p) => p.id !== path)),
     projectSelect: async (path: string | null) => {
       boot.selected.push(path);
       if (path === "/gone") throw { code: "NotFound", message: "no such directory: /gone" };
@@ -162,6 +164,7 @@ describe("nsb-shell", () => {
     setPlatform("mac");
     // Forget an earlier test's manual Restart / Repair (its toast window).
     takeManualRestart(Number.NEGATIVE_INFINITY);
+    boot.projects = [known("/Users/me/code/app", Date.now() - 2 * 3_600_000)];
     // A runtime that answers: no sandbox, no other client.
     boot.info = { running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null };
   });
@@ -496,8 +499,8 @@ describe("nsb-shell", () => {
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
     el.sandboxes = [
-      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} },
-      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} }
+      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: null, labels: {} },
+      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: null, labels: {} }
     ];
     await el.updateComplete;
     await (rail as unknown as { updateComplete: Promise<boolean> }).updateComplete;
@@ -820,7 +823,7 @@ describe("nsb-shell", () => {
         overdue: false, saving_bytes: null, ends_with_run: null,
         exit_code: null,
         ports: [],
-        project: "/p/app",
+        project_id: null, folders: [], project: "/p/app",
         branch: "nanosb/a3f9c1",
         started_at_ms: null,
         labels: {}
@@ -833,7 +836,7 @@ describe("nsb-shell", () => {
       ?.dispatchEvent(new CustomEvent("nsb-open-terminal", { detail: { name: "claude-a" }, bubbles: true, composed: true }));
     await vi.waitFor(() => expect(el.view).toBe("workspace"));
     expect(boot.attached).toEqual([
-      { sandbox: "claude-a", agent: "claude", model: "opus-4", project: "/p/app", branch: "nanosb/a3f9c1" }
+      { sandbox: "claude-a", agent: "claude", model: "opus-4", project: "/p/app", branch: "nanosb/a3f9c1", project_id: null, folders: [] }
     ]);
     el.remove();
   });
@@ -855,6 +858,8 @@ describe("nsb-shell", () => {
           display_name: null,
           model: null,
           project: null,
+          project_id: null,
+          folders: [],
           branch: null,
           mode: "Interactive",
           status: { kind: "Connected" }

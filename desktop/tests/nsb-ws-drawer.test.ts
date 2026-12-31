@@ -25,7 +25,7 @@ const PANE: Pane = {
   agent: "claude",
   display_name: null,
   model: "opus-4",
-  project: "/Users/me/code/examples",
+  project_id: null, folders: [], project: "/Users/me/code/examples",
   branch: "nanosb/3cf31efa",
   folder: false,
   mode: "Interactive",
@@ -44,7 +44,7 @@ const ROW: SandboxRow = {
   overdue: false, saving_bytes: null, ends_with_run: null,
   exit_code: null,
   ports: [],
-  project: "/Users/me/code/examples",
+  project_id: null, folders: [], project: "/Users/me/code/examples",
   branch: "nanosb/3cf31efa",
   started_at_ms: 1_000_000,
   labels: {}

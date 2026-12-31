@@ -6,7 +6,7 @@ import type { Given } from "./ipc/bindings/Given";
 import type { SandboxArtifact } from "./ipc/bindings/SandboxArtifact";
 import { count, listNames, type Noun } from "./bulk";
 import { fileSize } from "./drawer";
-import { projectName } from "./new-agent";
+import { projectName } from "./projects";
 
 export const ARTIFACT: Noun = ["file", "files"];
 

@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { ProjectNames, projectName, projectOf } from "../projects";
 import { notify, notifyText, type NotifyOptions } from "../notices";
 import { notifyError } from "../errors";
 import { REMOVING_EVENT, type RemovingDetail } from "../quit-guard";
@@ -179,6 +180,9 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
  * tabs never closes or reopens a session. Only a kill removes one.
  */
 export class NsbWorkspace extends LitElement {
+  /** Draws again when a project is renamed. */
+  protected readonly names = new ProjectNames(this);
+
   static properties = {
     snapshot: { attribute: false },
     active: { type: Boolean },
@@ -335,7 +339,8 @@ export class NsbWorkspace extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     this.flushFocus();
     if (!changed.has("snapshot") && !changed.has("project") && !changed.has("drawer")) return;
-    const project = this.focusedPane()?.project ?? null;
+    const pane = this.focusedPane();
+    const project = pane ? projectOf({ ...pane, name: pane.sandbox }) : null;
     if (project !== this.reportedProject) {
       this.reportedProject = project;
       this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
@@ -913,7 +918,7 @@ export class NsbWorkspace extends LitElement {
         }
       )}
       ${view.panes.length === 0
-        ? html`<p class="none">No panes in ${this.project?.split("/").pop()}. Choose All projects in the title line to see all ${snap.panes.length}.</p>`
+        ? html`<p class="none">No panes in ${projectName(this.project ?? "")}. Choose All projects in the title line to see all ${snap.panes.length}.</p>`
         : nothing}
     </div>`;
   }

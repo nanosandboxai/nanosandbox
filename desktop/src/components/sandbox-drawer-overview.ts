@@ -8,6 +8,7 @@ import "@nanosandbox/ui/sparkline";
 import "@nanosandbox/ui/tooltip";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
+import { projectName, projectOf } from "../projects";
 import { boxSizing } from "../styles/shared";
 import { logsRecent, sandboxDetails } from "../ipc/client";
 import type { LastRun } from "../ipc/bindings/LastRun";
@@ -397,25 +398,30 @@ export class NsbSandboxOverview extends LitElement {
     </section>`;
   }
 
+  /** The project's name, then the folders it works in, or the one it was cloned from. */
   private renderProject(row: SandboxRow) {
-    const project = row.project;
-    if (!project) return nothing;
-    const short = tilde(project, this.details?.home ?? null);
+    const project = projectOf(row);
+    const folders = row.folders.length > 0 ? row.folders : row.project ? [row.project] : [];
     const workdir = this.details?.workdir ?? null;
-    return html`<dt class="cap">Project</dt>
-      <dd class="proj">
-        <nsb-tooltip class="cpt" text="${project} · Click to copy" wrap>
-          <button class="cpy" aria-label="Copy ${project}" @click=${() => void this.copyPath(project)}>
-            <span class="mono">${short}</span>${barIcon("copy")}
-          </button>
-        </nsb-tooltip>
-        ${row.branch || workdir
-          ? html`<div class="pl2">
-              ${row.branch ? html`<nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip>` : nothing}
-              ${workdir ? html`<span class="m">mounted at</span><span class="mono" title=${workdir}>${workdir}</span>` : nothing}
-            </div>`
-          : nothing}
-      </dd>`;
+    return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
+      ${folders.length > 0
+        ? html`<dt class="cap">${folders.length > 1 ? "Folders" : "Folder"}</dt>
+            <dd class="proj">
+              ${folders.map(
+                (path) => html`<nsb-tooltip class="cpt" text="${path} · Click to copy" wrap>
+                  <button class="cpy" aria-label="Copy ${path}" @click=${() => void this.copyPath(path)}>
+                    <span class="mono">${tilde(path, this.details?.home ?? null)}</span>${barIcon("copy")}
+                  </button>
+                </nsb-tooltip>`
+              )}
+              ${row.branch || workdir
+                ? html`<div class="pl2">
+                    ${row.branch ? html`<nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip>` : nothing}
+                    ${workdir ? html`<span class="m">mounted at</span><span class="mono" title=${workdir}>${workdir}</span>` : nothing}
+                  </div>`
+                : nothing}
+            </dd>`
+        : nothing}`;
   }
 
   private renderDetails(row: SandboxRow) {

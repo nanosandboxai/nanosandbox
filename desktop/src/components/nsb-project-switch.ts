@@ -4,7 +4,7 @@ import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectPills, toApiError } from "../ipc/client";
-import { projectName } from "../projects";
+import { ProjectNames, projectName } from "../projects";
 import { barIcon, barIconStyles } from "./icons";
 import { projectDetail, sandboxCounts, type ProjectMenuItem } from "./nsb-project-menu";
 import { toolbarStyles } from "./toolbar.styles";
@@ -33,6 +33,8 @@ export function menuItems(paths: readonly string[], branches: ReadonlyMap<string
  * `nsb-select-project` (detail: path, or null for all) and `nsb-open-folder`.
  */
 export class NsbProjectSwitch extends LitElement {
+  protected readonly names = new ProjectNames(this);
+
   static properties = {
     pill: { attribute: false },
     recent: { attribute: false },
@@ -161,7 +163,7 @@ export class NsbProjectSwitch extends LitElement {
         title=${pill ? pill.path : "Show the panes of every project"}
         @click=${() => void this.toggleMenu()}
       >
-        <b>${pill ? pill.name : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}
+        <b>${pill ? projectName(pill.path) : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}
       </button>
       ${this.renderMenu()}`;
   }

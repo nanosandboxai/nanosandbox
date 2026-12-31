@@ -536,6 +536,15 @@ pub enum HomeVolume {
     Off,
 }
 
+/// What a home volume belongs to, when that is not the project's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeOwner {
+    /// What it is found by again: a folder, or a name of the caller's.
+    pub id: String,
+    /// What a new volume is named after.
+    pub name: String,
+}
+
 /// Agent-enriched sandbox configuration.
 ///
 /// Wraps the runtime's `SandboxConfig` with agent-specific fields.
@@ -590,6 +599,9 @@ pub struct AgentSandboxConfig {
     /// The home of a new sandbox of a project.
     #[serde(default)]
     pub home_volume: HomeVolume,
+    /// Whose home that is; `None`: that of the project's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_owner: Option<HomeOwner>,
 }
 
 impl Default for AgentSandboxConfig {
@@ -612,6 +624,7 @@ impl Default for AgentSandboxConfig {
             resume_session_id: None,
             agent_config: HashMap::new(),
             home_volume: HomeVolume::default(),
+            home_owner: None,
         }
     }
 }

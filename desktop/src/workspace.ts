@@ -1,6 +1,7 @@
 // Pure helpers for the Workspace view (no DOM, no IPC).
 import type { Pane } from "./ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "./ipc/bindings/WorkspaceSnapshot";
+import { projectOf } from "./projects";
 import { appKey, isMac, type Overrides } from "./keymap";
 
 export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" };
@@ -130,7 +131,7 @@ function sameProject(a: string | null, b: string): boolean {
  */
 export function projectView(snap: WorkspaceSnapshot, project: string | null): WorkspaceSnapshot {
   if (project === null) return snap;
-  const panes = snap.panes.filter((p) => sameProject(p.project, project));
+  const panes = snap.panes.filter((p) => sameProject(projectOf({ ...p, name: p.sandbox }), project));
   const ids = new Set(panes.map((p) => p.id));
   const zoomed = snap.zoomed !== null && ids.has(snap.zoomed) ? snap.zoomed : null;
   const hidden = snap.hidden.filter((id) => ids.has(id));

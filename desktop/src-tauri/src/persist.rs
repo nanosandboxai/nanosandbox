@@ -305,6 +305,12 @@ pub struct PersistedPane {
     /// Host project path, when the sandbox mounts one.
     #[serde(default)]
     pub project: Option<String>,
+    /// See [`crate::store::Pane::project_id`]. Additive, like the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// See [`crate::store::Pane::folders`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     #[serde(default)]
     pub branch: Option<String>,
     /// The sandbox works directly in `project` (no clone); older files read
@@ -889,6 +895,7 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
         |line| eprintln!("nanosb-desktop: {}", line.replace('\n', " · ")),
     );
     projects.extend(read_recent_projects(&desktop_dir(home).join(RECENT_FILE)));
+    projects.extend(crate::project_list::cloned_from(home));
     let mut referenced = ws.referenced_clones();
     let sandboxes_root = home.join("sandboxes");
     // Evidence 1: panes whose sandbox the runtime said does not exist (and
@@ -928,6 +935,8 @@ mod tests {
 
     fn pane(id: u32, sandbox: &str) -> PersistedPane {
         PersistedPane {
+            project_id: None,
+            folders: Vec::new(),
             id,
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
@@ -1186,6 +1195,8 @@ mod tests {
         };
         let ws = Workspace::default();
         let new_pane = |sandbox: &str| NewPane {
+            project_id: None,
+            folders: Vec::new(),
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
             display_name: None,

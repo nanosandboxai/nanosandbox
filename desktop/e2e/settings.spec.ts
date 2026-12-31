@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { addSource, openScreen } from "./support/app";
 import { appIsMac } from "./support/keys";
 
 /** Open Settings on `section` (the page remembers the last one per viewer). */
@@ -58,14 +58,14 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // "Ask": the title bar's project is still used when one is selected.
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
   // Overriding in the sheet leaves the saved defaults alone.
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
+  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
 });
 

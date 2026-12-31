@@ -190,7 +190,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: "nanosb/a3f9c1",
     started_at_ms: NOW - 14 * 60_000,
     labels: {},
@@ -729,7 +729,8 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
         ["Stopped", "Today 10:30"],
         ["Exit code", "0"]
       ]);
-      expect(t).toContain("Project ~/devdone-labs/nanosandbox/examples");
+      expect(t).toMatch(/Project ?examples/);
+      expect(t).toContain("Folder ~/devdone-labs/nanosandbox/examples");
       expect(overview.shadowRoot?.querySelector(".pl2")?.textContent?.replace(/\s+/g, " ").trim()).toBe("⎇ nanosb/e4b7a2 mounted at/home/developer/examples");
       expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/me/devdone-labs/nanosandbox/examples · Click to copy");
       expect(t).toContain("Resources Standard · 2 vCPU · 4 GB · no timeout");

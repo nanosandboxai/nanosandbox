@@ -139,7 +139,8 @@ fn again(
     }
     if used.is_none() {
         // The project's own home can be promised to a sandbox that starts.
-        match plan(&config.sandbox, HomeVolume::Auto, volumes, sandboxes) {
+        let owner = config.home_owner.as_ref();
+        match plan(&config.sandbox, HomeVolume::Auto, owner, volumes, sandboxes) {
             Ok(Some(home)) if home.volume == volume => match home.claim(volumes) {
                 Ok(claim) => return Ok(Some(claim)),
                 Err(e) => match HomeInUse::of(&e) {

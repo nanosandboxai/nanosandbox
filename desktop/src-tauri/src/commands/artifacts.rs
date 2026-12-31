@@ -191,7 +191,9 @@ pub fn gives(
     picks: &ArtifactPicks,
     project: Option<&str>,
 ) -> (Vec<Give>, Vec<String>) {
-    let mut out: Vec<Give> = artifact_store::effective(library, picks, project)
+    // (One from before may say its folder.)
+    let project = project.map(|p| crate::project_list::id_of(home, p));
+    let mut out: Vec<Give> = artifact_store::effective(library, picks, project.as_deref())
         .into_iter()
         .map(|e| Give::library(home, e))
         .collect();

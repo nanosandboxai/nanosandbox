@@ -23,7 +23,7 @@ import type { VolumeRow } from "../ipc/bindings/VolumeRow";
 import type { VolumeVersion } from "../ipc/bindings/VolumeVersion";
 import { lastSaved, sizeQuota, volumeBacking, volumeSummary } from "../drawer";
 import { ago } from "../format";
-import { projectName } from "../new-agent";
+import { ProjectNames, projectName } from "../projects";
 import { drawerStyles } from "./drawer.styles";
 import { BAR_ICONS, barIcon, kitIcon } from "./icons";
 import "@nanosandbox/ui/banner";
@@ -171,6 +171,9 @@ function sandboxKey(rows: readonly SandboxRow[]): string {
  * without `shared_volumes` shows the rest and says so.
  */
 export class NsbVolumes extends LitElement {
+  /** Draws again when a project is renamed. */
+  protected readonly names = new ProjectNames(this);
+
   static properties = {
     capabilities: { attribute: false },
     sandboxes: { attribute: false },

@@ -155,21 +155,22 @@ arrow keys and Enter, or Esc to close it. With a project selected, the
 Workspace shows only that project's panes (the others keep running) and
 New sandbox starts in it. The choice is remembered.
 
-### Projects from a Git repository
+### Projects
 
-**Add project** (on the Projects page, or the plus next to Projects in the menu)
-adds a folder on this computer or a Git repository. For a repository, type its
-https or ssh address and, if you want, a branch. The app keeps a copy on this
-computer and uses the Git sign-in you already have: if `git clone` works in a
-terminal, it works here. Each new sandbox starts from the newest state of the
-branch and works in its own clone.
+A project keeps the sandboxes of one piece of work together. It has a name and, if you want, a list of folders on this
+computer and a list of Git repositories. Only the name is needed: the lists are what the launch form offers you, and
+you choose from them for each sandbox.
 
-A project made this way can hold several repositories: press the fork button of
-its row on the Projects page, then **Add repository**. Each new sandbox gets a
-clone of each, in a folder of its own. Before the second repository, remove the
-project's sandboxes, because its folder changes; sandboxes you make after that
-don't get in the way of a third one. In the same list, × removes a repository
-and deletes the app's copy, unless it has work that is only on this computer.
+- **New project** is on the Projects page, the plus next to Projects in the menu, and in the launch form.
+- Click a project on the page to see its folders, repositories and sandboxes, to **edit** or **delete** it, or to
+  launch an agent in it. Changes apply to new sandboxes only.
+- Deleting a project never touches your folders or repositories. Delete its sandboxes first.
+- **Uncategorized** is the sandboxes without a project.
+
+To add a Git repository, paste its https or ssh address, or choose from the list: your repositories on GitHub (when
+GitHub's `gh` is signed in on this computer) and the ones on this computer. A chip next to the name says **Public**, **Private** or
+**On this Mac**. The app uses the Git sign-in you already have: if `git clone` works in a terminal, it works here. The first
+sandbox with a repository copies it to this computer, and each later one starts from its newest state.
 
 ### Toolbar
 
@@ -369,8 +370,8 @@ one — Google ended its sign-in for personal Google accounts on 2026-06-18 —
 or `GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI); with either, Gemini starts
 without its auth menu.
 When you pick a project, the Skills, MCP servers and Secrets & variables
-groups start ticked as the last sandbox of that project had them (the line
-under Project says so); this setup is kept after you kill or remove a sandbox.
+groups, and the folders or repositories, start ticked as the last sandbox of that project had them (a line
+says so); this setup is kept after you kill or remove a sandbox.
 
 A new sandbox starts with the files, tools and conversations that the last sandbox of the project left in its home folder. While another
 sandbox uses them, the new one gets a copy.
@@ -401,10 +402,11 @@ something the `/add` line can't say (the size, picked secrets and
 variables), a line under it names what is left out; the line can still be
 copied.
 
-Pick a **Project** you used before, click **Choose folder** for another folder, or take **No project**. Without a project the agent works in
-a new folder that Nanosandbox makes for it, `~/.nanosandbox/uncategorized/<sandbox name>`, and the sandbox is listed under
-**Uncategorized**. That folder stays when you delete the sandbox. The home folder itself, a sandbox's own working copy (under
-`~/.nanosandbox/clones`) and a folder the app can't read each say why under **Project**, and Launch waits.
+Pick a **Project** by its name, make a **New project**, or take **No project**: the sandbox is then listed under
+**Uncategorized**. Under **Works with**, choose **Folders** or **Git repositories** and tick what this sandbox starts with. **Add
+folder** and **Add repository** add one only for this sandbox; the project stays as it is. Tick none to start empty: the agent then works
+in a new folder, `~/.nanosandbox/uncategorized/<sandbox name>`, which stays when you delete the sandbox. The home folder itself, a
+sandbox's own working copy (under `~/.nanosandbox/clones`) and a folder the app can't read each say why and aren't added.
 
 Before **Launch**, the form also tells you what the app would refuse, in the
 same words: a sandbox name already in use (also from `/add --name`), a branch
@@ -416,15 +418,13 @@ the running sandboxes leave free gets a note too; neither stops Launch.
 `/add` in the ⌘K palette on a folder that is not a git repository works in
 the folder directly, as in the TUI, and a notification says so.
 
-For a git repository, **Project as** says how the agent works on it:
-
-- **Folder** (picked when the form opens) — the agent edits the files in your folder directly: nothing is
+- **Folders** — the agent edits the files in your folders directly, one or more: nothing is
   copied and there is no branch to review. Two sandboxes that use the same folder change the same files; the form says so when one already
-  works there. Killing or recreating the sandbox
-  never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
+  works there. With several folders, the agent starts where it finds each of them by name. Killing or recreating the sandbox
+  never touches a folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the form shows no `/add` line.
-- **Git repo** — the agent works in its own copy (a git clone) on its own
-  `nanosb/<id>` branch, which you review, sync and apply: your folder changes
+- **Git repositories** — the agent works in its own copy (a git clone) on its own
+  `nanosb/<id>` branch, which you review, sync and apply: your repository changes
   only through `/sync` or `/apply`. Pick this to run several agents on one project.
   The files in the copy have the line ends they have in git (LF, unless
   `.gitattributes` says otherwise), so `git status` in the sandbox starts empty.

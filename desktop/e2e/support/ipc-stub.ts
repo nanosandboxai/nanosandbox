@@ -297,17 +297,17 @@ function allSandboxes(now: number): SandboxRow[] {
       agent: "claude",
       model: "opus-4",
       state: "running",
-      project: PROJECT,
+      project_id: null, folders: [], project: PROJECT,
       branch: "nanosb/a3f9c1",
       started_at_ms: ago(14 * 60_000),
       // As the core reads them (the drawer's folded Labels).
       labels: { "nanosb.agent": "claude", "nanosb.model": "opus-4", "nanosb.project": PROJECT, "nanosb.branch": "nanosb/a3f9c1" }
     },
-    { ...base, name: "codex-7be210", image: "ghcr.io/nanosandboxai/codex:latest", agent: "codex", model: "gpt-5", state: "running", project: PROJECT, branch: "nanosb/7be210", started_at_ms: ago(9 * 60_000) },
-    { ...base, name: "goose-c41d08", image: "ghcr.io/nanosandboxai/goose:1.12", agent: "goose", model: "sonnet", state: "starting", project: PROJECT, branch: "nanosb/c41d08", started_at_ms: ago(2_000) },
-    { ...base, name: "opencode-91aa4e", image: "ghcr.io/nanosandboxai/opencode:latest", agent: "opencode", model: null, state: "stopped", exit_code: 0, project: PROJECT, started_at_ms: ago(30 * 60_000) },
-    { ...base, name: "web-preview", image: "node:22-alpine", agent: null, model: null, state: "running", ports: ["3000→3000"], started_at_ms: ago(2 * 3_600_000) },
-    { ...base, name: "pg-test", image: "postgres:17", agent: null, model: null, state: "running", ports: ["5432→5432"], started_at_ms: ago(2 * 3_600_000) }
+    { ...base, name: "codex-7be210", image: "ghcr.io/nanosandboxai/codex:latest", agent: "codex", model: "gpt-5", state: "running", project_id: null, folders: [], project: PROJECT, branch: "nanosb/7be210", started_at_ms: ago(9 * 60_000) },
+    { ...base, name: "goose-c41d08", image: "ghcr.io/nanosandboxai/goose:1.12", agent: "goose", model: "sonnet", state: "starting", project_id: null, folders: [], project: PROJECT, branch: "nanosb/c41d08", started_at_ms: ago(2_000) },
+    { ...base, name: "opencode-91aa4e", image: "ghcr.io/nanosandboxai/opencode:latest", agent: "opencode", model: null, state: "stopped", exit_code: 0, project_id: null, folders: [], project: PROJECT, started_at_ms: ago(30 * 60_000) },
+    { ...base, name: "web-preview", image: "node:22-alpine", agent: null, model: null, state: "running", ports: ["3000→3000"], project_id: null, folders: [], started_at_ms: ago(2 * 3_600_000) },
+    { ...base, name: "pg-test", image: "postgres:17", agent: null, model: null, state: "running", ports: ["5432→5432"], project_id: null, folders: [], started_at_ms: ago(2 * 3_600_000) }
   ];
 }
 
@@ -336,7 +336,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     agent: null,
     display_name: null,
     model: null,
-    project: PROJECT,
+    project_id: null, folders: [], project: PROJECT,
     branch: null,
     folder: false,
     mode: "Interactive",
@@ -817,12 +817,12 @@ function agentWrites(path: string, text: string): void {
 const HOUR = 3_600_000;
 
 /**
- * `project_status`: a folder with no git repository (`…/notes`, the Folder
- * mode test), the home folder, a sandbox's clone and a file refused with
+ * `project_status`: a folder with no git repository (`…/notes` and
+ * `…/docs-site`), the home folder, a sandbox's clone and a file refused with
  * the core's Project messages, else a clean repository.
  */
 function projectStatus(project: string): string {
-  if (project.endsWith("/notes")) return "no git";
+  if (/\/(notes|docs-site)$/.test(project)) return "no git";
   if (project === "/Users/me" || project === "~") throw { code: "Conflict", message: "Choose a project folder inside your home folder, not the home folder itself" } satisfies ApiError;
   if (project.includes("/.nanosandbox/clones/")) throw { code: "Conflict", message: "This folder is a sandbox's working copy — choose the original project" } satisfies ApiError;
   if (project.endsWith("/README.md")) throw { code: "NotFound", message: "No folder at this path" } satisfies ApiError;
@@ -1766,9 +1766,9 @@ class StubBackend {
       case "project_status":
         return projectStatus(String(args.project));
       case "project_setup_get":
-        // ~/devdone-labs/webshop's last sandbox used sql-conventions and left out the default release-notes.
-        return args.project === "~/devdone-labs/webshop"
-          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, saved_ms: 0 }
+        // Web shop's last sandbox worked in one of its folders, used sql-conventions and left out the default release-notes.
+        return args.project === "web-shop"
+          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
           : null;
       case "agent_check":
         return this.check(args.req as NewAgentReq);

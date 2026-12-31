@@ -8,6 +8,8 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-new-agent";
 import { NsbNewAgent as NsbNewAgentClass } from "../src/components/nsb-new-agent";
 import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
+import type { NsbSourceList } from "../src/components/nsb-source-list";
+import type { ProjectEntry } from "../src/ipc/bindings/ProjectEntry";
 import { defaultSettings } from "../src/settings";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
@@ -41,9 +43,7 @@ function defaults(over: Partial<SandboxDefaults> = {}): SandboxDefaults {
 }
 
 /** What the faked system folder picker answers (null = cancelled). */
-let picked: string | null = null;
 /** The options the folder picker was opened with. */
-let pickerOptions: Record<string, unknown> | null = null;
 
 /** What `store_list` answers per store (none by default), and the last `agent_create` request. */
 let stores: Record<string, StoreEntry[]> = { secret: [], env: [] };
@@ -58,7 +58,7 @@ let hang = false;
 /** What `runtime_files` answers (no problem by default). */
 let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
 
-async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean"): Promise<El> {
+async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean", projects: ProjectEntry[] = []): Promise<El> {
   stubIpc({
     runtime_files: () => files,
     agents_catalog: () => CATALOG,
@@ -70,15 +70,12 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
       return 7;
-    },
-    "plugin:dialog|open": (args) => {
-      pickerOptions = (args.options ?? null) as Record<string, unknown> | null;
-      return picked;
     }
   });
   const el = document.createElement("nsb-new-agent") as El;
   el.defaults = d;
   el.initial = initial;
+  el.projects = projects;
   document.body.append(el);
   await vi.waitFor(() => expect(el.catalog.length).toBe(2));
   await el.updateComplete;
@@ -245,81 +242,58 @@ describe("missing runtime files", () => {
   });
 });
 
-describe("project as git repo or folder", () => {
+describe("what the sandbox works with", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const STATUS = (p: string) => (p.endsWith("/notes") ? "no git" : "git, clean");
-  const seg = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#project-mode") ?? null;
-  const branch = (el: El) => el.shadowRoot?.querySelector("#branch") ?? null;
-  const help = (el: El) => el.shadowRoot?.querySelector(".grp.project .form > .help")?.textContent ?? null;
+  const seg = (el: El) => q<NsbSegmented>(el, "nsb-segmented#works-with");
+  const branch = (el: El) => q(el, "#branch");
+  const list = (el: El) => q<NsbSourceList>(el, "nsb-source-list")!;
+  const folder = (path: string) => ({ path, exists: true, git: false, address: null, branch: null });
+  const app = { id: "/code/app", name: "app", folders: [folder("/code/app")], repositories: [], last_used_ms: 0 };
+  const shop = { id: "shop", name: "Web shop", folders: [folder("/a/web"), folder("/a/api")], repositories: [{ address: "https://h.io/a/one.git", name: "a/one", copy: "/n/projects/one" }], last_used_ms: 0 };
+  const pick = async (el: El, id: string) => {
+    q(el, "#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: id } }));
+    await el.updateComplete;
+  };
 
-  it("a_project_starts_as_a_folder_and_a_clone_is_picked_by_hand", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    await el.updateComplete;
-    expect(seg(el)?.options.map((o) => o.label)).toEqual(["Folder", "Git repo"]);
-    expect([seg(el)?.value, el.req.project_mode]).toEqual(["folder", "folder"]);
+  it("a_project_starts_with_its_one_folder_and_repositories_are_switched_to", async () => {
+    const el = await mount(defaults(), { project: "/code/app" }, () => "git, clean", [app, shop]);
+    expect(seg(el)?.options.map((o) => o.label)).toEqual(["Folders", "Git repositories"]);
+    expect([seg(el)?.value, el.req.project, el.req.project_mode]).toEqual(["folders", "/code/app", "folder"]);
     expect(branch(el)).toBeNull();
-    expect(help(el)).toBe("The agent changes the files in this folder directly.");
-    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "git" } }));
+    expect(q(el, ".help.sources")?.textContent).toBe("The agent changes these files directly. Choose one or more, or none to start empty.");
+    await pick(el, "shop");
+    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "repositories" } }));
     await el.updateComplete;
-    expect(el.req.project_mode).toBe("git");
+    expect(el.req).toMatchObject({ project_mode: "git", sources: { project: "shop", folders: [], repositories: [{ address: "https://h.io/a/one.git", branch: null }] } });
     expect(branch(el)).not.toBeNull();
-    // Another project is a folder again.
-    el.shadowRoot?.querySelector("#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
-    await el.updateComplete;
-    expect(el.req).toMatchObject({ project: "/code/other", project_mode: "folder", branch: null });
+    // Another project starts with its own again.
+    await pick(el, "/code/app");
+    expect(el.req).toMatchObject({ project: "/code/app", project_mode: "folder", branch: null });
   });
 
-  it("a_folder_that_is_not_a_git_repository_has_no_choice", async () => {
-    const el = await mount(defaults(), { project: "/home/me/notes", project_mode: "git" }, STATUS);
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
+  it("several_folders_and_one_only_for_this_sandbox", async () => {
+    const el = await mount(defaults(), { project: "shop" }, () => "git, clean", [app, shop]);
+    expect(el.req.sources).toEqual({ project: "shop", folders: [], repositories: [] });
+    for (const value of ["/a/web", "/a/api"]) list(el).dispatchEvent(new CustomEvent("nsb-source-tick", { detail: { value, on: true } }));
+    list(el).dispatchEvent(new CustomEvent("nsb-source-add", { detail: { value: "/me/notes", name: "notes", ticked: true, own: true, off: null, copy: null } }));
     await el.updateComplete;
-    expect(seg(el)).toBeNull();
-    expect(branch(el)).toBeNull();
-    expect(help(el)).toBe("The agent changes the files in this folder directly.");
-  });
-
-  it("choose_folder_fills_project_and_runs_the_same_checks", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    const button = el.shadowRoot?.querySelector<HTMLElement>(".pick nsb-button");
-    expect(button?.textContent?.trim()).toBe("Choose folder");
-    picked = "/home/me/notes";
-    button?.click();
-    await vi.waitFor(() => expect(el.req.project).toBe("/home/me/notes"));
-    expect(pickerOptions).toMatchObject({ directory: true, multiple: false, defaultPath: "/code/app" });
-    await vi.waitFor(() => expect(el.projectInfo).toBe("no git"));
-    await el.updateComplete;
-    // It is one of the choices now.
-    expect(q<NsbSelect>(el, "#project")?.value).toBe("/home/me/notes");
-    expect(q<NsbSelect>(el, "#project")?.options.map((o) => o.label)).toEqual(["No project", "notes"]);
-    // Cancelled: nothing changes.
-    picked = null;
-    button?.click();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(el.req.project).toBe("/home/me/notes");
+    expect(el.req).toMatchObject({ project: null, project_mode: "folder", sources: { project: "shop", folders: ["/a/web", "/a/api", "/me/notes"], repositories: [] } });
+    list(el).dispatchEvent(new CustomEvent("nsb-source-drop", { detail: "/me/notes" }));
+    expect(el.req.sources?.folders).toEqual(["/a/web", "/a/api"]);
   });
 
   it("no_project_is_always_a_choice", async () => {
-    const el = await mount(defaults(), { project: "/code/app", branch: "fix" }, STATUS);
+    const el = await mount(defaults(), { project: "/code/app", branch: "fix" }, () => "git, clean", [app]);
     // A branch means a clone.
     expect(el.req.project_mode).toBe("git");
-    q(el, "#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: "" } }));
+    await pick(el, "");
+    for (const s of list(el).items) list(el).dispatchEvent(new CustomEvent("nsb-source-drop", { detail: s.value }));
     await el.updateComplete;
-    expect(el.req).toMatchObject({ project: null, branch: null });
-    expect(seg(el)).toBeNull();
+    expect(el.req).toMatchObject({ project: null, branch: null, sources: { project: null, folders: [], repositories: [] } });
     expect(branch(el)).toBeNull();
-    expect(q(el, ".help.empty")?.textContent).toContain("Uncategorized");
     expect(el.fieldErrors()).toEqual([]);
-    const again = await mount(defaults(), { project: null }, STATUS);
+    const again = await mount(defaults(), { project: null });
     expect(q<NsbSelect>(again, "#project")?.value).toBe("");
-  });
-
-  it("a_prefilled_folder_mode_is_kept", async () => {
-    const el = await mount(defaults(), { project: "/code/app", project_mode: "folder" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    await el.updateComplete;
-    expect(el.req.project_mode).toBe("folder");
-    expect(branch(el)).toBeNull();
   });
 });
 
@@ -374,27 +348,13 @@ describe("checks before create", () => {
     stores = { secret: [], env: [] };
   });
 
-  it("the_project_folders_reason_shows_under_project_and_blocks_create", async () => {
-    const home = "Choose a project folder inside your home folder, not the home folder itself";
-    const clone = "This folder is a sandbox's working copy — choose the original project";
-    const status = (p: string) => {
-      if (p === "/Users/me") throw { code: "Conflict", message: home };
-      if (p.includes("/clones/")) throw { code: "Conflict", message: clone };
-      if (p === "/etc/hosts") throw { code: "NotFound", message: "No folder at this path" };
-      return "git, clean";
-    };
-    for (const [project, msg] of [
-      ["/Users/me", home],
-      ["/Users/me/.nanosandbox/clones/abc/claude-1", clone],
-      ["/etc/hosts", "No folder at this path"]
-    ]) {
-      const el = await mount(defaults(), { project }, status);
-      await vi.waitFor(() => expect(el.fieldErrors()).toContain(`Project: ${msg}`));
-      await el.updateComplete;
-      expect(field<NsbCombobox>(el, "nsb-select#project")?.error).toBe(msg);
-      expect(create(el)?.disabled).toBe(true);
-      expect(create(el)?.title).toBe(`Project: ${msg}`);
-    }
+  it("a_folder_that_cant_be_used_blocks_create", async () => {
+    check = { errors: [{ field: "sources", message: "No folder at /code/gone" }], notes: [] };
+    const el = await mount(defaults(), { project: "/code/gone" });
+    await vi.waitFor(() => expect(el.blockers()).toEqual(["No folder at /code/gone"]));
+    await el.updateComplete;
+    expect(create(el)?.disabled).toBe(true);
+    expect(create(el)?.title).toBe("No folder at /code/gone");
   });
 
   it("a_branch_in_use_blocks_create_and_an_existing_branch_gets_a_note", async () => {
@@ -570,26 +530,6 @@ describe("sheet behaviour (phase 1)", () => {
     expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("new branch, named automatically");
   });
 
-  it("project_ask_starts_with_no_project_even_with_recent_ones", async () => {
-    stubIpc({ agents_catalog: () => CATALOG, agent_add_command: () => "/add", agent_check: () => check, store_list: () => ({ entries: [], store: "s" }), runtime_files: () => files });
-    const make = (project: "ask" | "last_used") => {
-      const el = document.createElement("nsb-new-agent") as El;
-      el.defaults = defaults({ project });
-      el.recent = [{ path: "/code/recent", last_used_ms: 1 }];
-      document.body.append(el);
-      return el;
-    };
-    const ask = make("ask");
-    const last = make("last_used");
-    try {
-      expect(ask.req.project).toBeNull();
-      expect(last.req.project).toBe("/code/recent");
-    } finally {
-      ask.remove();
-      last.remove();
-    }
-  });
-
   it("the_add_line_names_what_it_leaves_out_and_copy_still_works", async () => {
     const el = await mount(defaults());
     await vi.waitFor(() => expect(el.command).toBe("/add"));
@@ -690,7 +630,7 @@ describe("layout in titled groups (phase 3)", () => {
     expect(titles).toEqual(["What it gets", "Secrets & variables"]);
     // The fields, in the web app's order.
     const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
-    expect(labels).toEqual(["Project", "Project as", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
+    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
     // Skills and MCP servers have one title each: their picker's, on the Add button's line.
     for (const [sec, tag, title, add] of [["skills", "nsb-skill-picker", "Skills", "Add skills"], ["mcp", "nsb-mcp-picker", "MCP servers", "Add servers"]] as const) {
       const head = q(el, `section.grp.gets .${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");

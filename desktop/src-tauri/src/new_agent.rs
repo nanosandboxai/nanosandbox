@@ -27,6 +27,7 @@ use crate::error::{ApiError, ApiErrorCode};
 use crate::git_project;
 use crate::home_volume::{HomeCheck, HomeChoice, HomeInUse};
 use crate::settings_store::CustomKey;
+use crate::sources::{self, Sources};
 use crate::startup::StartupProgress;
 use crate::store::{NewPane, PaneMode, PaneStatus};
 
@@ -98,6 +99,11 @@ pub struct NewAgentReq {
     /// The home of a sandbox with a project. Not expressible in `/add`.
     #[serde(default)]
     pub home_volume: HomeChoice,
+    /// What the launch form chose, and its project ([`crate::sources`], which settles
+    /// `project`, `project_mode` and `branch` from it). `None`: another caller, or a
+    /// request from before. Not expressible in `/add`.
+    #[serde(default)]
+    pub sources: Option<Sources>,
 }
 
 impl NewAgentReq {
@@ -221,6 +227,7 @@ impl NewAgentReq {
             tag,
             run_as_root,
             home_volume: HomeChoice::Copy,
+            sources: None,
         })
     }
 
@@ -716,6 +723,8 @@ pub fn add_folder_notice(folder: &Path) -> String {
 pub enum CheckField {
     Name,
     Branch,
+    /// The folders or repositories it starts with.
+    Sources,
     Cpus,
     Memory,
     EnvFile,
@@ -817,6 +826,11 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     }
     let name = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let name = name.map_or_else(|| generate_name(&req.agent), str::to_string);
+    let home = nanosb_host::supervisor::nanosb_home();
+    if let Err(e) = sources::check(req, &home) {
+        out.errors.push(msg(CheckField::Sources, e.message));
+    }
+    let req = &sources::planned(req, &home, &name);
     let dir = nanosb_protocol::dir_of(ctx.sandboxes_root, &name);
     match crate::home_volume::check(&mut base_config(req, &name), &dir, ctx.volumes, ctx.panes) {
         Ok(home) => out.home = home,
@@ -1031,8 +1045,21 @@ fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
         // deploy plan then mounts the project path itself read-write.
         config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
     }
+    // Several folders: each in the sandbox's own one, under its name.
+    let several = req.several_folders();
+    if let Some(at) = config
+        .sandbox
+        .project
+        .as_ref()
+        .map(|p| p.mount_point.clone())
+    {
+        let named = several.iter().zip(sources::names(&several));
+        let mounts = named.map(|(f, name)| sandbox::Mount::virtiofs(f, format!("{at}/{name}")));
+        config.sandbox.mounts.extend(mounts);
+    }
     config.agent_type = agent.parse::<sandbox::AgentType>().ok();
     config.home_volume = req.home_volume.into();
+    config.home_owner = home_owner(req);
     // A custom image with no known agent (`/add shell --image alpine`) has no
     // agent command; without one the deploy plan falls back to Claude's and
     // the pane fails to spawn `claude`. Its pane runs a login shell instead.
@@ -1042,6 +1069,21 @@ fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
         config.sandbox.command_args = args.iter().map(|a| a.to_string()).collect();
     }
     config
+}
+
+/// Whose home it gets: the project's, whichever of its folders it works in.
+fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
+    let id = req.sources.as_ref()?.project.as_ref()?;
+    let (home, stores) = (
+        nanosb_host::supervisor::nanosb_home(),
+        crate::commands::projects_cmd::ProjectStores::default_paths(),
+    );
+    let project = crate::project_list::project(&home, &stores, id);
+    let name = project.map_or_else(|_| crate::commands::project::project_name(id), |p| p.name);
+    Some(sandbox::HomeOwner {
+        id: id.clone(),
+        name,
+    })
 }
 
 /// Whether the sandbox works in the project folder itself. One that is not a git
@@ -1147,6 +1189,15 @@ pub fn prepare_with(
     if let Some(p) = &project {
         labels.insert(label_keys::PROJECT.into(), p.display().to_string());
     }
+    if let Some(id) = req.project_id() {
+        labels.insert(label_keys::PROJECT_ID.into(), id);
+    }
+    let paths = req.several_folders().into_iter();
+    let folders: Vec<String> = paths.map(|f| f.to_string_lossy().into_owned()).collect();
+    if !folders.is_empty() {
+        let list = serde_json::to_string(&folders).unwrap_or_default();
+        labels.insert(label_keys::FOLDERS.into(), list);
+    }
 
     let pane = NewPane {
         sandbox: name.clone(),
@@ -1154,6 +1205,8 @@ pub fn prepare_with(
         display_name: req.name.clone().filter(|n| !n.trim().is_empty()),
         model: model.map(str::to_string),
         project: project.as_ref().map(|p| p.display().to_string()),
+        project_id: req.project_id(),
+        folders,
         branch: branch.map(str::to_string),
         folder,
         mode: if req.headless() {
@@ -1445,6 +1498,31 @@ pub struct CreateEnv<'a> {
     pub clock: &'a (dyn Fn() -> u64 + Sync),
 }
 
+/// Note what `folder` is before `sandbox` has it, as `record`: its repositories, and
+/// its other files with earlier copies of the text ones (copied beside the start).
+fn note_folder(
+    env: &CreateEnv<'_>,
+    desktop: &Path,
+    (sandbox, record): (&str, &str),
+    folder: &Path,
+    again: bool,
+) {
+    let there = nanosb_protocol::dir_of(&env.sandboxes_root, sandbox)
+        .symlink_metadata()
+        .is_ok();
+    let again = again || there;
+    crate::folder_git::note(desktop, &env.sandboxes_root, record, folder, again);
+    let repos: Vec<String> = crate::folder_git::noted(desktop, record, folder)
+        .map(|r| {
+            let used = r.repos.into_iter().filter(|x| x.start.is_some());
+            used.map(|x| x.repo).collect()
+        })
+        .unwrap_or_default();
+    if !repos.iter().any(String::is_empty) {
+        let _ = crate::folder_changes::record_before_start(desktop, record, folder, &repos);
+    }
+}
+
 /// Drive the blocking create for pane `pane_id` (already `Loading`): show
 /// its start-up steps ([`StartupProgress`]) and walk them with each host
 /// progress report, then [`finish_create`]. A failure shows on the pane as
@@ -1473,31 +1551,10 @@ pub fn run_create(
         .filter(|_| prepared.pane.folder);
     if let (Some(folder), Some(desktop)) = (folder, env.recent_file.parent()) {
         let again = prepared.resume_branch;
-        crate::folder_git::note(
-            desktop,
-            &env.sandboxes_root,
-            &name,
-            Path::new(folder),
-            again,
-        );
-        // Its other files, with earlier copies of the text ones (copied
-        // beside the start).
-        let repos: Vec<String> = crate::folder_git::noted(desktop, &name, Path::new(folder))
-            .map(|r| {
-                r.repos
-                    .into_iter()
-                    .filter(|x| x.start.is_some())
-                    .map(|x| x.repo)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !repos.iter().any(String::is_empty) {
-            let _ = crate::folder_changes::record_before_start(
-                desktop,
-                &name,
-                Path::new(folder),
-                &repos,
-            );
+        note_folder(env, desktop, (&name, &name), Path::new(folder), again);
+        for (n, folder) in prepared.pane.folders.iter().enumerate() {
+            let record = sources::record_name(&name, n);
+            note_folder(env, desktop, (&name, &record), Path::new(folder), again);
         }
     }
     // A boot phase was reported: the supervisor was spawned.
@@ -1539,7 +1596,10 @@ pub fn run_create(
     match result {
         Ok(created) => {
             if env.ws.has_pane(pane_id) {
-                (env.place)(&name, &artifacts, prepared.pane.project.as_deref());
+                // Files are given to a project by its id.
+                let id = prepared.pane.project_id.as_deref();
+                let of = id.or(prepared.pane.project.as_deref());
+                (env.place)(&name, &artifacts, of);
             }
             finish_create(env, pane_id, created)
         }
@@ -1640,6 +1700,12 @@ pub fn finish_create(
             ));
         }
     }
+    let project_id = env
+        .ws
+        .panes()
+        .into_iter()
+        .find(|p| p.id == pane_id)
+        .and_then(|p| p.project_id);
     // The clone's source, or the folder a folder-mode pane works in.
     let source = project
         .as_ref()
@@ -1654,6 +1720,13 @@ pub fn finish_create(
         .map(|s| format!("{name}: {}", sandbox::project::skipped_loose_note(s)));
     if let (Some(project), Some(desktop)) = (&project, env.recent_file.parent()) {
         crate::repos::note_other_files(project, &name, desktop);
+    }
+    // Before the sandbox can have work that has to come back there.
+    let cloned = source.as_ref().filter(|_| project.is_some());
+    if let (Some(from), Some(desktop)) = (cloned, env.recent_file.parent()) {
+        if let Err(e) = crate::project_list::note_cloned(desktop, from) {
+            (env.notice)(format!("{name}: {from} was not noted: {e}"));
+        }
     }
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
@@ -1673,7 +1746,8 @@ pub fn finish_create(
     }
     let home = env.recent_file.parent().and_then(Path::parent);
     let project = |p: &String| !home.is_some_and(|h| crate::uncategorized::is_in(h, Path::new(p)));
-    if let Some(source) = source.filter(project) {
+    // (What the launch form chose is of a project that has a list of its own.)
+    if let Some(source) = source.filter(project).filter(|_| project_id.is_none()) {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
         }
@@ -3364,6 +3438,8 @@ mod tests {
 
     fn a_pane(id: u32, sandbox: &str, project: &Path, branch: Option<&str>) -> crate::store::Pane {
         crate::store::Pane {
+            project_id: None,
+            folders: Vec::new(),
             id,
             sandbox: sandbox.into(),
             agent: Some("claude".into()),

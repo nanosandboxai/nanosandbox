@@ -2,8 +2,8 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { GIVEN_OPTIONS, givenError } from "../artifacts";
-import { projectName } from "../new-agent";
-import { recentProjects, toApiError } from "../ipc/client";
+import { projectName } from "../projects";
+import { projectsList, toApiError } from "../ipc/client";
 import type { Given } from "../ipc/bindings/Given";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/row";
@@ -12,14 +12,14 @@ import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 
 /**
  * Who gets a library file: every new sandbox, the ones of chosen projects
- * (the recent projects, and any the file already has), or nobody until it is
+ * (the known ones, and any the file already has), or nobody until it is
  * picked. Property `value: Given`; `change` (not composed) carries the new one.
  */
 export class NsbGivenField extends LitElement {
   static properties = { value: { attribute: false }, projects: { state: true } };
 
   value: Given = { to: "all" };
-  /** Paths of the recent projects. */
+  /** The ids of the projects. */
   projects: string[] = [];
   /** The chosen projects, kept while another choice is shown. */
   private paths: string[] = [];
@@ -60,8 +60,8 @@ export class NsbGivenField extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    recentProjects().then(
-      (list) => (this.projects = list.map((p) => p.path)),
+    projectsList().then(
+      (list) => (this.projects = list.map((p) => p.id)),
       (err: unknown) => console.warn(`nanosb: could not list the projects: ${toApiError(err).message}`)
     );
   }
@@ -89,7 +89,7 @@ export class NsbGivenField extends LitElement {
     const error = givenError(this.value);
     return html`<div class="projects" role="group" aria-label="Projects">
         ${all.map((p) => html`<nsb-checkbox title=${p} label=${projectName(p)} .checked=${live(this.paths.includes(p))} @change=${(e: Event) => this.toggle(p, (e.currentTarget as NsbCheckbox).checked)}>${projectName(p)}</nsb-checkbox>`)}
-        ${all.length === 0 ? html`<p class="none">No projects yet. A project shows here once a sandbox used it.</p>` : nothing}
+        ${all.length === 0 ? html`<p class="none">No projects yet.</p>` : nothing}
       </div>
       ${error && all.length > 0 ? html`<p class="err">${error}</p>` : nothing}`;
   }

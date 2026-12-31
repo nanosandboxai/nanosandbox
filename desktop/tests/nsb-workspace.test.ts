@@ -110,7 +110,7 @@ function pane(id: number, extra: Partial<Pane> = {}): Pane {
     agent: "claude",
     display_name: null,
     model: null,
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: null,
     folder: false,
     mode: "Interactive",
@@ -366,7 +366,7 @@ describe("nsb-workspace", () => {
     tell("sb-1", false);
     await el.updateComplete;
     expect(editor.removing).toBe(false);
-    el.sandboxes = [{ name: "sb-1", state: "removing" } as SandboxRow];
+    el.sandboxes = [{ name: "sb-1", state: "removing", project: null, project_id: null, folders: [] as string[] } as SandboxRow];
     await el.updateComplete;
     expect(editor.removing).toBe(true);
     el.remove();
@@ -422,7 +422,7 @@ describe("nsb-workspace", () => {
       }
       await vi.waitFor(() => expect(ipc.calls.filter((c) => c === ran)).toHaveLength(1));
     }
-    el.sandboxes = [{ name: sandbox, state: "running", ends_with_run: ends } as SandboxRow];
+    el.sandboxes = [{ name: sandbox, state: "running", ends_with_run: ends, project: null, project_id: null, folders: [] as string[] } as SandboxRow];
     ipc.outcome = { kind: "ConfirmKill", pane_id: 1, label: "claude", keep_clone: false };
     await el.run("/kill");
     await el.updateComplete;

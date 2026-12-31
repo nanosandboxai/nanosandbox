@@ -111,25 +111,18 @@ describe("new sandbox sheet wording and units", () => {
 });
 
 describe("project choice", () => {
-  it("always_offers_none_and_tells_two_of_one_name_apart", () => {
-    expect(projectOptions([], null)).toEqual([{ value: "", label: "No project" }]);
-    expect(projectOptions(["/a/web", "/b/web", "/a/api"], "/c/new")).toEqual([
-      { value: "", label: "No project" },
-      { value: "/c/new", label: "new" },
-      { value: "/a/web", label: "web", meta: "/a/web" },
-      { value: "/b/web", label: "web", meta: "/b/web" },
-      { value: "/a/api", label: "api" }
-    ]);
+  it("always_offers_none_and_a_new_one", () => {
+    expect(projectOptions([])).toEqual([{ value: "", label: "No project" }, { value: "new", label: "New project" }]);
+    expect(projectOptions([{ id: "shop", name: "Web shop" }]).map((o) => o.label)).toEqual(["No project", "Web shop", "New project"]);
   });
 
   it("says_who_else_changes_the_same_files", () => {
-    const row = (name: string, over: Partial<SandboxRow> = {}) => ({ name, project: "/a/web", branch: null, state: "running", ...over }) as SandboxRow;
-    const rows = [row("one"), row("clone", { branch: "nanosb/1" }), row("ended", { state: "stopped" }), row("other", { project: "/a/api" })];
-    expect(workingIn(rows, "/a/web")).toEqual(["one"]);
-    expect(workingIn([row("none", { project: null })], null)).toEqual([]);
-    expect(folderHelp([], true)).toBe("The agent changes the files in this folder directly.");
-    expect(folderHelp(["one"], true)).toBe("one works in this folder too, and they all change the same files. Pick Git repo to give this one its own copy.");
-    expect(folderHelp(["one", "two"], false)).toBe("2 sandboxes work in this folder too, and they all change the same files.");
+    const row = (name: string, over: Partial<SandboxRow> = {}) => ({ name, project: "/a/web", folders: [], branch: null, state: "running", ...over }) as unknown as SandboxRow;
+    const rows = [row("one"), row("clone", { branch: "nanosb/1" }), row("ended", { state: "stopped" }), row("other", { project: "/a/api" }), row("several", { project: null, folders: ["/a/api", "/a/web"] })];
+    expect(workingIn(rows, "/a/web")).toEqual(["one", "several"]);
+    expect(workingIn([row("none", { project: null })], "/a/web")).toEqual([]);
+    expect(folderHelp("web", ["one"])).toBe("one works in web too, and they all change the same files.");
+    expect(folderHelp("web", ["one", "two"])).toBe("2 sandboxes work in web too, and they all change the same files.");
   });
 });
 
@@ -141,6 +134,8 @@ describe("palette groups", () => {
     display_name: null,
     model: null,
     project: null,
+    project_id: null,
+    folders: [],
     branch,
     folder: false,
     mode: "Interactive",
@@ -156,7 +151,7 @@ describe("palette groups", () => {
   ];
   const panes = [pane(1, "claude", "nanosb/a3f9c1", { kind: "Connected" }), pane(2, "goose", "nanosb/c41d08", { kind: "Loading", step: "Booting microVM" })];
   const now = 1_000_000_000;
-  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
+  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, project_id: null, folders: [], branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
 
   it("groups_commands_arguments_and_go_to", () => {
     const groups = paletteGroups("/k", items, panes, rows, [{ key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" }], now);

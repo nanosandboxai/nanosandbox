@@ -7,6 +7,7 @@ import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { EntryPicks } from "./ipc/bindings/EntryPicks";
 import type { PickRow } from "./ipc/bindings/PickRow";
 import { effectiveIds } from "./entry-picks";
+import type { ProjectEntry } from "./ipc/bindings/ProjectEntry";
 import { isStopped } from "./sandboxes";
 
 /** The agents shown as cards before "All agents" (sketch screen 3). */
@@ -92,6 +93,7 @@ export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefine
   const out: string[] = [];
   const other = (mine: number | null, own: number) => mine !== null && mine !== own;
   if (agent && (other(req.cpus, agent.cpus) || other(req.memory_mb, agent.memory_mb))) out.push("size");
+  if (req.sources?.project && req.project === null) out.push("project");
   if (req.picks.picked.length > 0 || req.picks.excluded.length > 0) out.push("secrets & variables picked here");
   if (req.skills.picked.length > 0 || req.skills.excluded.length > 0) out.push("skills picked here");
   if (req.mcp.picked.length > 0 || req.mcp.excluded.length > 0) out.push("MCP servers picked here");
@@ -111,6 +113,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     model: null,
     project: null,
     project_mode: "folder",
+    sources: null,
     branch: null,
     name: null,
     headless_prompt: null,
@@ -156,51 +159,29 @@ export function optional(text: string): string | null {
   return t === "" ? null : t;
 }
 
-/**
- * Whether the sheet's project is a git repository, from its status
- * (`project_status`: `git, clean`, `git, 3 changed`, `2 repos`, `no git`);
- * null while unknown (no project, not loaded, not found).
- */
-export function projectIsGit(info: string | null): boolean | null {
-  if (info === null || info === "not found") return null;
-  return info !== "no git";
+/** What the sandbox starts with. */
+export const WORKS_WITH: { value: string; label: string }[] = [
+  { value: "folders", label: "Folders" },
+  { value: "repositories", label: "Git repositories" }
+];
+
+/** The project list's last choice, which is no path. */
+export const NEW_PROJECT = "new";
+
+/** The Project choice: none, the projects by name, and a new one. */
+export function projectOptions(projects: readonly Pick<ProjectEntry, "id" | "name">[]): { value: string; label: string }[] {
+  return [{ value: "", label: "No project" }, ...projects.map((p) => ({ value: p.id, label: p.name })), { value: NEW_PROJECT, label: "New project" }];
 }
 
-/** Under Project when there is none. */
-export const NO_PROJECT_HELP = "It works in a new folder of its own, which Nanosandbox keeps on this computer. You find it under Uncategorized.";
-
-/** Project as, for a git repository. */
-export function projectModes(): { value: string; label: string }[] {
-  return [
-    { value: "folder", label: "Folder" },
-    { value: "git", label: "Git repo" }
-  ];
+/** The sandboxes that work in the folder `path` itself (one with a branch has a clone). */
+export function workingIn(rows: readonly SandboxRow[], path: string): string[] {
+  return rows.filter((r) => (r.project === path || r.folders.includes(path)) && !r.branch && !isStopped(r)).map((r) => r.name);
 }
 
-/** The Project choice: none, then the known folders by name (with where they are, when two share it). */
-export function projectOptions(paths: readonly string[], chosen: string | null): { value: string; label: string; meta?: string }[] {
-  const all = [...new Set(chosen === null ? paths : [chosen, ...paths])];
-  const names = all.map(projectName);
-  const twice = (name: string) => names.filter((n) => n === name).length > 1;
-  return [{ value: "", label: "No project" }, ...all.map((value, i) => ({ value, label: names[i], ...(twice(names[i]) ? { meta: value } : {}) }))];
-}
-
-/** The sandboxes that run in the folder `project` itself (one with a branch has a clone). */
-export function workingIn(rows: readonly SandboxRow[], project: string | null): string[] {
-  return rows.filter((r) => r.project === project && project !== null && !r.branch && !isStopped(r)).map((r) => r.name);
-}
-
-/** What Folder means, and who else changes the same files. `git`: a clone can be had instead. */
-export function folderHelp(others: readonly string[], git: boolean): string {
-  if (others.length === 0) return "The agent changes the files in this folder directly.";
+/** Who else changes the files of the folder `name`. */
+export function folderHelp(name: string, others: readonly string[]): string {
   const who = others.length === 1 ? `${others[0]} works` : `${others.length} sandboxes work`;
-  return `${who} in this folder too, and they all change the same files.${git ? " Pick Git repo to give this one its own copy." : ""}`;
-}
-
-/** The last path part of a project folder (its name in the New sandbox sheet). */
-export function projectName(project: string): string {
-  const parts = project.split(/[\\/]/).filter((p) => p !== "");
-  return parts[parts.length - 1] ?? project;
+  return `${who} in ${name} too, and they all change the same files.`;
 }
 
 /** The line under Project when the pickers start as the project's last sandbox had them. */

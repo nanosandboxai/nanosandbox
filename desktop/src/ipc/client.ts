@@ -57,6 +57,9 @@ import type { ImageRow } from "./bindings/ImageRow";
 import type { HomeChoice } from "./bindings/HomeChoice";
 import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
+import type { ProjectFolder } from "./bindings/ProjectFolder";
+import type { ProjectForm } from "./bindings/ProjectForm";
+import type { SavedProject } from "./bindings/SavedProject";
 import type { ProjectEntry } from "./bindings/ProjectEntry";
 import type { ProjectPill } from "./bindings/ProjectPill";
 import type { CopiedProject } from "./bindings/CopiedProject";
@@ -736,19 +739,28 @@ export function projectsList(): Promise<ProjectEntry[]> {
   return call<ProjectEntry[]>("projects_list");
 }
 
-/** Add a folder to the known projects; returns the new list. */
+/** Make the folder `path` a project of its own; returns the new list. */
 export function projectAdd(path: string): Promise<ProjectEntry[]> {
   return call<ProjectEntry[]>("project_add", { path });
 }
 
+/** Make a project, or change one (`form.id`). */
+export function projectSave(form: ProjectForm): Promise<SavedProject> {
+  return call<SavedProject>("project_save", { form });
+}
+
+/** A folder of this computer, by its full path; refused for one that a sandbox can't have. */
+export function projectFolderLook(folder: string): Promise<ProjectFolder> {
+  return call<ProjectFolder>("project_folder_look", { folder });
+}
+
 /**
- * Copy the repository at `address` into a project of the app's own, or into `project` as its folder `name` (`branch`
- * null: the server's default one). Its path, or null when
- * {@link projectCopyCancel} stopped the copy `id`.
+ * Copy the repository at `address` to this computer, for the sandboxes that get a clone of it; the copy that is
+ * there already is used again. Null when {@link projectCopyCancel} stopped the copy `id`.
  */
-export function projectCopy(id: number, address: string, name: string, branch: string | null, project: string | null, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
+export function projectCopy(id: number, address: string, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
   const channel = new Channel<CopyProgress>(onProgress);
-  return call<CopiedProject | null>("project_copy", { id, address, name, branch, project, onProgress: channel });
+  return call<CopiedProject | null>("project_copy", { id, address, onProgress: channel });
 }
 
 /** Stop the copy `id`; nothing of it stays. */
@@ -761,12 +773,7 @@ export function projectRepositories(): Promise<RepoChoice[] | null> {
   return call<RepoChoice[] | null>("project_repositories");
 }
 
-/** Take the repository in `folder` out of a project and delete the app's copy of it. */
-export function projectSourceRemove(path: string, folder: string): Promise<void> {
-  return call<void>("project_source_remove", { path, folder });
-}
-
-/** Take a project off the list (its folder stays); returns the new list. */
+/** Take a project off the list (its folders and the copies stay); returns the new list. */
 export function projectForget(path: string): Promise<ProjectEntry[]> {
   return call<ProjectEntry[]>("project_forget", { path });
 }

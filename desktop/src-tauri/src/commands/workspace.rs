@@ -304,6 +304,8 @@ impl Workspace {
                     mode: p.mode,
                     model: p.model.clone(),
                     project: p.project.clone(),
+                    project_id: p.project_id.clone(),
+                    folders: p.folders.clone(),
                     branch: p.branch.clone(),
                     folder: p.folder,
                     project_clone: inner.projects.get(&p.id).map(|pp| PersistedClone {
@@ -403,6 +405,8 @@ impl Workspace {
                 display_name: p.display_name,
                 model: p.model,
                 project: p.project,
+                project_id: p.project_id,
+                folders: p.folders,
                 branch: p.branch,
                 folder: p.folder,
                 mode: p.mode,
@@ -1409,6 +1413,7 @@ impl Workspace {
                 true => pane.project.as_ref().map(PathBuf::from),
                 false => None,
             },
+            folders: pane.folders.iter().map(PathBuf::from).collect(),
             project: match pane.folder {
                 true => None,
                 false => inner.projects.get(&id).cloned(),
@@ -2550,6 +2555,10 @@ pub struct AttachPane {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub project: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub folders: Vec<String>,
     pub branch: Option<String>,
 }
 
@@ -2587,6 +2596,8 @@ pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
                 agent: req.agent,
                 model: req.model,
                 project: req.project,
+                project_id: req.project_id,
+                folders: req.folders,
                 branch: req.branch,
                 ..NewPane::default()
             },

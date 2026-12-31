@@ -132,20 +132,23 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-/// The project folder of `sandbox`: its pane's, else its saved request's.
-pub(crate) fn project_of(app: &AppHandle, sandbox: &str) -> Option<PathBuf> {
-    if let Some(project) = app
-        .state::<Workspace>()
-        .pane_of(sandbox)
-        .and_then(|p| p.project)
-    {
-        return Some(PathBuf::from(project));
+/// The project of `sandbox`: its pane's, else its saved request's. One from before is of
+/// the project of its folder.
+fn project_of(app: &AppHandle, sandbox: &str) -> Option<PathBuf> {
+    let (id, folder) = match app.state::<Workspace>().pane_of(sandbox) {
+        Some(p) if p.project_id.is_some() || p.project.is_some() => {
+            (p.project_id, p.project.map(PathBuf::from))
+        }
+        _ => {
+            let saved = app.state::<env_vars::SandboxEnvStore>().load(sandbox);
+            let req = saved.ok()?.request?;
+            (req.project_id(), req.project)
+        }
+    };
+    match id {
+        Some(id) => (!id.is_empty()).then(|| PathBuf::from(id)),
+        None => folder,
     }
-    app.state::<env_vars::SandboxEnvStore>()
-        .load(sandbox)
-        .ok()?
-        .request?
-        .project
 }
 
 /// Keep `picks` as one part of the setup of `sandbox`'s project
@@ -237,13 +240,13 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     Ok(id)
 }
 
-/// `req` with a folder for its files when it has no project ([`crate::uncategorized`]),
-/// and that folder. Its name is settled here, since the folder has it too.
+/// `req` with what the form chose for it ([`crate::sources::settle`]), or a folder for its
+/// files when it has no project, and the folder that was made for it. Its name is settled here, since the folder has it too.
 fn with_folder(
     req: NewAgentReq,
     ws: &Workspace,
 ) -> Result<(NewAgentReq, Option<PathBuf>), ApiError> {
-    if req.project.is_some() {
+    if req.project.is_some() && req.sources.is_none() {
         return Ok((req, None));
     }
     let root = nanosb_host::supervisor::sandboxes_root();
@@ -251,9 +254,7 @@ fn with_folder(
     let taken = |n: &str| name_taken(&root, &panes, None, n);
     let name = crate::new_agent::pick_name(&req, &taken)?;
     let home = nanosb_host::supervisor::nanosb_home();
-    let req = crate::uncategorized::request(&req, &home, &name)?;
-    let folder = req.project.clone();
-    Ok((req, folder))
+    crate::sources::settle(&req, &home, &name)
 }
 
 /// Validate `req` into a create ([`prepare_with`]) against the current
@@ -376,18 +377,24 @@ fn created(
     }
     app.state::<Workspace>().forget_request(id);
     let home = nanosb_host::supervisor::nanosb_home();
-    let project = req.project.as_deref();
-    if let Some(project) = project.filter(|p| !crate::uncategorized::is_in(&home, p)) {
+    // What the project is known by.
+    let project = match &req.sources {
+        Some(sources) => sources.project.as_deref().map(Path::new),
+        None => {
+            let project = req.project.as_deref();
+            project.filter(|p| !crate::uncategorized::is_in(&home, p))
+        }
+    };
+    if let Some(id) = req.sources.as_ref().and_then(|s| s.project.as_deref()) {
+        let stores = super::projects_cmd::ProjectStores::default_paths();
+        if let Err(e) = crate::project_list::touch(&stores, id, started_ms) {
+            eprintln!("nanosb-desktop: warning: {}", e.message);
+        }
+    }
+    if let Some(project) = project {
         let desktop = desktop_dir(&home);
-        if let Err(e) = crate::project_setup::save_request(
-            &desktop,
-            project,
-            name,
-            &req.skills,
-            &req.mcp,
-            &req.picks,
-            started_ms,
-        ) {
+        if let Err(e) = crate::project_setup::save_request(&desktop, project, name, req, started_ms)
+        {
             eprintln!("nanosb-desktop: warning: {}", e.message);
         }
     }

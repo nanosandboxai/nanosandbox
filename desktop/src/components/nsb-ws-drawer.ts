@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { ProjectNames, projectName, projectOf } from "../projects";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -191,6 +192,9 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  * `nsb-recreated`; every outcome is a notification (`notify`).
  */
 export class NsbWsDrawer extends LitElement {
+  /** Draws again when a project is renamed. */
+  protected readonly names = new ProjectNames(this);
+
   static properties = {
     pane: { attribute: false },
     row: { attribute: false },
@@ -836,7 +840,8 @@ export class NsbWsDrawer extends LitElement {
   private renderSummary(pane: Pane) {
     const name = pane.display_name ?? pane.agent ?? pane.sandbox;
     const doing = this.doing();
-    const project = pane.project?.split("/").pop() ?? null;
+    const id = projectOf({ ...pane, name: pane.sandbox });
+    const project = id ? projectName(id) : null;
     return html`<section class="summary" aria-label="Summary">
       <div class="line top">
         ${this.width < NARROW_PANEL ? nothing : html`<nsb-agent-icon .agent=${pane.agent ?? null}></nsb-agent-icon>`}
@@ -848,7 +853,7 @@ export class NsbWsDrawer extends LitElement {
         </nsb-menu>
       </div>
       <div class="line where">
-        ${project ? html`<span class="proj" title=${pane.project ?? ""}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
+        ${project ? html`<span class="proj" title=${(pane.folders.length > 0 ? pane.folders : [pane.project ?? ""]).join("\n")}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
         ${this.renderWhere(pane)}
         ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
@@ -863,6 +868,7 @@ export class NsbWsDrawer extends LitElement {
     const repos = (this.groups ?? []).filter((g) => g.kind !== "Files");
     if (repos.length > 1) return html`<span aria-hidden="true">·</span><span>${repos.length} repositories</span>`;
     const one = repos[0];
+    if (pane.folders.length > 0) return html`<span aria-hidden="true">·</span><nsb-chip title=${pane.folders.join("\n")}>${pane.folders.length} folders</nsb-chip>`;
     if (pane.folder) {
       const kind = one?.kind === "Worktree" ? "worktree" : "folder";
       const title = one

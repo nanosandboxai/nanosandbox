@@ -503,6 +503,8 @@ fn prepare_puts_every_layer_into_the_config() {
 
 fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
     crate::store::Pane {
+        project_id: None,
+        folders: Vec::new(),
         id: 3,
         sandbox: "claude-1".into(),
         agent: Some("claude".into()),

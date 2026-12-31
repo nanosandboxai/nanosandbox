@@ -1019,6 +1019,7 @@ fn scan_projects(
     let mut projects = ws.known_projects();
     projects.extend(label.map(std::path::PathBuf::from));
     projects.extend(read_recent_projects(&desktop_dir(&home).join(RECENT_FILE)));
+    projects.extend(crate::project_list::cloned_from(&home));
     projects
 }
 
@@ -1309,6 +1310,8 @@ mod tests {
 
     fn row(name: &str, state: SandboxRowState) -> SandboxRow {
         SandboxRow {
+            project_id: None,
+            folders: Vec::new(),
             name: name.into(),
             image: "img".into(),
             agent: None,

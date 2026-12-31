@@ -5,6 +5,7 @@
 // `fieldProblem` the kit uses) to keep Create / Save disabled. Mirrored in
 // Rust by `desktop/src-tauri/src/validation.rs` with the same messages
 // (both run `desktop/tests/validation-cases.json`). Pure: no IPC.
+import { isHere } from "./projects";
 import { directive, Directive, PartType, type ElementPart, type PartInfo } from "lit/directive.js";
 import { noChange } from "lit";
 import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
@@ -136,6 +137,22 @@ export function gitAddressError(text: string): string {
   return p.path.replace(/^\/+|\/+$/g, "") === "" ? GIT_ADDRESS_FULL : "";
 }
 
+/** A repository of a project: its address, or its folder when it is only on this computer (`project_list.rs` `check_repositories`). */
+export function repositoryError(v: string): string {
+  if (v.trim() === "") return "";
+  return isHere(v.trim()) ? projectError(v) : gitAddressError(v);
+}
+
+/** A project's name: at most this many characters (project_list.rs `NAME_MAX`). */
+export const PROJECT_NAME_MAX = 64;
+
+/** Why a project can't have this name ("" when it can); the core also refuses another project's. */
+export function projectNameError(v: string): string {
+  if (v.trim() === "") return "Enter a name";
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(v) ? "Use a name without line breaks or control characters" : "";
+}
+
 /** An image registry: a host with its port, as an image's name has it before the first slash. Checked again by registry_logins.rs. */
 export function registryError(text: string): string {
   const v = text.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/+$/, "");
@@ -259,8 +276,14 @@ export const RULES = {
   secretValue: { validate: envValueError } satisfies FieldRules,
   /** Branch. */
   branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
+  /** A project's own name. */
+  projectName: { required: true, maxlength: PROJECT_NAME_MAX, validate: projectNameError } satisfies FieldRules,
   /** The address of a Git repository to copy. */
   gitAddress: { required: true, maxlength: GIT_ADDRESS_MAX, validate: gitAddressError } satisfies FieldRules,
+  /** A folder of this computer. */
+  folder: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
+  /** An address, or a folder of this computer. */
+  repository: { maxlength: GIT_ADDRESS_MAX, validate: repositoryError } satisfies FieldRules,
   /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
   model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */

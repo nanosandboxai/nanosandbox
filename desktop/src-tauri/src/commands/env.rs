@@ -208,6 +208,11 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
     let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
     crate::folder_changes::forget(&desktop, sandbox);
     crate::folder_git::forget(&desktop, sandbox);
+    for n in 0..crate::project_list::MOST {
+        let record = crate::sources::record_name(sandbox, n);
+        crate::folder_changes::forget(&desktop, &record);
+        crate::folder_git::forget(&desktop, &record);
+    }
     crate::pushed::forget(&desktop, sandbox);
     // What its files were saved as, and its last listing.
     crate::save_out::forget(&desktop, sandbox);
@@ -624,10 +629,13 @@ fn recreate(
     // (Its request holds the choice for the home it was made with.) One without a
     // project has a home that ends with it.
     let nanosb_home = nanosb_host::supervisor::nanosb_home();
-    let alone = req
-        .project
-        .as_deref()
-        .is_some_and(|p| crate::uncategorized::is_in(&nanosb_home, p));
+    let alone = match &req.sources {
+        Some(sources) => sources.project.is_none(),
+        None => {
+            let project = req.project.as_deref();
+            project.is_some_and(|p| crate::uncategorized::is_in(&nanosb_home, p))
+        }
+    };
     let own = if alone {
         HomeChoice::Off
     } else {

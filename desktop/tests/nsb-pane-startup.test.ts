@@ -113,7 +113,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     agent: "goose",
     display_name: null,
     model: null,
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: null,
     folder: false,
     mode: "Interactive",

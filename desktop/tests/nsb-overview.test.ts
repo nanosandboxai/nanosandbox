@@ -9,7 +9,7 @@ const { noticeStore } = await import("../src/notices");
 await import("../src/components/nsb-overview");
 type View = HTMLElementTagNameMap["nsb-overview"];
 
-const box = (name: string, p: Partial<SandboxRow> = {}): SandboxRow => ({ name, image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {}, ...p });
+const box = (name: string, p: Partial<SandboxRow> = {}): SandboxRow => ({ name, image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: null, labels: {}, ...p });
 const use = (name: string, p: Partial<MetricsEvent> = {}): MetricsEvent => ({ name, cpu_pct: 12.4, cpus: 2, mem_bytes: 512 * 1024 ** 2, host_mem_bytes: 1024 ** 3, mem_total_bytes: 0, disk_bytes: 0, ...p });
 const root = (el: Element) => el.shadowRoot as ShadowRoot;
 const text = (n: Node | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();

@@ -3,6 +3,7 @@ import type { ArtifactPicks } from "./ArtifactPicks";
 import type { EntryPicks } from "./EntryPicks";
 import type { HomeChoice } from "./HomeChoice";
 import type { ProjectMode } from "./ProjectMode";
+import type { Sources } from "./Sources";
 
 /**
  * A New agent request: the sheet's form, or a parsed `/add` line.
@@ -64,4 +65,10 @@ artifacts: ArtifactPicks, image: string | null, tag: string | null, run_as_root:
 /**
  * The home of a sandbox with a project. Not expressible in `/add`.
  */
-home_volume: HomeChoice, };
+home_volume: HomeChoice, 
+/**
+ * What the launch form chose, and its project ([`crate::sources`], which settles
+ * `project`, `project_mode` and `branch` from it). `None`: another caller, or a
+ * request from before. Not expressible in `/add`.
+ */
+sources: Sources | null, };

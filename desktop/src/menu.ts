@@ -41,8 +41,8 @@ export const MENU_IDLE = 3;
 
 /**
  * The menu's projects by name, each with its sandboxes: every one that has a
- * sandbox, the `selected` one, and the {@link MENU_IDLE} last used others
- * whose folder is there. The sandboxes without a project come last, as {@link UNCATEGORIZED}. `query`
+ * sandbox, the `selected` one, and the {@link MENU_IDLE} last used others.
+ * The sandboxes without a project come last, as {@link UNCATEGORIZED}. `query`
  * looks through all of them, and keeps the sandboxes whose own or whose
  * project's name contains it.
  */
@@ -59,9 +59,9 @@ export function menuProjects(rows: readonly SandboxRow[], query = "", known: rea
   }
   let idle = 0;
   for (const p of known) {
-    if (groups.has(p.path) || !p.exists) continue;
-    if (q ? !p.name.toLowerCase().includes(q) : p.path !== selected && ++idle > MENU_IDLE) continue;
-    groups.set(p.path, { path: p.path, name: p.name, sandboxes: [] });
+    if (groups.has(p.id)) continue;
+    if (q ? !p.name.toLowerCase().includes(q) : p.id !== selected && ++idle > MENU_IDLE) continue;
+    groups.set(p.id, { path: p.id, name: p.name, sandboxes: [] });
   }
   return [...groups.values()].sort((a, b) => Number(a.path === "") - Number(b.path === "") || a.name.localeCompare(b.name));
 }

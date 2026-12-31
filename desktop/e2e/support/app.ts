@@ -55,7 +55,16 @@ export async function restartFromPanel(page: Page): Promise<void> {
   await panel.locator('nsb-dialog.confirm[heading^="Restart "]').getByRole("button", { name: "Restart", exact: true }).click();
 }
 
-/** Pick `path` as the sheet's project, as Choose folder does ("": No project). */
-export async function pickProject(sheet: Locator, path: string): Promise<void> {
-  await sheet.locator("nsb-select#project").evaluate((el, value) => el.dispatchEvent(new CustomEvent("change", { detail: { value }, bubbles: true })), path);
+/** Pick the project `id` in the sheet, as its picker does. */
+export async function pickProject(sheet: Locator, id: string): Promise<void> {
+  await sheet.locator("nsb-select#project").evaluate((el, value) => el.dispatchEvent(new CustomEvent("change", { detail: { value }, bubbles: true })), id);
+}
+
+/** Add a folder (its path) or a Git repository (its address or path) only for this sandbox. */
+export async function addSource(sheet: Locator, kind: "Folders" | "Git repositories", value: string): Promise<void> {
+  await sheet.getByRole("radiogroup", { name: "Works with" }).getByRole("radio", { name: kind }).click();
+  const list = sheet.locator("nsb-source-list[pick]");
+  await list.getByRole("button", { name: /^Add (folder|repository)$/ }).click();
+  await list.getByRole("combobox").fill(value);
+  await list.getByRole("combobox").press("Enter");
 }

@@ -206,7 +206,10 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
                             .panes
                             .into_iter()
                             .filter(|p| p.folder)
-                            .filter_map(|p| p.project.map(|f| (p.id, PathBuf::from(f)))),
+                            .flat_map(|p| {
+                                let all = p.project.into_iter().chain(p.folders);
+                                all.map(move |f| (p.id, PathBuf::from(f)))
+                            }),
                     );
                     roots.sync(&mut watcher, &wanted);
                     next_sync = now + SYNC_EVERY;

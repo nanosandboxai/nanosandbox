@@ -7,11 +7,13 @@ import { emit } from "@tauri-apps/api/event";
 import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { CopiedProject } from "../../src/ipc/bindings/CopiedProject";
-import type { ProjectSource } from "../../src/ipc/bindings/ProjectSource";
+import type { ProjectFolder } from "../../src/ipc/bindings/ProjectFolder";
+import type { ProjectForm } from "../../src/ipc/bindings/ProjectForm";
 import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
 import type { ProjectEntry } from "../../src/ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
 import type { RegistryLogin } from "../../src/ipc/bindings/RegistryLogin";
+import type { SavedProject } from "../../src/ipc/bindings/SavedProject";
 import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
 import type { UploadProgress } from "../../src/ipc/bindings/UploadProgress";
 import { UPLOAD_EVENT } from "../../src/ipc/client";
@@ -42,11 +44,29 @@ declare global {
   }
 }
 
-/** A folder on the Projects page, last used `hours` ago. */
-function project(path: string, hours: number, exists = true, sources: ProjectSource[] = []): ProjectEntry {
+function folder(path: string, exists = true): ProjectFolder {
   const { name, branch } = pill(path);
-  return { path, name, branch: exists ? branch : null, exists, sources, last_used_ms: Date.now() - hours * 3_600_000 };
+  const git = exists && branch !== null;
+  return { path, exists, git, address: git ? `https://github.com/acme/${name}.git` : null, branch: git ? branch : null };
 }
+
+/** A project of one folder, last used `hours` ago. */
+function project(path: string, hours: number, exists = true): ProjectEntry {
+  return { id: path, name: pill(path).name, folders: [folder(path, exists)], repositories: [], last_used_ms: Date.now() - hours * 3_600_000 };
+}
+
+function repository(address: string): ProjectEntry["repositories"][number] {
+  return { address, name: address.replace(/\.git$/, "").split("/").slice(-2).join("/"), copy: null };
+}
+
+/** The project with more than one of each. */
+const SHOP: ProjectEntry = {
+  id: "web-shop",
+  name: "Web shop",
+  folders: [folder("~/devdone-labs/webshop"), folder("~/devdone-labs/webshop-api")],
+  repositories: [repository("https://github.com/acme/shop.git"), repository("https://github.com/acme/billing.git")],
+  last_used_ms: Date.now() - 5 * 3_600_000
+};
 
 /** Window commands are recorded, never acted on. */
 const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
@@ -63,7 +83,7 @@ export class PagesStub {
   ) {
     this.selected = selected;
     const code = "~/devdone-labs";
-    this.projects = [project(`${code}/nanosandbox`, 1), project(`${code}/webshop`, 5), project(`${code}/docs-site`, 26), project(`${code}/old-demo`, 1400, false)];
+    this.projects = [project(`${code}/nanosandbox`, 1), SHOP, project(`${code}/docs-site`, 26), project(`${code}/old-demo`, 1400, false)];
   }
 
   private settings(): SettingsSnapshot {
@@ -107,16 +127,21 @@ export class PagesStub {
     (args.onProgress as Channel<CopyProgress>).onmessage({ step: "Copying the repository", percent: 40 });
     return new Promise((resolve) => {
       this.stopCopy = () => resolve(null);
-      window.__NSB_COPY_GO__ = () => {
-        const name = String(args.name);
-        const own: ProjectSource = { folder: "", address, branch: "main" };
-        const path = typeof args.project === "string" ? args.project : `${HOME}/projects/${name}`;
-        const old = this.projects.find((p) => p.path === path);
-        const sources = old ? [...old.sources.map((s) => ({ ...s, folder: s.folder || old.name })), { ...own, folder: name }] : [own];
-        this.projects = [project(path, 0, true, sources), ...this.projects.filter((p) => p !== old)];
-        resolve({ path, submodules: address.includes("shop") });
-      };
+      window.__NSB_COPY_GO__ = () => resolve({ path: `${HOME}/projects/${repository(address).name.split("/").pop()}`, submodules: address.includes("shop") });
     });
+  }
+
+  private pill(id: string): ProjectPill {
+    const p = this.projects.find((x) => x.id === id);
+    return { ...pill(id), ...(p ? { name: p.name, branch: p.folders.length === 1 ? p.folders[0].branch : null } : {}) };
+  }
+
+  private save(form: ProjectForm): SavedProject {
+    if (this.projects.some((p) => p.id !== form.id && p.name.toLowerCase() === form.name.toLowerCase())) throw { code: "Conflict", message: `Name: There is a project named ${form.name} already` } satisfies ApiError;
+    const id = form.id ?? form.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const saved: ProjectEntry = { id, name: form.name, folders: form.folders.map((f) => folder(f)), repositories: form.repositories.map(repository), last_used_ms: 0 };
+    this.projects = form.id === null ? [saved, ...this.projects] : this.projects.map((p) => (p.id === id ? { ...saved, last_used_ms: p.last_used_ms } : p));
+    return { id, projects: this.projects };
   }
 
   /** Answer this module's commands; `undefined` for any other. */
@@ -127,18 +152,25 @@ export class PagesStub {
       case "settings_reveal":
         return null;
       case "project_current":
-        return this.selected === null ? null : pill(this.selected);
+        return this.selected === null ? null : this.pill(this.selected);
       case "project_pills":
-        return (Array.isArray(args.paths) ? args.paths : []).map((p) => pill(String(p)));
+        return (Array.isArray(args.paths) ? args.paths : []).map((p) => this.pill(String(p)));
       case "project_select":
         this.selected = typeof args.path === "string" ? args.path : null;
-        return this.selected === null ? null : pill(this.selected);
+        return this.selected === null ? null : this.pill(this.selected);
       case "projects_list":
         return this.projects;
       case "project_add": {
         const path = String(args.path);
-        this.projects = [project(path, 0), ...this.projects.filter((p) => p.path !== path)];
+        this.projects = [project(path, 0), ...this.projects.filter((p) => p.id !== path)];
         return this.projects;
+      }
+      case "project_save":
+        return this.save(args.form as ProjectForm);
+      case "project_folder_look": {
+        const path = String(args.folder);
+        if (path.includes("nowhere")) throw { code: "NotFound", message: "Folder: No folder at this path" } satisfies ApiError;
+        return folder(path);
       }
       case "project_repositories":
         return [
@@ -170,13 +202,8 @@ export class PagesStub {
       case "project_copy_cancel":
         this.stopCopy?.();
         return null;
-      case "project_source_remove": {
-        if (args.folder === "shop") throw { code: "Conflict", message: "shop has work that is only on this computer. Push it first, for example with Create PR" } satisfies ApiError;
-        this.projects = this.projects.map((p) => (p.path === args.path ? { ...p, sources: p.sources.filter((s) => s.folder !== args.folder) } : p));
-        return null;
-      }
       case "project_forget":
-        this.projects = this.projects.filter((p) => p.path !== args.path);
+        this.projects = this.projects.filter((p) => p.id !== args.path);
         if (this.selected === args.path) this.selected = null;
         return this.projects;
       case "project_reveal":

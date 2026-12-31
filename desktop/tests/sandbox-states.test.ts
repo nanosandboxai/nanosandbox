@@ -67,7 +67,7 @@ const CAPS = ["lifecycle", "pause", "restart", "logs", "fs", "fs_write_relay", "
 type State = SandboxRow["state"];
 
 function row(state: State, over: Partial<SandboxRow> = {}): SandboxRow {
-  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
+  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
 }
 
 async function mount(rows: SandboxRow[], selected: string | null = null) {
@@ -494,5 +494,5 @@ describe("sandbox states", () => {
 });
 
 function paneOf(over: Partial<Pane>): Pane {
-  return { id: 1, sandbox: "web", agent: "claude", display_name: null, model: null, project: null, branch: null, folder: false, mode: "Interactive", status: { kind: "Connected" }, startup: null, stopping: null, resumable: false, ...over };
+  return { id: 1, sandbox: "web", agent: "claude", display_name: null, model: null, project_id: null, folders: [], project: null, branch: null, folder: false, mode: "Interactive", status: { kind: "Connected" }, startup: null, stopping: null, resumable: false, ...over };
 }

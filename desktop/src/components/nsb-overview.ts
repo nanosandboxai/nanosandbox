@@ -280,7 +280,7 @@ export class NsbOverview extends LitElement {
 
   private renderActive(r: SandboxRow, now: number) {
     const m = this.metrics[r.name];
-    const about = [projectOf(r) ? projectName(r.project ?? "") : null, r.branch, r.state === "running" ? null : r.state].filter(Boolean).join(" · ");
+    const about = [projectOf(r) ? projectName(projectOf(r) ?? "") : null, r.branch, r.state === "running" ? null : r.state].filter(Boolean).join(" · ");
     const off = blocked("open", r);
     return html`<div class="ln">
       <nsb-agent-icon .agent=${r.agent}></nsb-agent-icon>
@@ -300,7 +300,7 @@ export class NsbOverview extends LitElement {
     const latest = this.notices.filter((n) => !needsUser(n));
     const use = inUse(up, this.metrics);
     const projects = projectRows(this.projects ?? [], this.sandboxes);
-    const busy = projects.filter((p) => up.some((r) => r.project === p.path)).length;
+    const busy = projects.filter((p) => up.some((r) => projectOf(r) === p.id)).length;
     return html`
       <div class="pagehead">
         <h2>Overview</h2>

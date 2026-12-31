@@ -206,6 +206,63 @@ fn a_folder_that_is_a_worktree() {
     assert_eq!(git(&app, &["status", "--porcelain"]), "");
 }
 
+/// Several folders are mounted in the sandbox's own one: each has the group a folder has
+/// alone, under its name, and what is beside them comes last.
+#[test]
+fn several_folders_have_their_changes_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |p: &str| tmp.path().join(p);
+    for dir in ["a/web", "b/web", "own/web"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    repository(&at("a/web"));
+    write(&at("b/web"), "note", "1\n");
+    let folders = [at("a/web"), at("b/web")];
+    let (desktop, sandboxes) = (at("desktop"), at("sandboxes"));
+    note(&desktop, &sandboxes, "sb", &at("own"), false);
+    for (n, f) in folders.iter().enumerate() {
+        let record = crate::sources::record_name("sb", n);
+        note(&desktop, &sandboxes, &record, f, false);
+        let _ = crate::folder_changes::record_before_start(&desktop, &record, f, &[]);
+    }
+    let _ = crate::folder_changes::record_before_start(&desktop, "sb", &at("own"), &[]);
+    let ws = Workspace::default();
+    let text = |f: &PathBuf| f.display().to_string();
+    let pane = NewPane {
+        sandbox: "sb".into(),
+        project: Some(text(&at("own"))),
+        folders: folders.iter().map(text).collect(),
+        folder: true,
+        ..NewPane::default()
+    };
+    let id = ws.add_creating(pane, "Starting");
+    write(&at("a/web"), "new", "x\n");
+    write(&at("b/web"), "note", "2\n");
+    write(&at("own"), "todo", "y\n");
+    // (Where the others are mounted, which is no work of the agent's.)
+    write(&at("own/web"), "hidden", "z\n");
+
+    let groups = repos::groups(&ws, &desktop, id).unwrap();
+    let all = repos::changes(&groups, &|_, _| None);
+    let shown: Vec<_> = all
+        .iter()
+        .map(|c| {
+            let files: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+            (c.repo.as_str(), c.name.as_str(), files)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("web", "web", vec!["new"]),
+            ("web-2", "web-2", vec!["note"]),
+            (".", "Other files", vec!["todo"]),
+        ]
+    );
+    let two = repos::group(&ws, &desktop, id, "web-2").unwrap();
+    assert_eq!(crate::edit_file::root_of(&two), at("b/web"));
+}
+
 #[test]
 fn a_folder_with_two_repositories_and_other_files() {
     let c = Case::new("all", |at| {

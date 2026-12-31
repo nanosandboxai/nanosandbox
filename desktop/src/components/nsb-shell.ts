@@ -15,7 +15,6 @@ import {
   projectForget,
   projectSelect,
   projectsList,
-  recentProjects,
   runtimeFiles,
   runtimeInfo,
   runtimeState,
@@ -38,8 +37,7 @@ import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
 import "./nsb-startup";
-import "./nsb-project-sources";
-import "./nsb-add-project";
+import "./nsb-project-dialog";
 import "./nsb-title-tooltips";
 import {
   RUNTIME_ACTION_EVENT,
@@ -50,11 +48,11 @@ import {
   setCurrentCanRepair,
   setCurrentRuntimeState
 } from "../runtime-state";
-import { PROJECTS_SOURCE, projectName, projectOf } from "../projects";
+import { PROJECTS_SOURCE, knowProjects, projectAt, projectName } from "../projects";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
-import type { CopiedProject } from "../ipc/bindings/CopiedProject";
+import type { SavedProject } from "../ipc/bindings/SavedProject";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -103,7 +101,7 @@ export const GO_TO_VIEWS: readonly GoToView[] = [
 const RECENT_SHOWN = 5;
 
 /**
- * Recent projects from `recent.json` as the empty Workspace lists them, with
+ * The last used projects as the empty Workspace lists them, with
  * each project's count of agent branches (`nanosb/*`, review refs) when known.
  */
 export function recentList(entries: readonly RecentProjectEntry[], now: number, branches: ReadonlyMap<string, number> = new Map()): RecentProject[] {
@@ -141,8 +139,7 @@ export class NsbShell extends LitElement {
     projects: { state: true },
     projectsError: { state: true },
     adding: { state: true },
-    addingTo: { state: true },
-    sourcesOf: { state: true },
+    editing: { state: true },
     sheet: { attribute: false },
     palette: { attribute: false },
     importPath: { attribute: false },
@@ -172,7 +169,7 @@ export class NsbShell extends LitElement {
   slim = savedSlim();
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
-  /** `recent.json` as read (the New sandbox sheet's Project list). */
+  /** The projects by their ids, the last used first (the title line's menu). */
   recentEntries: RecentProjectEntry[] = [];
   /** The open New sandbox sheet's prefill, or null when closed. */
   sheet: Partial<NewAgentReq> | null = null;
@@ -180,18 +177,16 @@ export class NsbShell extends LitElement {
   palette: string | null = null;
   /** The manifest the Import sandbox.yml sheet shows (toolbar menu), or null when closed. */
   importPath: string | null = null;
-  /** The focused pane's project path (New sandbox's fallback project). */
+  /** The focused pane's project (New sandbox's fallback project). */
   focusProject: string | null = null;
   /** The known projects (menu and Projects page), or null before they are read. */
   projects: ProjectEntry[] | null = null;
   /** Why the projects could not be read. */
   projectsError: string | null = null;
-  /** The Add a Git repository dialog is open. */
+  /** The New / Edit project dialog is open. */
   adding = false;
-  /** The path of the project a repository is for; null makes a project of it. */
-  addingTo: string | null = null;
-  /** The path of the project whose repositories are shown. */
-  sourcesOf: string | null = null;
+  /** The project it changes; null makes a new one. */
+  editing: ProjectEntry | null = null;
   /** The title line's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
@@ -433,25 +428,20 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** (Re)read `recent.json`. */
+  /** (Re)read the projects, and the last used ones for the lists of the Workspace. */
   async loadRecent(): Promise<void> {
-    void this.loadProjects();
-    try {
-      this.recentEntries = await recentProjects();
-    } catch (err) {
-      console.warn(`nanosb: could not read recent projects: ${toApiError(err).message}`);
-      return;
-    }
-    this.recentProjects = recentList(this.recentEntries, Date.now());
+    await this.loadProjects();
     // Branch counts are extra detail: a project that is gone or not git
     // simply shows none.
     const counts = new Map<string, number>();
     await Promise.all(
-      this.recentEntries.slice(0, RECENT_SHOWN).map(async (e) => {
+      (this.projects ?? []).slice(0, RECENT_SHOWN).map(async (p) => {
+        const folder = p.folders.find((f) => f.exists && f.git);
+        if (!folder) return;
         try {
-          counts.set(e.path, (await projectBranches(e.path)).length);
+          counts.set(p.id, (await projectBranches(folder.path)).length);
         } catch (err) {
-          console.info(`nanosb: no branch count for ${e.path}: ${toApiError(err).message}`);
+          console.info(`nanosb: no branch count for ${folder.path}: ${toApiError(err).message}`);
         }
       })
     );
@@ -483,34 +473,27 @@ export class NsbShell extends LitElement {
     try {
       const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
       if (typeof picked !== "string") return;
-      this.projects = await projectAdd(picked);
-      await this.selectProject(picked);
+      const before = new Set(this.projects?.map((p) => p.id));
+      const all = await projectAdd(picked);
+      this.keepProjects(all);
+      const added = all.find((p) => !before.has(p.id)) ?? projectAt(picked, all) ?? all.find((p) => p.folders.some((f) => f.path === picked));
+      await this.selectProject(added?.id ?? picked);
     } catch (err) {
       notifyError("Could not open the folder", err, { source: "shell" });
     }
   }
 
-  /** Ask for a new project, or for a repository for the project `to`. */
-  private addProject(to: string | null): void {
-    this.sourcesOf = null;
-    this.addingTo = to;
+  /** New project, or Edit project for the one with this id. */
+  private askProject(id: string | null): void {
+    this.editing = projectAt(id) ?? null;
     this.adding = true;
   }
 
-  private async folderAdded(path: string): Promise<void> {
+  private async projectSaved({ id, projects }: SavedProject): Promise<void> {
     this.adding = false;
-    await this.loadProjects();
-    await this.selectProject(path);
-  }
-
-  /** A repository was copied: list its project and select it. */
-  private async repositoryAdded({ path, submodules }: CopiedProject): Promise<void> {
-    this.adding = false;
-    await this.loadProjects();
-    if (this.addingTo === null) await this.selectProject(path);
-    else this.sourcesOf = path;
-    const detail = "New sandboxes start from its newest state." + (submodules ? " Its submodules are not copied." : "");
-    notify({ tone: "success", title: this.addingTo === null ? `${projectName(path)} added` : `Repository added to ${projectName(path)}`, detail, source: PROJECTS_SOURCE });
+    this.keepProjects(projects);
+    if (this.editing === null) await this.selectProject(id);
+    else void this.loadProject();
   }
 
   /** A project's name in the menu or on its page: the Workspace with its panes. */
@@ -519,26 +502,34 @@ export class NsbShell extends LitElement {
     if (this.project?.path === path) this.view = "workspace";
   }
 
+  /** The projects as the core has them now; their names follow everywhere. */
+  private keepProjects(projects: ProjectEntry[]): void {
+    knowProjects(projects);
+    this.projects = projects;
+    this.recentEntries = projects.map((p) => ({ path: p.id, last_used_ms: p.last_used_ms }));
+    this.recentProjects = recentList(this.recentEntries, Date.now());
+  }
+
   /** Read the known projects. */
   async loadProjects(): Promise<void> {
     try {
-      this.projects = await projectsList();
+      this.keepProjects(await projectsList());
       this.projectsError = null;
     } catch (err) {
       this.projectsError = errorText(err);
     }
   }
 
-  /** Take a project off the list; its folder stays. */
+  /** Delete a project; its folders and the copies of its repositories stay. */
   private async forgetProject(path: string): Promise<void> {
     const name = projectName(path);
     try {
-      this.projects = await projectForget(path);
+      this.keepProjects(await projectForget(path));
     } catch (err) {
-      notifyError(`Could not remove ${name} from the list`, err, { source: PROJECTS_SOURCE });
+      notifyError(`Could not delete ${name}`, err, { source: PROJECTS_SOURCE });
       return;
     }
-    notify({ tone: "success", title: `${name} removed from the list`, detail: "Its folder stays on this computer.", source: PROJECTS_SOURCE });
+    notify({ tone: "success", title: `${name} deleted`, detail: "Its folders and repositories stay on this computer.", source: PROJECTS_SOURCE });
     void this.loadRecent();
     void this.loadProject();
   }
@@ -590,11 +581,8 @@ export class NsbShell extends LitElement {
       this.sheet = kept;
       return;
     }
-    // The own folder of a sandbox without a project is none to start another one in.
-    const own = this.sandboxes.some((r) => r.project === this.focusProject && projectOf(r) === null);
-    const lastUsed = settings().defaults.project === "last_used" ? ((own ? null : this.focusProject) ?? this.recentEntries[0]?.path ?? null) : null;
-    const project = prefill.project !== undefined ? prefill.project : (this.project?.path ?? lastUsed);
-    this.sheet = { project, ...prefill };
+    const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;
+    this.sheet = { ...prefill, project: prefill.project !== undefined ? prefill.project : (this.project?.path ?? lastUsed) };
   }
 
   openPalette(query: string): void {
@@ -737,8 +725,9 @@ export class NsbShell extends LitElement {
         <nsb-new-agent
           .initial=${this.sheet}
           .defaults=${settings().defaults}
-          .recent=${this.recentEntries}
           .sandboxes=${this.sandboxes}
+          .projects=${this.projects}
+          @nsb-project-added=${() => void this.loadProjects()}
           @nsb-close=${() => (this.sheet = null)}
           @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}
@@ -949,6 +938,8 @@ export class NsbShell extends LitElement {
         agent: row?.agent ?? null,
         model: row?.model ?? null,
         project: row?.project ?? null,
+        project_id: row?.project_id ?? null,
+        folders: row?.folders ?? [],
         branch: row?.branch ?? null
       });
       this.view = "workspace";
@@ -968,8 +959,8 @@ export class NsbShell extends LitElement {
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
-        @nsb-add-project=${() => this.addProject(null)}
-        @nsb-project-sources=${(e: CustomEvent<string>) => (this.sourcesOf = e.detail)}
+        @nsb-add-project=${() => this.askProject(null)}
+        @nsb-edit-project=${(e: CustomEvent<string>) => this.askProject(e.detail)}
         @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
         @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
         @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
@@ -1044,19 +1035,12 @@ export class NsbShell extends LitElement {
           ></nsb-startup>`
         : nothing}
       ${this.renderOverlay()}
-      <nsb-add-project
+      <nsb-project-dialog
         .open=${this.adding}
-        .project=${this.addingTo}
+        .project=${this.editing}
         @nsb-close=${() => (this.adding = false)}
-        @nsb-folder-added=${(e: CustomEvent<string>) => void this.folderAdded(e.detail)}
-        @nsb-repository-added=${(e: CustomEvent<CopiedProject>) => void this.repositoryAdded(e.detail)}
-      ></nsb-add-project>
-      <nsb-project-sources
-        .project=${this.projects?.find((p) => p.path === this.sourcesOf) ?? null}
-        @nsb-close=${() => (this.sourcesOf = null)}
-        @nsb-add-repository=${(e: CustomEvent<string>) => this.addProject(e.detail)}
-        @nsb-repository-removed=${() => void this.loadProjects()}
-      ></nsb-project-sources>
+        @nsb-project-saved=${(e: CustomEvent<SavedProject>) => void this.projectSaved(e.detail)}
+      ></nsb-project-dialog>
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
         this.runtimeAsking = false;
         if (action) void this.runtimeAction(action);

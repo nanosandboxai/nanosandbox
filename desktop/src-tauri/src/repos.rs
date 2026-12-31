@@ -138,6 +138,8 @@ pub struct FilesTarget {
     /// Why there is no Create PR, where one could be expected.
     pub off: Option<String>,
     sandbox: String,
+    /// What its baseline is kept as.
+    record: String,
     desktop: PathBuf,
     /// The baseline is of the whole folder, `skip` too: the panel has that one.
     whole: bool,
@@ -154,6 +156,8 @@ pub struct PaneWork {
     pub sandbox: String,
     /// The user's folder it works in.
     pub folder: Option<PathBuf>,
+    /// The ones beside it ([`crate::sources`]).
+    pub folders: Vec<PathBuf>,
     pub project: Option<PaneProject>,
 }
 
@@ -176,23 +180,64 @@ pub fn key_of(rel: &Path) -> String {
 pub fn groups(ws: &Workspace, desktop: &Path, id: u32) -> Result<Vec<Group>, ApiError> {
     let work = ws.work_of(id)?;
     Ok(match (&work.folder, &work.project) {
-        (Some(folder), _) => of_folder(&work.sandbox, folder, desktop),
+        (Some(folder), _) => {
+            let mut all = of_folder(&work.sandbox, &work.sandbox, folder, desktop);
+            if !work.folders.is_empty() {
+                of_several(&mut all, &work, desktop);
+            }
+            all
+        }
         (None, Some(project)) => of_clones(&work.sandbox, project, desktop),
         (None, None) => Vec::new(),
     })
 }
 
+/// Add the groups of the folders mounted in the sandbox's own one, whose files are the
+/// other ones then. Each is called by its folder's name in the sandbox.
+fn of_several(all: &mut Vec<Group>, work: &PaneWork, desktop: &Path) {
+    let names = crate::sources::names(&work.folders);
+    for g in all.iter_mut() {
+        if let Group::Files(f) = g {
+            (f.repo, f.name) = (OTHER_FILES.into(), OTHER_NAME.into());
+            // What it has at those names is only where they are mounted.
+            f.skip.extend(names.iter().cloned());
+        }
+    }
+    let mut out = Vec::new();
+    for (n, (folder, name)) in work.folders.iter().zip(&names).enumerate() {
+        let record = crate::sources::record_name(&work.sandbox, n);
+        for mut g in of_folder(&work.sandbox, &record, folder, desktop) {
+            let (repo, shown) = match &mut g {
+                Group::Repo(t) => (&mut t.repo, &mut t.name),
+                Group::Files(f) => (&mut f.repo, &mut f.name),
+            };
+            *shown = match repo.as_str() {
+                "" => name.clone(),
+                OTHER_FILES => format!("{name}, other files"),
+                repo => format!("{name}/{repo}"),
+            };
+            *repo = match repo.as_str() {
+                "" => name.clone(),
+                repo => format!("{name}/{repo}"),
+            };
+            out.push(g);
+        }
+    }
+    out.append(all);
+    *all = out;
+}
+
 /// The repositories noted in a folder the sandbox works in, and the files that
-/// are in none.
-fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
-    let record = folder_git::noted(desktop, sandbox, folder);
+/// are in none. `record`: what it was noted as.
+fn of_folder(sandbox: &str, record: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
+    let noted = folder_git::noted(desktop, record, folder);
     let mut out = Vec::new();
     let mut skip = Vec::new();
     let mut off = None;
-    match record {
+    match noted {
         None => {}
-        Some(record) => {
-            for (n, r) in record.repos.into_iter().enumerate() {
+        Some(noted) => {
+            for (n, r) in noted.repos.into_iter().enumerate() {
                 let Some(start) = r.start else {
                     // Its files are among the others.
                     let at = match r.repo.as_str() {
@@ -212,7 +257,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
                     repo: r.repo,
                     name,
                     place: start.place.clone(),
-                    of: Of::Folder(Box::new(FolderRepo::new(desktop, sandbox, n, start))),
+                    of: Of::Folder(Box::new(FolderRepo::new(desktop, record, n, start))),
                 })));
             }
         }
@@ -230,6 +275,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
             skip,
             off,
             sandbox: sandbox.to_string(),
+            record: record.to_string(),
             desktop: desktop.to_path_buf(),
             whole: true,
         }));
@@ -325,6 +371,7 @@ fn other_files(sandbox: &str, folder: &Path, skip: Vec<String>, desktop: &Path) 
         skip,
         off: None,
         sandbox: sandbox.to_string(),
+        record: sandbox.to_string(),
         desktop: desktop.to_path_buf(),
         whole: false,
     }
@@ -573,7 +620,7 @@ impl FilesTarget {
     fn baseline(&self) -> fc::Baseline {
         let skip = if self.whole { &[] } else { &self.skip[..] };
         let run = run_of(&self.sandbox);
-        fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
+        fc::baseline(&self.desktop, &self.record, &self.folder, &run, skip)
     }
 
     /// The copy of `path` kept when the sandbox started, if one was.

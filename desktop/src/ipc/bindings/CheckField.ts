@@ -3,4 +3,4 @@
 /**
  * Which part of the New sandbox sheet a [`CheckMessage`] belongs to.
  */
-export type CheckField = "name" | "branch" | "cpus" | "memory" | "env_file" | "picks" | "credentials";
+export type CheckField = "name" | "branch" | "sources" | "cpus" | "memory" | "env_file" | "picks" | "credentials";

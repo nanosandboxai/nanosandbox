@@ -27,7 +27,8 @@ async function sheetBoxes(page: Page): Promise<Record<string, Box | null | (Box 
     return {
       model: inner(root.querySelector("#model"), ".field"),
       project: inner(root.querySelector("#project"), ".trigger"),
-      choose: inner(root.querySelector(".pick nsb-button"), "button"),
+      kind: box(root.querySelector("#works-with")),
+      sources: box(root.querySelector("nsb-source-list")),
       timeout: inner(root.querySelector("#timeout"), ".field"),
       unit: inner(root.querySelector("#timeout-unit"), ".trigger"),
       titles: [...root.querySelectorAll(".grp > h4")].map((h) => box(h)),
@@ -67,14 +68,12 @@ for (const width of [1180, 560]) {
     const right = model.right;
     const left = all(b.titles, "group titles")[0].left;
 
-    // Project field and Choose folder: one height, one centre; the button ends on the right edge.
+    // The project, what to work with and its list: one under the other, edge to edge.
     const project = one(b.project, "Project");
-    const choose = one(b.choose, "Choose folder");
-    near(choose.top, project.top, "Choose folder vs Project, top");
-    near(choose.bottom, project.bottom, "Choose folder vs Project, bottom");
-    near(choose.height, project.height, "Choose folder vs Project, height");
-    near(choose.right, right, "Choose folder, right edge");
-    near(project.left, model.left, "Project, left edge");
+    for (const [what, line] of [["Project", project], ["Works with", one(b.kind, "Works with")], ["its list", one(b.sources, "its list")]] as const) {
+      near(line.left, model.left, `${what}, left edge`);
+      near(line.right, right, `${what}, right edge`);
+    }
 
     // The picker: titles and tables on the section's left edge; New secret / New variable centred on their title, ending on the right edge.
     for (const t of all(b.groupTitles, "picker titles")) near(t.left, left, "picker title, left edge");

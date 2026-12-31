@@ -496,6 +496,8 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig, created: bool)
                 .project
                 .as_ref()
                 .map(|p| p.path.display().to_string()),
+            project_id: None,
+            folders: Vec::new(),
             branch: None,
             folder: false,
             mode: PaneMode::Headless,

@@ -95,6 +95,10 @@ pub mod label_keys {
     pub const AGENT: &str = "nanosb.agent";
     pub const MODEL: &str = "nanosb.model";
     pub const PROJECT: &str = "nanosb.project";
+    /// The id of the app's project it is of; empty: of none.
+    pub const PROJECT_ID: &str = "nanosb.project-id";
+    /// The several folders it works in, as a JSON array of their paths.
+    pub const FOLDERS: &str = "nanosb.folders";
     pub const BRANCH: &str = "nanosb.branch";
     /// The app imported it from a sandbox.yml.
     pub const IMPORTED: &str = "nanosb.imported";
@@ -155,6 +159,12 @@ pub struct SandboxRow {
     /// ports, so this is empty until it does.
     pub ports: Vec<String>,
     pub project: Option<String>,
+    /// The app's project it is of ([`label_keys::PROJECT_ID`]): `""` for none, `None`
+    /// when it doesn't say, and `project` tells.
+    pub project_id: Option<String>,
+    /// The folders it works in when it has several ([`label_keys::FOLDERS`]); `project`
+    /// is then a folder of its own.
+    pub folders: Vec<String>,
     pub branch: Option<String>,
     /// Unix epoch milliseconds of the last start, if known.
     #[ts(type = "number | null")]

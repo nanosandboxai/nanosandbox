@@ -450,13 +450,13 @@ export class NsbRail extends LitElement {
     </button>`;
   }
 
-  /** The Projects line: its page, Add project and the fold. */
+  /** The Projects line: its page, New project and the fold. */
   private renderProjectsHead() {
     const open = this.open("projects");
     const on = this.active === "projects";
     return html`<div class="line${on ? " on" : ""}">
       <button title="Projects" aria-current=${on ? "page" : "false"} @click=${() => this.select("projects")}>${this.icon(ICONS.folder)}<span>Projects</span></button>
-      <button class="act" title="Add project" aria-label="Add project" @click=${() => this.fire("nsb-add-project", null)}>${this.icon(ICONS.plus)}</button>
+      <button class="act" title="New project" aria-label="New project" @click=${() => this.fire("nsb-add-project", null)}>${this.icon(ICONS.plus)}</button>
       <button class="act" title=${open ? "Fold projects" : "Unfold projects"} aria-label="Project list" aria-expanded=${open} @click=${() => this.fold("projects")}>${this.icon(ICONS.down, "tw")}</button>
     </div>`;
   }

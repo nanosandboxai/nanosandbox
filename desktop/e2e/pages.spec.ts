@@ -13,8 +13,9 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   await expect(menu.getByRole("menuitem")).toHaveText([
     /All projects\s*6 sandboxes/,
     /nanosandbox\s*⎇ main · 4/,
-    /webshop\s*⎇ dev/,
+    /Web shop\s*—/,
     /docs-site\s*—/,
+    /old-demo\s*—/,
     "Open folder"
   ]);
   await menu.getByRole("menuitem", { name: /Open folder/ }).click();

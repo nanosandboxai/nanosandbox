@@ -72,7 +72,7 @@ function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow>
     overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: null,
     started_at_ms: null,
     labels: {},

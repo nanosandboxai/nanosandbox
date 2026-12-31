@@ -6,6 +6,7 @@ import { errorText, notifyError } from "../errors";
 import { duration } from "../format";
 import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
+import { projectName, projectOf } from "../projects";
 import { boxSizing } from "../styles/shared";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
 import "@nanosandbox/ui/disclosure";
@@ -101,12 +102,14 @@ export class NsbPanelDetails extends LitElement {
   render() {
     const { row, details: d } = this;
     const home = d?.home ?? null;
+    const project = row ? projectOf(row) : null;
     const line = (name: string, value: unknown) => (value ? html`<dt>${name}</dt><dd>${value}</dd>` : nothing);
     const list = (name: string, values: readonly string[]) => line(name, values.length > 0 ? values.map((v) => html`<div class="mono">${tilde(v, home)}</div>`) : null);
     const ports = d && d.ports.length > 0 ? d.ports : (row?.ports ?? []);
     return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
       <dl aria-label="Details">
-        ${line("Project", row?.project ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
+        ${line("Project", project ? projectName(project) : null)}
+        ${row?.folders.length ? list("Folders", row.folders) : line("Folder", row?.project && !row.branch ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
         ${line("Agent", row?.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : null)}
         ${line("Size", resourcesText(d))}
         ${line("Started", row?.started_at_ms ? `${whenText(row.started_at_ms, Date.now())}${row.state === "running" ? ` · up ${duration(Date.now() - row.started_at_ms)}` : ""}` : null)}

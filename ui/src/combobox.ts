@@ -9,6 +9,8 @@ import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
 import { AnchoredPopover } from "./internal/popover";
 import { fieldStyles, helpText, listStyles, tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
+import "./chip";
+import type { ChipTone } from "./chip";
 
 export interface ComboboxOption {
   value: string;
@@ -16,6 +18,9 @@ export interface ComboboxOption {
   label?: string;
   /** Right-aligned muted detail. */
   detail?: string;
+  /** A chip at the right end, after the detail. */
+  chip?: string;
+  chipTone?: ChipTone;
 }
 
 /** Does `o` match the typed text? */
@@ -355,6 +360,7 @@ export class NsbCombobox extends KindField {
                       @click=${() => this.pick(o)}
                     >
                       <span class="lbl">${this.mark(o.label ?? o.value)}</span>${o.detail ? html`<span class="meta">${o.detail}</span>` : nothing}
+                      ${o.chip ? html`<nsb-chip tone=${o.chipTone ?? "neutral"}>${o.chip}</nsb-chip>` : nothing}
                     </div>`
                 )}
           </div>`

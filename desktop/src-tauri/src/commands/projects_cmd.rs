@@ -148,7 +148,8 @@ pub fn forget(stores: &ProjectStores, path: &str) -> Result<CommandOutcome, ApiE
     let from_recent = crate::recent::forget(&stores.recent, path).map_err(|e| {
         ApiError::internal(format!("cannot update {}: {e}", stores.recent.display()))
     })?;
-    Ok(if from_registry || from_recent {
+    let from_own = crate::project_list::forget(stores, path)?;
+    Ok(if from_registry || from_recent || from_own {
         CommandOutcome::ProjectsChanged {
             text: format!("Forgot project '{path}'."),
         }
@@ -232,7 +233,8 @@ pub fn switch_project(
     let path = resolve_project(stores, t)?;
     let key = add_project(stores, &path, now)?;
     super::project::check_project(&key)?;
-    ws.select_project(Some(key.clone()));
+    let home = nanosb_host::supervisor::nanosb_home();
+    ws.select_project(Some(crate::project_list::id_of(&home, &key)));
     Ok(CommandOutcome::ProjectsChanged {
         text: format!(
             "Active project: {} ({key})",

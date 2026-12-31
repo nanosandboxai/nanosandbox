@@ -1,7 +1,8 @@
 //! Sandboxes without a project. Each one works in a folder of its own in
 //! `$NANOSB_HOME/uncategorized`, named after it, so its files are on this computer and
-//! no two share them. The app lists these sandboxes together as Uncategorized and never
-//! as projects. A folder stays when its sandbox is deleted.
+//! no two share them. The app never lists these folders as projects. One with a project
+//! that starts with nothing, or with several folders, has such a folder too
+//! ([`crate::sources`]). It stays when its sandbox is deleted.
 
 use std::path::{Path, PathBuf};
 
