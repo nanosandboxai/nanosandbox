@@ -37,6 +37,10 @@ export const NON_INTERACTIVE_HELP = "The agent does one task by itself. Nobody i
 export const BRANCH_PLACEHOLDER = "agent/fix-login";
 export const NAME_PLACEHOLDER = "optional, like api-refactor";
 
+/** The agent of a sandbox from any other image. */
+export const CUSTOM = "custom";
+export const IMAGE_PLACEHOLDER = "ghcr.io/myorg/my-agent:latest";
+
 /** Keep the files?: whether the next sandbox of the project or folder goes on with what this one leaves. */
 export const KEEP_OPTIONS = [
   { value: "no", label: "No" },
@@ -121,7 +125,9 @@ export function emptyRequest(agent: string): NewAgentReq {
     tag: null,
     run_as_root: false,
     // The project's home, or a copy of it while another sandbox uses it.
-    home_volume: "copy"
+    home_volume: "copy",
+    home_name: null,
+    extra_volumes: []
   };
 }
 

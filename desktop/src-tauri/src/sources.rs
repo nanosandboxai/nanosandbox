@@ -283,8 +283,8 @@ pub fn planned(req: &NewAgentReq, home: &Path, name: &str) -> NewAgentReq {
     let Some(sources) = &req.sources else {
         return req;
     };
-    if sources.project.is_none() {
-        // Nothing would find that home again.
+    if sources.project.is_none() && sources.folders.len() + sources.repositories.len() != 1 {
+        // Nothing would find that home again. (One folder or repository finds its own.)
         req.home_volume = HomeChoice::Off;
     }
     if let [folder] = &sources.folders[..] {

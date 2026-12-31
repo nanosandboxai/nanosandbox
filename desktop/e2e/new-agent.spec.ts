@@ -574,9 +574,15 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   // Tab follows the fields. WebKit (as Safari with "Press Tab to highlight each
   // item" off) skips buttons on Tab; Option+Tab reaches them.
   const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  // (It is there once the core has said which volume would be made.)
+  await expect(sheet.getByRole("textbox", { name: "Name of the volume" })).toBeVisible();
   await sheet.getByRole("radio", { name: "Ask first" }).focus();
   await page.keyboard.press(tab);
   await expect(sheet.getByRole("radio", { name: "Yes, for the next sandbox" })).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(sheet.getByRole("textbox", { name: "Name of the volume" })).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(sheet.getByRole("combobox", { name: "Extra volume" })).toBeFocused();
   await page.keyboard.press(tab);
   await expect(sheet.getByRole("radio", { name: "Standard", exact: true })).toBeFocused();
   await page.keyboard.press(tab);

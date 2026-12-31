@@ -18,6 +18,7 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod extra_volumes;
 pub mod file_history;
 pub mod file_view;
 pub mod files_watch;

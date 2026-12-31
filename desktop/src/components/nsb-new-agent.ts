@@ -17,6 +17,9 @@ import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
 import "./nsb-launch-library";
 import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
+import "./nsb-launch-volumes";
+import { type KeptIn, type VolumeChoice, extraProblems, keptInHelp, volumeChoices } from "../launch-volumes";
+import type { ExtraVolume } from "../ipc/bindings/ExtraVolume";
 import { NO_ROWS, envLines, filled, rowNameError, rowValueError, rowsError, withPasted } from "../own-vars";
 import type { OwnVar } from "../ipc/bindings/OwnVar";
 import "./nsb-agent-icon";
@@ -32,7 +35,7 @@ import "./nsb-project-dialog";
 import { NsbSourceList, type SourceFacts, type SourceStart, type SourceTick } from "./nsb-source-list";
 import { type Choice, NO_CHOICE, type Source, type SourceKind, type Starts, add, choiceFrom, choiceOf, drop, helpOf, requestOf, startsOf, tick, ticked } from "../launch-sources";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
-import { agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError } from "../ipc/client";
+import { agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError, volumeList } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
@@ -52,6 +55,8 @@ import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import {
   AGENT_DEFAULT,
   BRANCH_PLACEHOLDER,
+  CUSTOM,
+  IMAGE_PLACEHOLDER,
   INTERACTIVE_HELP,
   KEEP_OPTIONS,
   LANDS_OWN,
@@ -153,6 +158,8 @@ export class NsbNewAgent extends LitElement {
     envRows: { state: true },
     skills: { state: true },
     mcpServers: { state: true },
+    volumes: { state: true },
+    kept: { state: true },
     files: { state: true },
     sandboxes: { attribute: false },
     projects: { attribute: false },
@@ -218,6 +225,12 @@ export class NsbNewAgent extends LitElement {
   /** The MCP store (the MCP servers group's rows). */
   mcpServers: McpEntry[] = [];
   private envStore = "encrypted secret store";
+  /** What can be added under Extra volumes. */
+  volumes: VolumeChoice[] = [];
+  /** The volume that keeps the files. It stays while a check is on its way. */
+  kept: KeptIn = {};
+  /** The image that was typed, kept while an agent is chosen. */
+  private image = "";
 
   /** What it gets is what the project's last sandbox had. */
   private asBefore = false;
@@ -247,6 +260,7 @@ export class NsbNewAgent extends LitElement {
     void this.loadStores();
     void this.loadSkills();
     void this.loadMcp();
+    void this.loadVolumes();
     void this.loadFiles();
   }
 
@@ -297,6 +311,15 @@ export class NsbNewAgent extends LitElement {
     } catch (err) {
       // The group then lists nothing; creation still gives the default servers in Rust.
       console.warn(`nanosb: could not list the MCP servers: ${toApiError(err).message}`);
+    }
+  }
+
+  private async loadVolumes(): Promise<void> {
+    try {
+      this.volumes = volumeChoices(await volumeList(), Date.now());
+    } catch (err) {
+      // None can be added then.
+      console.warn(`nanosb: could not list the volumes: ${toApiError(err).message}`);
     }
   }
 
@@ -382,6 +405,8 @@ export class NsbNewAgent extends LitElement {
     };
     this.choice = choiceFrom(this.initial, this.projects ?? []);
     this.choiceTouched = this.initial.sources != null;
+    this.image = this.req.image ?? "";
+    this.kept = {};
     this.starts = startsOf(this.initial.sources);
     this.req = { ...this.req, ...requestOf(this.choice, this.startsNow()) };
     this.sizePicked = false;
@@ -402,10 +427,13 @@ export class NsbNewAgent extends LitElement {
   fieldErrors(): string[] {
     const r = this.req;
     const all: [string, string][] = [
+      ["Image", this.custom ? problem(r.image ?? "", RULES.imageRef) : ""],
       ["Model", problem(r.model ?? "", RULES.model)],
       ["Branch", r.project_mode === "folder" ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Task", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
+      ["Name of the volume", this.homeError()],
+      ["Extra volumes", this.check.errors.find((m) => m.field === "volumes")?.message ?? ""],
       ["Size", this.tooBig() ? TOO_BIG : ""],
       ["Lands after", this.timeError()],
       ["Only for this sandbox", rowsError(this.own)]
@@ -421,8 +449,8 @@ export class NsbNewAgent extends LitElement {
    */
   blockers(): string[] {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
-    // A branch or name in use shows under its own field.
-    const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
+    // These show under their own field.
+    const core = this.check.errors.filter((m) => !["branch", "name", "home", "volumes"].includes(m.field)).map((m) => m.message);
     return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
   }
 
@@ -441,13 +469,18 @@ export class NsbNewAgent extends LitElement {
     return this.catalog.find((a) => a.name === this.req.agent);
   }
 
+  /** It runs an image of the user's own, not one of the agents. */
+  private get custom(): boolean {
+    return this.req.agent === CUSTOM;
+  }
+
   /**
    * The model follows the chosen agent unless it is prefilled. The size is the
    * one picked in this sheet, else prefilled or saved numbers, else
    * {@link DEFAULT_SIZE}: no agent has a size of its own here.
    */
   private applyAgentDefaults(): void {
-    const a = this.option();
+    const a = this.option() ?? (this.custom ? { ...DEFAULT_SIZE, name: CUSTOM, models: [] as string[] } : undefined);
     if (!a) {
       this.refresh();
       return;
@@ -483,7 +516,7 @@ export class NsbNewAgent extends LitElement {
     if (changed.has("catalog") && changed.get("catalog") !== undefined) {
       // A saved default agent the catalog does not offer falls back to the first.
       const first = this.catalog[0];
-      if (first && this.initial.agent === undefined && !this.catalog.some((a) => a.name === this.req.agent)) {
+      if (first && this.initial.agent === undefined && !this.custom && !this.catalog.some((a) => a.name === this.req.agent)) {
         this.req = { ...this.req, agent: first.name, model: null };
       }
       this.applyAgentDefaults();
@@ -541,6 +574,7 @@ export class NsbNewAgent extends LitElement {
       clearTimeout(timer);
       if (seq === this.checkSeq) {
         this.check = check;
+        if (check.home || check.new_home) this.kept = { home: check.home, new_home: check.new_home };
         this.checking = false;
       }
     } catch (err) {
@@ -620,7 +654,14 @@ export class NsbNewAgent extends LitElement {
 
   private chooseAgent(name: string): void {
     this.markChecking();
-    this.req = { ...this.req, agent: name, model: null };
+    if (this.custom) this.image = this.req.image ?? "";
+    this.req = { ...this.req, agent: name, model: null, image: null };
+    if (name === CUSTOM) {
+      // It has no task or permissions that the app knows of.
+      this.setMode(false);
+      this.req = { ...this.req, image: this.image, permissions: null };
+      this.interactivePermissions = null;
+    }
     this.typingModel = false;
     this.initial = { ...this.initial, model: undefined, cpus: undefined, memory_mb: undefined };
     this.error = null;
@@ -788,6 +829,7 @@ export class NsbNewAgent extends LitElement {
           <nsb-agent-icon agent=${a.name}></nsb-agent-icon><b>${a.label}</b>
         </button>`
       )}
+      <button class="ag ${this.custom ? "on" : ""}" role="radio" aria-checked=${this.custom} @click=${() => this.chooseAgent(CUSTOM)}><span class="box">${barIcon("box")}</span><b>Custom image</b></button>
     </div>`;
   }
 
@@ -805,6 +847,8 @@ export class NsbNewAgent extends LitElement {
       return;
     }
     this.choiceTouched = false;
+    this.kept = {};
+    this.req = { ...this.req, home_name: null };
     const next = choiceOf(projectAt(value, this.projects ?? []), null, this.choice);
     this.choose(next);
     void this.loadSetup();
@@ -960,9 +1004,26 @@ export class NsbNewAgent extends LitElement {
         : nothing}`;
   }
 
-  /** Agent (the cards), then Model. */
+  /** Agent (the cards), then Model, or the image of the user's own. */
   private renderAgentGroup() {
-    return this.group("agent", "", html`<div class="form"><label>Agent</label>${this.renderAgents()} ${this.renderModel(this.req.model ?? "", (model) => this.set({ model }))}</div>`);
+    const more = this.custom ? this.renderImage() : this.renderModel(this.req.model ?? "", (model) => this.set({ model }));
+    return this.group("agent", "", html`<div class="form"><label>Agent</label>${this.renderAgents()} ${more}</div>`);
+  }
+
+  private renderImage() {
+    const image = this.req.image ?? "";
+    return html`${this.lab("Image", "image")}
+      <nsb-text-field
+        id="image"
+        mono
+        label="Image"
+        placeholder=${IMAGE_PLACEHOLDER}
+        ${fieldRules(RULES.imageRef)}
+        help="You get a terminal in it. A private image needs a login for its registry, under Images."
+        .value=${live(image)}
+        ?disabled=${this.busy}
+        @input=${(e: Event) => this.set({ image: eventValue(e).trim() })}
+      ></nsb-text-field>`;
   }
 
   /** Project, and what the agent works with. */
@@ -1004,17 +1065,60 @@ export class NsbNewAgent extends LitElement {
       <p class="help mode">${alone ? NON_INTERACTIVE_HELP : INTERACTIVE_HELP}</p>`;
   }
 
-  /** Keep the files?: only a project or a folder has a next sandbox. */
+  /** Keep the files?, and in which volume. */
   private renderKeep(keep: boolean) {
     return html`${this.lab("Keep the files?", "keep")}
       <nsb-segmented pills id="keep" label="Keep the files?" .options=${KEEP_OPTIONS} .value=${live(keep ? "yes" : "no")} @change=${(e: Event) => this.set({ home_volume: eventValue(e) === "no" ? "off" : "copy" })}></nsb-segmented>
-      <p class="help keep">${keepHelp(keep)}</p>`;
+      <p class="help keep">${keepHelp(keep)}</p>
+      ${keep ? this.renderKeptIn() : nothing}`;
+  }
+
+  /** The volume that keeps the files: the project's own, or the name of the one that is made. */
+  private renderKeptIn() {
+    const { new_home } = this.kept;
+    if (!new_home) return this.kept.home ? html`<p class="help kept-in">${keptInHelp(this.kept)}</p>` : nothing;
+    return html`${this.lab("Name of the volume", "home-name")}
+      <nsb-text-field
+        id="home-name"
+        mono
+        label="Name of the volume"
+        ${fieldRules(RULES.name)}
+        .error=${this.homeError()}
+        .value=${live(this.req.home_name ?? new_home)}
+        ?disabled=${this.busy}
+        @input=${(e: Event) => this.set({ home_name: eventValue(e) })}
+      ></nsb-text-field>`;
+  }
+
+  /** What is wrong with the name of the volume that is made. */
+  private homeError(): string {
+    const typed = this.req.home_name;
+    if (typed === null || !this.kept.new_home || !this.keeps() || this.req.home_volume === "off") return "";
+    return typed.trim() === "" ? "Type a name" : problem(typed, RULES.name) || checkText(this.check.errors, "home");
+  }
+
+  /** The next sandbox can find the files of this one: only one with a project, a folder or a repository has a next one. */
+  private keeps(): boolean {
+    return !this.custom && (this.choice.project !== null || ticked(this.choice).length === 1);
+  }
+
+  private renderVolumes() {
+    const extras = this.req.extra_volumes;
+    return html`<nsb-launch-volumes
+      .volumes=${this.volumes.filter((v) => v.value !== this.kept.home?.volume)}
+      .extras=${extras}
+      .problems=${extraProblems(this.check.errors, extras)}
+      ?disabled=${this.busy}
+      @nsb-extras=${(e: CustomEvent<ExtraVolume[]>) => this.set({ extra_volumes: e.detail })}
+    ></nsb-launch-volumes>`;
   }
 
   /** Mode, then the Task (alone) or the Permissions (with someone there). */
   private renderRunGroup() {
     const r = this.req;
     const headless = r.headless_prompt !== null;
+    // What runs in an image of one's own is not the app's to tell.
+    if (this.custom) return this.volumes.length > 0 || r.extra_volumes.length > 0 ? this.group("run", "", this.renderVolumes()) : nothing;
     return this.group(
       "run",
       "",
@@ -1041,7 +1145,8 @@ export class NsbNewAgent extends LitElement {
                 @change=${(e: Event) => this.set({ permissions: eventValue(e) === "default" ? null : eventValue(e) })}
               ></nsb-segmented>
               <p class="help permissions">${permissionHelp(r.permissions)}</p>`}
-        ${this.choice.project !== null || ticked(this.choice).length === 1 ? this.renderKeep(r.home_volume !== "off") : nothing}
+        ${this.keeps() ? this.renderKeep(r.home_volume !== "off") : nothing}
+        ${this.renderVolumes()}
       </div>`
     );
   }
@@ -1135,7 +1240,7 @@ export class NsbNewAgent extends LitElement {
 
   /** What is wrong and the buttons, for a sandbox on this computer. */
   private renderFoot() {
-    const chosen = this.option() !== undefined;
+    const chosen = this.option() !== undefined || this.custom;
     const invalid = [...this.fieldErrors(), ...this.blockers()];
     const blockers = this.blockers();
     // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).

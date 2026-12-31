@@ -916,11 +916,13 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
+        // A run begins before its VM does.
+        let began = chrono::Utc::now().to_rfc3339();
         let mut vm = orphan("internal-boot-vm");
         let dir = sandbox("running", 999_999);
         let mut state = state_of(dir.path());
         state.pid = Some(vm.id() as i32);
-        state.started_at = chrono::Utc::now().to_rfc3339();
+        state.started_at = began;
         let write = |state: &SupervisorState| {
             let json = serde_json::to_string(state).unwrap();
             std::fs::write(dir.path().join("state.json"), json).unwrap();
@@ -935,11 +937,12 @@ mod tests {
 
         // The supervisor's pid was given to another program, and its state
         // has no stamp to tell: the VM is looked for all the same.
+        let began = chrono::Utc::now().to_rfc3339();
         let mut vm = orphan("internal-boot-vm");
         let mut other = orphan("other");
         state.pid = Some(vm.id() as i32);
         state.supervisor_pid = Some(other.id() as i32);
-        state.started_at = chrono::Utc::now().to_rfc3339();
+        state.started_at = began;
         write(&state);
         let reused = table(Vec::new());
         *reused.procs.borrow_mut() = vec![p(other.id() as i32, 1, "sh -c sleep")];

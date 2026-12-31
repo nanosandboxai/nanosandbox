@@ -1636,6 +1636,137 @@ fn a_home_in_use_is_a_question_and_a_copy_has_its_files() {
     }
 }
 
+/// A sandbox of an image that the app knows nothing of, with a shared volume and a folder
+/// as extra volumes; one that only reads the shared one meanwhile; and a project whose
+/// home volume gets the name that was typed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn an_own_image_has_extra_volumes_and_a_home_has_the_typed_name() {
+    use nanosb_desktop::commands::volumes as page;
+    use nanosb_desktop::extra_volumes::{problems, ExtraVolume};
+    use nanosb_desktop::home_volume::HomeChoice;
+    use nanosb_desktop::sources::{settle, Sources};
+
+    let status = helper();
+    let caps = status.capabilities.clone();
+    let socket = status.helper_socket.clone();
+    let client = nanosb_client::SandboxClient::connect(&socket).unwrap();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let home = nanosb_host::supervisor::nanosb_home();
+    let state = tempfile::tempdir().unwrap();
+    let id = std::process::id();
+    let (data, docs, typed) = (
+        format!("e2e-data-{id}"),
+        format!("e2e-docs-{id}"),
+        format!("e2e-tools-{id}"),
+    );
+    let shop = state.path().canonicalize().unwrap().join("shop");
+    let folder = state.path().canonicalize().unwrap().join("docs");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("read.me"), "from-the-host\n").unwrap();
+    page::create_shared(&client, &caps, &data, 1).unwrap();
+    page::create(&client, &caps, &docs, None, folder.to_str()).unwrap();
+    let extra = |name: &str, path: &str, readonly| ExtraVolume {
+        name: name.into(),
+        path: path.into(),
+        readonly,
+    };
+    let ws = Workspace::default();
+    let own = |name: &str, extra_volumes: Vec<ExtraVolume>| NewAgentReq {
+        agent: "custom".into(),
+        image: Some(hub("alpine:latest")),
+        name: Some(format!("{name}-{id}")),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        sources: Some(Sources::default()),
+        extra_volumes,
+        ..NewAgentReq::default()
+    };
+    let make = |req: &NewAgentReq| {
+        let name = req.name.clone().unwrap();
+        let req = settle(req, &home, &name).expect("settle").0;
+        let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        KillOnDrop {
+            name,
+            socket: socket.clone(),
+        }
+    };
+    let ask = |name: &str, line: &str| {
+        let line = format!("{line}; sync; echo did-$((6*7))");
+        run_and_expect(name, shell_command(), Some(&line), "shell", |s| {
+            s.contains("did-42")
+        })
+    };
+
+    let both = vec![extra(&data, "/data", false), extra(&docs, "/docs", true)];
+    let writer = make(&own("e2e-own", both));
+    let out = ask(
+        &writer.name,
+        "id; echo one > /data/kept && cat /docs/read.me /data/kept; echo no > /docs/new",
+    );
+    assert!(
+        out.contains("from-the-host") && out.contains("one"),
+        "{out:?}"
+    );
+    assert!(!folder.join("new").exists(), "{out:?}");
+    // The same user as in the pane, which starts from the image's own shell.
+    let pane = pane_command(&nanosb_client::sandbox_dir(&writer.name), None).unwrap();
+    run_and_expect(
+        &writer.name,
+        pane,
+        Some("echo two >> /data/kept; cat /data/kept; echo did-$((6*7))"),
+        "pane",
+        |s| s.contains("two") && s.contains("did-42"),
+    );
+
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let says = |readonly| problems(&[extra(&data, "/data", readonly)], None, &volumes).join("");
+    assert!(says(false).contains("can only read it"), "{}", says(false));
+    if page::save(&client, &caps, &data).is_ok() {
+        assert_eq!(says(true), "");
+        let req = own("e2e-reads", vec![extra(&data, "/data", true)]);
+        let reader = make(&req);
+        let out = ask(&reader.name, "cat /data/kept; echo no > /data/other");
+        assert!(out.contains("one") && out.contains("Read-only"), "{out:?}");
+        // Made again, it has what is saved by then.
+        ask(&writer.name, "echo three >> /data/kept");
+        page::save(&client, &caps, &data).unwrap();
+        drop(reader);
+        let again = make(&req);
+        assert!(ask(&again.name, "cat /data/kept").contains("three"));
+    } else {
+        eprintln!("this disk cannot be cloned while it is in use: no reader of it is tried");
+    }
+
+    // A project's folder with an agent, whose files are kept under the typed name.
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        home_volume: HomeChoice::Copy,
+        home_name: Some(typed.clone()),
+        sources: Some(Sources {
+            folders: vec![shop.to_string_lossy().into_owned()],
+            ..Sources::default()
+        }),
+        ..own("e2e-home", Vec::new())
+    };
+    let kept = make(&req);
+    ask(&kept.name, "echo kept > ~/kept");
+    let rows = page::list(&client, &caps, &root).unwrap();
+    let row = rows.iter().find(|r| r.name == typed).expect("the volume");
+    assert_eq!(row.written_by.as_deref(), Some(kept.name.as_str()));
+
+    drop((writer, kept));
+    for name in [&data, &docs, &typed] {
+        page::remove(&client, &caps, name).unwrap();
+    }
+    assert!(
+        folder.join("read.me").exists(),
+        "the user's own folder stays"
+    );
+}
+
 /// How often `what` is in the disk image `file`. Holes are not read.
 fn on_disk(file: &std::path::Path, what: &str) -> usize {
     use std::io::{Seek, SeekFrom};

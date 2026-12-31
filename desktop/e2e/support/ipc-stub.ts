@@ -1077,6 +1077,17 @@ class StubBackend {
     const used = req.project !== null ? window.__NSB_HOME__ : undefined;
     const inUse = used?.by != null;
     const answer: CreateCheck = { errors, notes, credentials };
+    // `extra_volumes::problems`, as far as the tests go.
+    for (const v of req.extra_volumes) {
+      const why = /^(\/[^/]+)+$/.test(v.path) ? (v.path === "/etc" ? "The sandbox needs its own /etc. Type another path, such as /data." : "") : "Type a full path such as /data.";
+      if (why) errors.push({ field: "volumes", message: `${v.name}: ${why}` });
+    }
+    if (req.agent === "custom") return answer;
+    if (!used && req.project !== null) {
+      const typed = (req.home_name ?? "").trim();
+      if (typed === "scratch") errors.push({ field: "home", message: "Another volume has this name." });
+      answer.new_home = typed === "" ? "nanosandbox-2" : typed === "scratch" ? "scratch-2" : typed;
+    }
     if (used) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
     return answer;
   }

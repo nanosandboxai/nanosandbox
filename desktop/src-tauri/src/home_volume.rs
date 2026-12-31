@@ -69,14 +69,23 @@ pub struct HomeCheck {
     pub has_pane: bool,
 }
 
-/// The home volume a new sandbox of `config` in `sandbox_dir` would get, if the
-/// project has one already. Nothing is made.
+/// The home volume a new sandbox would get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomeFound {
+    /// Its home ends with it.
+    None,
+    /// The project has none yet, so one with this name is made.
+    New(String),
+    Kept(HomeCheck),
+}
+
+/// The home volume a new sandbox of `config` in `sandbox_dir` would get. Nothing is made.
 pub fn check(
     config: &mut sandbox::AgentSandboxConfig,
     sandbox_dir: &Path,
     volumes: &VolumeRegistry,
     panes: &[crate::store::Pane],
-) -> anyhow::Result<Option<HomeCheck>> {
+) -> anyhow::Result<HomeFound> {
     config.home_volume = HomeVolume::Auto;
     let home = match nanosb_host::home_volume::attach(config, sandbox_dir, volumes) {
         Ok(home) => home,
@@ -85,7 +94,7 @@ pub fn check(
                 return Err(e);
             };
             let has_pane = panes.iter().any(|p| used.by.as_ref() == Some(&p.sandbox));
-            return Ok(Some(HomeCheck {
+            return Ok(HomeFound::Kept(HomeCheck {
                 volume: used.volume,
                 in_use: true,
                 by: used.by,
@@ -93,14 +102,16 @@ pub fn check(
             }));
         }
     };
-    // One that is made with this sandbox has no files yet.
-    let kept = home.filter(|home| volumes.get(&home.volume).is_ok());
-    Ok(kept.map(|home| HomeCheck {
-        volume: home.volume,
-        in_use: false,
-        by: None,
-        has_pane: false,
-    }))
+    Ok(match home {
+        None => HomeFound::None,
+        Some(home) if volumes.get(&home.volume).is_err() => HomeFound::New(home.volume),
+        Some(home) => HomeFound::Kept(HomeCheck {
+            volume: home.volume,
+            in_use: false,
+            by: None,
+            has_pane: false,
+        }),
+    })
 }
 
 /// [`nanosb_host::agent::create_agent`], for a sandbox that is made again too: when
@@ -206,7 +217,8 @@ pub fn flush(sandboxes: &Path, disk: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::new_agent::{create_check, CheckContext, FreeResources, NewAgentReq};
+    use crate::new_agent::{create_check, CheckContext, CheckField, CreateCheck};
+    use crate::new_agent::{FreeResources, NewAgentReq};
     use crate::store::{NewPane, Store};
     use std::path::PathBuf;
 
@@ -262,6 +274,10 @@ mod tests {
         }
 
         fn check(&self, req: &NewAgentReq, panes: &[crate::store::Pane]) -> Option<HomeCheck> {
+            self.checked(req, panes).home
+        }
+
+        fn checked(&self, req: &NewAgentReq, panes: &[crate::store::Pane]) -> CreateCheck {
             let ctx = CheckContext {
                 sandboxes_root: &self.sandboxes,
                 panes,
@@ -270,7 +286,7 @@ mod tests {
                 free: FreeResources::default(),
                 volumes: &self.volumes,
             };
-            create_check(req, &ctx).home
+            create_check(req, &ctx)
         }
 
         fn again(&self, name: &str, choice: HomeVolume) -> anyhow::Result<(Option<Claim>, String)> {
@@ -291,6 +307,41 @@ mod tests {
                 .collect();
             Ok((claim, volumes.join(",")))
         }
+    }
+
+    #[test]
+    fn a_new_home_has_the_name_that_was_typed_when_it_is_free() {
+        let h = host();
+        let req = |name: &str| NewAgentReq {
+            agent: "claude".into(),
+            project: Some(h.project.clone()),
+            home_name: Some(name.into()),
+            ..Default::default()
+        };
+        let says = |req: &NewAgentReq| {
+            let c = h.checked(req, &[]);
+            let home = c.errors.into_iter().filter(|e| e.field == CheckField::Home);
+            let why: Vec<String> = home.map(|e| e.message).collect();
+            (c.new_home.unwrap_or_default(), why.join(" "))
+        };
+        assert_eq!(says(&req(" ")), ("shop".into(), String::new()));
+        assert_eq!(says(&req("tools.v2")), ("tools.v2".into(), String::new()));
+        assert_eq!(says(&req("my tools")).1, "Letters, digits, . _ - only");
+        h.volumes
+            .create_home("Tools", "/code/other", 64 << 20)
+            .unwrap();
+        assert_eq!(says(&req("tools")).1, "Another volume has this name.");
+        let off = NewAgentReq {
+            home_volume: HomeChoice::Off,
+            ..req("tools")
+        };
+        assert_eq!(says(&off).1, "");
+
+        // Its next sandbox finds it by the project, whatever name is typed then.
+        drop(h.starts("web"));
+        let next = h.checked(&req("other"), &[]);
+        assert_eq!(next.home.unwrap().volume, "shop");
+        assert_eq!(next.new_home, None);
     }
 
     #[test]

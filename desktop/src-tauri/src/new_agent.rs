@@ -24,8 +24,9 @@ use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::extra_volumes::{self, ExtraVolume};
 use crate::git_project;
-use crate::home_volume::{HomeCheck, HomeChoice, HomeInUse};
+use crate::home_volume::{HomeCheck, HomeChoice, HomeFound, HomeInUse};
 use crate::settings_store::CustomKey;
 use crate::sources::{self, Sources};
 use crate::startup::StartupProgress;
@@ -103,6 +104,13 @@ pub struct NewAgentReq {
     /// The home of a sandbox with a project. Not expressible in `/add`.
     #[serde(default)]
     pub home_volume: HomeChoice,
+    /// What the project's home volume is called when it is made with this sandbox; `None`:
+    /// as the project. Not expressible in `/add`.
+    #[serde(default)]
+    pub home_name: Option<String>,
+    /// Not expressible in `/add`.
+    #[serde(default)]
+    pub extra_volumes: Vec<ExtraVolume>,
     /// What the launch form chose, and its project ([`crate::sources`], which settles
     /// `project`, `project_mode` and `branch` from it). `None`: another caller, or a
     /// request from before. Not expressible in `/add`.
@@ -233,6 +241,8 @@ impl NewAgentReq {
             tag,
             run_as_root,
             home_volume: HomeChoice::Copy,
+            home_name: None,
+            extra_volumes: Vec::new(),
             sources: None,
         })
     }
@@ -806,6 +816,10 @@ pub enum CheckField {
     Picks,
     /// The agent can't start without a provider key ([`credential_status`]).
     Credentials,
+    /// The name of the volume that keeps its files.
+    Home,
+    /// Its extra volumes.
+    Volumes,
 }
 
 /// One message for the sheet (an error blocks Create, a note does not).
@@ -831,6 +845,10 @@ pub struct CreateCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub home: Option<HomeCheck>,
+    /// The home volume that is made with the sandbox, when the project has none yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_home: Option<String>,
 }
 
 /// What running sandboxes leave of the admission budget (`None`: not
@@ -912,8 +930,26 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     }
     let req = &sources::planned(req, &home, &name);
     let dir = nanosb_protocol::dir_of(ctx.sandboxes_root, &name);
-    match crate::home_volume::check(&mut base_config(req, &name), &dir, ctx.volumes, ctx.panes) {
-        Ok(home) => out.home = home,
+    let mut config = base_config(req, &name);
+    let project = config.sandbox.project.as_ref();
+    let project = project.map(|p| p.mount_point.clone());
+    let extras = extra_volumes::problems(&req.extra_volumes, project.as_deref(), ctx.volumes);
+    let extras = extras.into_iter().map(|m| msg(CheckField::Volumes, m));
+    out.errors.extend(extras);
+    match crate::home_volume::check(&mut config, &dir, ctx.volumes, ctx.panes) {
+        Ok(HomeFound::Kept(home)) => out.home = Some(home),
+        Ok(HomeFound::New(volume)) => {
+            // The name that was asked for is not free: it would get another one.
+            let asked = home_name(req).filter(|_| req.home_volume != HomeChoice::Off);
+            if let Some(why) = asked.and_then(|n| {
+                let bad = crate::validation::name(n).err();
+                bad.or_else(|| (n != volume).then(|| "Another volume has this name.".into()))
+            }) {
+                out.errors.push(msg(CheckField::Home, why));
+            }
+            out.new_home = Some(volume);
+        }
+        Ok(HomeFound::None) => {}
         // Create says it.
         Err(e) => eprintln!("nanosb-desktop: the home volume could not be checked: {e:#}"),
     }
@@ -1039,6 +1075,9 @@ pub fn check_fields(
     if let Some(n) = given(&req.name) {
         field_error("Name", v::name(&n))?;
     }
+    if let Some(n) = home_name(req) {
+        field_error("Name of the volume", v::name(n))?;
+    }
     if let Some(c) = req.cpus {
         field_error("vCPUs", v::cpus(c, host))?;
     }
@@ -1154,9 +1193,21 @@ fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
     config
 }
 
-/// Whose home it gets: the project's, whichever of its folders it works in.
+/// What a home volume that is made with the sandbox is called, when that was typed.
+fn home_name(req: &NewAgentReq) -> Option<&str> {
+    let typed = req.home_name.as_deref().map(str::trim);
+    typed.filter(|n| !n.is_empty())
+}
+
+/// Whose home it gets: the project's, whichever of its folders it works in; without a
+/// project that of the folder or the repository itself.
 fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
-    let id = req.sources.as_ref()?.project.as_ref()?;
+    let Some(id) = req.sources.as_ref().and_then(|s| s.project.as_ref()) else {
+        return Some(sandbox::HomeOwner {
+            id: expand_home(req.project.as_ref()?).to_string_lossy().into(),
+            name: home_name(req)?.into(),
+        });
+    };
     let (home, stores) = (
         nanosb_host::supervisor::nanosb_home(),
         crate::commands::projects_cmd::ProjectStores::default_paths(),
@@ -1165,7 +1216,7 @@ fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
     let name = project.map_or_else(|_| crate::commands::project::project_name(id), |p| p.name);
     Some(sandbox::HomeOwner {
         id: id.clone(),
-        name,
+        name: home_name(req).map_or(name, Into::into),
     })
 }
 
@@ -1250,6 +1301,11 @@ pub fn prepare_with(
     let folder = stays_in_folder(req);
     let branch = if folder { None } else { req.branch.as_deref() };
     let mut config = base_config(req, &name);
+    let at = config.sandbox.project.as_ref();
+    let at = at.map(|p| p.mount_point.clone());
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let extras = extra_volumes::mounts(&req.extra_volumes, at.as_deref(), &volumes);
+    config.sandbox.mounts.extend(extras.map_err(conflict)?);
     config.model = model.map(str::to_string);
     if req.headless() {
         config.auto_mode = true;

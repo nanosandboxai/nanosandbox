@@ -51,7 +51,11 @@ fn one_folder_is_used_itself_and_several_are_beside_each_other() {
     assert!(one.works_in_folder() && made.is_none());
     assert!(one.several_folders().is_empty());
 
+    // Its next sandbox finds the home by the folder; several have none that is found.
+    assert_eq!(one.home_volume, HomeChoice::Auto);
+
     let (several, made) = h.settle(folders(&[&web, &other, &docs])).unwrap();
+    assert_eq!(several.home_volume, HomeChoice::Off);
     let own = h.home().join("uncategorized/claude-1");
     assert_eq!(
         (several.project.as_ref(), made.as_ref()),

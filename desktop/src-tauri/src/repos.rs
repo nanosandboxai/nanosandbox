@@ -150,7 +150,7 @@ pub struct FilesTarget {
 #[derive(Debug, Clone)]
 pub enum Group {
     Repo(Box<BranchTarget>),
-    Files(FilesTarget),
+    Files(Box<FilesTarget>),
 }
 
 /// A pane's work, as [`Workspace::work_of`] knows it.
@@ -267,7 +267,7 @@ fn of_folder(sandbox: &str, record: &str, folder: &Path, desktop: &Path) -> Vec<
     let one = skip.iter().any(String::is_empty);
     if !one {
         let alone = out.is_empty();
-        out.push(Group::Files(FilesTarget {
+        out.push(Group::Files(Box::new(FilesTarget {
             repo: if alone { "" } else { OTHER_FILES }.to_string(),
             name: match alone {
                 true => name_of(folder),
@@ -280,7 +280,7 @@ fn of_folder(sandbox: &str, record: &str, folder: &Path, desktop: &Path) -> Vec<
             record: record.to_string(),
             desktop: desktop.to_path_buf(),
             whole: true,
-        }));
+        })));
     }
     out
 }
@@ -366,7 +366,9 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
         })));
     }
     if let (Some(_), Some(folder), false) = (several, &mount.worktree_base, out.is_empty()) {
-        out.push(Group::Files(other_files(sandbox, folder, keys, desktop)));
+        out.push(Group::Files(Box::new(other_files(
+            sandbox, folder, keys, desktop,
+        ))));
     }
     out
 }

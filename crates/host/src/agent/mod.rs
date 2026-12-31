@@ -289,6 +289,8 @@ fn create_with_home(
     *claimed = home
         .map(|home| crate::home_volume::make(&home, &sandbox_dir, flush))
         .transpose()?;
+    // Refused before anything is cloned; one that only reads a volume gets its own disk.
+    crate::deploy::prepare_shared_volumes(&mut config.sandbox, &sandbox_dir)?;
 
     // Shared, or a plain folder (never copied: see `works_in_folder`).
     let shared = project::works_in_folder(&config.sandbox);

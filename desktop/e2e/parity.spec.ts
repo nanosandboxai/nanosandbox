@@ -629,6 +629,23 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/new-res-app.png" });
   });
 
+  // The volumes of the form, and an image of the user's own.
+  test("parity_new_volumes_and_custom_image_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 900 });
+    await openScreen(page, "ws-grid");
+    await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+    const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+    await sheet.getByRole("combobox", { name: "Extra volume" }).click();
+    await sheet.getByRole("option", { name: "scratch", exact: true }).click();
+    await sheet.getByRole("radiogroup", { name: "Keep the files?" }).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: "design/parity/new-volumes-app.png" });
+    await sheet.getByRole("radio", { name: "Custom image" }).click();
+    await sheet.getByRole("textbox", { name: "Image", exact: true }).fill("ghcr.io/myorg/my-agent:latest");
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: "design/parity/new-custom-app.png" });
+  });
+
   // The versions of a shared volume in use (5b′).
   test("parity_vol_versions_app", async ({ page }) => {
     await openScreen(page, "vol");

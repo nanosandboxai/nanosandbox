@@ -3680,7 +3680,7 @@ sandbox starts with is saved:
 New sandbox opens **Launch an agent** (`nsb-new-agent`): the fields of the web app's launch form, in its order and words, a label above
 each, and what only this computer has beside them. Top to bottom, as Tab goes: **Project**, **Works with** (folders or Git
 repositories; with a repository also the name of the sandbox's branch), **Name**, **Agent**, **Model**, **Mode**, **Task** (*Non-interactive*) or
-**Permissions** (*Interactive*), **Keep the files?**, **Size**, **Lands after**, **What it gets** and **Only for this sandbox**. The fields scroll
+**Permissions** (*Interactive*), **Keep the files?**, **Extra volumes**, **Size**, **Lands after**, **What it gets** and **Only for this sandbox**. The fields scroll
 inside the sheet; the header, the error box and the buttons stay in view, and never get shorter than 160 px: on a window too short for that, the
 window behind the sheet scrolls. ⌘↵ launches, Esc closes. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Branch, Task) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
 value back.
@@ -3718,7 +3718,7 @@ repository, also when one of them has it beside others (`check_branch`).
 **A folder of its own.** With nothing ticked, or several folders, the agent works in `$NANOSB_HOME/uncategorized/<sandbox name>` (`uncategorized.rs`), mounted like
 any folder. The name is settled first, since the folder has it. The folder is made when the create starts, and is removed again
 when the create is refused and it is empty. It is not a recent project, and **stays when its sandbox is deleted**: it can
-hold the only copy of the work. A sandbox launched with *No project* gets no home volume. The Workspace menu, the project switcher and Overview list
+hold the only copy of the work. Such a sandbox gets no home volume. The Workspace menu, the project switcher and Overview list
 it under **Uncategorized**, the last group (`projectOf` in `src/projects.ts`).
 
 **Folder or clone** (`NewAgentReq.project_mode`, `"git"` | `"folder"`; serde default `"git"`, so older callers and saved requests are Git; saved
@@ -3789,6 +3789,12 @@ repository in <folder> — the sandbox works in the folder directly".
   which starts from the time that was chosen. A saved default that is none of the times shows as an own one.
 - **Keep the files?** says whether the next sandbox goes on with this one's tools and conversations ([the project's home](#the-projects-home)):
   *Yes* sends `home_volume` `copy`, *No* sends `off`. It is asked with a project, or with one folder or repository; nothing else has a next sandbox.
+  With *Yes*, the line below says which volume it goes on with, or asks for the **Name of the volume** when a new one is made.
+- **Extra volumes** (`nsb-launch-volumes`, `src/launch-volumes.ts`): any [volume](#shared-volumes) of this computer except a disk image and the home of a
+  project, each with its folder in the sandbox and *Read only* ([more](#extra-volumes)). Without a volume that can be added, the form has no such part.
+- **Custom image**, the last choice of *Agent*: the sandbox runs the image that is typed under **Image** (`RULES.imageRef`), and its pane has a login shell.
+  The request has the agent `custom` and `image`. There is no agent, so the form has no Model, Mode, Permissions or *Keep the files?*. What it gets
+  is put where Claude Code looks for it.
 - **Permissions** in plain words, with one line of help for the selected
   level: *Ask first* (`default`), *Accept edits* (`accept-edits`), *Allow
   everything* (`allow-all`). A non-interactive run always allows everything (`Permissions::effective(auto_mode)`; `prepare` also sets
@@ -3848,7 +3854,9 @@ provider key. The Env sheet names them, without their values. *Load .env file* k
 A new sandbox of a project gets the project's [home volume](decisions/shared-volumes.md#home-volumes), which only one sandbox can
 write to. *Keep the files?* in the form decides: *Yes* sends `NewAgentReq.home_volume` `copy`, which is the home itself while it is free, and a copy
 of it while another sandbox uses it; *No* sends `off`, an empty home that ends with the sandbox. A request saved without the field reads as `auto`, which
-asks. `agent_check` says what a create would get (`CreateCheck.home`, `home_volume::check`; nothing is made).
+asks. `agent_check` says what a create would get (`home_volume::check`; nothing is made): `CreateCheck.home` is the volume that is there already,
+`CreateCheck.new_home` the name of a new one. That is the project's, with a number when another volume has it, or the one that was typed
+(`NewAgentReq.home_name`); a typed name that another volume has keeps Launch off. A folder or repository without a project has a home in the same way.
 
 The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
 
@@ -3858,6 +3866,16 @@ anything is made, with the error code `HomeInUse`. Its pane then asks the same (
 
 A recreated sandbox keeps the home it had. If another sandbox writes to that one by now, its pane asks too
 (`home_volume::create`): with a copy or an empty home, the sandbox's `config.json` is changed to it before it is made again.
+
+#### Extra volumes
+
+`NewAgentReq.extra_volumes` lists them (`{name, path, readonly}`), and `extra_volumes.rs` mounts them (`mounts`). A shared volume is mounted
+[as everywhere](decisions/shared-volumes.md): one sandbox writes to it, and a sandbox that only reads it gets the content of its creation, or the last
+saved version while another one writes. So *Read only* is fixed for one that is in use. A folder volume is the folder itself.
+
+`agent_check` answers with the field `volumes`, and each message starts with the name of its volume (`problems`): a path that is not a full one, that
+two of them have, that is the project's folder or a folder that the sandbox itself needs, a volume that is gone, and one that another
+sandbox writes to and that has no saved version. The same is checked when the sandbox is made.
 
 #### Checks before Create
 

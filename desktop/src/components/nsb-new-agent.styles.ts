@@ -102,6 +102,13 @@ export const newAgentStyles = css`
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
+  .ag .box {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    color: var(--text-muted);
+  }
   .ag nsb-agent-icon {
     --agent-icon: 26px;
   }
@@ -135,6 +142,9 @@ export const newAgentStyles = css`
   .form > nsb-segmented,
   .form > nsb-select {
     width: 100%;
+  }
+  .form > nsb-launch-volumes {
+    margin-top: 14px;
   }
   .form > .help {
     margin: 0;
