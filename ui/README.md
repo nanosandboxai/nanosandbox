@@ -200,9 +200,10 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **32 KB gz** (raised from 28 KB for input kinds and validation,
+above **33 KB gz** (raised from 28 KB for input kinds and validation,
 decision K2, then to 32 KB for card slots, the interactive chip, the warning
-toast and undo-safe filtering, decision L2). The kit is at about **31.6 KB
+toast and undo-safe filtering, decision L2, then to 33 KB for the new look, `pills`
+and the `inline` combobox of the launch form). The kit is at about **32.2 KB
 gz** of that budget; a change that would cross it plans a budget change
 (raise the gate deliberately, with the reason, or shrink something first).
 The figure depends a little on the zlib of the Node that measures it (CI's

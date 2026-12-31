@@ -40,7 +40,7 @@ impl Home {
         if let Some(origin) = origin {
             git(&dir, origin);
         }
-        dir.to_string_lossy().into_owned()
+        real(&dir.to_string_lossy())
     }
 
     fn save(&self, form: ProjectForm) -> Result<String, ApiError> {

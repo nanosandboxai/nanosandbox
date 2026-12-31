@@ -21,7 +21,7 @@ impl Home {
     fn folder(&self, at: &str) -> String {
         let dir = self.root.join(at);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.to_string_lossy().into_owned()
+        project_list::real(&dir.to_string_lossy())
     }
 
     fn settle(&self, sources: Sources) -> Result<(NewAgentReq, Option<PathBuf>), String> {
@@ -116,7 +116,10 @@ fn several_repositories_are_listed_and_a_retry_lists_the_same() {
     let names: Vec<_> = listed.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["web", "Web-2"]);
     // (main is checked out already.)
-    let next = (PathBuf::from(&web), "refs/heads/next".to_string());
+    let next = (
+        Path::new(&web).canonicalize().unwrap(),
+        "refs/heads/next".to_string(),
+    );
     assert_eq!(starts(&req, &h.home()), [next]);
     let again = settle(&req, &h.home(), "claude-1").unwrap().0;
     assert_eq!(again, req);

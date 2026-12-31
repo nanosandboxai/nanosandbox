@@ -315,7 +315,8 @@ fn source_of(home: &Path, repository: &RepositoryPick) -> Result<PathBuf, ApiErr
 /// No folder is in another one, or is the app's: the sandbox would have the same files
 /// twice, or those of others.
 fn apart(folders: &[String], home: &Path) -> Result<(), ApiError> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    // (As the folders are written: on Windows a real path has a prefix that those don't.)
+    let home = PathBuf::from(project_list::real(&home.to_string_lossy()));
     let name = |f: &str| crate::commands::project::project_name(f);
     for (n, f) in folders.iter().enumerate() {
         let path = Path::new(f);

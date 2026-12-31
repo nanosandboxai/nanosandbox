@@ -104,7 +104,7 @@ cargo clippy -p nanosb-registry-logins --all-targets --no-deps -- -D warnings
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build
 # UI kit (@nanosandbox/ui): Vitest + happy-dom, then tsc + library build +
-# the 32 KB gz size gate (whole kit, Lit excluded)
+# the 33 KB gz size gate (whole kit, Lit excluded)
 npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
 # Desktop app: browser tests (Playwright, against its own `vite` on port 1431,
 # never the `tauri dev` server on 1420, + a test-only IPC stub
