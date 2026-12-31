@@ -1,7 +1,7 @@
 // The local projects and the account button in the wide menu, on the
 // test-only IPC stub.
 import { expect, test, type Page } from "@playwright/test";
-import { capture, openScreen } from "./support/app";
+import { capture, openScreen, posixPage } from "./support/app";
 
 async function wideMenu(page: Page) {
   await page.addInitScript(() => window.localStorage.setItem("menu.slim", "false"));
@@ -62,6 +62,7 @@ test("the_menu_and_the_drawer_launch_in_a_project_and_open_it", async ({ page })
 });
 
 test("a_project_needs_only_a_name_and_gets_folders_and_repositories", async ({ page }) => {
+  await posixPage(page);
   const menu = await wideMenu(page);
   await menu.getByRole("button", { name: "New project" }).click();
   const dialog = page.locator("nsb-shell > nsb-project-dialog, nsb-project-dialog").first();

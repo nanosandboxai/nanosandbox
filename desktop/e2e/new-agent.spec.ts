@@ -66,6 +66,7 @@ test("show_log_expands_the_boot_log_of_a_starting_pane", async ({ page }) => {
 });
 
 test("a_branch_has_no_spaces", async ({ page }) => {
+  await posixPage(page);
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
