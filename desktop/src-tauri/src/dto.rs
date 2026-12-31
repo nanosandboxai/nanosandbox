@@ -99,6 +99,8 @@ pub mod label_keys {
     pub const PROJECT_ID: &str = "nanosb.project-id";
     /// The several folders it works in, as a JSON array of their paths.
     pub const FOLDERS: &str = "nanosb.folders";
+    /// The names of the several Git repositories it has clones of, as a JSON array.
+    pub const REPOSITORIES: &str = "nanosb.repositories";
     pub const BRANCH: &str = "nanosb.branch";
     /// The app imported it from a sandbox.yml.
     pub const IMPORTED: &str = "nanosb.imported";

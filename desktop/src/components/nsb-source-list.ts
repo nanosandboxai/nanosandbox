@@ -2,11 +2,13 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { RepoChoice } from "../ipc/bindings/RepoChoice";
+import type { RepositoryAccess } from "../ipc/bindings/RepositoryAccess";
 import { projectFolderLook, projectRepositories, toApiError } from "../ipc/client";
 import { errorText } from "../errors";
 import { isMac } from "../keymap";
 import { folderSource, repositorySource, type Source, type SourceKind } from "../launch-sources";
 import { isHere, knownProjects, repositoryName, sameRepository, shortAddress } from "../projects";
+import { RepositoryLooks, isLooking, lookAt, repositoryLook } from "../repository-looks";
 import { RULES, fieldRules, problem } from "../validation";
 import { boxSizing } from "../styles/shared";
 import { barIcon, barIconStyles } from "./icons";
@@ -24,6 +26,13 @@ export interface RepositoryChip {
   text: string;
   tone: ChipTone;
 }
+
+/** The chip of each answer. */
+const ACCESS: Record<RepositoryAccess, RepositoryChip> = {
+  public: { text: "Public", tone: "ok" },
+  private: { text: "Private", tone: "info" },
+  none: { text: "No access", tone: "warn" }
+};
 
 /** The words of the two lists. */
 const WORDS = {
@@ -61,8 +70,8 @@ export function forgetRepositories(): void {
  * With `pick` each has a tick, and only the ones added for this sandbox can be taken out again;
  * without it, each can. *Add* opens a field that takes a pasted path or address, lists the known
  * ones below it, and can open the system's folder picker. A repository says at its right end
- * whether it is public, private, or only on this computer (`chips` by address go before what
- * this list knows itself). Fires `nsb-source-add` (detail: a {@link Source}), `nsb-source-drop`
+ * whether it is public, private, or only on this computer: `chips` by address go first, then with
+ * `check` what this computer finds out about each. Fires `nsb-source-add` (detail: a {@link Source}), `nsb-source-drop`
  * (detail: its value) and `nsb-source-tick` (detail: a {@link SourceTick}); none of them leaves
  * the element that holds the list.
  */
@@ -73,6 +82,7 @@ export class NsbSourceList extends LitElement {
     pick: { type: Boolean, reflect: true },
     from: {},
     chips: { attribute: false },
+    check: { type: Boolean },
     disabled: { type: Boolean },
     adding: { state: true },
     text: { state: true },
@@ -87,6 +97,8 @@ export class NsbSourceList extends LitElement {
   /** The project's name, for where an entry is from. */
   from = "";
   chips: Readonly<Record<string, RepositoryChip>> = {};
+  /** Ask from this computer whether each repository can be used. */
+  check = false;
   disabled = false;
   /** The field to add one is open; its text, and why that can't be added. */
   adding = false;
@@ -95,6 +107,8 @@ export class NsbSourceList extends LitElement {
   looking = false;
   /** The user's repositories on GitHub. */
   listed: readonly RepoChoice[] = [];
+
+  protected readonly looks = new RepositoryLooks(this);
 
   static styles = css`
     ${boxSizing}
@@ -176,6 +190,7 @@ export class NsbSourceList extends LitElement {
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("kind")) this.shut();
     if (this.kind === "repositories" && changed.has("kind")) void myRepositories().then((all) => (this.listed = all));
+    if (this.check && this.kind === "repositories" && (changed.has("items") || changed.has("check") || changed.has("kind"))) lookAt(this.items.map((s) => s.value));
   }
 
   private fire<T>(name: string, detail: T): void {
@@ -187,8 +202,11 @@ export class NsbSourceList extends LitElement {
     const given = this.chips[address];
     if (given) return given;
     if (isHere(address)) return { text: isMac() ? "On this Mac" : "On this computer", tone: "neutral" };
+    const access = repositoryLook(address)?.access;
+    if (access) return ACCESS[access];
     const own = this.listed.find((r) => sameRepository(r.address, address));
-    return own ? (own.private ? { text: "Private", tone: "info" } : { text: "Public", tone: "ok" }) : null;
+    if (own) return ACCESS[own.private ? "private" : "public"];
+    return isLooking(address) ? { text: "Checking", tone: "neutral" } : null;
   }
 
   /** What can be chosen: the ones of the other projects, and the user's own on GitHub; not the ones that are listed. */

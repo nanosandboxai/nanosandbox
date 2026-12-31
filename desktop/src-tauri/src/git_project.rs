@@ -138,13 +138,42 @@ pub struct CopiedProject {
 }
 
 /// The user's own git, which never asks for anything.
-struct UserGit<'a> {
+pub(crate) struct UserGit<'a> {
     tools: &'a Tools,
     /// The kinds of address it may use, as `GIT_ALLOW_PROTOCOL` has them.
     protocols: &'a str,
+    /// How long it waits for a server that says nothing.
+    idle: Duration,
+    /// Without the user's settings and sign-ins: as anyone else would ask.
+    stranger: bool,
 }
 
-impl UserGit<'_> {
+impl<'a> UserGit<'a> {
+    pub(crate) fn new(tools: &'a Tools, protocols: &'a str) -> Self {
+        // (A server can take its time before it sends anything.)
+        let idle = Duration::from_secs(120);
+        Self {
+            tools,
+            protocols,
+            idle,
+            stranger: false,
+        }
+    }
+
+    /// For a question that someone waits for.
+    pub(crate) fn soon(self) -> Self {
+        let idle = Duration::from_secs(20);
+        Self { idle, ..self }
+    }
+
+    /// Without the user's settings and sign-ins.
+    pub(crate) fn anonymous(self) -> Self {
+        Self {
+            stranger: true,
+            ..self
+        }
+    }
+
     fn command(&self, dir: &Path) -> Command {
         let mut cmd = as_the_user_in("git", dir);
         if let Some(path) = &self.tools.path {
@@ -162,6 +191,17 @@ impl UserGit<'_> {
                 "-c",
                 "core.fsmonitor=false",
             ]);
+        if self.stranger {
+            // (`.netrc` is looked for in the home folder.)
+            cmd.env("HOME", dir)
+                .env("GIT_CONFIG_GLOBAL", null_file())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_ASKPASS")
+                .env_remove("SSH_ASKPASS")
+                .args(["-c", "credential.helper="]);
+        }
         cmd
     }
 
@@ -186,7 +226,7 @@ impl UserGit<'_> {
         (name == "ssh").then(|| format!("{ssh} -o BatchMode=yes"))
     }
 
-    fn run(
+    pub(crate) fn run(
         &self,
         dir: &Path,
         args: &[&OsStr],
@@ -201,8 +241,7 @@ impl UserGit<'_> {
         cmd.args(args);
         let limits = Limits {
             time: Duration::from_secs(2 * 60 * 60),
-            // (A server can take its time before it sends anything.)
-            idle: Duration::from_secs(120),
+            idle: self.idle,
             memory: 4 << 30,
             output: 1 << 20,
             cut_output: false,
@@ -228,8 +267,17 @@ impl UserGit<'_> {
     }
 }
 
+/// The file that is always empty.
+fn null_file() -> &'static str {
+    if cfg!(windows) {
+        "NUL"
+    } else {
+        "/dev/null"
+    }
+}
+
 /// Why git could not reach or read `address`, for people.
-fn why(address: &str, stderr: &str) -> String {
+pub(crate) fn why(address: &str, stderr: &str) -> String {
     let said = |what: &[&str]| what.iter().any(|w| stderr.contains(w));
     let host = host_of(address);
     if said(&["Host key verification failed"]) {
@@ -277,14 +325,14 @@ fn why(address: &str, stderr: &str) -> String {
 }
 
 /// The server's name in an address that passed [`crate::validation::git_address`].
-fn host_of(address: &str) -> &str {
+pub(crate) fn host_of(address: &str) -> &str {
     let rest = address.split_once("://").map_or(address, |(_, r)| r);
     let rest = rest.split('/').next().unwrap_or(rest);
     let rest = rest.rsplit('@').next().unwrap_or(rest);
     rest.split(':').next().unwrap_or(rest)
 }
 
-fn stopped(address: &str, why: &Stopped) -> String {
+pub(crate) fn stopped(address: &str, why: &Stopped) -> String {
     match why {
         Stopped::Failed(e) if e.kind() == std::io::ErrorKind::NotFound => {
             "Git isn't installed on this computer".into()
@@ -341,7 +389,7 @@ fn copy_with(
     stop: &AtomicBool,
     told: impl FnMut(CopyProgress) + Send + 'static,
 ) -> Result<Option<PathBuf>, ApiError> {
-    let git = UserGit { tools, protocols };
+    let git = UserGit::new(tools, protocols);
     let there = || among(&copies(home), address).map(Path::to_path_buf);
     if let Some(dir) = there() {
         return Ok(Some(dir));
@@ -437,7 +485,7 @@ pub fn update(dir: &Path, tools: &Tools) -> Vec<String> {
 
 fn update_with(dir: &Path, tools: &Tools, protocols: &str) -> Result<(), String> {
     let _alone = alone();
-    let git = UserGit { tools, protocols };
+    let git = UserGit::new(tools, protocols);
     let address = address_of(dir).ok_or("it has no address any more")?;
     let run = |args: &[&str]| {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();

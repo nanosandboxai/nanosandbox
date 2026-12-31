@@ -75,6 +75,72 @@ fn nothing_is_an_empty_folder_and_no_project_has_no_home() {
     assert_eq!(req.project_id().as_deref(), Some(""));
 }
 
+fn repository(dir: &str) {
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        assert!(git.args(args).current_dir(dir).status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "i"]);
+    git(&["branch", "next"]);
+}
+
+fn pick(address: &str, branch: Option<&str>) -> RepositoryPick {
+    RepositoryPick {
+        address: address.into(),
+        branch: branch.map(Into::into),
+    }
+}
+
+fn picks(repositories: &[RepositoryPick]) -> Sources {
+    Sources {
+        repositories: repositories.to_vec(),
+        ..Sources::default()
+    }
+}
+
+#[test]
+fn several_repositories_are_listed_and_a_retry_lists_the_same() {
+    let h = Home::new();
+    let (web, other) = (h.folder("a/web"), h.folder("b/Web"));
+    repository(&web);
+    repository(&other);
+    let chosen = picks(&[pick(&web, Some("next")), pick(&other, Some("main"))]);
+    let (req, made) = h.settle(chosen).unwrap();
+    let folder = made.unwrap();
+    assert_eq!(folder, h.home().join("gathered/claude-1"));
+    assert_eq!(req.project.as_ref(), Some(&folder));
+    assert!(req.project_mode == ProjectMode::Git && !req.works_in_folder());
+    let listed = gathered::listed(&h.home(), &folder).unwrap().unwrap();
+    let names: Vec<_> = listed.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["web", "Web-2"]);
+    // (main is checked out already.)
+    let next = (PathBuf::from(&web), "refs/heads/next".to_string());
+    assert_eq!(starts(&req, &h.home()), [next]);
+    let again = settle(&req, &h.home(), "claude-1").unwrap().0;
+    assert_eq!(again, req);
+
+    unmade(&h.home(), &folder);
+    assert!(!folder.exists() && Path::new(&web).join(".git").exists());
+}
+
+#[test]
+fn a_repository_is_chosen_once_and_has_to_be_there() {
+    let h = Home::new();
+    let web = h.folder("web");
+    repository(&web);
+    let no = |s: Sources| h.settle(s).unwrap_err();
+    let twice = picks(&[pick(&web, None), pick(&web, Some("next"))]);
+    assert_eq!(no(twice), "web is chosen twice");
+    let away = "https://github.com/acme/api.git";
+    let one_away = picks(&[pick(&web, None), pick(away, None)]);
+    assert_eq!(no(one_away), "acme/api is not copied to this computer yet");
+    let bad = picks(&[pick(&web, Some("a..b"))]);
+    assert!(no(bad).starts_with("Branch"));
+    assert!(!h.home().join("gathered").exists());
+}
+
 #[test]
 fn what_would_show_the_same_files_twice_is_refused() {
     let h = Home::new();

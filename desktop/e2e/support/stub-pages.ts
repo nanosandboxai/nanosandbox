@@ -172,6 +172,12 @@ export class PagesStub {
         if (path.includes("nowhere")) throw { code: "NotFound", message: "Folder: No folder at this path" } satisfies ApiError;
         return folder(path);
       }
+      case "project_repository_look": {
+        const address = String(args.address);
+        if (address.includes("secret")) return { access: "none", branches: [], base: null, problem: "Not found or no access. Check the address, and that git clone works in a terminal." };
+        const here = /^[/~]/.test(address);
+        return { access: here ? null : address.includes("billing") ? "private" : "public", branches: ["main", "next"], base: "main", problem: null };
+      }
       case "project_repositories":
         return [
           { name: "acme/billing", address: "https://github.com/acme/billing.git", private: true },

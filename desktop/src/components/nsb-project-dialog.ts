@@ -121,6 +121,7 @@ export class NsbProjectDialog extends LitElement {
     return html`<nsb-source-list
       .kind=${kind}
       .items=${this[kind]}
+      check
       ?disabled=${this.busy}
       @nsb-source-add=${(e: CustomEvent<Source>) => (this[kind] = [...this[kind], e.detail])}
       @nsb-source-drop=${(e: CustomEvent<string>) => (this[kind] = this[kind].filter((s) => s.value !== e.detail))}

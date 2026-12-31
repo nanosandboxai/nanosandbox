@@ -85,9 +85,10 @@ export function drop(choice: Choice, value: string): Choice {
 
 /**
  * The request's part for `choice`. `project` is the one folder it works in, or the one
- * repository it is cloned from: what the `/add` line and the checks look at.
+ * repository it is cloned from: what the `/add` line and the checks look at. `starts`: the
+ * branches that were chosen to start from.
  */
-export function requestOf(choice: Choice): Pick<NewAgentReq, "project" | "project_mode" | "sources"> {
+export function requestOf(choice: Choice, starts: Starts = {}): Pick<NewAgentReq, "project" | "project_mode" | "sources"> {
   const chosen = ticked(choice);
   const git = choice.kind === "repositories" && chosen.length > 0;
   const one = chosen.length === 1 ? (git ? chosen[0].copy : chosen[0].value) : null;
@@ -97,9 +98,16 @@ export function requestOf(choice: Choice): Pick<NewAgentReq, "project" | "projec
     sources: {
       project: choice.project,
       folders: git ? [] : chosen.map((s) => s.value),
-      repositories: git ? chosen.map((s) => ({ address: s.value, branch: null })) : []
+      repositories: git ? chosen.map((s) => ({ address: s.value, branch: starts[s.value] ?? null })) : []
     }
   };
+}
+
+/** The branch that each repository starts from, by its address; one that is not here: its own. */
+export type Starts = Readonly<Record<string, string>>;
+
+export function startsOf(sources: Sources | null | undefined): Starts {
+  return Object.fromEntries((sources?.repositories ?? []).flatMap((r) => (r.branch ? [[r.address, r.branch]] : [])));
 }
 
 /** What the chosen kind means for the agent. */

@@ -677,6 +677,59 @@ test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async (
   await expect(page.locator("nsb-app-toaster")).toContainText("sentry needs you to connect");
 });
 
+test("a_sandbox_starts_with_several_repositories", async ({ page }) => {
+  await posixPage(page);
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await pickProject(sheet, "web-shop");
+  await addSource(sheet, "Git repositories", "/Users/me/app");
+  const list = sheet.locator("nsb-source-list[pick]");
+  await list.getByRole("checkbox", { name: "acme/billing" }).click();
+  await expect(list.getByRole("listitem").nth(2)).toContainText(/app\s*Only for this sandbox\s*On this (Mac|computer)/);
+  await expect(sheet.locator(".help.sources")).toContainText("its own copy and branch of each one");
+  // Each starts from its own branch, unless another one is chosen.
+  const start = (name: string) => sheet.locator("nsb-select").and(sheet.getByLabel(`Start branch of ${name}`, { exact: true })).or(sheet.locator(`nsb-select[label="Start branch of ${name}"]`)).first();
+  await expect(start("acme/billing")).toContainText("main");
+  await start("app").click();
+  await page.getByRole("option", { name: "next" }).click();
+  await expect(start("app")).toContainText("next");
+  await capture(page, "new-repositories-app");
+  await sheet.getByRole("button", { name: "Launch", exact: true }).click();
+  await expect(sheet.locator(".cmdline.note")).toContainText("40%");
+  await page.evaluate(() => window.__NSB_COPY_GO__?.());
+  await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({
+    project: null,
+    project_mode: "git",
+    sources: {
+      project: "web-shop",
+      folders: [],
+      repositories: [
+        { address: "https://github.com/acme/billing.git", branch: null },
+        { address: "/Users/me/app", branch: "next" }
+      ]
+    }
+  });
+});
+
+test("a_repository_without_access_keeps_launch_off", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await addSource(sheet, "Git repositories", "https://github.com/acme/secret.git");
+  const list = sheet.locator("nsb-source-list[pick]");
+  await expect(list.getByRole("listitem").filter({ hasText: "acme/secret" })).toContainText("No access");
+  await expect(sheet.locator(".help.err")).toContainText("acme/secret: Not found or no access.");
+  await expect(sheet.locator(".blockers")).toContainText("One repository can't be used yet.");
+  const launch = sheet.getByRole("button", { name: "Launch", exact: true });
+  await expect(launch).toBeDisabled();
+  await expect(sheet.getByRole("button", { name: "Check again" })).toBeVisible();
+  await capture(page, "new-no-access-app");
+  await list.getByRole("checkbox", { name: "acme/secret" }).click();
+  await expect(launch).toBeEnabled();
+});
+
 test("a_repository_is_copied_to_this_computer_first", async ({ page }) => {
   await openScreen(page, "ws");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();

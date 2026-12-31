@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from "lit";
-import { ProjectNames, projectName, projectOf } from "../projects";
+import { ProjectNames, projectName, projectOf, repositoriesOf } from "../projects";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -853,7 +853,7 @@ export class NsbWsDrawer extends LitElement {
         </nsb-menu>
       </div>
       <div class="line where">
-        ${project ? html`<span class="proj" title=${(pane.folders.length > 0 ? pane.folders : [pane.project ?? ""]).join("\n")}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
+        ${project ? html`<span class="proj" title=${this.whereFrom(pane).join("\n")}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
         ${this.renderWhere(pane)}
         ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
@@ -861,6 +861,13 @@ export class NsbWsDrawer extends LitElement {
       </div>
       ${this.renderMeters()}
     </section>`;
+  }
+
+  /** The folders or repositories it works in. */
+  private whereFrom(pane: Pane): readonly string[] {
+    if (pane.folders.length > 0) return pane.folders;
+    const several = this.row ? repositoriesOf(this.row) : [];
+    return several.length > 0 ? several : [pane.project ?? ""];
   }
 
   /** The summary's second line after the project: its repositories, or its branch and what kind of place it is. */

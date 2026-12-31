@@ -8,7 +8,7 @@ import "@nanosandbox/ui/sparkline";
 import "@nanosandbox/ui/tooltip";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
-import { projectName, projectOf } from "../projects";
+import { projectName, projectOf, repositoriesOf } from "../projects";
 import { boxSizing } from "../styles/shared";
 import { logsRecent, sandboxDetails } from "../ipc/client";
 import type { LastRun } from "../ipc/bindings/LastRun";
@@ -403,6 +403,14 @@ export class NsbSandboxOverview extends LitElement {
     const project = projectOf(row);
     const folders = row.folders.length > 0 ? row.folders : row.project ? [row.project] : [];
     const workdir = this.details?.workdir ?? null;
+    const several = repositoriesOf(row);
+    if (several.length > 0)
+      return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
+        <dt class="cap">Repositories</dt>
+        <dd class="proj">
+          ${several.map((name) => html`<div>${name}</div>`)}
+          ${row.branch ? html`<div class="pl2"><nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip></div>` : nothing}
+        </dd>`;
     return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
       ${folders.length > 0
         ? html`<dt class="cap">${folders.length > 1 ? "Folders" : "Folder"}</dt>

@@ -112,6 +112,8 @@ pub enum Of {
     Clone {
         /// The commit it started from; empty when that was not kept.
         base: String,
+        /// The branch that commit is of, as the clone was made; empty when unknown.
+        started: String,
         /// The user's repository.
         source: UserRepo,
         /// The clone's branch.
@@ -328,6 +330,12 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
         let Ok(source) = UserRepo::of(&t.source, Some(&t.clone)) else {
             continue;
         };
+        let started = match &mount.layout {
+            ProjectLayout::MultiRepo { repos, .. } => repos.get(n).map(|r| &r.current_branch),
+            ProjectLayout::SingleRepo { current_branch, .. } => Some(current_branch),
+            ProjectLayout::NoGit => None,
+        };
+        let started = started.filter(|b| *b != "HEAD").cloned();
         let (repo, base) = match several.and_then(|r| r.get(n)) {
             Some(r) => {
                 let key = key_of(&r.relative_path);
@@ -348,6 +356,7 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
             place: t.clone.as_path().into(),
             of: Of::Clone {
                 base,
+                started: started.unwrap_or_default(),
                 source,
                 review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
                 branch: t.branch,
@@ -455,9 +464,31 @@ impl BranchTarget {
     /// The branch it started from, as shown.
     pub fn base_name(&self) -> String {
         match &self.of {
+            Of::Clone { started, .. } if !started.is_empty() => started.clone(),
             Of::Clone { source, base, .. } => bc::base_name(source, base),
             Of::Folder(f) => f.start.default_branch.clone(),
         }
+    }
+
+    /// Whether it was started from a branch of the server that is not the one the
+    /// project's repository has checked out.
+    pub fn starts_from_another(&self) -> bool {
+        let Of::Clone {
+            started,
+            source,
+            base,
+            ..
+        } = &self.of
+        else {
+            return false;
+        };
+        let theirs = format!("refs/remotes/origin/{started}");
+        let known = || {
+            let mut git = nanosb_host::gitcmd::At::Own(source).git();
+            let there = git.args(["rev-parse", "--verify", "-q", &theirs]).output();
+            there.is_ok_and(|o| o.status.success())
+        };
+        !started.is_empty() && *started != bc::base_name(source, base) && known()
     }
 
     /// The address its branch is pushed to.

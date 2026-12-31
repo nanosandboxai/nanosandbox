@@ -215,8 +215,10 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     let (req, folder) = with_folder(req, &ws)?;
     let (mut prepared, status, skills, mcp) =
         prepare_create(app, &req, None).inspect_err(|_| {
-            // Only an empty one goes.
-            let _ = folder.as_deref().map(std::fs::remove_dir);
+            let home = nanosb_host::supervisor::nanosb_home();
+            if let Some(folder) = &folder {
+                crate::sources::unmade(&home, folder);
+            }
         })?;
     if folder.is_some() && !named {
         prepared.pane.display_name = None;
@@ -673,10 +675,16 @@ fn renew(prepared: &Prepared) -> Vec<String> {
     let Some(dir) = prepared.pane.project.as_deref().map(PathBuf::from) else {
         return Vec::new();
     };
-    if !git_project::is_copy(&nanosb_host::supervisor::nanosb_home(), &dir) {
-        return Vec::new();
-    }
-    git_project::update(&dir, &crate::pull_request::Tools::find())
+    let home = nanosb_host::supervisor::nanosb_home();
+    let several = sandbox::gathered::listed(&home, &dir).ok().flatten();
+    let all = several.map_or_else(|| vec![dir], |l| l.into_iter().map(|r| r.path).collect());
+    let copies = all
+        .into_iter()
+        .filter(|dir| git_project::is_copy(&home, dir));
+    let tools = crate::pull_request::Tools::find();
+    copies
+        .flat_map(|dir| git_project::update(&dir, &tools))
+        .collect()
 }
 
 /// Whether agent creation can find a value for each key: an app-wide

@@ -7,9 +7,13 @@
 //! name, so the agent finds all of them where it starts, and they stay where they are.
 //! The choice is the sandbox's: it is saved with its request, and what becomes of the
 //! project's lists changes nothing.
+//!
+//! Several repositories are cloned beside each other like those of a folder that has
+//! them ([`sandbox::gathered`]); each clone's work goes back to its own repository.
 
 use std::path::{Path, PathBuf};
 
+use sandbox::gathered::{self, Gathered};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -50,6 +54,14 @@ impl NewAgentReq {
         let all = self.sources.as_ref().map(|s| s.folders.as_slice());
         let several = all.filter(|f| f.len() > 1).unwrap_or_default();
         several.iter().map(PathBuf::from).collect()
+    }
+
+    /// The names of the Git repositories, when there are several.
+    pub fn several_repositories(&self) -> Vec<String> {
+        let all = self.sources.as_ref().map(|s| s.repositories.as_slice());
+        let several = all.filter(|r| r.len() > 1).unwrap_or_default();
+        let name = |r: &RepositoryPick| project_list::repository_name(&r.address);
+        several.iter().map(name).collect()
     }
 
     /// The app's project it is of, for a label: `""` for none, `None` when it doesn't say.
@@ -105,12 +117,21 @@ pub fn settle(
         folders: folders_of(sources, home)?,
         ..sources.clone()
     };
+    once(&sources.repositories)?;
     let mut req = req.clone();
     if let [repository] = &sources.repositories[..] {
         req.project = Some(source_of(home, repository)?);
         req.project_mode = ProjectMode::Git;
     } else if !sources.repositories.is_empty() {
-        return Err(conflict("Choose one Git repository"));
+        crate::validation::field_error("Name", crate::validation::name(name))?;
+        let all = gathered_of(home, &sources.repositories)?;
+        req.project = Some(gathered::gather(home, name, &all).map_err(conflict)?);
+        req.project_mode = ProjectMode::Git;
+        req.name = Some(name.to_string());
+        // (It has a list in it: [`unmade`].)
+        let folder = req.project.clone();
+        req.sources = Some(sources);
+        return Ok((planned(&req, home, name), folder));
     }
     req.sources = Some(sources);
     let settled = planned(&req, home, name);
@@ -133,7 +154,110 @@ pub fn settle(
 /// computer yet.
 pub fn check(req: &NewAgentReq, home: &Path) -> Result<(), ApiError> {
     let sources = req.sources.as_ref();
-    sources.map_or(Ok(()), |s| folders_of(s, home).map(drop))
+    let Some(sources) = sources else {
+        return Ok(());
+    };
+    folders_of(sources, home)?;
+    once(&sources.repositories)
+}
+
+/// Take back the folder that [`settle`] made for a sandbox that did not come to be.
+/// Whatever has something of a sandbox in it stays.
+pub fn unmade(home: &Path, folder: &Path) {
+    // (Clones are found by the real path of their project.)
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    let clones = sandbox::project::clones_dirs(&real);
+    if folder.parent() == Some(gathered::root(home).as_path()) {
+        if clones.iter().all(|c| !c.exists()) {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        return;
+    }
+    // Only an empty one goes.
+    let _ = std::fs::remove_dir(folder);
+}
+
+/// `repositories` with where each is on this computer, and the folder it has in the
+/// sandbox: its name, with a number when another one has that already.
+fn gathered_of(home: &Path, repositories: &[RepositoryPick]) -> Result<Vec<Gathered>, ApiError> {
+    let paths = repositories.iter().map(|r| {
+        let path = source_of(home, r)?;
+        Ok(path.canonicalize().unwrap_or(path))
+    });
+    let paths = paths.collect::<Result<Vec<_>, ApiError>>()?;
+    for (n, path) in paths.iter().enumerate() {
+        if paths[..n].contains(path) {
+            return Err(twice(&repositories[n]));
+        }
+    }
+    let called = |r: &RepositoryPick| {
+        let name = project_list::repository_name(&r.address);
+        PathBuf::from(name.rsplit('/').next().unwrap_or(&name))
+    };
+    let names = names(&repositories.iter().map(called).collect::<Vec<_>>());
+    let all = names.into_iter().zip(paths);
+    Ok(all.map(|(name, path)| Gathered { name, path }).collect())
+}
+
+/// The repositories of `req`, with their names when there are several, as far as they are
+/// on this computer; `None` when it doesn't start with any.
+pub fn repositories(req: &NewAgentReq, home: &Path) -> Option<Vec<(PathBuf, Option<PathBuf>)>> {
+    let all = &req.sources.as_ref()?.repositories;
+    let there: Vec<_> = all
+        .iter()
+        .filter(|r| source_of(home, r).is_ok())
+        .cloned()
+        .collect();
+    let gathered = gathered_of(home, &there).unwrap_or_default();
+    let named = |g: Gathered| (g.path, (all.len() > 1).then(|| g.name.into()));
+    (!all.is_empty()).then(|| gathered.into_iter().map(named).collect())
+}
+
+/// The repositories that start from another branch than the checked-out one, each with
+/// the ref in it. The app's copy has the branches of the server.
+pub fn starts(req: &NewAgentReq, home: &Path) -> Vec<(PathBuf, String)> {
+    let all = req.sources.iter().flat_map(|s| &s.repositories);
+    let named = all.filter_map(|r| {
+        let path = source_of(home, r).ok()?;
+        let branch = r
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())?;
+        if crate::commands::project::current_branch_of_project(&path).as_deref() == Some(branch) {
+            return None;
+        }
+        let place = match git_project::is_copy(home, &path) {
+            true => "remotes/origin",
+            false => "heads",
+        };
+        let path = path.canonicalize().unwrap_or(path);
+        Some((path, format!("refs/{place}/{branch}")))
+    });
+    named.collect()
+}
+
+fn twice(repository: &RepositoryPick) -> ApiError {
+    let name = project_list::repository_name(&repository.address);
+    conflict(format!("{name} is chosen twice"))
+}
+
+/// Not too many, each with a branch that can be one, and none twice.
+fn once(repositories: &[RepositoryPick]) -> Result<(), ApiError> {
+    if repositories.len() > project_list::MOST {
+        let most = project_list::MOST;
+        return Err(conflict(format!("At most {most} Git repositories")));
+    }
+    for (n, r) in repositories.iter().enumerate() {
+        if let Some(branch) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+            crate::validation::field_error("Branch", crate::validation::branch(branch.trim()))?;
+        }
+        let same = |o: &RepositoryPick| git_project::same(&o.address, &r.address);
+        if repositories[..n].iter().any(same) {
+            return Err(twice(r));
+        }
+    }
+    Ok(())
 }
 
 /// The folders of `sources`, which a sandbox can have together.

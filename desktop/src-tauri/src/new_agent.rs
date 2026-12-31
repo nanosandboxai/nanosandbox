@@ -594,12 +594,29 @@ pub fn check_branch(
             .collect(),
         sandbox::ProjectLayout::NoGit => return BranchCheck::default(),
     };
+    check_branch_in(&repos, Some(&pm.source_path), branch, panes, own)
+}
+
+/// [`check_branch`] in `repos`, each with its name in a project with several
+/// (`source`, when it has a folder).
+fn check_branch_in(
+    repos: &[(PathBuf, Option<PathBuf>)],
+    source: Option<&Path>,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> BranchCheck {
+    let home = nanosb_host::supervisor::nanosb_home();
     let mut note = None;
-    let mut kept = false;
-    for (repo, rel) in &repos {
+    let mut user = None;
+    for (repo, rel) in repos {
         let got = sandbox::project::unique_branch_name(repo, branch);
         if got == branch {
-            kept = true;
+            // Its work would go where that of the other sandbox goes.
+            user = user
+                .or_else(|| branch_user(source.unwrap_or(repo), branch, panes, own))
+                .or_else(|| branch_user(repo, branch, panes, own))
+                .or_else(|| gathered_user(&home, repo, branch, panes, own));
         } else if note.is_none() {
             note = Some(match rel {
                 None => format!("Exists — the sandbox will use {got}"),
@@ -610,11 +627,45 @@ pub fn check_branch(
             });
         }
     }
-    let error = kept
-        .then(|| branch_user(&pm.source_path, branch, panes, own))
-        .flatten()
-        .map(|s| branch_used_message(branch, &s));
+    let error = user.map(|s| branch_used_message(branch, &s));
     BranchCheck { note, error }
+}
+
+/// The sandbox of several repositories whose clone of `repo` is on `branch`
+/// ([`sandbox::gathered`]).
+fn gathered_user(
+    home: &Path,
+    repo: &Path,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let on = |clone: PathBuf| sandbox::project::clone_branch(&clone).as_deref() == Some(branch);
+    let all = sandbox::gathered::with(home, repo).into_iter();
+    let mut users = all.filter_map(|(folder, name)| {
+        let folder = real(&folder);
+        let mut its = panes.iter().filter(|p| {
+            let project = p.project.as_deref();
+            project.is_some_and(|p| real(Path::new(p)) == folder)
+        });
+        let pane = its.next();
+        if own.is_some() && pane.map(|p| p.id) == own {
+            return None;
+        }
+        // (Its clone may still be on the way.)
+        if let Some(user) = branch_user(&folder, branch, panes, own) {
+            return Some(user);
+        }
+        let clones = sandbox::project::clones_dirs(&folder).into_iter();
+        let mut clones = clones
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flat_map(|rd| rd.flatten());
+        let clone = clones.find(|c| on(c.path().join(&name)))?;
+        let id = || clone.file_name().to_string_lossy().into_owned();
+        Some(pane.map_or_else(id, |p| p.sandbox.clone()))
+    });
+    users.next()
 }
 
 /// The sandbox whose clone of `source` is on `branch`: a pane's (not
@@ -811,8 +862,13 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
         .as_deref()
         .map(str::trim)
         .filter(|b| !b.is_empty());
-    if let (Some(p), Some(b), ProjectMode::Git) = (&req.project, branch, req.project_mode) {
-        let c = check_branch(&expand_home(p), b, ctx.panes, None);
+    if let (Some(b), ProjectMode::Git) = (branch, req.project_mode) {
+        let home = nanosb_host::supervisor::nanosb_home();
+        let c = match (sources::repositories(req, &home), &req.project) {
+            (Some(repos), _) => check_branch_in(&repos, None, b, ctx.panes, None),
+            (None, Some(p)) => check_branch(&expand_home(p), b, ctx.panes, None),
+            (None, None) => BranchCheck::default(),
+        };
         out.errors
             .extend(c.error.map(|m| msg(CheckField::Branch, m)));
         out.notes.extend(c.note.map(|m| msg(CheckField::Branch, m)));
@@ -871,6 +927,9 @@ pub struct Prepared {
     /// [`recorded_repo_branches`]): each sub-repo resumes its own; see
     /// `nanosb_host::agent::CreateAgent::resume_repo_branches`.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// The repositories that start from another branch ([`sources::starts`]); see
+    /// `nanosb_host::agent::CreateAgent::start_from`.
+    pub start_from: Vec<(PathBuf, String)>,
     /// The claim on this start a recreate already has; see
     /// `nanosb_host::agent::CreateAgent::starting`.
     pub starting: Option<std::sync::Arc<nanosb_host::starting::StartClaim>>,
@@ -1198,6 +1257,11 @@ pub fn prepare_with(
         let list = serde_json::to_string(&folders).unwrap_or_default();
         labels.insert(label_keys::FOLDERS.into(), list);
     }
+    let repositories = req.several_repositories();
+    if !repositories.is_empty() {
+        let list = serde_json::to_string(&repositories).unwrap_or_default();
+        labels.insert(label_keys::REPOSITORIES.into(), list);
+    }
 
     let pane = NewPane {
         sandbox: name.clone(),
@@ -1221,6 +1285,7 @@ pub fn prepare_with(
         pane,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: sources::starts(req, &nanosb_host::supervisor::nanosb_home()),
         starting: None,
         artifacts: req.artifacts.clone(),
     })
@@ -1571,6 +1636,7 @@ pub fn run_create(
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
         resume_repo_branches: prepared.resume_repo_branches,
+        start_from: prepared.start_from,
         starting: prepared.starting,
         before_spawn: Some(pane_command_hook()),
         flush: Some(crate::home_volume::flush),
@@ -2592,6 +2658,7 @@ mod tests {
             },
             resume_branch: false,
             resume_repo_branches: Vec::new(),
+            start_from: Vec::new(),
             starting: None,
             artifacts: ArtifactPicks::default(),
         }
@@ -3665,6 +3732,29 @@ mod tests {
                 message: "Exists — the sandbox will use feat/x-2".into()
             }]
         );
+    }
+
+    /// Two sandboxes on one branch would write over each other's work, also when one of
+    /// them has the repository beside others.
+    #[test]
+    fn a_branch_is_used_by_a_sandbox_of_several_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("web");
+        std::fs::create_dir(&repo).unwrap();
+        repo_with_commit(&repo);
+        let home = tmp.path().join("home");
+        let list = [sandbox::gathered::Gathered {
+            name: "web".into(),
+            path: repo.clone(),
+        }];
+        let folder = sandbox::gathered::gather(&home, "box", &list).unwrap();
+        let panes = [a_pane(3, "box", &folder, Some("feat/y"))];
+        let user = |branch, own| gathered_user(&home, &repo, branch, &panes, own);
+        assert_eq!(user("feat/y", None).as_deref(), Some("box"));
+        assert_eq!(user("feat/y", Some(3)), None);
+        assert_eq!(user("feat/z", None), None);
+        let other = tmp.path().join("other");
+        assert_eq!(gathered_user(&home, &other, "feat/y", &panes, None), None);
     }
 
     /// The env file, the picks and the free resources are told before Create.

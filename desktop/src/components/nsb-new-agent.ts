@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import { errorText, openSettings } from "../errors";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
@@ -26,7 +27,7 @@ import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import "./nsb-project-dialog";
 import { NsbSourceList, type RepositoryChip, type SourceTick } from "./nsb-source-list";
-import { type Choice, NO_CHOICE, type Source, type SourceKind, add, choiceFrom, choiceOf, drop, helpOf, requestOf, tick, ticked } from "../launch-sources";
+import { type Choice, NO_CHOICE, type Source, type SourceKind, type Starts, add, choiceFrom, choiceOf, drop, helpOf, requestOf, startsOf, tick, ticked } from "../launch-sources";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
 import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
@@ -83,7 +84,8 @@ import {
   timeoutUnits,
   visibleAgents
 } from "../new-agent";
-import { projectAt } from "../projects";
+import { isHere, projectAt } from "../projects";
+import { RepositoryLooks, lookAt, repositoryLook } from "../repository-looks";
 import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
 import { RULES, fieldRules, hostLimits, modelNote, normalizeMemory, problem } from "../validation";
 
@@ -146,6 +148,7 @@ export class NsbNewAgent extends LitElement {
     command: { state: true },
     commandNote: { state: true },
     choice: { state: true },
+    starts: { state: true },
     copying: { state: true },
     copyProgress: { state: true },
     artifactsProblem: { state: true },
@@ -241,6 +244,10 @@ export class NsbNewAgent extends LitElement {
   private checkSeq = 0;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
+
+  protected readonly looks = new RepositoryLooks(this);
+  /** The branches that were chosen to start from. */
+  private starts: Starts = {};
 
   static styles = newAgentStyles;
 
@@ -426,7 +433,8 @@ export class NsbNewAgent extends LitElement {
     };
     this.choice = choiceFrom(this.initial, this.projects ?? []);
     this.choiceTouched = this.initial.sources != null;
-    this.req = { ...this.req, ...requestOf(this.choice) };
+    this.starts = startsOf(this.initial.sources);
+    this.req = { ...this.req, ...requestOf(this.choice, this.startsNow()) };
     this.sizePicked = false;
     // Headless sends no permission level; a prefilled one is the Interactive choice.
     this.interactivePermissions = this.req.permissions;
@@ -467,7 +475,15 @@ export class NsbNewAgent extends LitElement {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
     // A branch or name in use shows under its own field.
     const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
-    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
+    const wrong = this.wrongRepositories().length;
+    const repositories = wrong === 0 ? "" : wrong === 1 ? "One repository can't be used yet." : `${wrong} repositories can't be used yet.`;
+    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, repositories, ...core].filter((m) => m !== "");
+  }
+
+  /** The ticked repositories that can't be copied. One with a copy on this computer starts from that. */
+  private wrongRepositories(): Source[] {
+    if (this.choice.kind !== "repositories") return [];
+    return ticked(this.choice).filter((s) => (s.copy === null || isHere(s.value)) && !!repositoryLook(s.value)?.problem);
   }
 
   private option(): AgentOption | undefined {
@@ -604,7 +620,7 @@ export class NsbNewAgent extends LitElement {
   /** Another project, or other folders or repositories: the request follows. */
   private choose(choice: Choice): void {
     this.choice = choice;
-    const next = requestOf(choice);
+    const next = requestOf(choice, this.startsNow());
     // Only a copy of a repository has a branch.
     this.set(next.project_mode === "git" ? next : { ...next, branch: null });
   }
@@ -640,6 +656,7 @@ export class NsbNewAgent extends LitElement {
   }
 
   private startAsBefore(last: Sources): void {
+    this.starts = { ...this.starts, ...startsOf(last) };
     const next = choiceOf(this.project, last, this.choice);
     this.choose(next);
   }
@@ -800,7 +817,7 @@ export class NsbNewAgent extends LitElement {
         if (copied === null) return false;
         const repositories = this.choice.repositories.map((r) => (r.value === s.value ? { ...r, copy: copied.path } : r));
         this.choice = { ...this.choice, repositories };
-        this.req = { ...this.req, ...requestOf(this.choice) };
+        this.req = { ...this.req, ...requestOf(this.choice, this.startsNow()) };
       }
       return true;
     } finally {
@@ -895,14 +912,15 @@ export class NsbNewAgent extends LitElement {
         ></nsb-select>`;
   }
 
-  private renderSourceList(kind: SourceKind, items: readonly Source[], chips: Readonly<Record<string, RepositoryChip>> = {}) {
+  private renderSourceList(kind: SourceKind, items: readonly Source[], chips?: Readonly<Record<string, RepositoryChip>>) {
     return html`<nsb-source-list
         id=${kind}
         pick
         .kind=${kind}
         .items=${items}
         .from=${this.projectLabel()}
-        .chips=${chips}
+        .chips=${chips ?? {}}
+        ?check=${chips === undefined}
         ?disabled=${this.busy}
         @nsb-source-tick=${(e: CustomEvent<SourceTick>) => this.change(tick(this.choice, e.detail.value, e.detail.on))}
         @nsb-source-add=${(e: CustomEvent<Source>) => this.change(add(this.choice, e.detail))}
@@ -925,7 +943,39 @@ export class NsbNewAgent extends LitElement {
       ></nsb-segmented>
       <p class="help sources">${helpOf(choice.kind)}</p>
       ${this.renderSourceList(choice.kind, choice[choice.kind])}
+      ${this.wrongRepositories().map((s) => html`<p class="help err">${s.name}: ${repositoryLook(s.value)?.problem}</p>`)}
+      ${this.wrongRepositories().length > 0 ? html`<div><nsb-button size="sm" class="look-again" ?disabled=${this.busy} @click=${() => lookAt(this.wrongRepositories().map((s) => s.value), true)}>Check again</nsb-button></div>` : nothing}
+      ${choice.kind === "repositories" ? this.renderStarts(ticked(choice), repositoryLook) : nothing}
       ${others.map((o) => html`<p class="help folder note">${folderHelp(o.name, o.who)}</p>`)}`;
+  }
+
+  /** The chosen branches to start from, without those that are known to be gone. */
+  private startsNow(): Starts {
+    const there = ([address, branch]: [string, string]) => {
+      const all = repositoryLook(address)?.branches ?? [];
+      return all.length === 0 || all.includes(branch);
+    };
+    return Object.fromEntries(Object.entries(this.starts).filter(there));
+  }
+
+  /** The branch to start from, for each of `chosen` whose branches are `known`. */
+  private renderStarts(chosen: readonly Source[], known: (address: string) => { branches: readonly string[]; base: string | null } | null | undefined) {
+    return repeat(
+      chosen.filter((s) => (known(s.value)?.branches.length ?? 0) > 0),
+      (s) => s.value,
+      (s, i) => html`${this.lab(chosen.length > 1 ? `Start branch of ${s.name}` : "Start branch", `start-${i}`)}<nsb-select
+          id=${`start-${i}`}
+          label=${`Start branch of ${s.name}`}
+          .options=${(known(s.value)?.branches ?? []).map((b) => ({ value: b, label: b }))}
+          .value=${live((known(s.value)?.branches.includes(this.starts[s.value]) ? this.starts[s.value] : known(s.value)?.base) ?? "")}
+          ?disabled=${this.busy}
+          @change=${(e: Event) => {
+            this.starts = { ...this.starts, [s.value]: eventValue(e) };
+            this.choiceTouched = true;
+            this.choose(this.choice);
+          }}
+        ></nsb-select>`
+    );
   }
 
   /** The branch of its clone (Git repo). */
@@ -937,7 +987,7 @@ export class NsbNewAgent extends LitElement {
         placeholder=${BRANCH_PLACEHOLDER}
         ${fieldRules(RULES.branch)}
         .error=${checkText(this.check.errors, "branch")}
-        help=${checkText(this.check.notes, "branch") || "Optional. Without one it is named automatically."}
+        help=${checkText(this.check.notes, "branch") || (ticked(this.choice).length > 1 ? "Optional. It has this name in each repository." : "Optional. Without one it is named automatically.")}
         .value=${this.req.branch ?? ""}
         @change=${(e: Event) => this.set({ branch: optional(eventValue(e)) })}
       ></nsb-text-field>`;

@@ -244,6 +244,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         before_spawn: None,
         starting: None,
         flush: None,
@@ -335,6 +336,7 @@ fn create_agent_ignores_stale_stopped_state() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         before_spawn: None,
         starting: None,
         flush: None,
@@ -422,6 +424,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         branch_label: Some("nanosb.branch".to_string()),
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         before_spawn: None,
         starting: None,
         flush: None,
@@ -503,6 +506,7 @@ fn a_create_that_was_stopped_leaves_no_ephemeral_folder() {
             branch_label: None,
             resume_branch: false,
             resume_repo_branches: Vec::new(),
+            start_from: Vec::new(),
             before_spawn: None,
             starting: None,
             flush: None,
@@ -621,6 +625,7 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         before_spawn: Some(Box::new(move |dir, _| {
             // While it was being made too: the claim says so before the copy.
             let named = nanosb_host::starting::clone_named(dir).unwrap_or_default();
@@ -720,6 +725,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         starting: None,
         flush: None,
         before_spawn: Some(Box::new(move |dir, (_sock, program, _args)| {
@@ -748,6 +754,7 @@ fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: Vec::new(),
         before_spawn: Some(Box::new(|_, _| anyhow::bail!("disk full"))),
         starting: None,
         flush: None,

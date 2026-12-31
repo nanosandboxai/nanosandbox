@@ -154,6 +154,9 @@ pub struct CreateAgent {
     /// project's one name (`sandbox::BranchStrategy::ResumeEach`). Empty
     /// everywhere but a desktop recreate of a multi-repo project.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// The repositories (`(absolute repo path, ref in it)`) whose clone starts from
+    /// another branch than the checked-out one (`sandbox::BranchStrategy::From`).
+    pub start_from: Vec<(PathBuf, String)>,
     /// See [`BeforeSpawnFn`]; the desktop's create passes one (tests pass none).
     pub before_spawn: Option<BeforeSpawnFn>,
     /// The claim on this start, when the caller has it already (a desktop
@@ -257,6 +260,7 @@ fn create_with_home(
         branch_label,
         resume_branch,
         resume_repo_branches,
+        start_from,
         before_spawn,
         starting,
         flush,
@@ -300,11 +304,12 @@ fn create_with_home(
     // A shared workspace (the agent works in the folder itself) clones
     // nothing; the deploy plan mounts the project path directly.
     let mut project = if resume_repo_branches.is_empty() {
-        project::create_project_mount(&config.sandbox, resume_branch, &starting)
+        project::create_project_mount_from(&config.sandbox, resume_branch, &start_from, &starting)
     } else {
         project::create_project_mount_resuming_each(
             &config.sandbox,
             &resume_repo_branches,
+            &start_from,
             &starting,
         )
     }

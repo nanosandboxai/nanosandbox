@@ -44,6 +44,9 @@
 //! branch pushed to a local bare remote), and Folder sandboxes in a Git
 //! worktree and in a folder without Git (its earlier copies' real diff).
 //!
+//! Two more start a sandbox from different places of this computer: two repositories, one
+//! from another branch, whose work goes back to each, also after a recreate; and two folders.
+//!
 //! One more covers the editor drawer's Save check: a file the agent changed
 //! after it was opened is a `Conflict` and nothing is replaced, Overwrite
 //! saves the user's text, in a Folder sandbox and through the guest's save
@@ -2525,6 +2528,151 @@ fn two_repositories_each_push_their_own_branch() {
         discard: false,
     };
     let _ = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()));
+}
+
+/// What the launch form chose: folders or repositories from different places.
+fn launch(sources: nanosb_desktop::sources::Sources, name: &str) -> NewAgentReq {
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some(hub("alpine:latest")),
+        name: Some(name.into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        sources: Some(sources),
+        ..NewAgentReq::default()
+    };
+    let home = nanosb_host::supervisor::nanosb_home();
+    nanosb_desktop::sources::settle(&req, &home, name)
+        .expect("settle")
+        .0
+}
+
+/// Two repositories from different folders, one from a branch that is not checked out:
+/// each has its own changes, and the work of each goes back to it, whether the sandbox
+/// is made again or killed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn repositories_from_different_places_keep_their_own_work() {
+    use nanosb_desktop::repos;
+    use nanosb_desktop::sources::{RepositoryPick, Sources};
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = nanosb_platform::path::simplify(&state.path().canonicalize().unwrap());
+    let (web, api) = (root.join("one/web"), root.join("two/api"));
+    trepo(&web);
+    trepo(&api);
+    tgit(&api, &["checkout", "-q", "-b", "next"]);
+    std::fs::write(api.join("next.txt"), "next\n").unwrap();
+    tgit(&api, &["add", "-A"]);
+    tgit(&api, &["commit", "-q", "-m", "next"]);
+    tgit(&api, &["checkout", "-q", "main"]);
+    let pick = |path: &std::path::Path, branch: Option<&str>| RepositoryPick {
+        address: path.to_string_lossy().into_owned(),
+        branch: branch.map(Into::into),
+    };
+    let sources = Sources {
+        repositories: vec![pick(&web, None), pick(&api, Some("next"))],
+        ..Sources::default()
+    };
+    let name = format!("e2e-repos-{}", std::process::id());
+    let req = launch(sources, &name);
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat api/next.txt && echo web > web/new.txt && echo api > api/new.txt && sync",
+    );
+    let groups = repos::groups(&ws, state.path(), pane).unwrap();
+    let all = repos::changes(&groups, &|_, _| None);
+    let shown: Vec<_> = all
+        .iter()
+        .map(|g| {
+            let files: Vec<_> = g.files.iter().map(|f| f.path.as_str()).collect();
+            (g.repo.as_str(), g.base_name.as_str(), files)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("web", "main", vec!["new.txt"]),
+            ("api", "next", vec!["new.txt"])
+        ]
+    );
+    let branch = ws.snapshot().panes[0].branch.clone().expect("a branch");
+    let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    for (repo, text) in [(&web, "web"), (&api, "api")] {
+        assert_eq!(tgit(repo, &["show", &format!("{saved}:new.txt")]), text);
+        assert_eq!(tgit(repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+        assert!(!repo.join("new.txt").exists());
+    }
+    let next = tgit(&api, &["rev-parse", "next"]);
+    tgit(&api, &["merge-base", "--is-ancestor", &next, &saved]);
+
+    // Made again on that branch, it goes on from what was saved.
+    let again = NewAgentReq {
+        name: Some(format!("{name}-b")),
+        branch: Some(branch),
+        ..req
+    };
+    let (name, pane) = recreate(&status, &ws, state.path(), &again);
+    let _again = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat web/new.txt api/new.txt api/next.txt && echo more >> api/new.txt && sync",
+    );
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let text = tgit(&api, &["show", &format!("{saved}:new.txt")]);
+    assert_eq!(text, "api\nmore");
+}
+
+/// Two folders from different places are beside each other, and are the user's own.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn folders_from_different_places_are_worked_on_in_place() {
+    use nanosb_desktop::sources::Sources;
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let root = nanosb_platform::path::simplify(&state.path().canonicalize().unwrap());
+    let (docs, notes) = (root.join("one/docs"), root.join("two/notes"));
+    for dir in [&docs, &notes] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("here.txt"), "here\n").unwrap();
+    }
+    let sources = Sources {
+        folders: [&docs, &notes].map(|d| d.to_string_lossy().into()).to_vec(),
+        ..Sources::default()
+    };
+    let name = format!("e2e-folders-{}", std::process::id());
+    let ws = Workspace::default();
+    let req = launch(sources, &name);
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat docs/here.txt && echo docs > docs/new.txt && echo notes > notes/new.txt && sync",
+    );
+    for (dir, text) in [(&docs, "docs\n"), (&notes, "notes\n")] {
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), text);
+    }
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    ws.kill_pane(pane, &killer).expect("kill");
+    assert!(docs.join("new.txt").exists() && notes.join("here.txt").exists());
 }
 
 /// A Folder sandbox in a Git worktree, and one in a folder without Git whose

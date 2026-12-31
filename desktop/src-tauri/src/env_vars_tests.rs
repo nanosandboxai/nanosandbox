@@ -1242,6 +1242,7 @@ fn a_project_changed_while_stopping_is_caught_before_the_create() {
             (canon.join("api"), "feature/x".to_string()),
             (canon.join("web"), "feature/x-2".to_string()),
         ],
+        start_from: Vec::new(),
     };
     assert!(recheck_after_stop(&req, &prepared).is_ok());
     // A third repository appeared while the old sandbox stopped.

@@ -55,6 +55,7 @@ pub mod reconcile;
 pub mod registry_logins;
 pub mod remove;
 pub mod repo_list;
+pub mod repo_look;
 pub mod repos;
 pub mod restart;
 pub mod resume;
@@ -420,6 +421,7 @@ pub fn run() {
             commands::project::project_copy,
             commands::project::project_copy_cancel,
             commands::project::project_repositories,
+            commands::project::project_repository_look,
             commands::project::project_forget,
             commands::project::project_reveal,
         ])

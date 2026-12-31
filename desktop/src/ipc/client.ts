@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProjectSetup } from "./bindings/ProjectSetup";
 import type { RepoChoice } from "./bindings/RepoChoice";
+import type { RepositoryLook } from "./bindings/RepositoryLook";
 import type { UnsavedFiles } from "./bindings/UnsavedFiles";
 import type { SaveResult } from "./bindings/SaveResult";
 import type { Layout } from "./bindings/Layout";
@@ -766,6 +767,11 @@ export function projectCopy(id: number, address: string, onProgress: (p: CopyPro
 /** Stop the copy `id`; nothing of it stays. */
 export function projectCopyCancel(id: number): Promise<void> {
   return call<void>("project_copy_cancel", { id });
+}
+
+/** Whether the repository at an address, or in a folder of this computer, can be used, and its branches. */
+export function projectRepositoryLook(address: string): Promise<RepositoryLook> {
+  return call<RepositoryLook>("project_repository_look", { address });
 }
 
 /** The user's repositories on GitHub, the last pushed first; null without a GitHub CLI that is signed in. */

@@ -20,10 +20,12 @@ use super::sandboxes::blocking;
 use super::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::git_project::{self, CopiedProject, CopyProgress};
+use crate::new_agent::expand_home;
 use crate::persist::Persister;
 use crate::project_list::{self, ProjectEntry, ProjectFolder, ProjectForm};
 use crate::pull_request::Tools;
 use crate::repo_list::{self, RepoChoice};
+use crate::repo_look::{self, RepositoryLook};
 
 /// The switcher's project: `◇ <name> · <branch>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -268,6 +270,20 @@ pub async fn project_repositories() -> Result<Option<Vec<RepoChoice>>, ApiError>
     blocking(|| match crate::pull_request::find_gh() {
         Some(gh) => repo_list::list(&gh),
         None => Ok(None),
+    })
+    .await
+}
+
+/// Whether the repository at `address` (or in that folder of this computer) can be used,
+/// who can read it, and its branches ([`repo_look`]).
+#[tauri::command]
+pub async fn project_repository_look(address: String) -> Result<RepositoryLook, ApiError> {
+    blocking(move || {
+        let folder = expand_home(Path::new(address.trim()));
+        match folder.is_absolute() {
+            true => Ok(repo_look::look_here(&folder)),
+            false => repo_look::look(&nanosb_home(), &address, &Tools::find()),
+        }
     })
     .await
 }

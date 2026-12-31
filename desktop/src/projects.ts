@@ -80,6 +80,16 @@ export function projectOf(row: Pick<SandboxRow, "name" | "project" | "project_id
   return row.project && !(parent === "uncategorized" && name === row.name) ? row.project : null;
 }
 
+/** The names of the several repositories a sandbox has clones of; none when it has one, or none. */
+export function repositoriesOf(row: Pick<SandboxRow, "labels">): string[] {
+  try {
+    const all: unknown = JSON.parse(row.labels["nanosb.repositories"] ?? "[]");
+    return Array.isArray(all) ? all.filter((r): r is string => typeof r === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Whether a repository is a folder of this computer, not one with an address. */
 export function isHere(address: string): boolean {
   return /^(\/|~|[A-Za-z]:[\\/])/.test(address);

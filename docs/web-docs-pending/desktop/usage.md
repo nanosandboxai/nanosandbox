@@ -423,7 +423,10 @@ the folder directly, as in the TUI, and a notification says so.
   works there. With several folders, the agent starts where it finds each of them by name. Killing or recreating the sandbox
   never touches a folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the form shows no `/add` line.
-- **Git repositories** — the agent works in its own copy (a git clone) on its own
+- **Git repositories** — tick one or more. Each shows whether it is **Public**, **Private** or has **No access** from this
+  computer; one without access has to be fixed or unticked before you can launch (*Check again* asks once more).
+  **Start branch** is the branch the agent's work starts from. With several, *Changes* has a row for each, with its own pull request.
+  The agent works in its own copy (a git clone) of each on its own
   `nanosb/<id>` branch, which you review, sync and apply: your repository changes
   only through `/sync` or `/apply`. Pick this to run several agents on one project.
   The files in the copy have the line ends they have in git (LF, unless

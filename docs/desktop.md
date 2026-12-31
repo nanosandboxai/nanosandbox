@@ -1291,6 +1291,12 @@ offers your repositories on GitHub, newest work first, when GitHub's `gh` is sig
 (`repo_list.rs`, `project_repositories`: at most 500), each with a chip: **Public**, **Private** or **On this
 Mac** (*On this computer* elsewhere). The app only asks `gh`, and never sees its token. Without `gh` the address is typed.
 
+The app also asks each listed repository's server whether this computer can use it (`repo_look.rs`,
+`project_repository_look`: `git ls-remote`, at most 20 seconds): first without any sign-in, then with the user's own. The chip
+is **Public**, **Private** or **No access**, and *Checking* until then; a repository on this computer has only *On this Mac*. An answer
+holds for 5 minutes (`src/repository-looks.ts`). In the launch form a ticked repository that can't be used, and that the app has no copy of,
+keeps Launch off: the reason stands under the list, with *Check again*.
+
 Nothing is copied when a repository joins a project. The first launch with it copies it (`project_copy`,
 `git_project.rs`) to `$NANOSB_HOME/projects/<name>` with the user's own git, so the computer's credential helper or
 SSH key signs in; the form shows how far it is, and Cancel stops it. The app asks for no password and never prompts. The copy
@@ -3699,9 +3705,21 @@ repositories}`), and `sources.rs` (`settle`) turns them into the project folder 
 | One folder | That folder itself |
 | Several folders | A folder of its own, where each is mounted under its name (a second *web* is *web-2*); they stay where they are |
 | One repository | A clone of it, or of the app's copy |
+| Several repositories | A clone of each, beside each other under their names (a second *web* is *web-2*) |
 
-A folder that is gone, is inside another ticked one, or has the app's own files keeps Launch off (`sources::check`). More than one repository is refused
-for now ("Choose one Git repository"). With several folders, *Changes* shows each Git repository among them, and a folder without Git as a group of files.
+A folder that is gone, is inside another ticked one, or has the app's own files keeps Launch off (`sources::check`), and so does a repository that is ticked twice. With several folders, *Changes* shows each Git repository among them, and a folder without Git as a group of files.
+
+**Several repositories.** They can be anywhere on this computer, so `settle` lists them in a folder of the sandbox,
+`$NANOSB_HOME/gathered/<sandbox name>/repositories.json` (`sandbox::gathered`), and `ProjectMount::detect` reads that as a project with
+several repositories. Everything after it is the same as for a folder that holds them: the sandbox's branch in each, *Changes*, *Create PR* and
+*Sync* for each, and the work saved to `refs/nanosb/<branch>` of the repository it is from. The list counts only directly in that folder
+(an agent could write one in its project), no sandbox has the folder, and it stays when its sandbox is deleted, so a clone that was kept still finds its
+repositories. One that is gone from its place is an error, never left out: its clone may have the only copy of the work.
+
+**The start branch.** Each ticked repository starts from its default branch (a folder's: the one that is checked out), or from the one
+chosen under *Start branch* (`RepositoryPick.branch`, `BranchStrategy::From`). *Changes* compares with that branch and a pull request goes to it.
+A recreated sandbox goes on from its saved work, not from the start branch. Two sandboxes can't be on one branch of one
+repository, also when one of them has it beside others (`check_branch`).
 
 **A folder of its own.** With nothing ticked, or several folders, the agent works in `$NANOSB_HOME/uncategorized/<sandbox name>` (`uncategorized.rs`), mounted like
 any folder. The name is settled first, since the folder has it. The folder is made when the create starts, and is removed again

@@ -36,6 +36,7 @@ pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
         name: "app".into(),
         place: clone.into(),
         of: Of::Clone {
+            started: String::new(),
             base: base.into(),
             source: own(source),
             branch: "nanosb/x".into(),

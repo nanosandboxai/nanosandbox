@@ -66,6 +66,7 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     project_status: (args) => status(String(args.project)),
     env_keys: (args) => (args.keys as string[]).map((key) => ({ key, configured: foundKeys.includes(key) })),
     agent_check: () => (hang ? new Promise(() => {}) : check),
+    project_repository_look: () => ({ access: "public", branches: ["main"], base: "main", problem: null }),
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;

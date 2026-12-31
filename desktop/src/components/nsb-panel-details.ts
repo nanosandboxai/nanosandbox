@@ -6,7 +6,7 @@ import { errorText, notifyError } from "../errors";
 import { duration } from "../format";
 import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
-import { projectName, projectOf } from "../projects";
+import { projectName, projectOf, repositoriesOf } from "../projects";
 import { boxSizing } from "../styles/shared";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
 import "@nanosandbox/ui/disclosure";
@@ -109,6 +109,7 @@ export class NsbPanelDetails extends LitElement {
     return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
       <dl aria-label="Details">
         ${line("Project", project ? projectName(project) : null)}
+        ${row ? line("Repositories", repositoriesOf(row).join(", ")) : nothing}
         ${row?.folders.length ? list("Folders", row.folders) : line("Folder", row?.project && !row.branch ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
         ${line("Agent", row?.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : null)}
         ${line("Size", resourcesText(d))}
