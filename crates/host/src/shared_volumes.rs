@@ -5,6 +5,8 @@
 //! volumes/<name>/volume.json            # as for any disk volume, with "managed": true
 //! volumes/<name>/disk.raw               # the disk
 //! volumes/<name>/disk.lock              # locked by the VM that writes to it, for its life
+//! volumes/<name>/hold.json              # while it is there, nobody writes to the volume
+//! volumes/<name>/keep.json              # while it is there, the volume is not removed
 //! volumes/<name>/checkpoints/<id>.raw   # a version: a clone of the disk
 //! volumes/<name>/checkpoints/<id>.json  # what it is; written last
 //! ```
@@ -54,6 +56,18 @@ pub enum Error {
     /// A folder or a disk image of the user's.
     NotShared(String),
     InUse(String),
+    /// Somebody holds it ([`SharedVolume::hold`]), for this reason.
+    Held {
+        volume: String,
+        reason: String,
+    },
+    /// Somebody keeps it from being removed ([`Hold::Remove`]), for this reason.
+    Kept {
+        volume: String,
+        reason: String,
+    },
+    /// A hold without a reason says nothing to whoever finds it.
+    NoReason,
     /// The host cannot clone files, so a disk in use cannot be copied.
     StopFirst(String),
     /// Someone writes to it, and there is no saved version to read.
@@ -87,6 +101,19 @@ impl std::fmt::Display for Error {
                 "volume '{v}' is in use by another sandbox. Only one can write to it: \
                  stop that one first, attach it read-only, or use a copy"
             ),
+            Error::Held { volume, reason } => write!(
+                f,
+                "volume '{volume}' is held, so nothing can write to it: {reason}. \
+                 To end that by hand: nanosb volume release {}",
+                nanosb_platform::shell::word_or(volume, "name")
+            ),
+            Error::Kept { volume, reason } => write!(
+                f,
+                "volume '{volume}' is held, so it is not removed: {reason}. \
+                 To end that by hand: nanosb volume release {}",
+                nanosb_platform::shell::word_or(volume, "name")
+            ),
+            Error::NoReason => write!(f, "a hold needs a reason, for whoever finds it"),
             Error::StopFirst(v) => write!(
                 f,
                 "volume '{v}' is in use, and this file system cannot copy a disk that is \
@@ -146,6 +173,24 @@ pub fn check_size(bytes: u64) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Size(bytes))
+    }
+}
+
+/// What a hold keeps others from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// Writing to the volume, and so also removing it.
+    Write,
+    /// Only removing it. Sandboxes write to it as before.
+    Remove,
+}
+
+impl Hold {
+    fn file(self) -> &'static str {
+        match self {
+            Hold::Write => runtime_config::VOLUME_HOLD_FILE,
+            Hold::Remove => runtime_config::VOLUME_KEEP_FILE,
+        }
     }
 }
 
@@ -252,15 +297,87 @@ impl SharedVolume {
         Ok(self.writer(Duration::from_millis(500))?.is_none())
     }
 
-    /// The right to write, or [`Error::InUse`].
+    /// The right to write, or [`Error::InUse`], or [`Error::Held`].
     fn take(&self, wait: Duration) -> Result<File> {
+        let writer = self.lock_free(wait)?;
+        match self.held(Hold::Write) {
+            Some(reason) => Err(self.refusal(Hold::Write, reason)),
+            None => Ok(writer),
+        }
+    }
+
+    /// The lock of the writer, whether the volume is held or not.
+    fn lock_free(&self, wait: Duration) -> Result<File> {
         self.writer(wait)?
             .ok_or_else(|| Error::InUse(self.name.clone()))
+    }
+
+    /// Why the volume is held now ([`SharedVolume::hold`]). `None`: it is not.
+    pub fn held(&self, hold: Hold) -> Option<String> {
+        match hold {
+            Hold::Write => runtime_config::volume_hold(&self.disk()),
+            Hold::Remove => runtime_config::volume_keep(&self.disk()),
+        }
+    }
+
+    fn refusal(&self, hold: Hold, reason: String) -> Error {
+        let volume = self.name.clone();
+        match hold {
+            Hold::Write => Error::Held { volume, reason },
+            Hold::Remove => Error::Kept { volume, reason },
+        }
+    }
+
+    /// Keep everybody from writing to the volume, or only from removing it, also after a
+    /// restart of the host, until [`SharedVolume::release`]. It can always be read, saved
+    /// and copied. Refused while it is held for another `reason`, and [`Hold::Write`]
+    /// while somebody writes to it.
+    pub fn hold(&self, hold: Hold, reason: &str) -> Result<()> {
+        let reason = runtime_config::one_line(reason, runtime_config::MAX_HOLD_REASON);
+        if reason.is_empty() {
+            return Err(Error::NoReason);
+        }
+        let _change = self.change()?;
+        // A VM takes this lock before it looks for a hold.
+        let _writer = match hold {
+            Hold::Write => Some(self.lock_free(WAIT)?),
+            Hold::Remove => None,
+        };
+        match self.held(hold) {
+            Some(now) if now == reason => return Ok(()),
+            Some(now) => return Err(self.refusal(hold, now)),
+            None => {}
+        }
+        let path = self.dir.join(hold.file());
+        let tmp = self.dir.join("hold.tmp");
+        serde_json::to_vec_pretty(&runtime_config::VolumeHold { reason })
+            .map_err(io::Error::from)
+            .and_then(|b| {
+                let mut f = File::create(&tmp)?;
+                f.write_all(&b)?;
+                f.sync_all()
+            })
+            .and_then(|()| nanosb_platform::fs::replace_file(&tmp, &path))
+            .map_err(at(&path))
+    }
+
+    /// End a hold, whoever set it. Whether there was one.
+    pub fn release(&self, hold: Hold) -> Result<bool> {
+        let _change = self.change()?;
+        let path = self.dir.join(hold.file());
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(Error::Io(path, e)),
+        }
     }
 
     /// Delete the volume with its versions. Nobody may use it.
     pub fn remove(self) -> Result<()> {
         let change = self.change()?;
+        if let Some(reason) = self.held(Hold::Remove) {
+            return Err(self.refusal(Hold::Remove, reason));
+        }
         let writer = self.take(WAIT)?;
         // Without these two nothing can start with it any more, so the locks
         // can go: Windows does not delete a folder with an open file in it.
@@ -486,6 +603,19 @@ impl SharedVolume {
         self.capture(dst, flush).map(|_| ())
     }
 
+    /// Copy the version `id` to the new file `dst`. It is not removed meanwhile.
+    pub fn copy_version_to(&self, id: &str, dst: &Path) -> Result<()> {
+        let _change = self.change()?;
+        let versions = self.checkpoints()?;
+        let version = versions.iter().find(|c| c.id == id);
+        let version = version.ok_or_else(|| Error::NoCheckpoint {
+            volume: self.name.clone(),
+            id: id.into(),
+        })?;
+        copy(&self.checkpoint_file(id, "raw"), dst)?;
+        runtime_config::mend_disk(dst, version.disk_bytes).map_err(at(dst))
+    }
+
     /// Make a private disk at `dst` for a sandbox that only reads the volume:
     /// the present content, or the newest version while someone writes.
     pub fn reader_disk(&self, dst: &Path) -> Result<()> {
@@ -595,6 +725,110 @@ mod tests {
         });
         v.check_free().unwrap();
         ends.join().unwrap();
+    }
+
+    #[test]
+    fn a_held_volume_is_read_and_not_written() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        write(&v, "first");
+        let first = save(&v, CheckpointReason::Manual);
+        for none in ["", " \n\u{1b}"] {
+            assert!(
+                matches!(v.hold(Hold::Write, none), Err(Error::NoReason)),
+                "{none:?}"
+            );
+        }
+        // Not while somebody writes, and then nothing is changed.
+        let vm = use_it(&v);
+        assert!(matches!(v.hold(Hold::Write, "moved"), Err(Error::InUse(_))));
+        assert_eq!(
+            (v.held(Hold::Write), v.release(Hold::Write).unwrap()),
+            (None, false)
+        );
+        drop(vm);
+
+        v.hold(Hold::Write, "moved\nto \u{1b}[31manother\u{202e} place")
+            .unwrap();
+        let reason = "moved to [31manother place";
+        // Asked of the disk, as after a restart.
+        let v = SharedVolume::open(root.path(), "a").unwrap();
+        assert_eq!(v.held(Hold::Write).as_deref(), Some(reason));
+        v.hold(Hold::Write, reason).unwrap();
+        let held = |e: Result<()>| match e.unwrap_err() {
+            Error::Held { reason: r, .. } => assert_eq!(r, reason),
+            e => panic!("{e}"),
+        };
+        held(v.hold(Hold::Write, "something else"));
+        held(v.check_free());
+        held(v.restore(&first.id));
+        held(v.grow(2 * SIZE, &root.path().join("work"), &|_| {
+            panic!("worked on")
+        }));
+        held(v.clone().remove());
+        assert_eq!(read(&v.disk()), "first");
+        assert!(!v.in_use().unwrap());
+        assert_eq!(v.checkpoints().unwrap(), [first]);
+        // Reading goes on.
+        let dst = root.path().join("dst");
+        v.reader_disk(&dst).unwrap();
+        v.copy_to(&dst, &|| None).unwrap();
+        save(&v, CheckpointReason::Manual);
+
+        assert!(v.release(Hold::Write).unwrap());
+        v.check_free().unwrap();
+        fs::write(v.dir.join(runtime_config::VOLUME_HOLD_FILE), "{").unwrap();
+        assert!(matches!(v.check_free(), Err(Error::Held { .. })));
+        assert!(v.release(Hold::Write).unwrap());
+        v.remove().unwrap();
+    }
+
+    #[test]
+    fn a_volume_that_is_kept_is_used_and_not_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        // Also while a sandbox writes, and beside the other hold.
+        let vm = use_it(&v);
+        v.hold(Hold::Remove, "its backup is not done").unwrap();
+        drop(vm);
+        v.check_free().unwrap();
+        let version = save(&v, CheckpointReason::Manual);
+        v.restore(&version.id).unwrap();
+        v.hold(Hold::Write, "moved").unwrap();
+        assert!(v.release(Hold::Write).unwrap());
+        let e = v.clone().remove().unwrap_err().to_string();
+        assert!(
+            e.contains("not removed: its backup is not done") && e.contains("volume release a"),
+            "{e}"
+        );
+        assert!(v.disk().exists());
+        fs::write(v.dir.join(runtime_config::VOLUME_KEEP_FILE), "").unwrap();
+        assert!(matches!(v.clone().remove(), Err(Error::Kept { .. })));
+        assert!(v.release(Hold::Remove).unwrap());
+        assert!(!v.release(Hold::Remove).unwrap());
+        v.remove().unwrap();
+    }
+
+    #[test]
+    fn a_version_is_copied_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let v = volume(root.path(), "a");
+        write(&v, "first");
+        let first = save(&v, CheckpointReason::Stop);
+        write(&v, "later");
+        // libkrun cut the file of the version, too.
+        let raw = File::options()
+            .write(true)
+            .open(v.checkpoint_file(&first.id, "raw"));
+        raw.unwrap().set_len(MIB).unwrap();
+        let dst = root.path().join("dst");
+        v.copy_version_to(&first.id, &dst).unwrap();
+        assert_eq!(read(&dst), "first");
+        assert_eq!(fs::metadata(&dst).unwrap().len(), SIZE);
+        for none in ["x", "../a"] {
+            let e = v.copy_version_to(none, &dst);
+            assert!(matches!(e, Err(Error::NoCheckpoint { .. })));
+        }
     }
 
     /// The file is shorter after a guest freed the end of the disk.

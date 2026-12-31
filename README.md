@@ -440,6 +440,9 @@ nanosb volume copy <name> <new-name> [--size 16g]  # Make a new volume with the 
                                #   (--size: when <name> is a folder or a disk image)
 nanosb volume grow <name> <size>          # Make its disk larger, such as 32g; never smaller
 nanosb volume secrets <name>   # List files that look like secrets, by name; changes nothing
+nanosb volume hold <name> --reason <text> [--only remove]  # Keep sandboxes from writing to it, or only keep it from being removed
+nanosb volume release <name> [--only write|remove]   # End a hold
+nanosb volume export <name> <file> [--version <id>]  # Write its disk to a new file, without what was deleted
 nanosb <command>               # A command of an installed extension (docs/extensions.md)
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project

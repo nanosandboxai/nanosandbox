@@ -24,6 +24,8 @@ $NANOSB_HOME/volumes/<name>/
   disk.raw                the disk: sparse, of quota_bytes (whole MiB, 64 MiB to 1 TiB)
   disk.lock               locked by the VM that writes, for its life
   change.lock             locked by the host while it saves, copies, restores or removes
+  hold.json               why nobody may write to the volume now, while it is there
+  keep.json               why nobody may remove it now, while it is there
   checkpoints/<id>.raw    a version: a clone of the disk
   checkpoints/<id>.json   what it is; written last, so without it there is no version
 ```
@@ -36,8 +38,9 @@ $NANOSB_HOME/volumes/<name>/
 | No sandbox without its volume | A shared volume that cannot be mounted fails the start with the reason. Other mounts give a notice, as before |
 | First contents | The guest copies what the sandbox has at the mount point into an empty volume: owners, modes, links, attributes and times. An attribute on the volume's root that only root can set shows an unfinished copy, which starts again at the next boot |
 | No extra rights | Mounted `nodev` and `nosuid`: a volume can come from another sandbox or person, so a setuid program on it runs with the rights of whoever starts it, and its device files do not open. The caller cannot turn this off |
-| Owner | A home volume whose root belongs to another user id fails the start and names both ids |
+| Owner | A volume can come from another computer, where its user has another number (501 on a Mac, 1000 on Linux). It is mounted so that this number, the owner of its root, and the user's change places (an idmapped mount): the user works with the files as with their own, and the disk keeps its numbers. Each volume of a sandbox has its own owner. Root's files stay root's. A home of root, of the system (below 500) or of `nobody` fails the start and names both ids. Any other volume of those, or of a service of the image (below 1000 and in its `/etc/passwd`), is mounted as it is. A volume with files of both numbers shows them in exchanged roles, because two numbers cannot become one |
 | Saving | At each stop, and with `volume_checkpoint`. A running sandbox is flushed first and goes on |
+| Hold | `nanosb volume hold` writes `hold.json` while it has `disk.lock`, and a VM looks for it after it took that lock, so only one of the two gets the volume. Then no VM writes to the volume, and it is not restored, grown or removed: each is refused with the reason. Reading, saving and copying go on. Refused while a VM writes. A note that cannot be read holds the volume too. `nanosb volume release` ends any hold. With `--only remove` (`keep.json`) only a remove is refused; that can be set beside the other one, and while a VM writes |
 | Going back | `volume_restore` needs a free volume. It saves the present content first |
 
 **How many versions stay.** Of those saved at a stop, the 10 newest where the host can clone a file (APFS, Btrfs, XFS with reflinks), and 1 where each
@@ -151,7 +154,7 @@ work (`runtime::runtime::volume_vm`), on a **private copy** of the disk, and end
 | Job | What it does |
 |---|---|
 | Secrets | Lists files whose names are known for secrets (`guest/crates/exec-agent/src/secret_files.rs` has all the rules). Contents are not read, and nothing is removed: the user is warned. `node_modules` and `site-packages` are skipped |
-| Clean | Replays the journal and frees the blocks that no file uses, so that what was deleted does not leave the device with a copy. For the upload (`nanosb_cli::volume_helper::clean_copy`); it has no command |
+| Clean | Replays the journal and frees the blocks that no file uses, so that what was deleted is not in a copy that is given away: `nanosb volume export` (`nanosb_cli::volume_helper::export`). The new file has mode 0600 and gets its name only when all is done; it replaces none, and after an error there is none |
 | Grow | Makes the file system as large as its disk. Shrinking is refused. A volume in use is refused |
 | Copy | Copies the files of a user's disk image into a new shared volume |
 
@@ -168,6 +171,7 @@ it brings that size back.
 
 ## Consequences
 
+- An older runtime does not know of a hold and starts a sandbox with the volume all the same.
 - An older runtime lists a shared volume as a disk volume and could attach it by its path. It then locks the disk but not `disk.lock`, so do not use one
   volume with an old and a new runtime at the same time.
 - Deleted data leaves the disk file, because the disk is mounted with `discard`.

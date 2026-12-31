@@ -131,6 +131,13 @@ impl Tree {
         Ok(())
     }
 
+    /// The text of `/etc/passwd`. No link is followed.
+    pub fn passwd(&self) -> io::Result<String> {
+        let etc = open_at(&self.root, OsStr::new("etc"), 0)?;
+        let file = open_at(&etc, OsStr::new("passwd"), 0)?;
+        std::fs::read_to_string(proc_path(&file))
+    }
+
     /// Whether the folder `dir` is on the sandbox's own disk or a shared
     /// volume, not in a share.
     /// (A file can show the device of an overlay's layer; a folder does not.)

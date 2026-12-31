@@ -806,6 +806,78 @@ pub const VOLUME_LOCK_FILE: &str = "disk.lock";
 /// removes the volume.
 pub const VOLUME_CHANGE_LOCK_FILE: &str = "change.lock";
 
+/// The file beside it that holds the volume: while it is there, nobody writes to the
+/// volume, and [`volume_hold`] says why. It is set and looked at by whoever has
+/// [`VOLUME_LOCK_FILE`], so a VM cannot start between the two.
+pub const VOLUME_HOLD_FILE: &str = "hold.json";
+
+/// The file beside it that keeps the volume from being removed, and only from that:
+/// [`volume_keep`] says why.
+pub const VOLUME_KEEP_FILE: &str = "keep.json";
+
+/// The longest reason of a hold, in characters.
+pub const MAX_HOLD_REASON: usize = 300;
+
+/// What [`VOLUME_HOLD_FILE`] and [`VOLUME_KEEP_FILE`] hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeHold {
+    pub reason: String,
+}
+
+/// Why the volume whose disk lies at `disk` is held, as one plain line. `None`: it is
+/// not. A file that cannot be read holds it too: whoever set it had a reason.
+pub fn volume_hold(disk: &std::path::Path) -> Option<String> {
+    reason_in(&disk.with_file_name(VOLUME_HOLD_FILE))
+}
+
+/// Why that volume may not be removed, as [`volume_hold`]. Sandboxes can write to it.
+pub fn volume_keep(disk: &std::path::Path) -> Option<String> {
+    reason_in(&disk.with_file_name(VOLUME_KEEP_FILE))
+}
+
+fn reason_in(path: &std::path::Path) -> Option<String> {
+    let unknown = |e: std::io::Error| Some(format!("the reason cannot be read ({e})"));
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return unknown(e),
+    }
+    let hold = std::fs::read(path)
+        .and_then(|text| Ok(serde_json::from_slice::<VolumeHold>(&text)?.reason));
+    match hold {
+        Ok(reason) => Some(one_line(&reason, MAX_HOLD_REASON)),
+        Err(e) => unknown(e),
+    }
+}
+
+/// `text` as one plain line: no control characters (escape sequences, line
+/// breaks), none that change the direction of what follows, at most `most`
+/// characters. The joiners U+200C and U+200D stay: Persian, Indic
+/// scripts and combined emoji need them.
+pub fn one_line(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut kept = 0;
+    for c in text.chars() {
+        let c = if is_unsafe(c) { ' ' } else { c };
+        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+            continue;
+        }
+        if kept == most {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+        kept += 1;
+    }
+    out.trim_end().to_string()
+}
+
+fn is_unsafe(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || matches!(c, '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// The name of the shared volume whose disk lies at `disk`, by the
 /// `volume.json` beside it.
 pub fn shared_volume_of(disk: &std::path::Path) -> Option<String> {

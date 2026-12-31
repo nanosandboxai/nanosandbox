@@ -549,17 +549,53 @@ fn a_home_goes_from_sandbox_to_sandbox() {
     end(&five);
     end(&six);
 
-    // Another user's home.
-    let other = required_home(&h, "eight", &disk)
-        .user("4321:4321")
-        .home(HOME);
-    let e = h
+    // The home of another computer, whose user has another number: it is this user's here,
+    // and the disk keeps the number. What is root's there gives nobody root.
+    let other = |name: &str| {
+        let home = required_home(&h, name, &disk).user("4321:4321").home(HOME);
+        h.client.create_with(home).expect("create")
+    };
+    let eight = other("eight");
+    let as_user =
+        "id -u; cat second; echo moved >> second; echo new > new; stat -c %u . second new";
+    assert_eq!(sh(&eight, as_user), "4321\nsynced\n4321\n4321\n4321");
+    end(&eight);
+    let nine = h.client.create_with(required_home(&h, "nine", &disk));
+    let nine = nine.expect("create");
+    let same = "test $(stat -c %u new) = $(id -u) && tail -n1 second && rm new && echo gone";
+    assert_eq!(sh(&nine, same), "moved\ngone");
+    end(&nine);
+
+    // Beside it a volume of a third computer, at another place.
+    let third = h.disk("third");
+    let owned = |name: &str, script: &str| {
+        let sb = SandboxBuilder::new(image()).name(name).cpus(1);
+        let sb = sb.memory_mb(512).mount_spec(required(&third, "/v"));
+        let sb = h.client.create_with(sb).expect("create");
+        let said = sh(&sb, script);
+        end(&sb);
+        said
+    };
+    owned("third1", "echo theirs > /v/file; chown -R 1234:1234 /v");
+    let both = required_home(&h, "both", &disk).mount_spec(required(&third, "/v"));
+    let both = h.client.create_with(both).expect("create");
+    let script = "tail -n1 second; cat /v/file; echo ours > /v/file && touch /v/new && echo wrote";
+    assert_eq!(sh(&both, script), "moved\ntheirs\nwrote");
+    end(&both);
+    let owners = "cat /v/file; stat -c %u /v /v/file /v/new";
+    assert_eq!(owned("third2", owners), "ours\n1234\n1234\n1234");
+
+    // Root's home is given to nobody.
+    let ten = SandboxBuilder::new(image()).name("ten").cpus(1);
+    let ten = h
         .client
-        .create_with(other)
-        .map(drop)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("it belongs to the user id"), "{e}");
+        .create_with(ten.memory_mb(512).mount_spec(required(&disk, "/v")));
+    let ten = ten.expect("create");
+    sh(&ten, "chown 0:0 /v");
+    end(&ten);
+    let e = h.client.create_with(required_home(&h, "eleven", &disk));
+    let e = e.map(drop).unwrap_err().to_string();
+    assert!(e.contains("it belongs to the user id 0"), "{e}");
 }
 
 /// A shared volume on a folder root, also with `nanosb run` and no exec channel.

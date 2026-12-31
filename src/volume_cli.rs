@@ -2,6 +2,7 @@
 //! (`docs/decisions/shared-volumes.md`) on the command line.
 
 use nanosb_host::capacity::format_bytes;
+use nanosb_host::shared_volumes::Hold;
 use nanosb_protocol::{
     CheckpointReason, MountSpec, Request, Response, SharedVolumeRef, VolumeCheckpointInfo,
     VolumeCopySpec, VolumeCreateSpec, VolumeInfo, VolumeRef, VolumeRestoreSpec, VolumeSpec,
@@ -121,6 +122,58 @@ pub fn grow(name: &str, bytes: u64) -> anyhow::Result<VolumeInfo> {
 pub fn secrets(name: &str) -> anyhow::Result<SecretFiles> {
     let registry = VolumeRegistry::new();
     Ok(volume_helper::secrets(&registry, &sandboxes(), name)?)
+}
+
+/// Hold the volume ([`nanosb_host::shared_volumes::SharedVolume::hold`]). The reason as
+/// it is shown from now on.
+pub fn hold(name: &str, hold: Hold, reason: &str) -> anyhow::Result<String> {
+    let volume = VolumeRegistry::new().shared(name)?;
+    volume.hold(hold, reason)?;
+    let held = volume.held(hold);
+    held.ok_or_else(|| anyhow::anyhow!("volume '{name}' was released meanwhile"))
+}
+
+/// End the hold `only`, or all holds of a volume. Whether there was one.
+pub fn release(name: &str, only: Option<Hold>) -> anyhow::Result<bool> {
+    let volume = VolumeRegistry::new().shared(name)?;
+    let mut was_held = false;
+    for hold in [Hold::Write, Hold::Remove] {
+        if only.is_none_or(|only| only == hold) {
+            was_held |= volume.release(hold)?;
+        }
+    }
+    Ok(was_held)
+}
+
+/// The holds of `v`, in words.
+pub fn holds(v: &VolumeInfo) -> Vec<String> {
+    let Some(disk) = v.disk_image.as_ref().filter(|_| v.managed) else {
+        return Vec::new();
+    };
+    let disk = std::path::Path::new(disk);
+    let write = runtime::config::volume_hold(disk);
+    let remove = runtime::config::volume_keep(disk);
+    let words = [
+        write.map(|why| format!("Volume '{}' is held: {why}", v.name)),
+        remove.map(|why| format!("Volume '{}' is held from being removed: {why}", v.name)),
+    ];
+    words.into_iter().flatten().collect()
+}
+
+/// Write the disk of a volume to a new file ([`volume_helper::export`]).
+pub fn export(
+    name: &str,
+    version: Option<&str>,
+    file: &std::path::Path,
+) -> anyhow::Result<volume_helper::Exported> {
+    let registry = VolumeRegistry::new();
+    Ok(volume_helper::export(
+        &registry,
+        &sandboxes(),
+        name,
+        version,
+        file,
+    )?)
 }
 
 /// What [`secrets`] found, for a person.

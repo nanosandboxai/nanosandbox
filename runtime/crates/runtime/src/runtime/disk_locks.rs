@@ -166,7 +166,13 @@ fn lock_volume(what: &str, instead: &str, disk: &Path, deadline: Instant) -> Res
     let saving = || nanosb_platform::sys::is_locked(&change).unwrap_or(false);
     loop {
         match nanosb_platform::sys::try_lock_exclusive(&path) {
-            Ok(Some(file)) => return Ok(file),
+            // With the lock: from here on nobody can set a hold.
+            Ok(Some(file)) => {
+                return match runtime_config::volume_hold(disk) {
+                    Some(reason) => Err(format!("{what} is held: {reason}")),
+                    None => Ok(file),
+                }
+            }
             Ok(None) if Instant::now() < deadline || saving() => {
                 std::thread::sleep(Duration::from_millis(50))
             }
@@ -686,6 +692,17 @@ mod tests {
         std::fs::write(dir.path().join("volume.json"), r#"{"quota_bytes":4096}"#).unwrap();
         get(&[volume(false)]).unwrap();
         assert_eq!(std::fs::metadata(&disk).unwrap().len(), 4096);
+        // Whoever holds it keeps it from being written to, also with a damaged note.
+        let hold = dir.path().join(runtime_config::VOLUME_HOLD_FILE);
+        std::fs::write(&hold, r#"{"reason":"moved\u001b[2J away"}"#).unwrap();
+        let e = get(&[volume(false)]).unwrap_err();
+        assert_eq!(e, "the volume 'home' is held: moved [2J away");
+        get(&[volume(true)]).unwrap();
+        std::fs::write(&hold, "").unwrap();
+        let e = get(&[volume(false)]).unwrap_err();
+        assert!(e.contains("held: the reason cannot be read"), "{e}");
+        std::fs::remove_file(&hold).unwrap();
+        get(&[volume(false)]).unwrap();
         // Nothing can be locked under this name.
         let lock = dir.path().join(runtime_config::VOLUME_LOCK_FILE);
         std::fs::remove_file(&lock).unwrap();
