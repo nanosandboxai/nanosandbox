@@ -779,9 +779,21 @@ mod cli {
         Err(cli.error(clap::error::ErrorKind::ArgumentConflict, why))
     }
 
+    /// The names of all commands of `nanosb` itself, with the hidden ones.
+    pub fn own_commands() -> Vec<String> {
+        let cli = Cli::command();
+        let names = cli.get_subcommands().flat_map(|c| {
+            let others = c.get_all_aliases();
+            std::iter::once(c.get_name()).chain(others)
+        });
+        let names = names.chain(["help"]).map(String::from);
+        names.collect()
+    }
+
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
-        let matches = Cli::command().get_matches();
+        let command = nanosb_cli::extensions::in_help(Cli::command(), &own_commands());
+        let matches = command.get_matches();
         if let Err(why) = sandbox_flag_is_used(&matches, std::env::args()) {
             why.exit();
         }
@@ -4174,6 +4186,8 @@ fn main() -> anyhow::Result<()> {
         }
         anyhow::bail!("__supervise requires sandbox_name and config_json arguments");
     }
+
+    nanosb_cli::extensions::run_if_asked(&cli::own_commands());
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

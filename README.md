@@ -443,6 +443,7 @@ nanosb volume secrets <name>   # List files that look like secrets, by name; cha
 nanosb volume hold <name> --reason <text> [--only remove]  # Keep sandboxes from writing to it, or only keep it from being removed
 nanosb volume release <name> [--only write|remove]   # End a hold
 nanosb volume export <name> <file> [--version <id>]  # Write its disk to a new file, without what was deleted
+nanosb <command>               # A command of an installed extension (docs/extensions.md)
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
