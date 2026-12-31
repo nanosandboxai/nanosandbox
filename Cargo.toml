@@ -116,6 +116,8 @@ png = { version = "0.18", optional = true }
 # Utilities
 base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
+# The private folder of an export, and its file that replaces none.
+tempfile = "3"
 dirs = "7"
 unicode-width = "0.2"
 async-trait = "0.1"
@@ -133,7 +135,6 @@ filetime = "0.2"
 # A pack with a delta, written by hand (tests/clone_worker.rs).
 flate2 = "1"
 sha1-checked = "0.10"
-tempfile = "3"
 # Paused-clock tests (`#[tokio::test(start_paused = true)]`) for TUI frame pacing.
 tokio = { version = "1", features = ["full", "test-util"] }
 assert_cmd = "2"

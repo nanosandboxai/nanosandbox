@@ -1,5 +1,5 @@
 //! What needs a volume's file system while no sandbox has it: list the files that
-//! look like secrets, clean a copy before it leaves the device, grow a disk, copy an
+//! look like secrets, export a disk without what was deleted, grow a disk, copy an
 //! old volume into a shared one (`docs/decisions/shared-volumes.md`, "The helper
 //! VM"). The work is done on a private copy, by a VM of its own
 //! ([`runtime::runtime::volume_vm`]).
@@ -120,15 +120,90 @@ fn secrets_in(work: &Work, disk: &Path) -> Result<SecretFiles, String> {
     }
 }
 
-/// Get `disk`, a copy of a shared volume that nothing else uses, ready to leave
-/// the device: its journal is replayed, and the blocks that no file uses are holes,
-/// so what was deleted is not in it any more. Returns the files in it that look like
-/// secrets, which stay: the user is asked about them. After an error the copy
-/// must not be sent.
-pub fn clean_copy(registry: &VolumeRegistry, disk: &Path) -> Result<SecretFiles, String> {
-    let work = Work::new(registry.root()).map_err(|e| e.to_string())?;
-    work.done(&Job::Clean, disk, None)?;
-    secrets_in(&work, disk)
+/// A disk that [`export`] made.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Exported {
+    pub volume: String,
+    /// The saved version it is of; `None`: the content of that moment.
+    pub version: Option<String>,
+    pub file: PathBuf,
+    pub disk_bytes: u64,
+    /// The files in it that look like secrets. They are in it: the user is told.
+    pub secrets: SecretFiles,
+    /// What the user should know when a sandbox could not write everything first.
+    pub notice: Option<String>,
+}
+
+/// Write the disk of the shared volume `name`, or of its saved version `version`, to the
+/// new file `to`, without what was deleted: its journal is replayed, and the blocks that
+/// no file uses are holes. The work is done on a copy, which becomes `to` only when all
+/// of it is done, so there is no file after an error.
+pub fn export(
+    registry: &VolumeRegistry,
+    sandboxes: &Path,
+    name: &str,
+    version: Option<&str>,
+    to: &Path,
+) -> Result<Exported, VolumeError> {
+    let volume = registry.shared(name)?;
+    let io = |path: &Path, e| VolumeError::Shared(shared_volumes::Error::Io(path.into(), e));
+    let taken = || io(to, std::io::ErrorKind::AlreadyExists.into());
+    if to.symlink_metadata().is_ok() {
+        return Err(taken());
+    }
+    // A folder that only the user can open, beside the new file: early, as the rest
+    // takes long.
+    let beside = match to.parent() {
+        Some(p) if p != Path::new("") => p,
+        _ => Path::new("."),
+    };
+    let private = tempfile::Builder::new()
+        .prefix(".nanosb-export-")
+        .tempdir_in(beside)
+        .map_err(|e| io(beside, e))?;
+
+    let work = work(registry)?;
+    let disk = work.path("disk.raw");
+    let notice = std::cell::RefCell::new(None);
+    match version {
+        Some(id) => volume.copy_version_to(id, &disk)?,
+        None => volume.copy_to(&disk, &|| {
+            let told = flush_users(sandboxes, &volume.disk());
+            notice.borrow_mut().clone_from(&told);
+            told
+        })?,
+    }
+    let secrets = work
+        .done(&Job::Clean, &disk, None)
+        .and_then(|()| secrets_in(&work, &disk))
+        .map_err(|reason| {
+            VolumeError::Shared(shared_volumes::Error::Helper {
+                volume: name.into(),
+                reason,
+            })
+        })?;
+
+    let new = private.path().join("disk.raw");
+    nanosb_platform::sparse::copy_sparse(&disk, &new).map_err(|e| io(to, e))?;
+    nanosb_platform::sys::restrict_to_user(&new, false).map_err(|e| io(to, e))?;
+    let file = File::options()
+        .write(true)
+        .open(&new)
+        .map_err(|e| io(to, e))?;
+    file.sync_all().map_err(|e| io(to, e))?;
+    let disk_bytes = file.metadata().map_err(|e| io(to, e))?.len();
+    drop(file);
+    tempfile::TempPath::try_from_path(new)
+        .and_then(|new| new.persist_noclobber(to).map_err(|e| e.error))
+        .map_err(|e| io(to, e))?;
+    Ok(Exported {
+        volume: name.into(),
+        version: version.map(String::from),
+        file: to.into(),
+        disk_bytes,
+        secrets,
+        notice: notice.into_inner(),
+    })
 }
 
 /// Make the disk of the shared volume `name` `bytes` large. No sandbox may use it.

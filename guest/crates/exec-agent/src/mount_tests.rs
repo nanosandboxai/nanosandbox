@@ -697,19 +697,157 @@ fn a_volume_is_filled_once() {
     assert_eq!(names, ["lost+found", "new"]);
 }
 
-/// The home of one user is refused for another; other places are not a home.
+/// A mounted volume that was filled elsewhere, by a user with another number.
+fn disk_of(root: &Root, name: &str, uid: u32, gid: u32) -> PathBuf {
+    let disk = root.at(name);
+    std::fs::create_dir_all(&disk).unwrap();
+    let (at, none) = (
+        std::ffi::CString::new(disk.to_str().unwrap()).unwrap(),
+        std::ptr::null(),
+    );
+    let tmpfs = c"tmpfs".as_ptr();
+    let mounted = unsafe { libc::mount(tmpfs, at.as_ptr(), tmpfs, 0, none) };
+    assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
+    std::fs::write(disk.join("work"), "mine").unwrap();
+    std::fs::create_dir(disk.join("closed")).unwrap();
+    let own = |p: &Path| std::os::unix::fs::chown(p, Some(uid), Some(gid)).unwrap();
+    own(&disk);
+    own(&disk.join("work"));
+    own(&disk.join("closed"));
+    std::fs::write(disk.join("of-root"), "root's").unwrap();
+    std::fs::write(disk.join("of-user"), "the user's id").unwrap();
+    std::os::unix::fs::chown(disk.join("of-user"), Some(UID), Some(UID)).unwrap();
+    disk
+}
+
+/// Another computer has another number for its user: here the files of the home are the
+/// workload user's, and on the disk they stay who they were.
 #[test]
-fn a_home_of_another_user_stops_the_start() {
+fn a_home_of_another_computer_is_the_users() {
     let Some((root, _tree)) = Root::new("vol-owner") else {
         return;
     };
-    let disk = root.at("disk");
-    std::fs::create_dir(&disk).unwrap();
-    std::os::unix::fs::chown(&disk, Some(1000), Some(1000)).unwrap();
-    let fd = open_dir(&disk).unwrap();
-    assert_eq!(crate::volume::check_owner(&fd, 1000), Ok(()));
-    let e = crate::volume::check_owner(&fd, UID).unwrap_err();
-    assert!(e.contains("1000") && e.contains("4242"), "{e}");
+    for (n, (uid, gid)) in [(501, 20), (502, 20), (1000, 1000), (1_234_567_890, 20)]
+        .into_iter()
+        .enumerate()
+    {
+        let disk = disk_of(&root, &format!("disk{n}"), uid, gid);
+        let seen = crate::owner::seen_as(&open_dir(&disk).unwrap(), (UID, UID), true, "")
+            .unwrap()
+            .expect("another owner");
+        let here = exec_agent::tree::proc_path(&seen);
+        let owner = |p: &Path| {
+            let of = owner_and_mode(p);
+            (of.0, of.1)
+        };
+        for p in [".", "work", "closed"] {
+            assert_eq!(owner(&here.join(p)), (UID, UID), "{uid}: {p}");
+        }
+        assert_eq!(owner(&here.join("of-root")), (0, 0));
+        assert_eq!(
+            owner(&here.join("of-user")),
+            (uid, gid),
+            "they change places"
+        );
+        // Made here by the user, it is the owner's there; root's stays root's.
+        std::fs::write(here.join("new"), "x").unwrap();
+        assert_eq!(owner(&disk.join("new")), (0, 0));
+        std::os::unix::fs::chown(here.join("new"), Some(UID), Some(UID)).unwrap();
+        assert_eq!(owner(&disk.join("new")), (uid, gid));
+        assert_eq!(owner(&disk), (uid, gid));
+    }
+}
+
+/// The same through a start: the home, its folders for conversations and those that it
+/// does not have are the user's, and the volume is mounted once.
+#[test]
+fn a_start_with_a_home_of_another_computer() {
+    let Some((root, tree)) = Root::new("vol-moved") else {
+        return;
+    };
+    let way = exec_agent::tree::InTheWay::Refuse;
+    let below = home::make(
+        &tree,
+        Path::new("/home/dev"),
+        exec_agent::tree::Want::Dir,
+        way,
+    )
+    .unwrap();
+    let home = disk_of(&root, "home/dev", 501, 20);
+    let mut plan = volume("/home/dev");
+    plan.on_top = vec![".agent/talks".into()];
+    plan.keep_out = vec![".tool".into()];
+    let mounted = open_dir(&home).unwrap();
+    let seen = crate::prepare_volume(&plan, &tree, &below, &mounted).unwrap();
+    let seen = seen.expect("another owner");
+    crate::replace_mount(&mounted, &seen, &below.fd).unwrap();
+    let now = open_dir(&home).unwrap();
+    for folder in crate::part_volume(&plan, &tree, &below.fd, &now).unwrap() {
+        folder.put(&tree).unwrap();
+    }
+    for p in ["", "work", "closed", ".agent/talks", ".tool"] {
+        assert_eq!(owner_and_mode(&home.join(p)).0, UID, "{p}");
+    }
+    let on_disk = exec_agent::tree::proc_path(&mounted);
+    for p in ["work", ".agent", ".agent/talks"] {
+        assert_eq!(owner_and_mode(&on_disk.join(p)).0, 501, "{p}");
+    }
+    let mounts = std::fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let at = format!(" {} ", home.display());
+    assert_eq!(mounts.lines().filter(|l| l.contains(&at)).count(), 1);
+}
+
+/// A volume at another place, beside a home of yet another computer, and one that is
+/// only read: each has its own owner. Those of root and of a service of the image are
+/// left as they are.
+#[test]
+fn volumes_of_several_computers_in_one_sandbox() {
+    let Some((root, tree)) = Root::new("vol-several") else {
+        return;
+    };
+    std::fs::write(root.at("etc/passwd"), "pg:x:999:999::/:/bin/sh\n").unwrap();
+    let mount = |place: &str, uid: u32, readonly: bool| {
+        let way = exec_agent::tree::InTheWay::Refuse;
+        let want = exec_agent::tree::Want::Dir;
+        let below = home::make(&tree, Path::new(place), want, way).unwrap();
+        let at = disk_of(&root, &place[1..], uid, 20);
+        let mut plan = volume(place);
+        plan.readonly = readonly;
+        let mounted = open_dir(&at).unwrap();
+        let seen = crate::prepare_volume(&plan, &tree, &below, &mounted).unwrap();
+        if let Some(seen) = &seen {
+            crate::replace_mount(&mounted, seen, &below.fd).unwrap();
+        }
+        (seen.is_some(), owner_and_mode(&at.join("work")).0)
+    };
+    assert_eq!(mount("/home/dev", 501, false), (true, UID));
+    assert_eq!(mount("/project", 1000, false), (true, UID));
+    assert_eq!(mount("/read", 502, true), (true, UID));
+    assert_eq!(mount("/of-root", 0, false), (false, 0));
+    assert_eq!(mount("/of-system", 100, false), (false, 100));
+    assert_eq!(mount("/of-service", 999, false), (false, 999));
+    assert_eq!(mount("/own", UID, false), (false, UID));
+}
+
+/// Nobody becomes root, or a user of the system, through a volume.
+#[test]
+fn a_home_of_root_or_the_system_is_refused() {
+    let Some((root, _tree)) = Root::new("vol-root") else {
+        return;
+    };
+    for uid in [0, 1, 499, 65534, 65535] {
+        let disk = disk_of(&root, &format!("disk{uid}"), uid, 20);
+        let e = crate::owner::seen_as(&open_dir(&disk).unwrap(), (UID, UID), true, "").unwrap_err();
+        assert!(e.contains(&format!("user id {uid}")), "{e}");
+    }
+    let own = disk_of(&root, "own", UID, 7);
+    let same = crate::owner::seen_as(&open_dir(&own).unwrap(), (UID, UID), true, "").unwrap();
+    assert!(same.is_none(), "its own user's is left alone");
+    let root_group = disk_of(&root, "group", 501, 0);
+    let seen = crate::owner::seen_as(&open_dir(&root_group).unwrap(), (UID, UID), true, "");
+    let seen = seen.unwrap().unwrap();
+    let of = owner_and_mode(&exec_agent::tree::proc_path(&seen).join("work"));
+    assert_eq!((of.0, of.1), (UID, 0), "the group of root stays root's");
 }
 
 /// A volume is the user's like the sandbox's own disk: a place the image does

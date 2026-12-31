@@ -27,6 +27,8 @@ mod grow;
 #[cfg(target_os = "linux")]
 mod home;
 mod identity;
+#[cfg(target_os = "linux")]
+mod owner;
 mod peer;
 mod process;
 mod proto;
@@ -454,9 +456,12 @@ fn apply_one_mount(
         r => r.map_err(|e| e.to_string())?,
     }
     // Opened again by name, the entry is what was mounted.
-    let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
+    let mut mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
     if plan.volume {
-        prepare_volume(plan, tree, &found, &mounted)?;
+        if let Some(seen) = prepare_volume(plan, tree, &found, &mounted)? {
+            replace_mount(&mounted, &seen, &found.fd)?;
+            mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
+        }
         on_top.extend(part_volume(plan, tree, &found.fd, &mounted)?);
     }
     let target = path_c(proc_path(&mounted))?;
@@ -505,28 +510,81 @@ fn apply_one_mount(
     Ok(mounted)
 }
 
-/// Get the shared volume `mounted` over `below` ready for the workload user.
+/// Get the shared volume `mounted` over `below` ready for the workload user. What it
+/// returns is to be mounted instead: a volume whose owner has another number
+/// ([`owner::seen_as`]).
 #[cfg(target_os = "linux")]
 fn prepare_volume(
     plan: &MountPlan,
     tree: &exec_agent::tree::Tree,
     below: &exec_agent::tree::Found,
     mounted: &std::os::fd::OwnedFd,
-) -> Result<(), String> {
+) -> Result<Option<std::os::fd::OwnedFd>, String> {
     tree.add_volume(mounted).map_err(|e| e.to_string())?;
-    if plan.readonly {
-        return Ok(());
-    }
     let user = tree.user.as_ref();
-    // Only the runtime made this folder, so its owner says nothing.
-    let ours = below.created || tree.is_ours(&below.path);
-    let is_home = user.is_some_and(|u| u.home.as_deref() == Some(below.path.as_path()));
-    let owner = user.filter(|_| ours || is_home).map(|u| (u.uid, u.gid));
-    volume::fill(mounted, &below.fd, owner, &plan.keep_out)
-        .map_err(|e| format!("copy its first contents: {e}"))?;
-    match user.filter(|_| is_home) {
-        Some(u) => volume::check_owner(mounted, u.uid),
-        None => Ok(()),
+    // A volume with parts is a home, whatever the image says about its user.
+    let is_home =
+        parted(plan) || user.is_some_and(|u| u.home.as_deref() == Some(below.path.as_path()));
+    if !plan.readonly {
+        // Only the runtime made this folder, so its owner says nothing.
+        let ours = below.created || tree.is_ours(&below.path);
+        let owner = user.filter(|_| ours || is_home).map(|u| (u.uid, u.gid));
+        volume::fill(mounted, &below.fd, owner, &plan.keep_out)
+            .map_err(|e| format!("copy its first contents: {e}"))?;
+    }
+    let Some(user) = user else { return Ok(None) };
+    let image = tree.passwd().unwrap_or_default();
+    // One that is only read was never refused.
+    owner::seen_as(
+        mounted,
+        (user.uid, user.gid),
+        is_home && !plan.readonly,
+        &image,
+    )
+}
+
+/// Whether some folders of the volume `plan` are apart from it.
+#[cfg(target_os = "linux")]
+fn parted(plan: &MountPlan) -> bool {
+    !plan.on_top.is_empty() || !plan.keep_out.is_empty()
+}
+
+/// Take away what is `mounted` over the folder `below`, and mount `new` there.
+#[cfg(target_os = "linux")]
+fn replace_mount(
+    mounted: &std::os::fd::OwnedFd,
+    new: &std::os::fd::OwnedFd,
+    below: &std::os::fd::OwnedFd,
+) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let old = exec_agent::tree::proc_path(mounted);
+    let old = std::ffi::CString::new(old.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // Detached, because `mounted` itself keeps it busy.
+    // SAFETY: the path ends with NUL.
+    if unsafe { libc::umount2(old.as_ptr(), libc::MNT_DETACH) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    move_mount(new, below).map_err(|e| e.to_string())
+}
+
+/// Mount `new`, which is at no place yet, over the folder `over`.
+#[cfg(target_os = "linux")]
+fn move_mount(new: &std::os::fd::OwnedFd, over: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the paths are empty strings that end with NUL.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            new.as_raw_fd(),
+            c"".as_ptr(),
+            over.as_raw_fd(),
+            c"".as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    };
+    match rc {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
     }
 }
 
@@ -564,7 +622,6 @@ impl Taken {
     /// Mount it over what is at its place by now.
     fn put(&self, tree: &exec_agent::tree::Tree) -> Result<(), String> {
         use exec_agent::tree::{InTheWay, Want};
-        use std::os::fd::AsRawFd;
         let failed = |e: std::io::Error| {
             format!(
                 "{} in the volume cannot be mounted: {e}",
@@ -572,21 +629,7 @@ impl Taken {
             )
         };
         let over = home::make(tree, &self.place, Want::Dir, InTheWay::Refuse).map_err(failed)?;
-        // SAFETY: the paths are empty strings that end with NUL.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_move_mount,
-                self.folder.as_raw_fd(),
-                c"".as_ptr(),
-                over.fd.as_raw_fd(),
-                c"".as_ptr(),
-                libc::MOVE_MOUNT_F_EMPTY_PATH | libc::MOVE_MOUNT_T_EMPTY_PATH,
-            )
-        };
-        match rc {
-            0 => Ok(()),
-            _ => Err(failed(std::io::Error::last_os_error())),
-        }
+        move_mount(&self.folder, &over.fd).map_err(failed)
     }
 }
 
@@ -636,7 +679,6 @@ fn part_volume(
 #[cfg(target_os = "linux")]
 fn keeps_out(plan: &MountPlan, plans: &[MountPlan]) -> bool {
     let place = std::path::Path::new(&plan.target);
-    let parted = |v: &MountPlan| !v.on_top.is_empty() || !v.keep_out.is_empty();
     let in_volume = |v: &&MountPlan| parted(v) && place.starts_with(&v.target);
     plan.kind == "virtiofs" && plans.iter().any(|v| in_volume(&v))
 }

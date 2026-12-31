@@ -516,6 +516,46 @@
           },
           {
             "aliases": [],
+            "flags": [
+              {
+                "long": "reason",
+                "short": null
+              },
+              {
+                "long": "only",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "hold",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "only",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "release",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
+            "flags": [
+              {
+                "long": "version",
+                "short": null
+              }
+            ],
+            "hidden": false,
+            "name": "export",
+            "subcommands": []
+          },
+          {
+            "aliases": [],
             "flags": [],
             "hidden": false,
             "name": "rm",

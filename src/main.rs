@@ -582,8 +582,58 @@ mod cli {
         /// List the files in a shared volume whose names are known for secrets,
         /// such as keys, tokens and .env files. Nothing is opened or changed
         Secrets { name: String },
+        /// Keep everybody from writing to a shared volume, until it is released: no
+        /// sandbox starts with it, and it is not restored, grown or removed. It can
+        /// still be read, saved and copied. Refused while a sandbox writes to it
+        Hold {
+            name: String,
+            /// Why, for whoever is refused
+            #[arg(long, value_name = "TEXT")]
+            reason: String,
+            /// Hold it only from being removed. Sandboxes can use it, also now
+            #[arg(long, value_name = "WHAT")]
+            only: Option<HoldKind>,
+        },
+        /// End a hold, whoever set it: sandboxes can write to the volume again. The one
+        /// who held it relies on nothing changing in it meanwhile, so do this by hand
+        /// only when the reason (`nanosb volume ls`) does not apply any more
+        Release {
+            name: String,
+            /// End only this hold, when there are two
+            #[arg(long, value_name = "WHAT")]
+            only: Option<HoldKind>,
+        },
+        /// Write the disk of a shared volume to a new file, without what was deleted, and
+        /// list the files in it that look like secrets. The volume stays as it is
+        Export {
+            name: String,
+            /// The file to make. It must not exist
+            file: std::path::PathBuf,
+            /// A saved version instead of the present content
+            /// (`nanosb volume versions`)
+            #[arg(long, value_name = "ID")]
+            version: Option<String>,
+        },
         /// Remove a volume with its saved versions
         Rm { name: String },
+    }
+
+    /// What `nanosb volume hold` keeps others from.
+    #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+    pub enum HoldKind {
+        /// Writing to it, and so also removing it
+        Write,
+        /// Only removing it
+        Remove,
+    }
+
+    impl From<HoldKind> for nanosb_host::shared_volumes::Hold {
+        fn from(kind: HoldKind) -> Self {
+            match kind {
+                HoldKind::Write => Self::Write,
+                HoldKind::Remove => Self::Remove,
+            }
+        }
     }
 
     #[derive(Tabled)]
@@ -729,9 +779,21 @@ mod cli {
         Err(cli.error(clap::error::ErrorKind::ArgumentConflict, why))
     }
 
+    /// The names of all commands of `nanosb` itself, with the hidden ones.
+    pub fn own_commands() -> Vec<String> {
+        let cli = Cli::command();
+        let names = cli.get_subcommands().flat_map(|c| {
+            let others = c.get_all_aliases();
+            std::iter::once(c.get_name()).chain(others)
+        });
+        let names = names.chain(["help"]).map(String::from);
+        names.collect()
+    }
+
     /// Run the CLI
     pub async fn run() -> anyhow::Result<()> {
-        let matches = Cli::command().get_matches();
+        let command = nanosb_cli::extensions::in_help(Cli::command(), &own_commands());
+        let matches = command.get_matches();
         if let Err(why) = sandbox_flag_is_used(&matches, std::env::args()) {
             why.exit();
         }
@@ -1277,10 +1339,13 @@ mod cli {
                     kind: volumes::kind(v),
                     size: volumes::usage(v),
                 });
-                let text = match all.is_empty() {
+                let mut text = match all.is_empty() {
                     true => "No volumes. Make one with: nanosb volume create <name>".to_string(),
                     false => Table::new(rows).to_string(),
                 };
+                for hold in all.iter().flat_map(volumes::holds) {
+                    text.push_str(&format!("\n{hold}"));
+                }
                 show(serde_json::to_value(&all)?, text)
             }
             VolumeAction::Save { name } => {
@@ -1333,6 +1398,40 @@ mod cli {
                 let found = volumes::secrets(&name)?;
                 let text = volumes::secrets_text(&name, &found);
                 show(serde_json::to_value(found)?, text)
+            }
+            VolumeAction::Hold { name, reason, only } => {
+                let held = volumes::hold(&name, only.unwrap_or(HoldKind::Write).into(), &reason)?;
+                show(
+                    serde_json::json!({ "volume": name, "held": held }),
+                    format!("Volume '{name}' is held: {held}"),
+                )
+            }
+            VolumeAction::Release { name, only } => {
+                let was_held = volumes::release(&name, only.map(Into::into))?;
+                let text = match was_held {
+                    true => format!("Volume '{name}' is not held any more"),
+                    false => format!("Volume '{name}' was not held"),
+                };
+                show(
+                    serde_json::json!({ "volume": name, "was_held": was_held }),
+                    text,
+                )
+            }
+            VolumeAction::Export {
+                name,
+                file,
+                version,
+            } => {
+                let made = volumes::export(&name, version.as_deref(), &file)?;
+                let mut text = format!(
+                    "Volume '{name}' is in {}\n{}",
+                    made.file.display(),
+                    volumes::secrets_text(&name, &made.secrets)
+                );
+                if let Some(notice) = &made.notice {
+                    text.push_str(&format!("\n{notice}"));
+                }
+                show(serde_json::to_value(&made)?, text)
             }
             VolumeAction::Rm { name } => {
                 volumes::remove(&name)?;
@@ -4087,6 +4186,8 @@ fn main() -> anyhow::Result<()> {
         }
         anyhow::bail!("__supervise requires sandbox_name and config_json arguments");
     }
+
+    nanosb_cli::extensions::run_if_asked(&cli::own_commands());
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
