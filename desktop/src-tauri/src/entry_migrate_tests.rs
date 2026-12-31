@@ -195,7 +195,11 @@ fn old_layers(fx: &Fx, sandbox: &str) -> EnvLayers {
             (v.name.clone(), value)
         })
         .collect();
-    EnvLayers { app, sandbox: own }
+    EnvLayers {
+        app,
+        sandbox: own,
+        own: Vec::new(),
+    }
 }
 
 fn new_layers(fx: &Fx, sandbox: &str) -> EnvLayers {

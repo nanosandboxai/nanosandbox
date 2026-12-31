@@ -617,11 +617,9 @@ test.describe("parity", () => {
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
     await sheet.getByRole("textbox", { name: "Task" }).fill("bump deps and run the tests");
-    await sheet.getByRole("textbox", { name: "Name" }).fill("deps-bump");
+    await sheet.getByRole("textbox", { name: "Name", exact: true }).fill("deps-bump");
     await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
-    await sheet.getByRole("spinbutton", { name: "Lands after", exact: true }).fill("2");
-    await sheet.getByRole("combobox", { name: "Unit of the time" }).click();
-    await page.getByRole("option", { name: "hours" }).click();
+    await sheet.getByRole("radio", { name: "2 h", exact: true }).click();
     await page.locator("nsb-new-agent").evaluate((el) => {
       const resources = el.shadowRoot?.querySelector<HTMLElement>("section.grp.resources");
       const body = el.shadowRoot?.querySelector<HTMLElement>(".body");

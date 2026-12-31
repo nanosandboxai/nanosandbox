@@ -39,6 +39,11 @@ permissions: string | null,
  */
 use_env: Array<string>, env_file: string | null, 
 /**
+ * The NAMES of the variables that only this sandbox has. Their values travel beside the
+ * request ([`crate::env_vars::OwnVar`]). Not expressible in `/add`.
+ */
+own_env: Array<string>, 
+/**
  * The store entries the sandbox picks and the defaults it excludes
  * (ids only, never a value). Not expressible in `/add`. Saved per
  * sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).

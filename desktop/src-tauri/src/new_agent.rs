@@ -73,6 +73,10 @@ pub struct NewAgentReq {
     pub use_env: Vec<String>,
     #[ts(type = "string | null")]
     pub env_file: Option<PathBuf>,
+    /// The NAMES of the variables that only this sandbox has. Their values travel beside the
+    /// request ([`crate::env_vars::OwnVar`]). Not expressible in `/add`.
+    #[serde(default)]
+    pub own_env: Vec<String>,
     /// The store entries the sandbox picks and the defaults it excludes
     /// (ids only, never a value). Not expressible in `/add`. Saved per
     /// sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).
@@ -107,7 +111,7 @@ pub struct NewAgentReq {
 }
 
 impl NewAgentReq {
-    /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
+    /// The equivalent `/add …` line, to test the way back. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
     /// the rest of the line. `picks` (the store entries it uses) and `skills`
@@ -116,6 +120,7 @@ impl NewAgentReq {
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
     /// written: that returns [`Unrepresentable`] instead of a broken line.
+    #[cfg(test)]
     pub fn to_add_command(&self) -> Result<String, Unrepresentable> {
         let check = |field: &'static str, v: &str| {
             if v.chars().any(char::is_whitespace) {
@@ -219,6 +224,7 @@ impl NewAgentReq {
             permissions,
             use_env,
             env_file: env_file.map(PathBuf::from),
+            own_env: Vec::new(),
             picks: EntryPicks::default(),
             skills: EntryPicks::default(),
             mcp: EntryPicks::default(),
@@ -244,11 +250,13 @@ impl NewAgentReq {
 /// A request that has no `/add` line: the shared parser splits on
 /// whitespace and has no quoting, so `field` (which contains whitespace)
 /// cannot be written.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unrepresentable {
     pub field: &'static str,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for Unrepresentable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.field == "prompt" {
@@ -419,7 +427,13 @@ pub fn credential_status(
                 None
             } else if r.use_env.contains(&key) {
                 source(&key).or(Some(CredentialSource::Sandbox))
-            } else if layers.sandbox.iter().any(|(k, _)| *k == key) || file_keys.contains(&key) {
+            } else if file_keys.contains(&key)
+                || layers
+                    .sandbox
+                    .iter()
+                    .chain(&layers.own)
+                    .any(|(k, _)| *k == key)
+            {
                 Some(CredentialSource::Sandbox)
             } else if let Some(s) = source(&key).filter(|_| host(&key).is_some()) {
                 Some(s)
@@ -484,13 +498,23 @@ pub struct EnvLayers {
     pub app: Vec<(String, String)>,
     /// The store entries it picks (above its env file).
     pub sandbox: Vec<(String, String)>,
+    /// The variables that only it has (above the ones it picks).
+    pub own: Vec<(String, String)>,
+}
+
+impl EnvLayers {
+    /// These, with the sandbox's own variables.
+    pub fn with_own(mut self, own: Vec<crate::env_vars::OwnVar>) -> Self {
+        self.own = own.into_iter().map(|v| (v.name, v.value)).collect();
+        self
+    }
 }
 
 /// The agent's environment. Later layers win: the default entries
 /// (`layers.app`), then the agent's credential keys `host` finds (the key
 /// resolver: app env → login shell → secret store) and the keys the user added
 /// (`custom`) that pass to this agent, then the sandbox's env file, then the
-/// entries it picks (`layers.sandbox`), then Goose's provider/model, then the
+/// entries it picks (`layers.sandbox`), then its own variables (`layers.own`), then Goose's provider/model, then the
 /// explicitly picked `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
@@ -519,7 +543,7 @@ pub fn agent_env(
         }
         env.extend(parsed.vars.into_iter().map(|(_, k, v)| (k, v)));
     }
-    env.extend(layers.sandbox.iter().cloned());
+    env.extend(layers.sandbox.iter().chain(&layers.own).cloned());
     if req.agent == "goose" {
         nanosb_host::agent::resolve_goose_env(&mut env, req.model.as_deref());
     }
@@ -2331,6 +2355,7 @@ mod tests {
         let picked = EnvLayers {
             app: Vec::new(),
             sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+            ..EnvLayers::default()
         };
         assert_eq!(credentials_check(&headless, &no_env, &[], &picked), None);
         // A --use-env key the app can't find, or an unreadable env file, has
@@ -2416,6 +2441,7 @@ mod tests {
         let picked = EnvLayers {
             app: Vec::new(),
             sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+            ..EnvLayers::default()
         };
         let s = credential_status(&claude, &no_env, &[], &picked, &src, None).unwrap();
         assert_eq!(s.keys[0].source, Some(CredentialSource::Sandbox));
@@ -2434,6 +2460,7 @@ mod tests {
         let default = EnvLayers {
             app: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
             sandbox: Vec::new(),
+            ..EnvLayers::default()
         };
         let s = credential_status(&claude, &no_env, &[], &default, &src, None).unwrap();
         assert_eq!(s.keys[0].source, Some(CredentialSource::Default));

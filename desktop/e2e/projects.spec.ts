@@ -101,12 +101,9 @@ test("a_project_needs_only_a_name_and_gets_folders_and_repositories", async ({ p
   await button("Add").click();
   await expect(dialog).toContainText("Leave the password or token out");
   await address.fill("");
-  await address.press("ArrowDown");
   await expect(dialog.getByRole("option", { name: /acme\/billing/ })).toContainText("Private");
   await capture(page, "project-pick-app");
   await dialog.getByRole("option", { name: /acme\/billing/ }).click();
-  await expect(address).toHaveValue("https://github.com/acme/billing.git");
-  await button("Add").click();
   await expect(dialog.getByRole("listitem")).toHaveText([/notes.*\/Users\/me\/notes/s, /new-project/, /acme\/billing.*Private/s]);
   await capture(page, "project-edit-app");
   await button("Remove new-project").click();

@@ -33,6 +33,7 @@ import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
 import type { AgentOption } from "../../src/ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
+import type { OwnVar } from "../../src/ipc/bindings/OwnVar";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
@@ -101,6 +102,8 @@ declare global {
     __NSB_HOME_ANSWERS__?: (HomeChoice | null)[];
     /** `agent_create` requests, in order (the sheet's picks: ids, never a value). */
     __NSB_CREATE_REQS__?: NewAgentReq[];
+    /** The variables only for the sandbox that came with each of them. */
+    __NSB_CREATE_OWN__?: OwnVar[][];
     /**
      * An interactive agent pane's `pty_open` names its agent (`PtyHandle.agent`)
      * and the agent starts slowly: "Starting background server..." at once,
@@ -861,37 +864,6 @@ const CATALOG: AgentOption[] = [
   option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])
 ].map((a) => (a.name === "goose" || a.name === "opencode" ? { ...a, providers: a.providers.map((p) => ({ ...p, configured: false })) } : a));
 
-/** The stub's home directory, for `~` expansion. */
-const STUB_HOME = "/Users/me";
-
-/** Mirror of `NewAgentReq::to_add_command` (the stub has no Rust): a value with spaces has no line. */
-function addCommand(r: NewAgentReq): string {
-  if (r.project !== null && r.project_mode === "folder") {
-    throw { code: "Conflict", message: "Can't be expressed as a single /add line: /add always works in a git clone of the project" } satisfies ApiError;
-  }
-  const parts = ["/add", r.agent];
-  const flag = (field: string, name: string, v: string | number | null) => {
-    if (v === null) return;
-    if (/\s/.test(String(v))) {
-      throw { code: "Conflict", message: `Can't be expressed as a single /add line: ${field} contains spaces` } satisfies ApiError;
-    }
-    parts.push(name, String(v));
-  };
-  flag("image", "--image", r.image);
-  flag("tag", "--tag", r.tag);
-  flag("model", "--model", r.model);
-  flag("project", "--project", r.project?.startsWith("~/") ? `${STUB_HOME}${r.project.slice(1)}` : r.project);
-  flag("branch", "--branch", r.branch);
-  flag("name", "--name", r.name);
-  flag("timeout", "--timeout", r.timeout_secs);
-  flag("permissions", "--permissions", r.permissions);
-  flag("env file", "--env-file", r.env_file);
-  for (const k of r.use_env) flag("secret", "--use-env", k);
-  if (r.run_as_root) parts.push("--run-as-root");
-  if (r.headless_prompt !== null) parts.push("--headless", "-p", r.headless_prompt);
-  return parts.join(" ");
-}
-
 /** A few `/help` entries, enough for the sketch's `/k`. */
 const HELP: [string, string][] = [
   ["/add <agent>", "Add an agent panel"],
@@ -1034,7 +1006,7 @@ class StubBackend {
     (window.__NSB_CREATE_REQS__ ??= []).push(req);
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
-    this.settings.seedSandboxEnv(name, req.picks, req.env_file);
+    this.settings.seedSandboxEnv(name, req.picks, req.env_file, req.own_env);
     const interactive = req.headless_prompt === null;
     const folder = req.project !== null && req.project_mode === "folder";
     const ids = createStepIds(req.project !== null && !folder, interactive);
@@ -1757,9 +1729,8 @@ class StubBackend {
         return stubConfirm(args.action as ConfirmAction);
       case "agents_catalog":
         return CATALOG;
-      case "agent_add_command":
-        return addCommand(args.req as NewAgentReq);
       case "agent_create":
+        (window.__NSB_CREATE_OWN__ ??= []).push(args.own as OwnVar[]);
         return this.create(args.req as NewAgentReq);
       case "recent_projects":
         return recentEntries(Date.now());

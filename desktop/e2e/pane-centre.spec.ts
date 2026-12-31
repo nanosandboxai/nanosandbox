@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, typeModel } from "./support/app";
 
 // A pane's state view is centred in the pane, on a wide and a narrow pane:
 // with no steps (a stopped sandbox) the heading, reason and actions are
@@ -51,8 +51,7 @@ async function failedCreate(page: Page, width: number) {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await sheet.getByRole("combobox", { name: "Model" }).fill("stub/fail-once");
-  await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
+  await typeModel(sheet, "stub/fail-once");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const view = page.locator('nsb-pane[aria-label^="claude"] .loading.centred');

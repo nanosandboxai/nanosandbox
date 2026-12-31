@@ -151,6 +151,7 @@ mod tests {
         let layers = EnvLayers {
             app: vars(&[("ADDED_LATER", "x")]),
             sandbox: vars(&[("TOKEN", "new value")]),
+            own: Vec::new(),
         };
         let env = of_request("box", &dir, &req, &key, &[], &layers).unwrap();
         let want = [

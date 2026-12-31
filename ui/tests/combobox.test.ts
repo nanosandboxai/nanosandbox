@@ -221,3 +221,31 @@ describe("nsb-combobox", () => {
     expect(input(el).getAttribute("aria-expanded")).toBe("true");
   });
 });
+
+describe("an inline combobox", () => {
+  it("keeps its options in the page and tells a picked one", async () => {
+    const el = document.createElement("nsb-combobox");
+    el.inline = true;
+    el.options = [{ value: "one" }, { value: "two" }];
+    document.body.append(el);
+    await el.updateComplete;
+    const options = () => [...el.renderRoot.querySelectorAll<HTMLElement>("[role=option]")];
+    const input = el.renderRoot.querySelector("input")!;
+    expect(options()).toHaveLength(2);
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(el.renderRoot.querySelector(".list")?.hasAttribute("popover")).toBe(false);
+    const picked: string[] = [];
+    el.addEventListener("pick", (e) => picked.push((e as CustomEvent<{ value: string }>).detail.value));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+    expect(picked).toEqual(["one"]);
+    // Leaving the field leaves them there, and Esc is for the box around it.
+    input.dispatchEvent(new Event("blur"));
+    const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    input.dispatchEvent(esc);
+    await el.updateComplete;
+    expect(esc.defaultPrevented).toBe(false);
+    expect(options().length).toBeGreaterThan(0);
+    el.remove();
+  });
+});

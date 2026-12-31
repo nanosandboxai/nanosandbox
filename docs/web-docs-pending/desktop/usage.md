@@ -359,8 +359,7 @@ restarts.
 The form, **Launch an agent**, covers everything `/add` does: agent, model (from the provider
 catalog), project and branch, size, timeout, permissions, environment
 (key names the app resolves — environment, login shell or secret store — or an env file) and a custom
-image. It shows the equivalent `/add` command line, so you can copy it into the
-TUI. Missing provider credentials are reported before anything is created:
+image. Missing provider credentials are reported before anything is created:
 an agent that can sign in or set up keys inside the agent (Claude Code, Codex,
 Cursor, Goose, OpenCode, Crush, Aider and Oh My OpenAgent, which takes a
 provider key in its own UI) starts without one in a terminal pane; a
@@ -369,12 +368,11 @@ one — Google ended its sign-in for personal Google accounts on 2026-06-18 —
 `GEMINI_API_KEY` (Gemini API), or `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT`
 or `GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI); with either, Gemini starts
 without its auth menu.
-When you pick a project, the Skills, MCP servers and Secrets & variables
-groups, and the folders or repositories, start ticked as the last sandbox of that project had them (a line
-says so); this setup is kept after you kill or remove a sandbox.
+When you pick a project, **What it gets**
+and the folders or repositories start as the last sandbox of that project had them; this setup is kept after you kill or remove a sandbox.
 
-A new sandbox starts with the files, tools and conversations that the last sandbox of the project left in its home folder. While another
-sandbox uses them, the new one gets a copy.
+**Keep the files?** decides about tools and conversations. *Yes, for the next sandbox* starts with the ones that the last sandbox of the project left,
+and keeps them for the next; while another sandbox uses them, the new one gets a copy. *No* starts clean, and they are deleted with the sandbox.
 
 Every field checks what you type: a number field takes only digits, a value
 out of range (a timeout of 0) shows the reason under the field, and **Launch** stays
@@ -394,13 +392,9 @@ other numbers there before, they are kept until you pick one of the three.
 
 **Name** is optional: leave it blank and the sandbox is named after the
 agent with a short id. The size you pick stays when you switch to
-another agent. **Lands after** ends the sandbox after some seconds, minutes or
-hours (blank: no limit). **Mode** is *Interactive* (you talk with the agent in its terminal) or *Non-interactive* (it does one **Task**
+another agent. **Lands after** ends the sandbox after a time: pick one, *Own time* for hours and minutes, or *No limit*. **Mode** is *Interactive* (you talk with the agent in its terminal) or *Non-interactive* (it does one **Task**
 by itself, may do everything because no one is there to answer, needs a provider key, and shows its output in the pane as a
-read-only log). **Permissions**, for *Interactive*, are *Ask first*, *Accept edits* and *Allow everything*. When the form holds
-something the `/add` line can't say (the size, picked secrets and
-variables), a line under it names what is left out; the line can still be
-copied.
+read-only log). **Permissions**, for *Interactive*, are *Ask first*, *Accept edits* and *Allow everything*. **Model** is the agent's own default until you pick another one or type its name.
 
 Pick a **Project** by its name, make a **New project**, or take **No project**: the sandbox is then listed under
 **Uncategorized**. Under **Works with**, choose **Folders** or **Git repositories** and tick what this sandbox starts with. **Add
@@ -422,10 +416,9 @@ the folder directly, as in the TUI, and a notification says so.
   copied and there is no branch to review. Two sandboxes that use the same folder change the same files; the form says so when one already
   works there. With several folders, the agent starts where it finds each of them by name. Killing or recreating the sandbox
   never touches a folder; `/sync`, `/apply` and `/discard` don't apply.
-  `/add` has no option for this, so the form shows no `/add` line.
 - **Git repositories** — tick one or more. Each shows whether it is **Public**, **Private** or has **No access** from this
   computer; one without access has to be fixed or unticked before you can launch (*Check again* asks once more).
-  **Start branch** is the branch the agent's work starts from. With several, *Changes* has a row for each, with its own pull request.
+  **From main** beside a repository is the branch the agent's work starts from. With several, *Changes* has a row for each, with its own pull request.
   The agent works in its own copy (a git clone) of each on its own
   `nanosb/<id>` branch, which you review, sync and apply: your repository changes
   only through `/sync` or `/apply`. Pick this to run several agents on one project.
@@ -459,15 +452,15 @@ one past 200 MB of top-level files in all is left out, and a notification
 names each with the reason. If a stopped sandbox's clone was removed, *Restart* says "This
 sandbox's project clone was removed; recreate the sandbox." 
 
-Its **Secrets & variables** section chooses which entries of the Secrets and
-Environment pages this sandbox uses (two lists, **Secrets** and
-**Environment**, with Name, Variable and Value columns): defaults come ticked, any other entry
-can be ticked, and ticking one unticks any other entry for the same variable
-("Replaces … for this sandbox"). *New secret* / *New variable* add an entry
-to its page and tick it; *Load .env file*, in the **Env file** row under
-the lists, sets an env file (it stays where it is and is read when the
-sandbox starts). The choices are not part of the
-`/add` line. To pass a variable the app already has by name, use the
+**What it gets** has a box for Skills, MCP servers, Secrets & variables and Artifacts, with the chosen ones; the cross leaves one out. **Choose** opens a list of
+all of them: tick what this sandbox gets, then press **Use these**. Ticking an entry replaces another one for the same variable. **New** makes an entry in your
+library and gives it to this sandbox. **Upload** gives files only to this sandbox. They are in `~/.uploads`.
+
+**Only for this sandbox** takes variables that you don't want in your library: a name and a value in each row, or paste the lines of a `.env` file at once.
+The values are kept encrypted until you delete the sandbox. **Load .env file** remembers a file instead, which stays where it is and is read each time the
+sandbox starts.
+
+To pass a variable the app already has by name, use the
 palette's `/add … --use-env NAME`: it creates the sandbox directly, and a
 name the app can't find refuses it. If such a create fails and you choose
 *Retry*, it sends the same names again, so it fails the same way until the

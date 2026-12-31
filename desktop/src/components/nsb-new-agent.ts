@@ -1,7 +1,6 @@
 import { LitElement, html, nothing } from "lit";
 import { errorText, openSettings } from "../errors";
 import { live } from "lit/directives/live.js";
-import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
@@ -16,6 +15,10 @@ import type { ProjectSetup } from "../ipc/bindings/ProjectSetup";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
+import "./nsb-launch-library";
+import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
+import { NO_ROWS, envLines, filled, rowNameError, rowValueError, rowsError, withPasted } from "../own-vars";
+import type { OwnVar } from "../ipc/bindings/OwnVar";
 import "./nsb-agent-icon";
 import { modHeld } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
@@ -26,68 +29,61 @@ import type { Sources } from "../ipc/bindings/Sources";
 import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import "./nsb-project-dialog";
-import { NsbSourceList, type RepositoryChip, type SourceTick } from "./nsb-source-list";
+import { NsbSourceList, type SourceFacts, type SourceStart, type SourceTick } from "./nsb-source-list";
 import { type Choice, NO_CHOICE, type Source, type SourceKind, type Starts, add, choiceFrom, choiceOf, drop, helpOf, requestOf, startsOf, tick, ticked } from "../launch-sources";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
-import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError } from "../ipc/client";
+import { agentCheck, agentCreate, agentsCatalog, envKeys, projectCopy, projectCopyCancel, projectSetupGet, runtimeFiles, toApiError } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
-import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { PickRow } from "../ipc/bindings/PickRow";
 import { storeImportPreview, storeList } from "../ipc/env";
 import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
-import "./nsb-entry-picker";
-import "./nsb-skill-picker";
-import "./nsb-artifact-picker";
-import type { ArtifactPicks } from "../ipc/bindings/ArtifactPicks";
-import "./nsb-mcp-picker";
 import { mcpList } from "../ipc/mcp";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
-import { NO_MCP_TEXT, agentHasMcp } from "../mcp";
+import { agentHasMcp } from "../mcp";
 import { effectiveMcpIds } from "../mcp-picks";
 import { connectNotice } from "../mcp-check";
 import { MCP_CHANGED_EVENT, type McpChangedDetail } from "../mcp-sync";
 import { notify } from "../notices";
 import { skillsList } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
-import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
 import {
+  AGENT_DEFAULT,
   BRANCH_PLACEHOLDER,
   INTERACTIVE_HELP,
+  KEEP_OPTIONS,
+  LANDS_OWN,
+  NAME_PLACEHOLDER,
+  NEW_PROJECT,
   NON_INTERACTIVE_HELP,
-  type TimeoutUnit,
-  UNIT_SECS,
-  addLineLeavesOut,
-  addLineNote,
-  agentSubtitle,
+  OTHER_MODEL,
+  WORKS_WITH,
   checkText,
-  convertTimeout,
   droppedPicksNote,
-  folderHelp,
   emptyRequest,
+  folderHelp,
+  keepHelp,
   knownPicks,
+  landsAfter,
+  landsOptions,
+  landsValue,
   missingKeysMessage,
   missingSecretMessage,
-  namePlaceholder,
+  modelOptions,
   optional,
+  ownTime,
   permissionHelp,
   permissionOptions,
-  setupHelp,
-  NEW_PROJECT,
-  WORKS_WITH,
   projectOptions,
-  workingIn,
-  timeoutFromSecs,
-  timeoutToSecs,
-  timeoutUnits,
-  visibleAgents
+  timeParts,
+  workingIn
 } from "../new-agent";
 import { isHere, projectAt } from "../projects";
 import { RepositoryLooks, lookAt, repositoryLook } from "../repository-looks";
 import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
-import { RULES, fieldRules, hostLimits, modelNote, normalizeMemory, problem } from "../validation";
+import { RULES, fieldRules, hostLimits, normalizeMemory, problem } from "../validation";
 
 /** Each copy's number, for Cancel (apart from the ones of other lists). */
 let copies = 1_000_000;
@@ -104,51 +100,48 @@ const MODES = [
 /** A kit control's `change` / `input` value. */
 const eventValue = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
 
+/** What is known of a repository. */
+type Known = { branches: readonly string[]; base: string | null; problem: string | null } | null | undefined;
+
 /** Detail of `nsb-created`: the new (loading) pane. */
 export interface CreatedDetail {
   paneId: number;
 }
 
+/** The form as it is kept while Settings is open: with the values of its own variables, in memory only. */
+export type KeptForm = NewAgentReq & { own?: readonly OwnVar[] };
+
 /** Shown when the numbers a sandbox would get are more than this computer has. */
 const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
 
+const TASK_PLACEHOLDER = "Fix the failing tests and explain the cause";
 /**
- * The Launch an agent sheet: `/add` as a form, with the fields of the web app's
- * launch form in its order and words, and what only this computer has beside them.
+ * The Launch an agent sheet: the web app's launch form, with the same fields in the same order and
+ * words, and beside them what only this computer has: folders, no time limit and an env file.
  * Project (one of the known ones, or none) / works with (the folders or the Git repositories
  * it starts with, ticked from the project's or added only for this sandbox) / name / agent / model /
- * mode / task / permissions / size / time / what it gets, then the `/add …` line where
- * there is one, and Launch. The fields scroll inside the sheet; the header, the
- * `/add` line and the buttons stay in view.
+ * mode / task or permissions / size / time / what it gets ({@link NsbLaunchLibrary}) / the variables
+ * that only it gets. The fields scroll inside the sheet; the header and the buttons stay in view.
  * A provider key that is missing is said above the buttons, with the way to
- * Settings → Provider keys. Secrets & variables is the sandbox picker
- * (`nsb-entry-picker`, sketch 3c) over the Secrets and Environment stores:
- * Create sends its picks (entry ids, never a value). Skills, the last
- * group, is the skill picker (`nsb-skill-picker`, as the sandbox panel's):
- * Create sends its picks as `skills` (an oh-my agent can't use skills: a
- * note, the boxes off). MCP servers, after it, is the MCP picker
- * (`nsb-mcp-picker`): Create sends its picks as `mcp` (Aider and the oh-my
- * agents can't use MCP servers: a note, the boxes off). Ticking a remote
- * server checks it at once (its row then ends in Connect or Add token);
- * Create never waits for a check, and afterwards one notification names
- * the servers still waiting for the user.
+ * Settings → Provider keys. Create sends the picks as ids, never a value; the values of the
+ * sandbox's own variables travel beside the request. Create never waits for the check of a server,
+ * and afterwards one notification names the servers still waiting for the user.
  * Fires `nsb-close`, `nsb-created` (detail: {@link CreatedDetail}) and
  * `nsb-keep-sheet` (detail: the form, while Settings is open) and `nsb-project-added` (a project was made).
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
     catalog: { attribute: false },
+    starts: { state: true },
     initial: { attribute: false },
     defaults: { attribute: false },
     req: { state: true },
     memoryNote: { state: true },
-    timeoutText: { state: true },
-    timeoutUnit: { state: true },
+    time: { state: true },
+    typingModel: { state: true },
+    own: { state: true },
     checking: { state: true },
-    command: { state: true },
-    commandNote: { state: true },
     choice: { state: true },
-    starts: { state: true },
     copying: { state: true },
     copyProgress: { state: true },
     artifactsProblem: { state: true },
@@ -157,11 +150,9 @@ export class NsbNewAgent extends LitElement {
     envStatus: { state: true },
     error: { state: true },
     busy: { state: true },
-    allAgents: { state: true },
     envRows: { state: true },
     skills: { state: true },
     mcpServers: { state: true },
-    setupFrom: { state: true },
     files: { state: true },
     sandboxes: { attribute: false },
     projects: { attribute: false },
@@ -180,8 +171,10 @@ export class NsbNewAgent extends LitElement {
 
   /** Agents to offer; loaded on connect when not given. */
   catalog: AgentOption[] = [];
+  /** The branches that were chosen to start from, by the address of their repository. */
+  private starts: Starts = {};
   /** Prefill (e.g. a project picked from Recent projects). */
-  initial: Partial<NewAgentReq> = {};
+  initial: Partial<KeptForm> = {};
   /**
    * Settings → Sandboxes: used for anything `initial` leaves out.
    * Changing a field in the sheet never changes them.
@@ -191,21 +184,16 @@ export class NsbNewAgent extends LitElement {
   req: NewAgentReq = emptyRequest("claude");
   /** Why the memory sent differs from the saved value ("" when it does not): shown under Size. */
   memoryNote = "";
-  /** The timeout field's text (the request takes it once valid). */
-  timeoutText = "";
-  /** The timeout field's unit (the request takes seconds). */
-  timeoutUnit: TimeoutUnit = "minutes";
+  /** Own time: the typed hours and minutes; null while one of the times is chosen. */
+  time: { hours: string; minutes: string } | null = null;
+  /** A model's name is typed. */
+  typingModel = false;
+  /** Only for this sandbox: its variables, each with its value. */
+  own: readonly OwnVar[] = NO_ROWS;
   /** An `agent_check` for the current agent / model / mode is on its way: Credentials says Checking… and Create waits. */
   checking = true;
   /** The Interactive permission level, kept while the mode is Headless. */
   private interactivePermissions: string | null = null;
-  /** The `/add …` preview. */
-  command = "";
-  /**
-   * Why the form has no `/add` line (a value with spaces: the shared parser
-   * has no quoting), shown instead of a broken line; copy is disabled.
-   */
-  commandNote: string | null = null;
   /** The project, and what the sandbox starts with: the request's `sources` ({@link requestOf}). */
   choice: Choice = NO_CHOICE;
   /** The choice was changed by hand (or prefilled): what the project's last sandbox had no longer replaces it. */
@@ -223,7 +211,6 @@ export class NsbNewAgent extends LitElement {
   envStatus: Record<string, boolean> = {};
   error: string | null = null;
   busy = false;
-  allAgents = false;
   /** Every Secrets and Environment entry, for the picker (Secrets first). */
   envRows: PickRow[] = [];
   /** The Skills store (the Skills group's rows). */
@@ -232,28 +219,24 @@ export class NsbNewAgent extends LitElement {
   mcpServers: McpEntry[] = [];
   private envStore = "encrypted secret store";
 
-  /** The project whose last sandbox's setup ticked the pickers (its folder name), or null. */
-  setupFrom: string | null = null;
+  /** What it gets is what the project's last sandbox had. */
+  private asBefore = false;
   /** A picker was ticked by hand (or prefilled): a project's saved setup no longer replaces it. */
   private picksTouched = false;
   private setupSeq = 0;
 
   /** A size was picked in this sheet: an agent switch keeps it. */
   private sizePicked = false;
-  private commandSeq = 0;
   private checkSeq = 0;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
   protected readonly looks = new RepositoryLooks(this);
-  /** The branches that were chosen to start from. */
-  private starts: Starts = {};
 
   static styles = newAgentStyles;
 
   /** How long the sheet waits for `agent_check` before Create goes ahead without it. */
   static checkTimeoutMs = 10_000;
-
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -317,53 +300,6 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  /** The MCP servers group: the MCP picker, its picks sent as `mcp`. */
-  private renderMcp() {
-    const supported = agentHasMcp(this.req.agent);
-    return html`<nsb-mcp-picker
-      .servers=${this.mcpServers}
-      .picks=${this.req.mcp}
-      .note=${supported ? "" : NO_MCP_TEXT}
-      ?disabled=${!supported}
-      @change=${(e: CustomEvent<EntryPicks>) => {
-        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
-        this.picksTouched = true;
-        this.set({ mcp: e.detail });
-      }}
-      @nsb-mcp-added=${() => void this.loadMcp()}
-    ></nsb-mcp-picker>`;
-  }
-
-  /** The Artifacts group: files of the library, and files only for this sandbox, sent as `artifacts`. */
-  private renderArtifacts() {
-    return html`<nsb-artifact-picker
-      .picks=${this.req.artifacts}
-      .project=${this.choice.project}
-      .note=${this.req.headless_prompt === null ? "" : "A headless agent starts at once, so it may begin before its files are there."}
-      @change=${(e: CustomEvent<ArtifactPicks>) => {
-        if (e.target === e.currentTarget && e.detail && "files" in e.detail) this.set({ artifacts: e.detail });
-      }}
-      @problem=${(e: CustomEvent<string>) => (this.artifactsProblem = e.detail)}
-    ></nsb-artifact-picker>`;
-  }
-
-  /** The Skills group: the skill picker (as the sandbox panel's), its picks sent as `skills`. */
-  private renderSkills() {
-    const supported = skillsSupported(this.req.agent);
-    return html`<nsb-skill-picker
-      .skills=${this.skills}
-      .picks=${this.req.skills}
-      .note=${supported ? "" : UNSUPPORTED_AGENT}
-      ?disabled=${!supported}
-      @change=${(e: CustomEvent<EntryPicks>) => {
-        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
-        this.picksTouched = true;
-        this.set({ skills: e.detail });
-      }}
-      @nsb-skills-added=${() => void this.loadSkills()}
-    ></nsb-skill-picker>`;
-  }
-
   /** Load .env file: kept as the sandbox's env file (read when it starts), once it can be read. */
   private async loadEnvFile(): Promise<void> {
     try {
@@ -376,22 +312,32 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  private renderEnv() {
-    return html`<nsb-entry-picker
+  private readonly onStale = (e: CustomEvent<LibraryStore>): void => {
+    if (e.detail === "skills") void this.loadSkills();
+    else if (e.detail === "mcp") void this.loadMcp();
+    else void this.loadStores();
+  };
+
+  /** What it gets, from the stores of this computer. */
+  private renderLibrary() {
+    const { skills, mcp, picks, artifacts } = this.req;
+    return html`<nsb-launch-library
+      .agent=${this.req.agent}
+      .project=${this.choice.project}
+      .alone=${this.req.headless_prompt !== null}
+      .skills=${this.skills}
+      .servers=${this.mcpServers}
       .rows=${this.envRows}
-      .picks=${this.req.picks}
-      .envFile=${this.req.env_file}
+      .picked=${{ skills, mcp, picks, artifacts }}
       .store=${this.envStore}
-      @change=${(e: CustomEvent<EntryPicks>) => {
-        // Only the picker's own change carries picks (a kit control's composed change does not).
-        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
-        this.picksTouched = true;
-        this.set({ picks: e.detail });
+      ?disabled=${this.busy}
+      @nsb-library-pick=${(e: CustomEvent<Partial<LibraryPicks>>) => {
+        if (!("artifacts" in e.detail)) this.picksTouched = true;
+        this.set(e.detail);
       }}
-      @nsb-store-saved=${() => void this.loadStores()}
-      @nsb-env-load-file=${() => void this.loadEnvFile()}
-      @nsb-env-file-clear=${() => this.set({ env_file: null })}
-    ></nsb-entry-picker>`;
+      @nsb-library-stale=${this.onStale}
+      @problem=${(e: CustomEvent<string>) => (this.artifactsProblem = e.detail)}
+    ></nsb-launch-library>`;
   }
 
   disconnectedCallback(): void {
@@ -423,13 +369,16 @@ export class NsbNewAgent extends LitElement {
   /** Start from `initial`, then the saved defaults, then the agent's own. */
   reset(): void {
     const d = this.defaults;
+    const { own, ...initial } = this.initial;
+    this.own = own && own.length > 0 ? own : NO_ROWS;
     const saved = d?.agent && (this.catalog.length === 0 || this.catalog.some((a) => a.name === d.agent)) ? d.agent : null;
     const agent = this.initial.agent ?? saved ?? this.catalog[0]?.name ?? "claude";
     this.req = {
       ...emptyRequest(agent),
       timeout_secs: d?.timeout_secs ?? null,
       permissions: d?.permissions ?? null,
-      ...this.initial
+      ...initial,
+      own_env: filled(this.own).map((v) => v.name)
     };
     this.choice = choiceFrom(this.initial, this.projects ?? []);
     this.choiceTouched = this.initial.sources != null;
@@ -440,10 +389,8 @@ export class NsbNewAgent extends LitElement {
     this.interactivePermissions = this.req.permissions;
     if (this.req.headless_prompt !== null) this.req = { ...this.req, permissions: null };
     this.markChecking();
-    // The saved timeout (seconds) in its best-fitting unit.
-    const t = timeoutFromSecs(this.req.timeout_secs);
-    this.timeoutText = t.text;
-    this.timeoutUnit = t.unit;
+    this.typingModel = false;
+    this.time = landsValue(this.req.timeout_secs) === LANDS_OWN ? timeParts(this.req.timeout_secs) : null;
     this.applyAgentDefaults();
   }
 
@@ -457,10 +404,11 @@ export class NsbNewAgent extends LitElement {
     const all: [string, string][] = [
       ["Model", problem(r.model ?? "", RULES.model)],
       ["Branch", r.project_mode === "folder" ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
-      ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
+      ["Task", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
       ["Size", this.tooBig() ? TOO_BIG : ""],
-      ["Lands after", problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))]
+      ["Lands after", this.timeError()],
+      ["Only for this sandbox", rowsError(this.own)]
     ];
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
   }
@@ -475,9 +423,12 @@ export class NsbNewAgent extends LitElement {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
     // A branch or name in use shows under its own field.
     const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
-    const wrong = this.wrongRepositories().length;
-    const repositories = wrong === 0 ? "" : wrong === 1 ? "One repository can't be used yet." : `${wrong} repositories can't be used yet.`;
-    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, repositories, ...core].filter((m) => m !== "");
+    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
+  }
+
+  /** What the footer says of `wrong` repositories ("" for none). */
+  private repositoriesWrong(wrong: number): string {
+    return wrong === 0 ? "" : wrong === 1 ? "One repository can't be used yet." : `${wrong} repositories can't be used yet.`;
   }
 
   /** The ticked repositories that can't be copied. One with a copy on this computer starts from that. */
@@ -516,7 +467,7 @@ export class NsbNewAgent extends LitElement {
     }
     this.req = {
       ...this.req,
-      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model))
+      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? null))
     };
     // Another model needs other credentials: the last answer is stale.
     if (this.req.model !== before) this.markChecking();
@@ -542,28 +493,14 @@ export class NsbNewAgent extends LitElement {
   private set(patch: Partial<NewAgentReq>): void {
     // A new model or mode changes the credentials that apply: the last answer is stale.
     const modeChanged = "headless_prompt" in patch && (patch.headless_prompt === null) !== (this.req.headless_prompt === null);
-    if ("model" in patch || "sources" in patch || modeChanged) this.markChecking();
+    if ("model" in patch || "sources" in patch || "own_env" in patch || modeChanged) this.markChecking();
     this.req = { ...this.req, ...patch };
     this.error = null;
     this.refresh(patch);
   }
 
-  /** Re-derive the `/add` preview and, when the project changed, its status. */
+  /** The project's setup, the keys and the core's check, after a change. */
   private refresh(patch?: Partial<NewAgentReq>): void {
-    const seq = ++this.commandSeq;
-    agentAddCommand(this.req)
-      .then((line) => {
-        if (seq !== this.commandSeq) return;
-        this.command = line;
-        this.commandNote = null;
-      })
-      .catch((err: unknown) => {
-        if (seq !== this.commandSeq) return;
-        const e = toApiError(err);
-        this.command = "";
-        // A Conflict here is the app's own sentence ("Can't be expressed as a single /add line: …").
-        this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${errorText(e)}`;
-      });
     if (!patch) void this.loadSetup();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
     this.scheduleCheck();
@@ -646,10 +583,10 @@ export class NsbNewAgent extends LitElement {
     if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
     if (setup) {
       const picks = this.envRows.length > 0 ? knownPicks(this.envRows, setup.picks) : setup.picks;
-      this.setupFrom = this.projectLabel();
+      this.asBefore = true;
       this.set({ skills: setup.skills, mcp: setup.mcp, picks });
-    } else if (this.setupFrom !== null) {
-      this.setupFrom = null;
+    } else if (this.asBefore) {
+      this.asBefore = false;
       const none = { picked: [], excluded: [] };
       this.set({ skills: none, mcp: none, picks: none });
     }
@@ -684,6 +621,7 @@ export class NsbNewAgent extends LitElement {
   private chooseAgent(name: string): void {
     this.markChecking();
     this.req = { ...this.req, agent: name, model: null };
+    this.typingModel = false;
     this.initial = { ...this.initial, model: undefined, cpus: undefined, memory_mb: undefined };
     this.error = null;
     this.applyAgentDefaults();
@@ -695,8 +633,8 @@ export class NsbNewAgent extends LitElement {
     if (e.key === "Escape" && listOpen) return;
     // So does the field that adds a folder or a repository.
     if (e.key === "Escape" && e.composedPath().some((n) => n instanceof NsbSourceList && n.adding)) return;
-    // A dialog opened from the sheet (Add variable) handles its own keys.
-    if (e.composedPath().some((n) => n instanceof Element && n.localName === "nsb-dialog")) return;
+    // A dialog or drawer opened from the sheet handles its own keys.
+    if (e.composedPath().some((n) => n instanceof Element && (n.localName === "nsb-dialog" || n.localName === "nsb-sheet"))) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -712,10 +650,35 @@ export class NsbNewAgent extends LitElement {
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
-  /** The timeout's text: kept as typed; the request takes it only when it passes its rule. */
-  private setTimeoutText(text: string): void {
-    this.timeoutText = text;
-    this.setTimeoutSecs();
+  /** Lands after: one of the times, none, or an own one. */
+  private setLands(value: string): void {
+    if (value === LANDS_OWN) {
+      this.time ??= timeParts(this.req.timeout_secs ?? 3600);
+      return;
+    }
+    this.time = null;
+    this.set({ timeout_secs: landsAfter(value) });
+  }
+
+  /** What is typed as the own time; the request takes it once it is one. */
+  private setTime(part: Partial<{ hours: string; minutes: string }>): void {
+    this.time = { ...(this.time ?? { hours: "", minutes: "" }), ...part };
+    const secs = ownTime(this.time);
+    if (secs !== null) this.set({ timeout_secs: secs });
+  }
+
+  private timeError(): string {
+    if (this.time === null) return "";
+    const secs = ownTime(this.time);
+    return secs === null ? "Type hours, minutes, or both" : problem(String(secs), RULES.timeoutIn(1));
+  }
+
+  /** Only for this sandbox: the request has the names, for the check of what the agent needs. */
+  private setOwn(own: readonly OwnVar[]): void {
+    this.own = own.length > 0 ? own : NO_ROWS;
+    const names = filled(this.own).flatMap((v) => (v.name !== "" && v.value !== "" ? [v.name] : []));
+    if (names.join() === this.req.own_env.join()) this.error = null;
+    else this.set({ own_env: names });
   }
 
   /** The numbers are above what this computer has (a saved size of another one, a changed computer). */
@@ -732,27 +695,9 @@ export class NsbNewAgent extends LitElement {
     this.set({ cpus: size.cpus, memory_mb: size.memory_mb });
   }
 
-  /** The request's timeout in seconds, once the field passes its rule in its unit. */
-  private setTimeoutSecs(): void {
-    if (problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit])) === "") this.set({ timeout_secs: timeoutToSecs(this.timeoutText, this.timeoutUnit) });
-  }
-
-  /**
-   * Another unit: the same time when it converts exactly (90 seconds → 1.5
-   * minutes), else the number is kept and the unit is what changes.
-   */
-  private setTimeoutUnit(unit: string): void {
-    if (unit !== "seconds" && unit !== "minutes" && unit !== "hours") return;
-    const same = problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit])) === "" ? convertTimeout(this.timeoutText, this.timeoutUnit, unit) : null;
-    if (same !== null) this.timeoutText = same;
-    this.timeoutUnit = unit;
-    this.setTimeoutSecs();
-  }
-
   /**
    * Mode: Headless sends no permission level (the runtime allows everything
-   * there; the `/add` line has no --permissions) and keeps the Interactive
-   * choice, which comes back with Interactive.
+   * there) and keeps the Interactive choice, which comes back with Interactive.
    */
   private setMode(headless: boolean): void {
     const r = this.req;
@@ -772,8 +717,8 @@ export class NsbNewAgent extends LitElement {
    */
   keepForSettings(): void {
     const headless = this.req.headless_prompt !== null;
-    const detail: NewAgentReq = { ...this.req, permissions: headless ? this.interactivePermissions : this.req.permissions };
-    this.dispatchEvent(new CustomEvent<NewAgentReq>("nsb-keep-sheet", { detail, bubbles: true, composed: true }));
+    const detail: KeptForm = { ...this.req, own: filled(this.own), permissions: headless ? this.interactivePermissions : this.req.permissions };
+    this.dispatchEvent(new CustomEvent<KeptForm>("nsb-keep-sheet", { detail, bubbles: true, composed: true }));
   }
 
   /** Open Provider keys: Settings replaces the sheet, so its form is kept for the next New sandbox. */
@@ -785,7 +730,7 @@ export class NsbNewAgent extends LitElement {
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
     if (this.busy || this.checking || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
-    if (this.fieldErrors().length > 0 || this.blockers().length > 0) {
+    if (this.fieldErrors().length > 0 || this.blockers().length > 0 || this.wrongRepositories().length > 0) {
       // Show each field's reason (also the ones not left yet).
       this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
       return;
@@ -795,7 +740,7 @@ export class NsbNewAgent extends LitElement {
     try {
       if (!(await this.copyFirst())) return;
       const req = this.req;
-      const paneId = await agentCreate(req);
+      const paneId = await agentCreate(req, filled(this.own));
       // Never waits for a server's check: what is known now.
       this.tellWhatMcpNeeds(req);
       this.dispatchEvent(new CustomEvent<CreatedDetail>("nsb-created", { detail: { paneId }, bubbles: true, composed: true }));
@@ -831,25 +776,16 @@ export class NsbNewAgent extends LitElement {
     projectCopyCancel(this.copying.id).catch((err: unknown) => (this.error = errorText(err)));
   }
 
-  private async copyCommand(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(this.command);
-    } catch (err) {
-      this.error = `Could not copy: ${errorText(err)}`;
-    }
-  }
-
   private renderAgents() {
-    const cards = visibleAgents(this.catalog, this.allAgents);
     return html`<div class="agents" role="radiogroup" aria-label="Agent">
-      ${cards.map(
+      ${this.catalog.map(
         (a) => html`<button
           class="ag ${a.name === this.req.agent ? "on" : ""}"
           role="radio"
           aria-checked=${a.name === this.req.agent}
           @click=${() => this.chooseAgent(a.name)}
         >
-          <nsb-agent-icon agent=${a.name}></nsb-agent-icon><b>${a.label}</b><span>${agentSubtitle(a)}</span>
+          <nsb-agent-icon agent=${a.name}></nsb-agent-icon><b>${a.label}</b>
         </button>`
       )}
     </div>`;
@@ -912,19 +848,31 @@ export class NsbNewAgent extends LitElement {
         ></nsb-select>`;
   }
 
-  private renderSourceList(kind: SourceKind, items: readonly Source[], chips?: Readonly<Record<string, RepositoryChip>>) {
+  private renderSourceList(kind: SourceKind, items: readonly Source[], known: (address: string) => Known) {
+    const facts = (s: Source): SourceFacts => {
+      const at = known(s.value);
+      const branches = at?.branches ?? [];
+      const start = branches.includes(this.starts[s.value]) ? this.starts[s.value] : (at?.base ?? null);
+      // One with a copy on this computer starts from that.
+      return { branches, start, problem: s.copy === null || isHere(s.value) ? (at?.problem ?? null) : null };
+    };
     return html`<nsb-source-list
         id=${kind}
         pick
         .kind=${kind}
         .items=${items}
         .from=${this.projectLabel()}
-        .chips=${chips ?? {}}
-        ?check=${chips === undefined}
+        .facts=${kind === "repositories" ? Object.fromEntries(items.map((s) => [s.value, facts(s)])) : {}}
+        check
         ?disabled=${this.busy}
         @nsb-source-tick=${(e: CustomEvent<SourceTick>) => this.change(tick(this.choice, e.detail.value, e.detail.on))}
         @nsb-source-add=${(e: CustomEvent<Source>) => this.change(add(this.choice, e.detail))}
         @nsb-source-drop=${(e: CustomEvent<string>) => this.change(drop(this.choice, e.detail))}
+        @nsb-source-start=${(e: CustomEvent<SourceStart>) => {
+          this.starts = { ...this.starts, [e.detail.value]: e.detail.branch };
+          this.change(this.choice);
+        }}
+        @nsb-source-again=${(e: CustomEvent<string>) => lookAt([e.detail], true)}
       ></nsb-source-list>`;
   }
 
@@ -934,6 +882,7 @@ export class NsbNewAgent extends LitElement {
     const others = choice.kind === "folders" ? ticked(choice).map((s) => ({ name: s.name, who: workingIn(this.sandboxes, s.value) })).filter((o) => o.who.length > 0) : [];
     return html`${this.lab("Works with", "works-with")}
       <nsb-segmented
+        pills
         id="works-with"
         label="Works with"
         .options=${WORKS_WITH}
@@ -942,10 +891,7 @@ export class NsbNewAgent extends LitElement {
         @change=${(e: Event) => this.change({ ...choice, kind: eventValue(e) as SourceKind })}
       ></nsb-segmented>
       <p class="help sources">${helpOf(choice.kind)}</p>
-      ${this.renderSourceList(choice.kind, choice[choice.kind])}
-      ${this.wrongRepositories().map((s) => html`<p class="help err">${s.name}: ${repositoryLook(s.value)?.problem}</p>`)}
-      ${this.wrongRepositories().length > 0 ? html`<div><nsb-button size="sm" class="look-again" ?disabled=${this.busy} @click=${() => lookAt(this.wrongRepositories().map((s) => s.value), true)}>Check again</nsb-button></div>` : nothing}
-      ${choice.kind === "repositories" ? this.renderStarts(ticked(choice), repositoryLook) : nothing}
+      ${this.renderSourceList(choice.kind, choice[choice.kind], repositoryLook)}
       ${others.map((o) => html`<p class="help folder note">${folderHelp(o.name, o.who)}</p>`)}`;
   }
 
@@ -958,36 +904,17 @@ export class NsbNewAgent extends LitElement {
     return Object.fromEntries(Object.entries(this.starts).filter(there));
   }
 
-  /** The branch to start from, for each of `chosen` whose branches are `known`. */
-  private renderStarts(chosen: readonly Source[], known: (address: string) => { branches: readonly string[]; base: string | null } | null | undefined) {
-    return repeat(
-      chosen.filter((s) => (known(s.value)?.branches.length ?? 0) > 0),
-      (s) => s.value,
-      (s, i) => html`${this.lab(chosen.length > 1 ? `Start branch of ${s.name}` : "Start branch", `start-${i}`)}<nsb-select
-          id=${`start-${i}`}
-          label=${`Start branch of ${s.name}`}
-          .options=${(known(s.value)?.branches ?? []).map((b) => ({ value: b, label: b }))}
-          .value=${live((known(s.value)?.branches.includes(this.starts[s.value]) ? this.starts[s.value] : known(s.value)?.base) ?? "")}
-          ?disabled=${this.busy}
-          @change=${(e: Event) => {
-            this.starts = { ...this.starts, [s.value]: eventValue(e) };
-            this.choiceTouched = true;
-            this.choose(this.choice);
-          }}
-        ></nsb-select>`
-    );
-  }
-
   /** The branch of its clone (Git repo). */
   private renderBranch() {
-    return html`${this.lab("Name of its branch", "branch")}
+    return html`${this.lab("Name of the new branch", "branch")}
       <nsb-text-field
         id="branch"
-        label="Name of its branch"
+        mono
+        label="Name of the new branch"
         placeholder=${BRANCH_PLACEHOLDER}
         ${fieldRules(RULES.branch)}
         .error=${checkText(this.check.errors, "branch")}
-        help=${checkText(this.check.notes, "branch") || (ticked(this.choice).length > 1 ? "Optional. It has this name in each repository." : "Optional. Without one it is named automatically.")}
+        help=${checkText(this.check.notes, "branch") || (ticked(this.choice).length > 1 ? "Optional. It is the same in each repository. Without one it is named after the sandbox." : "Optional. Without one it is named after the sandbox.")}
         .value=${this.req.branch ?? ""}
         @change=${(e: Event) => this.set({ branch: optional(eventValue(e)) })}
       ></nsb-text-field>`;
@@ -999,29 +926,43 @@ export class NsbNewAgent extends LitElement {
     return html`<section class="grp ${key}" aria-labelledby="sec-${key}"><h4 id="sec-${key}">${title}</h4>${body}</section>`;
   }
 
+  /** The model: the agent's default, one that is known for it, or any other by its name. */
+  private renderModel(value: string, onPick: (model: string | null) => void) {
+    const models = this.option()?.models ?? [];
+    const typing = this.typingModel || (value !== "" && !models.includes(value));
+    return html`${this.lab("Model", "model")}
+      <nsb-select
+        id="model"
+        label="Model"
+        .options=${modelOptions(models)}
+        .value=${live(typing ? OTHER_MODEL : value || AGENT_DEFAULT)}
+        ?disabled=${this.busy}
+        @change=${(e: Event) => {
+          const picked = eventValue(e);
+          this.typingModel = picked === OTHER_MODEL;
+          onPick(picked === OTHER_MODEL || picked === AGENT_DEFAULT ? null : picked);
+        }}
+      ></nsb-select>
+      ${typing
+        ? html`<nsb-text-field
+            id="model-name"
+            mono
+            label="Name of the model"
+            placeholder="its name, as the agent knows it"
+            ${fieldRules(RULES.model)}
+            .value=${live(value)}
+            ?disabled=${this.busy}
+            @input=${(e: Event) => {
+              this.typingModel = true;
+              onPick(optional(eventValue(e)));
+            }}
+          ></nsb-text-field>`
+        : nothing}`;
+  }
+
   /** Agent (the cards), then Model. */
   private renderAgentGroup() {
-    const r = this.req;
-    const models = (this.option()?.models ?? []).map((m) => ({ value: m }));
-    return this.group(
-      "agent",
-      "",
-      html`<div class="form">
-          <label>Agent</label>
-          ${this.renderAgents()}
-          ${this.lab("Model", "model")}
-          <nsb-combobox
-            id="model"
-            mono
-            label="Model"
-            placeholder="agent default"
-            ${fieldRules(RULES.model)}
-            help=${modelNote(r.model ?? "", this.option()?.models ?? [])}
-            .options=${models}
-            .value=${r.model ?? ""}
-            @change=${(e: Event) => this.set({ model: optional(eventValue(e)) })}></nsb-combobox>
-        </div>`
-    );
+    return this.group("agent", "", html`<div class="form"><label>Agent</label>${this.renderAgents()} ${this.renderModel(this.req.model ?? "", (model) => this.set({ model }))}</div>`);
   }
 
   /** Project, and what the agent works with. */
@@ -1032,7 +973,6 @@ export class NsbNewAgent extends LitElement {
       html`<div class="form">
         ${this.renderProjectPick()} ${this.renderSources()}
         ${this.req.project_mode === "git" ? this.renderBranch() : nothing}
-        ${this.setupFrom ? html`<p class="help setup">${setupHelp(this.setupFrom)}</p>` : nothing}
       </div>`
     );
   }
@@ -1048,7 +988,7 @@ export class NsbNewAgent extends LitElement {
           id="name"
           mono
           label="Name"
-          placeholder=${namePlaceholder(r.agent)}
+          placeholder=${NAME_PLACEHOLDER}
           ${fieldRules(RULES.name)}
           .error=${checkText(this.check.errors, "name")}
           .value=${r.name ?? ""}
@@ -1056,6 +996,19 @@ export class NsbNewAgent extends LitElement {
         ></nsb-text-field>
       </div>`
     );
+  }
+
+  private renderMode(alone: boolean, onPick: (alone: boolean) => void) {
+    return html`${this.lab("Mode", "mode")}
+      <nsb-segmented pills id="mode" label="Mode" .options=${MODES} .value=${live(alone ? "headless" : "interactive")} ?disabled=${this.busy} @change=${(e: Event) => onPick(eventValue(e) === "headless")}></nsb-segmented>
+      <p class="help mode">${alone ? NON_INTERACTIVE_HELP : INTERACTIVE_HELP}</p>`;
+  }
+
+  /** Keep the files?: only a project or a folder has a next sandbox. */
+  private renderKeep(keep: boolean) {
+    return html`${this.lab("Keep the files?", "keep")}
+      <nsb-segmented pills id="keep" label="Keep the files?" .options=${KEEP_OPTIONS} .value=${live(keep ? "yes" : "no")} @change=${(e: Event) => this.set({ home_volume: eventValue(e) === "no" ? "off" : "copy" })}></nsb-segmented>
+      <p class="help keep">${keepHelp(keep)}</p>`;
   }
 
   /** Mode, then the Task (alone) or the Permissions (with someone there). */
@@ -1066,28 +1019,21 @@ export class NsbNewAgent extends LitElement {
       "run",
       "",
       html`<div class="form">
-        ${this.lab("Mode", "mode")}
-        <nsb-segmented
-          id="mode"
-          label="Mode"
-          .options=${MODES}
-          .value=${headless ? "headless" : "interactive"}
-          @change=${(e: Event) => this.setMode(eventValue(e) === "headless")}
-        ></nsb-segmented>
-        <p class="help mode">${headless ? NON_INTERACTIVE_HELP : INTERACTIVE_HELP}</p>
+        ${this.renderMode(headless, (alone) => this.setMode(alone))}
         ${headless
           ? html`${this.lab("Task", "prompt")}
               <nsb-text-field
                 id="prompt"
                 multiline
                 label="Task"
-                placeholder="Fix the failing tests and explain the cause"
+                placeholder=${TASK_PLACEHOLDER}
                 ${fieldRules(RULES.prompt)}
                 .value=${r.headless_prompt ?? ""}
                 @change=${(e: Event) => this.set({ headless_prompt: eventValue(e) })}
               ></nsb-text-field>`
           : html`${this.lab("Permissions", "permissions")}
               <nsb-segmented
+                pills
                 id="permissions"
                 label="Permissions"
                 .options=${permissionOptions()}
@@ -1095,40 +1041,71 @@ export class NsbNewAgent extends LitElement {
                 @change=${(e: Event) => this.set({ permissions: eventValue(e) === "default" ? null : eventValue(e) })}
               ></nsb-segmented>
               <p class="help permissions">${permissionHelp(r.permissions)}</p>`}
+        ${this.choice.project !== null || ticked(this.choice).length === 1 ? this.renderKeep(r.home_volume !== "off") : nothing}
       </div>`
     );
   }
 
   /**
-   * Resources: Size (Small, Standard, Large) and Timeout. What a size has is in
+   * Size (Small, Standard, Large) and Lands after. What a size has is in
    * the docs, not here. A saved size with other numbers is kept, by its name in
    * the line under the choice, until one is picked.
    */
   private renderResourcesGroup() {
     const size = sizeName(this.req.cpus, this.req.memory_mb);
     const notes = [this.memoryNote, checkText(this.check.notes, "cpus"), checkText(this.check.notes, "memory")].filter((n) => n !== "");
+    const { time } = this;
+    const field = (part: "hours" | "minutes") =>
+      // free text: both numbers together are the time, checked by `timeError`.
+      html`<nsb-text-field class=${part} type="number" min="0" label=${part === "hours" ? "Hours" : "Minutes"} .value=${live(time?.[part] ?? "")} @input=${(e: Event) => this.setTime({ [part]: eventValue(e) })}><span slot="suffix">${part}</span></nsb-text-field>`;
     return this.group(
       "resources",
       "",
       html`<div class="form">
           ${this.lab("Size", "size")}
-          <nsb-segmented id="size" label="Size" .options=${sizeOptions(hostLimits())} .value=${live(size)} @change=${(e: Event) => this.setSize(eventValue(e))}></nsb-segmented>
+          <nsb-segmented pills id="size" label="Size" .options=${sizeOptions(hostLimits())} .value=${live(size)} @change=${(e: Event) => this.setSize(eventValue(e))}></nsb-segmented>
           ${this.tooBig() ? html`<p class="help size err" role="alert">${TOO_BIG}</p>` : html`<p class="help size">${sizeHelp(size)}</p>`}
           ${notes.map((n) => html`<p class="help note">${n}</p>`)}
-          ${this.lab("Lands after", "timeout")}
-          <div class="unit">
-            <nsb-text-field
-              id="timeout"
-              type="number"
-              label="Lands after"
-              placeholder="No limit"
-              ${fieldRules(RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))}
-              .value=${live(this.timeoutText)}
-              @input=${(e: Event) => this.setTimeoutText(eventValue(e))}
-            ></nsb-text-field>
-            <nsb-select id="timeout-unit" label="Unit of the time" .options=${timeoutUnits()} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(eventValue(e))}></nsb-select>
-          </div>
+          ${this.lab("Lands after", "lands")}
+          <nsb-segmented pills id="lands" label="Lands after" .options=${landsOptions()} .value=${live(time ? LANDS_OWN : landsValue(this.req.timeout_secs))} @change=${(e: Event) => this.setLands(eventValue(e))}></nsb-segmented>
+          ${time ? html`<div class="time">${field("hours")}${field("minutes")}</div>${this.timeError() ? html`<p class="help err" role="alert">${this.timeError()}</p>` : nothing}` : nothing}
         </div>`
+    );
+  }
+
+  /** Only for this sandbox: variables that are in no store. Lines of an env file can be pasted into a name. */
+  private renderOwn() {
+    const { own } = this;
+    const name = this.option()?.providers[0]?.key ?? "NAME";
+    const edit = (i: number, part: Partial<OwnVar>) => this.setOwn(own.map((v, n) => (n === i ? { ...v, ...part } : v)));
+    const paste = (e: ClipboardEvent, i: number) => {
+      const lines = envLines(e.clipboardData?.getData("text") ?? "");
+      if (lines.length === 0) return;
+      e.preventDefault();
+      this.setOwn(withPasted(own, i, lines));
+    };
+    // A value that is missing keeps Launch off, but isn't wrong while the name was just typed.
+    const nameError = (i: number) => (own[i].name === "" && own[i].value === "" ? "" : rowNameError(own, i));
+    const valueError = (v: OwnVar) => (v.value === "" ? "" : rowValueError(v));
+    return this.group(
+      "own",
+      "Only for this sandbox",
+      html`<p class="help">Kept encrypted until you delete the sandbox. Lines of a .env file can be pasted at once.</p>
+        ${own.map(
+          (v, i) => html`<div class="ev">
+            <!-- free text: rowNameError -->
+            <nsb-text-field class="ev-name" mono label="Variable name" placeholder=${name} .value=${live(v.name)} .error=${nameError(i)} ?disabled=${this.busy} @paste=${(e: ClipboardEvent) => paste(e, i)} @input=${(e: Event) => edit(i, { name: eventValue(e) })}></nsb-text-field>
+            <!-- free text: rowValueError -->
+            <nsb-text-field class="ev-value" mono type="password" autocomplete="off" label="Variable value" placeholder="value" .value=${live(v.value)} .error=${valueError(v)} ?disabled=${this.busy} @input=${(e: Event) => edit(i, { value: eventValue(e) })}></nsb-text-field>
+          </div>`
+        )}
+        <div class="acts">
+          <nsb-button class="another" size="sm" ?disabled=${this.busy} @click=${() => (this.own = [...own, { name: "", value: "" }])}>Add another</nsb-button>
+          <nsb-button class="env-file" size="sm" ?disabled=${this.busy} @click=${() => void this.loadEnvFile()}>Load .env file</nsb-button>
+        </div>
+        ${this.req.env_file
+          ? html`<p class="help file"><span>Read each time it is made: <code>${this.req.env_file}</code></span><nsb-button variant="text" size="sm" label="Remove the .env file" @click=${() => this.set({ env_file: null })}>Remove</nsb-button></p>`
+          : nothing}`
     );
   }
 
@@ -1140,25 +1117,14 @@ export class NsbNewAgent extends LitElement {
    */
   private renderForm() {
     return html`${this.renderProjectGroup()} ${this.renderName()} ${this.renderAgentGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
-    <section class="grp gets" aria-labelledby="sec-gets"><h4 id="sec-gets">What it gets</h4>
-      <div class="skills">${this.renderSkills()}</div>
-      <div class="mcp">${this.renderMcp()}</div>
-      <div class="artifacts">${this.renderArtifacts()}</div>
-    </section>
-    ${this.group(
-      "env",
-      "Secrets & variables",
-      html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
-    )}`;
+    ${this.group("gets", "What it gets", html`${this.renderLibrary()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`)}
+    ${this.renderOwn()}`;
   }
 
   render() {
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header>
         <h3 id="new-title">Launch an agent</h3>
-        ${this.catalog.length > 4
-          ? html`<button class="more" @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? html`Fewer agents${barIcon("chevUp", "i chev")}` : html`All agents (${this.catalog.length})${barIcon("chev", "i chev")}`}</button>`
-          : nothing}
         <nsb-icon-button label="Close" title="Close (Esc)" @click=${() => this.close()}>${barIcon("x")}</nsb-icon-button>
       </header>
       ${this.renderNewProject()}
@@ -1167,32 +1133,27 @@ export class NsbNewAgent extends LitElement {
     </div>`;
   }
 
-  /** The `/add` line, what is wrong and the buttons, for a sandbox on this computer. */
+  /** What is wrong and the buttons, for a sandbox on this computer. */
   private renderFoot() {
     const chosen = this.option() !== undefined;
     const invalid = [...this.fieldErrors(), ...this.blockers()];
     const blockers = this.blockers();
     // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).
     const blocked = filesBlock(this.files, this.req.headless_prompt === null);
-    // What the /add line can't say (it stays copyable: the rest is the same request).
-    const leftOut = addLineNote(addLineLeavesOut(this.req, this.option()));
     // A missing key can be set: the way there stands with the reason.
     const keys = !this.checking && this.check.errors.some((e) => e.field === "credentials");
-    // The line has one folder or repository at most.
-    const whole = this.req.project !== null || ticked(this.choice).length === 0;
-    return html`${this.commandNote === null && whole
-        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button>${leftOut ? html`<p class="left-out">${leftOut}</p>` : nothing}</div>`
-        : nothing}
-      ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
+    const repositories = this.repositoriesWrong(this.wrongRepositories().length);
+    return html`${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}
       ${blockers.length > 0 && !this.error ? html`<div class="error blockers" role="alert">${blockers.map((m) => html`<p>${m}</p>`)}</div>` : nothing}
       ${this.copying
-        ? html`<div class="cmdline note" role="status">Copying ${this.copying.name} to this computer: ${this.copyProgress?.step ?? "Connecting"}…${this.copyProgress?.percent == null ? "" : ` ${this.copyProgress.percent}%`}</div>`
+        ? html`<div class="doing" role="status">Copying ${this.copying.name} to this computer: ${this.copyProgress?.step ?? "Connecting"}…${this.copyProgress?.percent == null ? "" : ` ${this.copyProgress.percent}%`}</div>`
         : nothing}
       <footer>
+        ${repositories ? html`<small class="err" role="status">${repositories}</small>` : nothing}
         ${keys ? html`<nsb-button class="keys" variant="outline" @click=${() => this.openProviderKeys()}>Open Provider keys</nsb-button>` : nothing}
         <button class="btn" @click=${() => this.cancel()}>Cancel</button>
-        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null || this.checking} title=${invalid[0] ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
+        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || repositories !== "" || blocked !== null || this.checking} title=${invalid[0] ?? (repositories || null) ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
           ${this.busy ? "Launching…" : "Launch"}
         </button>
       </footer>`;

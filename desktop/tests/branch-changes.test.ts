@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ago, countsLine, totalsText } from "../src/components/nsb-branch-changes";
 import { commitFirstLabel, prButton, prLead } from "../src/components/nsb-pr-dialog";
-import { setupHelp } from "../src/new-agent";
 import { projectName } from "../src/projects";
 import type { PrInfo } from "../src/ipc/bindings/PrInfo";
 
@@ -66,6 +65,5 @@ describe("project setup", () => {
   it("names_the_project_by_its_folder", () => {
     expect(projectName("/Users/me/devdone-labs/nanosandbox/")).toBe("nanosandbox");
     expect(projectName("~/webshop")).toBe("webshop");
-    expect(setupHelp("webshop")).toBe("Skills, MCP servers, secrets and variables start as in your last sandbox in webshop.");
   });
 });

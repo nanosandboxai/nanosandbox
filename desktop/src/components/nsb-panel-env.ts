@@ -102,6 +102,11 @@ export class NsbPanelEnv extends LitElement {
         font-size: var(--fs-sm);
         color: var(--text-muted);
       }
+      .own {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .own,
       .unmanaged {
         font-size: var(--fs-sm);
         color: var(--text-muted);
@@ -210,6 +215,7 @@ export class NsbPanelEnv extends LitElement {
         @nsb-env-load-file=${() => void this.onLoadFile()}
         @nsb-env-file-clear=${() => void this.onFileClear()}
       ></nsb-entry-picker>
+      ${env.own.length > 0 ? html`<p class="own">Only for this sandbox: ${env.own.join(", ")}</p>` : nothing}
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
         ${recreateBody(env.recreate_keeps, true)}${snapshotLost(this.row)} ${endsNote(endsWith(this.row))}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>

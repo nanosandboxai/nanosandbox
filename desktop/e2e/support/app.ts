@@ -1,5 +1,5 @@
 // Open the app in a Playwright page on the test-only IPC stub (ipc-stub.ts).
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { DrawerTab } from "../../src/drawer";
 import { STUB_BUNDLE, type StubConfig } from "./config";
 import type { StubScreen } from "./ipc-stub";
@@ -67,4 +67,26 @@ export async function addSource(sheet: Locator, kind: "Folders" | "Git repositor
   await list.getByRole("button", { name: /^Add (folder|repository)$/ }).click();
   await list.getByRole("combobox").fill(value);
   await list.getByRole("combobox").press("Enter");
+}
+
+/** Type the name of a model that the agent's list doesn't have. */
+export async function typeModel(sheet: Locator, name: string): Promise<void> {
+  await sheet.getByRole("combobox", { name: "Model" }).click();
+  await sheet.getByRole("option", { name: "Another model" }).click();
+  await sheet.getByRole("textbox", { name: "Name of the model" }).fill(name);
+  await sheet.getByRole("textbox", { name: "Name of the model" }).press("Tab");
+}
+
+/** The box of one kind in the launch form's "What it gets". */
+export function getsBox(sheet: Locator, kind: string): Locator {
+  return sheet.locator("nsb-gets").getByRole("region", { name: kind, exact: true });
+}
+
+/** Tick or untick entries of `kind` in its drawer, and use them. */
+export async function chooseGets(sheet: Locator, kind: string, ...names: string[]): Promise<void> {
+  await sheet.getByRole("button", { name: `Choose ${kind}`, exact: true }).click();
+  const drawer = sheet.locator("nsb-gets nsb-sheet");
+  for (const name of names) await drawer.getByRole("checkbox", { name: `Use ${name}`, exact: true }).click();
+  await drawer.getByRole("button", { name: "Use these" }).click();
+  await expect(sheet.getByRole("dialog", { name: `${kind} for this sandbox` })).toBeHidden();
 }

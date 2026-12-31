@@ -65,10 +65,10 @@ and defining a tag twice throws.
 | `nsb-icon-button` | A glyph-only action (always with a `label`). |
 | `nsb-text-field` | Free text, secrets, numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | One of a known list; never a native `<select>`. |
-| `nsb-combobox` | Free text with suggestions (model, project, key name); never a native `<datalist>`. |
+| `nsb-combobox` | Free text with suggestions (model, project, key name); never a native `<datalist>`. `inline` keeps the list in the page below the field and fires `pick` for the option that was taken. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
 | `nsb-checkbox` | Choices in lists, tables, dialogs; mixed for "some". |
-| `nsb-segmented` | 2-4 exclusive options side by side. |
+| `nsb-segmented` | 2-4 exclusive options side by side. `pills` shows the choices as pills that wrap. |
 | `nsb-slider` | A bounded number where the range matters. |
 | `nsb-shortcut-field` | A keyboard shortcut (key caps); click records the next combination, refusals say why. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for empty states. `heading` / `hint` slots take markup (the Settings search mark). |

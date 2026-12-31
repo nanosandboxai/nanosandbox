@@ -4,7 +4,7 @@
 // Apply and the one restart dialog), the Sandboxes drawer's MCP tab (its own bar) and the
 // New sandbox sheet's MCP servers group, on the test-only IPC stub (stub-mcp.ts).
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { chooseGets, getsBox, openScreen } from "./support/app";
 
 /** The ws screen's panel MCP servers section (the claude pane focused). */
 async function panelMcp(page: Page, flags: Record<string, unknown> = {}, rows = 1) {
@@ -200,12 +200,8 @@ test("the_new_sandbox_sheet_sends_its_mcp_picks", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const picker = sheet.locator(".gets .mcp nsb-mcp-picker");
-  await expect(picker.locator(".gh")).toContainText("MCP servers 1 of 4");
-  await box(picker, "github").click();
-  await box(picker, "sentry").click();
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
-  await expect(sheet.locator(".cmdline")).toContainText("MCP servers picked here");
+  await expect(getsBox(sheet, "MCP servers")).toContainText("1 of 4");
+  await chooseGets(sheet, "MCP servers", "github", "sentry");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);

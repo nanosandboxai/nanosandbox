@@ -136,9 +136,12 @@ pub fn start_env(
     let lookup = keys.lookup();
     let host = |k: &str| lookup.value(k);
     let mut saved = store.load(sandbox)?;
+    // Whose file it is: a fork has the variables of its source.
+    let mut of = sandbox.to_string();
     if saved.request.is_none() {
         if let Some(source) = nanosb_host::boot_env::origin(&dir).forked_from {
             saved = store.load(&source)?;
+            of = source;
         }
     }
     let Some(mut req) = saved.request else {
@@ -148,7 +151,8 @@ pub fn start_env(
     };
     store.refuse_unmoved(sandbox)?;
     req.env_file = saved.env_file;
-    let layers = env_layers(app, &saved.picks)?;
+    let own = env_vars::own_vars(keys.secrets(), &of, &req.own_env)?;
+    let layers = env_layers(app, &saved.picks)?.with_own(own);
     crate::start_env::of_request(sandbox, &dir, &req, &host, &keys.custom(), &layers)
 }
 
@@ -653,7 +657,8 @@ fn recreate(
     let its_dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     may_ask(&its_dir)?;
     disk_given_up(&its_dir, discard)?;
-    let layers = env_layers(app, &saved.picks)?;
+    let its_own = env_vars::own_vars(keys.secrets(), sandbox, &req.own_env)?;
+    let layers = env_layers(app, &saved.picks)?.with_own(its_own);
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
     // their current store content.

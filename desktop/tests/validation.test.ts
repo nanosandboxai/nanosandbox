@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
 import { entryNameError, validVariable } from "../src/env-vars";
-import { RULES, gitAddressName, hostLimits, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gitAddressName, hostLimits, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -81,12 +81,8 @@ describe("validation table (shared cases with validation.rs)", () => {
     });
   }
 
-  it("a model outside the agent's list is accepted with a note", () => {
+  it("a model outside the agent's list is accepted", () => {
     expect(problem("my-new-model", RULES.model)).toBe("");
-    expect(modelNote("my-new-model", cases.models)).toBe("Not in this agent's model list. It's passed to the agent as written.");
-    expect(modelNote("claude-sonnet-4-5", cases.models)).toBe("");
-    expect(modelNote("", cases.models)).toBe("");
-    expect(modelNote("any", [])).toBe("");
   });
 
   it("normalises a saved or agent memory to what the field can hold, with a note", () => {

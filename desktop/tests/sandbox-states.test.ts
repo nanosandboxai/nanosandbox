@@ -447,7 +447,7 @@ describe("sandbox states", () => {
   it("restart_and_recreate_in_the_panels_are_off_while_it_stops", async () => {
     const env = document.createElement("nsb-panel-env");
     env.sandbox = "web";
-    env.env = { sandbox: "web", entries: [], picks: { picked: [], excluded: [] }, env_file: null, env_file_error: null, pending: true, managed: true, changed_since_start: false, recreate_blocked: null, recreate_keeps: null };
+    env.env = { sandbox: "web", entries: [], picks: { picked: [], excluded: [] }, env_file: null, env_file_error: null, own: [], pending: true, managed: true, changed_since_start: false, recreate_blocked: null, recreate_keeps: null };
     env.acting = "web is stopping";
     document.body.append(env);
     const skills = document.createElement("nsb-sandbox-skills");

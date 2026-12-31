@@ -13,12 +13,10 @@ import type { ProjectEntry } from "../src/ipc/bindings/ProjectEntry";
 import { defaultSettings } from "../src/settings";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
-import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import { setHostLimits } from "../src/validation";
 import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
-import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
-import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
+import type { NsbGets } from "../src/components/nsb-gets";
 import type { CreateCheck } from "../src/ipc/bindings/CreateCheck";
 import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
 
@@ -47,7 +45,7 @@ function defaults(over: Partial<SandboxDefaults> = {}): SandboxDefaults {
 
 /** What `store_list` answers per store (none by default), and the last `agent_create` request. */
 let stores: Record<string, StoreEntry[]> = { secret: [], env: [] };
-const created: { req: Record<string, unknown> | null } = { req: null };
+const created: { req: Record<string, unknown> | null; own?: unknown } = { req: null };
 
 /** What `agent_check` answers (nothing to say by default), and which keys `env_keys` finds. */
 let check: CreateCheck = { errors: [], notes: [] };
@@ -62,7 +60,6 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
   stubIpc({
     runtime_files: () => files,
     agents_catalog: () => CATALOG,
-    agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
     env_keys: (args) => (args.keys as string[]).map((key) => ({ key, configured: foundKeys.includes(key) })),
     agent_check: () => (hang ? new Promise(() => {}) : check),
@@ -70,6 +67,7 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
+      created.own = args.own;
       return 7;
     }
   });
@@ -102,9 +100,9 @@ describe("new sandbox defaults", () => {
 
   it("built_in_values_without_defaults", async () => {
     const el = await mount(defaults());
-    expect(el.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 1, memory_mb: 2048, timeout_secs: null, permissions: null });
+    expect(el.req).toMatchObject({ agent: "claude", model: null, cpus: 1, memory_mb: 2048, timeout_secs: null, permissions: null });
     const none = await mount(null);
-    expect(none.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 1, memory_mb: 2048 });
+    expect(none.req).toMatchObject({ agent: "claude", model: null, cpus: 1, memory_mb: 2048 });
   });
 
   it("a_saved_memory_off_the_step_is_adjusted_visibly", async () => {
@@ -124,12 +122,13 @@ describe("new sandbox defaults", () => {
     }
   });
 
-  it("an_unknown_model_is_accepted_with_a_note", async () => {
+  it("an_unknown_model_is_another_one_by_its_name", async () => {
     const el = await mount(defaults({ models: { claude: "claude-next-9" } }));
     expect(el.req.model).toBe("claude-next-9");
     expect(el.fieldErrors()).toEqual([]);
-    const model = el.shadowRoot?.querySelector<NsbCombobox>("nsb-combobox#model");
-    expect(model?.help).toBe("Not in this agent's model list. It's passed to the agent as written.");
+    // It is no known one, so it shows as another one, by its name.
+    expect(el.shadowRoot?.querySelector<NsbSelect>("nsb-select#model")?.value).toBe("own");
+    expect(el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#model-name")?.value).toBe("claude-next-9");
   });
 
   it("an_unknown_default_agent_falls_back_to_the_first", async () => {
@@ -146,17 +145,8 @@ describe("new sandbox defaults", () => {
     const d = defaults({ agent: "codex", cpus: 6, models: { codex: "gpt-5" } });
     const snapshot = JSON.stringify(d);
     const el = await mount(d);
-    // The kit fields: type into their inner input, then commit (change / blur).
-    const inner = (sel: string) => {
-      const input = el.shadowRoot?.querySelector(sel)?.shadowRoot?.querySelector("input");
-      if (!input) throw new Error(`no ${sel} field`);
-      return input;
-    };
     el.shadowRoot?.querySelector("#size")?.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
-    const model = inner("#model");
-    model.value = "gpt-5.4-mini";
-    model.dispatchEvent(new Event("input"));
-    model.dispatchEvent(new Event("blur"));
+    el.shadowRoot?.querySelector("#model")?.dispatchEvent(new CustomEvent("change", { detail: { value: "gpt-5.4-mini" } }));
     await el.updateComplete;
     expect(el.req).toMatchObject({ cpus: 4, memory_mb: 8192, model: "gpt-5.4-mini" });
     expect(JSON.stringify(d)).toBe(snapshot);
@@ -298,7 +288,7 @@ describe("what the sandbox works with", () => {
   });
 });
 
-describe("environment picker", () => {
+describe("what it gets", () => {
   const entry = (id: string, name: string, variable: string, value: string | null, def: boolean): StoreEntry => ({ id, name, variable, value, default: def, changed_ms: 0, missing: false, used_by: [] });
 
   it("the_sheet_picks_store_entries_and_create_sends_picks_and_no_values", async () => {
@@ -309,21 +299,14 @@ describe("environment picker", () => {
     Object.assign(created, { req: null });
     try {
       const el = await mount(defaults());
-      const picker = () => el.shadowRoot?.querySelector<NsbEntryPicker>("nsb-entry-picker") ?? null;
-      await vi.waitFor(() => expect(picker()?.rows.length).toBe(4));
-      await picker()?.updateComplete;
-      // Defaults start ticked; nothing is picked yet.
+      const gets = () => el.shadowRoot?.querySelector("nsb-launch-library")?.shadowRoot?.querySelector<NsbGets>("nsb-gets");
+      const group = () => gets()?.groups.find((g) => g.kind === "variables");
+      await vi.waitFor(() => expect(group()?.entries.length).toBe(4));
+      // Defaults are chosen; nothing is picked yet.
       expect(el.req.picks).toEqual({ picked: [], excluded: [] });
-      const ticked = () => [...(picker()?.shadowRoot?.querySelectorAll<NsbCheckbox>("tr[data-id] nsb-checkbox") ?? [])].filter((b) => b.checked).map((b) => b.closest("tr")?.dataset.id);
-      expect(ticked()).toEqual(["s1", "e1"]);
+      expect(group()?.entries.filter((e) => e.on).map((e) => e.id)).toEqual(["s1", "e1"]);
       // Pick work-openai and leave NODE_ENV out.
-      for (const id of ["s2", "e1"]) {
-        const b = picker()?.shadowRoot?.querySelector<NsbCheckbox>(`tr[data-id="${id}"] nsb-checkbox`);
-        if (!b) throw new Error(`no ${id}`);
-        b.checked = !b.checked;
-        b.dispatchEvent(new CustomEvent("change", { detail: { checked: b.checked }, bubbles: true, composed: true }));
-        await picker()?.updateComplete;
-      }
+      gets()?.dispatchEvent(new CustomEvent("nsb-gets", { detail: { do: "use", kind: "variables", ids: ["s1", "s2"] } }));
       expect(el.req.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
       await vi.waitFor(() => expect(el.checking).toBe(false));
       await el.submit();
@@ -334,6 +317,48 @@ describe("environment picker", () => {
     } finally {
       stores = { secret: [], env: [] };
     }
+  });
+});
+
+describe("only for this sandbox", () => {
+  it("sends_the_names_in_the_request_and_the_values_beside_it", async () => {
+    const el = await mount(defaults());
+    const root = () => el.shadowRoot!;
+    const text = async (i: number, part: "name" | "value", value: string) => {
+      root().querySelectorAll(`.ev-${part}`)[i].dispatchEvent(new CustomEvent("input", { detail: { value } }));
+      await el.updateComplete;
+    };
+    // A row that isn't touched is none.
+    expect(el.fieldErrors()).toEqual([]);
+    await text(0, "name", "DB_PASS");
+    expect(el.fieldErrors()).toEqual(["Only for this sandbox: Type a value"]);
+    await text(0, "value", "s3cret");
+    root().querySelector<HTMLElement>(".another")?.click();
+    await el.updateComplete;
+    await text(1, "name", "DB_PASS");
+    await text(1, "value", "x");
+    expect(el.fieldErrors()).toEqual(["Only for this sandbox: It is there twice"]);
+    await text(1, "name", "LEVEL");
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.submit();
+    expect(created.req?.own_env).toEqual(["DB_PASS", "LEVEL"]);
+    expect(JSON.stringify(created.req)).not.toContain("s3cret");
+    expect(created.own).toEqual([
+      { name: "DB_PASS", value: "s3cret" },
+      { name: "LEVEL", value: "x" }
+    ]);
+  });
+
+  it("lines_of_an_env_file_become_rows", async () => {
+    const el = await mount(defaults());
+    const paste = new Event("paste", { cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => 'export A=1\n# note\nB="two words" \n' } });
+    el.shadowRoot?.querySelector(".ev-name")?.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(el.own).toEqual([
+      { name: "A", value: "1" },
+      { name: "B", value: "two words" }
+    ]);
   });
 });
 
@@ -450,7 +475,7 @@ describe("sheet behaviour (phase 1)", () => {
     const el = await mount(defaults());
     const name = q<NsbTextField>(el, "nsb-text-field#name");
     expect(name?.label).toBe("Name");
-    expect(name?.placeholder).toBe("automatic (claude-…)");
+    expect(name?.placeholder).toBe("optional, like api-refactor");
     expect(el.req.name).toBeNull();
     await type(el, "nsb-text-field#name", "-bad");
     expect(el.fieldErrors()).toContain("Name: Start with a letter or digit");
@@ -467,41 +492,29 @@ describe("sheet behaviour (phase 1)", () => {
     expect(el.req.name).toBeNull();
   });
 
-  it("timeout_takes_a_unit_and_sends_seconds", async () => {
+  it("lands_after_is_a_choice_or_an_own_time", async () => {
     const el = await mount(defaults({ timeout_secs: 7200 }));
-    // The saved default (seconds) shows in its best unit.
-    expect(el.timeoutText).toBe("2");
-    expect(el.timeoutUnit).toBe("hours");
-    expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No limit");
-    await type(el, "nsb-text-field#timeout", "45");
-    expect(el.req.timeout_secs).toBe(45 * 3600);
-    // Another unit keeps the same time when it converts exactly.
-    q<NsbSelect>(el, "nsb-select#timeout-unit")?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
-    await el.updateComplete;
-    expect([el.timeoutText, el.req.timeout_secs]).toEqual(["2700", 45 * 3600]);
-    await type(el, "nsb-text-field#timeout", "");
-    expect(el.req.timeout_secs).toBeNull();
-    const odd = await mount(defaults({ timeout_secs: 90 }));
-    expect([odd.timeoutText, odd.timeoutUnit]).toEqual(["90", "seconds"]);
-    // Seconds are always offered; a unit change converts when it is exact…
-    const unit = () => q<NsbSelect>(odd, "nsb-select#timeout-unit");
-    expect(unit()?.options.map((o) => o.value)).toEqual(["seconds", "minutes", "hours"]);
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.timeoutUnit, odd.req.timeout_secs]).toEqual(["1.5", "minutes", 90]);
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "seconds" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["90", 90]);
-    // …and keeps the number when it is not (7 s is no whole number of thousandths of an hour).
-    await type(odd, "nsb-text-field#timeout", "7");
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "hours" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["7", 7 * 3600]);
-    // A decimal is fine when it comes to whole seconds, else the field says why.
-    await type(odd, "nsb-text-field#timeout", "0.5");
-    expect(odd.req.timeout_secs).toBe(1800);
-    await type(odd, "nsb-text-field#timeout", "0.0003");
-    expect(odd.fieldErrors()).toContain("Lands after: Use a value that comes to whole seconds");
+    const lands = () => q<NsbSegmented>(el, "nsb-segmented#lands");
+    const pick = async (value: string) => {
+      lands()?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+      await el.updateComplete;
+    };
+    expect(lands()?.value).toBe("7200");
+    expect(q(el, ".time")).toBeNull();
+    // The own time starts from the one that was chosen.
+    await pick("own");
+    expect(el.req.timeout_secs).toBe(7200);
+    await type(el, ".time .minutes", "30");
+    expect(el.req.timeout_secs).toBe(9000);
+    await type(el, ".time .hours", "");
+    await type(el, ".time .minutes", "");
+    expect(el.fieldErrors()).toContain("Lands after: Type hours, minutes, or both");
+    await pick("never");
+    expect([el.req.timeout_secs, el.fieldErrors()]).toEqual([null, []]);
+    // A saved default that is none of the times shows as an own one.
+    const odd = await mount(defaults({ timeout_secs: 5400 }));
+    expect(q<NsbSegmented>(odd, "nsb-segmented#lands")?.value).toBe("own");
+    expect(q<NsbTextField>(odd, ".time .minutes")?.value).toBe("30");
   });
 
   it("permissions_are_asked_only_with_someone_there", async () => {
@@ -528,16 +541,9 @@ describe("sheet behaviour (phase 1)", () => {
 
   it("the_branch_placeholder_is_plain_words", async () => {
     const el = await mount(defaults(), { project: "/code/app", project_mode: "git" });
-    expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("new branch, named automatically");
+    expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("agent/fix-login");
   });
 
-  it("the_add_line_names_what_it_leaves_out_and_copy_still_works", async () => {
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.command).toBe("/add"));
-    await el.updateComplete;
-    await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): size"));
-    expect(q<HTMLButtonElement>(el, ".cmdline button")?.disabled).toBe(false);
-  });
 });
 
 describe("credentials and --use-env names (phase 2)", () => {
@@ -576,7 +582,7 @@ describe("credentials and --use-env names (phase 2)", () => {
       [...(el.shadowRoot?.querySelectorAll<HTMLElement>("footer nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
       expect(seen).toEqual(["keys"]);
       // The form is kept for the next New sandbox in this session.
-      expect(kept).toEqual([el.req]);
+      expect(kept).toEqual([{ ...el.req, own: [] }]);
     } finally {
       window.removeEventListener("nsb-open-settings", on);
     }
@@ -607,7 +613,6 @@ describe("credentials and --use-env names (phase 2)", () => {
     expect(root?.querySelector(".group.use-env")).toBeNull();
     expect(root?.querySelector("#use-env")).toBeNull();
     expect(root?.textContent).not.toContain("From this computer's environment");
-    expect(root?.querySelector("nsb-entry-picker")?.querySelector("*")).toBeNull();
     await vi.waitFor(() => expect(alerts(el)).toContain("environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY"));
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     // Only found names: Create sends them.
@@ -628,19 +633,14 @@ describe("layout in titled groups (phase 3)", () => {
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
     const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
-    expect(titles).toEqual(["What it gets", "Secrets & variables"]);
+    expect(titles).toEqual(["What it gets", "Only for this sandbox"]);
     // The fields, in the web app's order.
     const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
-    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
-    // Skills and MCP servers have one title each: their picker's, on the Add button's line.
-    for (const [sec, tag, title, add] of [["skills", "nsb-skill-picker", "Skills", "Add skills"], ["mcp", "nsb-mcp-picker", "MCP servers", "Add servers"]] as const) {
-      const head = q(el, `section.grp.gets .${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");
-      expect(head?.querySelector("h4")?.firstChild?.textContent?.trim()).toBe(title);
-      expect(head?.querySelector("nsb-button")?.textContent?.trim()).toBe(add);
-    }
-    expect(q(el, "section.grp.env nsb-entry-picker")).not.toBeNull();
+    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+    const boxes = q(el, "nsb-launch-library")?.shadowRoot?.querySelector("nsb-gets")?.shadowRoot?.querySelectorAll("section > header b") ?? [];
+    expect([...boxes].map((b) => b.textContent)).toEqual(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
     expect(q(el, "section.grp.gets")?.getAttribute("aria-labelledby")).toBe("sec-gets");
-    expect(q(el, ".creds, #home, #start")).toBeNull();
+    expect(q(el, ".creds, .cmdline, #home")).toBeNull();
   });
 
   it("resources_are_a_size_and_a_timeout_without_numbers", async () => {
@@ -649,7 +649,7 @@ describe("layout in titled groups (phase 3)", () => {
     expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Lands after"]);
     expect(q<NsbSegmented>(el, "#size")?.value).toBe("Small");
     expect(q(el, ".help.size")?.textContent).toBe("Quick fixes and scripts.");
-    expect(res.textContent).not.toMatch(/[0-9]|vCPU|GB/);
+    expect(res.textContent).not.toMatch(/vCPU|GB/);
   });
 
   it("a_size_sets_both_numbers", async () => {
@@ -693,18 +693,6 @@ describe("layout in titled groups (phase 3)", () => {
     } finally {
       setHostLimits(null);
     }
-  });
-});
-
-describe("review fixes", () => {
-  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-
-  it("only_the_pickers_own_change_sets_picks", async () => {
-    const el = await mount(defaults());
-    const picker = q<NsbEntryPicker>(el, "nsb-entry-picker");
-    picker?.dispatchEvent(new CustomEvent("change", { detail: { value: "GITHUB_TOKEN" } }));
-    await el.updateComplete;
-    expect(el.req.picks).toEqual({ picked: [], excluded: [] });
   });
 });
 
@@ -753,13 +741,12 @@ describe("review fixes, round 2", () => {
     expect(again.req.permissions).toBe("accept-edits");
   });
 
-  it("a_model_the_catalog_changes_asks_again", async () => {
+  it("the_agents_default_model_stays_its_own_to_choose", async () => {
     const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.checking).toBe(false));
     el.catalog = CATALOG.map((a) => (a.name === "claude" ? { ...a, models: ["claude-next"], default_model: "claude-next" } : a));
     await el.updateComplete;
-    expect(el.req.model).toBe("claude-next");
-    expect(el.checking).toBe(true);
+    expect(el.req.model).toBeNull();
+    expect(q<NsbSelect>(el, "#model")?.options.map((o) => o.label)).toEqual(["The agent's default", "Another model", "claude-next"]);
   });
 });
 
@@ -768,17 +755,19 @@ describe("agent_check timing", () => {
     const el = await mount(defaults());
     await new Promise((r) => setTimeout(r, 350));
     const before = ipcCalls.filter((c) => c === "agent_check").length;
-    const timeout = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#timeout");
-    for (const v of ["1", "2", "3", "4"]) timeout?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
+    const name = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#name");
+    for (const v of ["s", "sh", "sho", "shop"]) name?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before);
     await new Promise((r) => setTimeout(r, 350));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before + 1);
-    expect(el.req.timeout_secs).toBe(240);
+    expect(el.req.name).toBe("shop");
   });
 });
 
-describe("the project's home", () => {
-  it("is_never_asked_about_a_copy_is_used_while_it_is_in_use", async () => {
+describe("keep the files", () => {
+  it("is_asked_with_a_project_and_a_copy_is_used_while_they_are_in_use", async () => {
+    const none = await mount(defaults(), { project: null });
+    expect(none.shadowRoot?.querySelector("#keep")).toBeNull();
     check = { errors: [], notes: [], home: { volume: "shop", in_use: true, by: "web", has_pane: true } };
     const el = await mount(defaults(), { project: "/code/shop" });
     await vi.waitFor(() => expect(el.checking).toBe(false));
@@ -786,6 +775,11 @@ describe("the project's home", () => {
     expect(el.shadowRoot?.querySelector(".body")?.textContent).not.toMatch(/home/i);
     await el.submit();
     expect(created.req).toMatchObject({ home_volume: "copy" });
+    const clean = await mount(defaults(), { project: "/code/shop" });
+    clean.shadowRoot?.querySelector("#keep")?.dispatchEvent(new CustomEvent("change", { detail: { value: "no" } }));
+    await vi.waitFor(() => expect(clean.checking).toBe(false));
+    await clean.submit();
+    expect(created.req).toMatchObject({ home_volume: "off" });
     check = { errors: [], notes: [] };
   });
 });

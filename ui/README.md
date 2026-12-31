@@ -42,10 +42,10 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
 | `nsb-text-field` | Free text, secrets (password), numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
-| `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. |
+| `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. `inline` keeps the list in the page below the field and fires `pick` for the option that was taken. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
 | `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
-| `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
+| `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). `pills` shows the choices as pills that wrap. |
 | `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
 | `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code` names; a letter is the one the layout types, other keys are physical). `shortcutParts` / `shortcutText` format a binding. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. `heading` / `hint` are strings, or the `heading` / `hint` slots for markup (a search `<mark>`). |

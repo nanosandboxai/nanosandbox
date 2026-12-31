@@ -20,6 +20,7 @@ import type { ChipTone } from "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
 import type { ComboboxOption, NsbCombobox } from "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/select";
 
 /** What the chip beside a repository's name says about it. */
 export interface RepositoryChip {
@@ -36,14 +37,27 @@ const ACCESS: Record<RepositoryAccess, RepositoryChip> = {
 
 /** The words of the two lists. */
 const WORDS = {
-  folders: { add: "Add folder", field: "Folder", placeholder: "Paste a path, or choose below", pick: "Choose a folder" },
-  repositories: { add: "Add repository", field: "Git repository", placeholder: "Paste an address, or choose below", pick: "Choose a repository on this computer" }
+  folders: { add: "Add folder", field: "Folder", asks: "Paste a path", placeholder: "/path/to/folder", pick: "Choose a folder" },
+  repositories: { add: "Add repository", field: "Git repository", asks: "Paste an address", placeholder: "https://github.com/my-org/my-repo", pick: "Choose a repository on this computer" }
 } as const;
 
 /** Detail of `nsb-source-tick`. */
 export interface SourceTick {
   value: string;
   on: boolean;
+}
+
+/** Detail of `nsb-source-start`: the branch that the repository starts from. */
+export interface SourceStart {
+  value: string;
+  branch: string;
+}
+
+/** What a launch knows of one repository: its branches, the one to start from, and why it can't be used. */
+export interface SourceFacts {
+  branches: readonly string[];
+  start: string | null;
+  problem: string | null;
 }
 
 /** The user's repositories on GitHub: read once for every list, again after an error. */
@@ -72,8 +86,10 @@ export function forgetRepositories(): void {
  * ones below it, and can open the system's folder picker. A repository says at its right end
  * whether it is public, private, or only on this computer: `chips` by address go first, then with
  * `check` what this computer finds out about each. Fires `nsb-source-add` (detail: a {@link Source}), `nsb-source-drop`
- * (detail: its value) and `nsb-source-tick` (detail: a {@link SourceTick}); none of them leaves
- * the element that holds the list.
+ * (detail: its value) and `nsb-source-tick` (detail: a {@link SourceTick}). With `facts` by address
+ * a ticked repository has the branch it starts from at its right end (`nsb-source-start`, detail:
+ * a {@link SourceStart}), or says what is wrong with it and can be checked again
+ * (`nsb-source-again`, detail: its value). None of the events leaves the element that holds the list.
  */
 export class NsbSourceList extends LitElement {
   static properties = {
@@ -82,6 +98,7 @@ export class NsbSourceList extends LitElement {
     pick: { type: Boolean, reflect: true },
     from: {},
     chips: { attribute: false },
+    facts: { attribute: false },
     check: { type: Boolean },
     disabled: { type: Boolean },
     adding: { state: true },
@@ -97,6 +114,7 @@ export class NsbSourceList extends LitElement {
   /** The project's name, for where an entry is from. */
   from = "";
   chips: Readonly<Record<string, RepositoryChip>> = {};
+  facts: Readonly<Record<string, SourceFacts>> = {};
   /** Ask from this computer whether each repository can be used. */
   check = false;
   disabled = false;
@@ -136,8 +154,42 @@ export class NsbSourceList extends LitElement {
     li + li {
       border-top: 1px solid var(--border);
     }
-    li.on {
-      background: var(--wash);
+    /* In a launch: no box around the list, and what can be done at the right end. */
+    :host([pick]) ul {
+      border: 0;
+      border-radius: 0;
+    }
+    :host([pick]) li {
+      flex-wrap: wrap;
+      padding: 9px 0 9px 3px;
+    }
+    :host([pick]) .what {
+      flex: 1 1 260px;
+      gap: 2px;
+    }
+    :host([pick]) .name {
+      font: 600 var(--fs-sm)/1.45 var(--mono);
+    }
+    .line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .sub.err {
+      color: var(--err);
+      white-space: normal;
+    }
+    .does {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
+    }
+    .does nsb-select {
+      width: auto;
+      max-width: 220px;
     }
     .what {
       flex: 1 1 auto;
@@ -179,6 +231,25 @@ export class NsbSourceList extends LitElement {
       flex-wrap: wrap;
       gap: 6px;
       margin-top: 8px;
+    }
+    .add.open {
+      display: grid;
+      gap: 12px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+    .add.open label {
+      font-size: var(--fs-md);
+      font-weight: 500;
+      color: var(--text);
+    }
+    .field,
+    .acts {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
     }
     .add nsb-combobox {
       flex: 1 1 260px;
@@ -298,8 +369,12 @@ export class NsbSourceList extends LitElement {
   private renderItem(s: Source) {
     const chip = this.kind === "repositories" ? this.chip(s.value) : null;
     const off = s.off !== null;
-    const what = html`<span class="name">${s.name}</span><span class="sub ${off ? "off" : ""}">${s.off ?? this.sub(s)}</span>`;
-    return html`<li class=${this.pick && s.ticked ? "on" : ""} title=${s.value}>
+    const tag = chip ? html`<nsb-chip tone=${chip.tone}>${chip.text}</nsb-chip>` : nothing;
+    const wrong = this.pick && s.ticked && !off ? (this.facts[s.value]?.problem ?? null) : null;
+    const what = html`${this.pick ? html`<span class="line"><span class="name">${this.kind === "folders" || isHere(s.value) ? s.name : shortAddress(s.value)}</span>${tag}</span>` : html`<span class="name">${s.name}</span>`}<span class="sub ${off ? "off" : ""}"
+        >${s.off ?? this.sub(s)}</span
+      >${wrong ? html`<span class="sub err" role="alert">${wrong}</span>` : nothing}`;
+    return html`<li title=${s.value}>
       ${this.pick
         ? html`<nsb-checkbox
               label=${s.name}
@@ -312,19 +387,46 @@ export class NsbSourceList extends LitElement {
             ></nsb-checkbox>
             <span class="what" @click=${() => !this.disabled && !off && this.fire<SourceTick>("nsb-source-tick", { value: s.value, on: !s.ticked })}>${what}</span>`
         : html`<span class="what">${what}</span>`}
-      ${chip ? html`<nsb-chip tone=${chip.tone}>${chip.text}</nsb-chip>` : nothing}
-      ${this.pick && !s.own ? nothing : html`<nsb-icon-button size="sm" label="Remove ${s.name}" tip="Remove" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-drop", s.value)}>${barIcon("x")}</nsb-icon-button>`}
+      ${this.pick ? this.renderDoes(s, wrong !== null) : html`${tag}<nsb-icon-button size="sm" label="Remove ${s.name}" tip="Remove" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-drop", s.value)}>${barIcon("x")}</nsb-icon-button>`}
     </li>`;
+  }
+
+  /** What can be done with an entry of a launch. */
+  private renderDoes(s: Source, wrong: boolean) {
+    const { branches = [], start = null } = this.facts[s.value] ?? {};
+    const starts = s.ticked && s.off === null && !wrong && branches.length > 0;
+    if (!starts && !wrong && !s.own) return nothing;
+    return html`<span class="does">
+      ${starts
+        ? html`<nsb-select
+            size="sm"
+            label="Start branch of ${s.name}"
+            .options=${branches.map((b) => ({ value: b, label: `From ${b}` }))}
+            .value=${live(start ?? "")}
+            ?disabled=${this.disabled}
+            @change=${(e: CustomEvent<{ value: string }>) => {
+              e.stopPropagation();
+              this.fire<SourceStart>("nsb-source-start", { value: s.value, branch: e.detail.value });
+            }}
+          ></nsb-select>`
+        : nothing}
+      ${wrong ? html`<nsb-button class="look-again" variant="text" size="sm" label="Check ${s.name} again" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-again", s.value)}>Check again</nsb-button>` : nothing}
+      ${s.own ? html`<nsb-button class="drop" variant="text" size="sm" label="Remove ${s.name}" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-drop", s.value)}>Remove</nsb-button>` : nothing}
+    </span>`;
   }
 
   private renderAdd() {
     const words = WORDS[this.kind];
     if (!this.adding) return html`<div class="add"><nsb-button size="sm" ?disabled=${this.disabled} @click=${() => void this.open()}>${barIcon("plus")}${words.add}</nsb-button></div>`;
     const known = this.options();
-    return html`<div class="add">
-      <nsb-combobox
+    const asks = known.length > 0 ? `${words.asks}, or choose below` : words.asks;
+    return html`<div class="add open" role="group" aria-label=${words.add}>
+      <label @click=${() => this.renderRoot.querySelector<NsbCombobox>("nsb-combobox")?.focus()}>${asks}</label>
+      <div class="field"><nsb-combobox
+        inline
+        mono
         label=${words.field}
-        placeholder=${known.length > 0 ? words.placeholder : this.kind === "folders" ? "Paste a path" : "Paste an address"}
+        placeholder=${words.placeholder}
         ${fieldRules(this.kind === "folders" ? RULES.folder : RULES.repository)}
         .options=${known}
         .value=${live(this.text)}
@@ -336,6 +438,11 @@ export class NsbSourceList extends LitElement {
           this.error = "";
         }}
         @change=${(e: Event) => e.stopPropagation()}
+        @pick=${(e: CustomEvent<{ value: string }>) => {
+          e.stopPropagation();
+          this.text = e.detail.value;
+          void this.add();
+        }}
         @keydown=${(e: KeyboardEvent) => {
           if (e.defaultPrevented) return;
           if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
@@ -349,9 +456,9 @@ export class NsbSourceList extends LitElement {
           }
         }}
       ></nsb-combobox>
-      <nsb-icon-button label=${words.pick} tip=${words.pick} ?disabled=${this.disabled || this.looking} @click=${() => void this.choose()}>${barIcon("folder")}</nsb-icon-button>
-      <nsb-button variant="tonal" ?loading=${this.looking} ?disabled=${this.disabled || this.text.trim() === ""} @click=${() => void this.add()}>Add</nsb-button>
-      <nsb-button variant="ghost" @click=${() => this.shut()}>Cancel</nsb-button>
+      <nsb-icon-button label=${words.pick} tip=${words.pick} ?disabled=${this.disabled || this.looking} @click=${() => void this.choose()}>${barIcon("folder")}</nsb-icon-button></div>
+      <div class="acts"><nsb-button size="sm" variant="filled" ?loading=${this.looking} ?disabled=${this.disabled || this.text.trim() === ""} @click=${() => void this.add()}>Add</nsb-button>
+      <nsb-button size="sm" @click=${() => this.shut()}>Cancel</nsb-button></div>
     </div>`;
   }
 

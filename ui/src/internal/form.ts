@@ -41,6 +41,6 @@ export function setValidity(internals: ElementInternals | null, v: Validation): 
 }
 
 /** Fire the kit's typed `change` / `input` events (bubbling, composed). */
-export function emit<T>(el: HTMLElement, type: "change" | "input", detail: T): void {
+export function emit<T>(el: HTMLElement, type: "change" | "input" | "pick", detail: T): void {
   el.dispatchEvent(new CustomEvent<T>(type, { detail, bubbles: true, composed: true }));
 }

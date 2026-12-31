@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addSource, openScreen } from "./support/app";
+import { openScreen } from "./support/app";
 import { appIsMac } from "./support/keys";
 
 /** Open Settings on `section` (the page remembers the last one per viewer). */
@@ -58,15 +58,21 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // "Ask": the title bar's project is still used when one is selected.
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
+  await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
+  const starts = async () => {
+    await expect(sheet.getByRole("radio", { name: /Codex/ })).toHaveAttribute("aria-checked", "true");
+    await expect(sheet.getByRole("combobox", { name: "Model" })).toContainText("gpt-5.4-mini");
+    // 900 seconds is none of the times: an own one.
+    await expect(sheet.getByRole("radio", { name: "Own time" })).toBeChecked();
+    await expect(sheet.getByRole("spinbutton", { name: "Minutes" })).toHaveValue("15");
+  };
+  await starts();
   // Overriding in the sheet leaves the saved defaults alone.
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
+  await starts();
 });
 
 test("provider_keys_never_show_a_value", async ({ page }) => {
@@ -343,5 +349,5 @@ test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("radio", { name: "Large", exact: true })).toBeChecked();
-  await expect(sheet.getByRole("spinbutton", { name: "Lands after", exact: true })).toHaveValue("");
+  await expect(sheet.getByRole("radio", { name: "No limit" })).toBeChecked();
 });

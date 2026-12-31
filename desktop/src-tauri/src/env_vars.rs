@@ -138,9 +138,65 @@ pub fn app_account(name: &str) -> String {
     format!("env:{name}")
 }
 
-/// The secret store account of a version 1 sandbox file's secret variable.
+/// The secret store account of a variable that only `sandbox` has ([`OwnVar`]), and of a
+/// version 1 file's secret variable.
 pub fn sandbox_account(sandbox: &str, name: &str) -> String {
     format!("sandbox:{sandbox}:{name}")
+}
+
+/// A variable that the launch form gives to one sandbox only. Its value is kept in the
+/// secret store until the sandbox is deleted; files have its name alone
+/// ([`NewAgentReq::own_env`]).
+#[derive(Clone, PartialEq, Eq, Deserialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct OwnVar {
+    pub name: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for OwnVar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OwnVar({})", self.name)
+    }
+}
+
+/// Refuse a name or value a sandbox can't have, and a name that is there twice.
+pub fn check_own(vars: &[OwnVar]) -> Result<(), ApiError> {
+    let mut seen = BTreeSet::new();
+    for v in vars {
+        check_name(&v.name).map_err(conflict)?;
+        check_value(&v.name, &v.value).map_err(conflict)?;
+        if v.value.is_empty() {
+            return Err(conflict(format!("{} has no value", v.name)));
+        }
+        if !seen.insert(&v.name) {
+            return Err(conflict(format!("{} is there twice", v.name)));
+        }
+    }
+    Ok(())
+}
+
+/// The variables `names` that only `sandbox` has, with their values.
+pub fn own_vars(
+    store: &dyn SecretStore,
+    sandbox: &str,
+    names: &[String],
+) -> Result<Vec<OwnVar>, ApiError> {
+    names
+        .iter()
+        .map(|name| match store.get(&sandbox_account(sandbox, name)) {
+            Ok(Some(value)) if !value.is_empty() => Ok(OwnVar {
+                name: name.clone(),
+                value,
+            }),
+            Ok(_) => Err(conflict(format!(
+                "{name} of {sandbox} has no value in the secret store any more"
+            ))),
+            Err(e) => Err(conflict(format!(
+                "could not read {name} of {sandbox} from the secret store: {e}"
+            ))),
+        })
+        .collect()
 }
 
 // ── DTOs (names and plain values only) ─────────────────────────────────────
@@ -567,6 +623,8 @@ pub struct SandboxEnv {
     /// ([`crate::entry_store::tick`]). Rebuilding them from `entries` would
     /// lose a pick of an entry that became a default later.
     pub picks: EntryPicks,
+    /// The names of the variables that only it has ([`OwnVar`]).
+    pub own: Vec<String>,
     pub env_file: Option<String>,
     /// Why the env file could not be read, when it could not.
     pub env_file_error: Option<String>,
@@ -1217,12 +1275,14 @@ impl SandboxEnvStore {
     /// (while it was starting) are kept and stay pending: the sandbox did
     /// not get them. Anything else in the file was left by an earlier
     /// sandbox of the same name and is replaced (a version 1 file's
-    /// secret-store values removed).
+    /// secret-store values removed). The values of the variables that only it has
+    /// (`own`, by name in `req`) go to the secret store.
     pub fn record_created(
         &self,
         store: &dyn SecretStore,
         sandbox: &str,
         req: &NewAgentReq,
+        own: &[OwnVar],
         started_ms: u64,
     ) -> Result<(), ApiError> {
         let _g = self.guard();
@@ -1236,6 +1296,7 @@ impl SandboxEnvStore {
         };
         let failed: Vec<String> = v1_secret_names(&path)
             .into_iter()
+            .chain(old.request.iter().flat_map(|r| r.own_env.clone()))
             .filter(|n| store.remove(&sandbox_account(sandbox, n)).is_err())
             .collect();
         if !failed.is_empty() {
@@ -1243,6 +1304,11 @@ impl SandboxEnvStore {
                 "could not remove {} from the secret store",
                 failed.join(", ")
             )));
+        }
+        for v in own {
+            store
+                .set(&sandbox_account(sandbox, &v.name), &v.value)
+                .map_err(|e| conflict(format!("could not keep {}: {e}", v.name)))?;
         }
         let keep = old.pending && old.changed_ms >= started_ms;
         // Only picks saved after the start replace the request's (a later
@@ -1289,13 +1355,15 @@ impl SandboxEnvStore {
         self.save(sandbox, &file)
     }
 
-    /// Delete `sandbox`'s file (the sandbox is gone), and a version 1
-    /// file's secret-store values. Nothing to delete is fine.
+    /// Delete `sandbox`'s file (the sandbox is gone), and what the secret store has
+    /// for it alone. Nothing to delete is fine.
     pub fn forget(&self, store: &dyn SecretStore, sandbox: &str) -> Result<(), ApiError> {
         let _g = self.guard();
         let path = self.path(sandbox)?;
+        let own = self.load(sandbox).ok().and_then(|f| f.request);
         let failed: Vec<String> = v1_secret_names(&path)
             .into_iter()
+            .chain(own.into_iter().flat_map(|r| r.own_env))
             .filter(|n| store.remove(&sandbox_account(sandbox, n)).is_err())
             .collect();
         match std::fs::remove_file(&path) {
@@ -1337,6 +1405,7 @@ impl SandboxEnvStore {
             managed: false,
             entries: Vec::new(),
             picks: EntryPicks::default(),
+            own: Vec::new(),
             env_file: None,
             env_file_error: None,
             pending: false,
@@ -1409,6 +1478,7 @@ impl SandboxEnvStore {
             managed: true,
             entries,
             picks: file.picks,
+            own: file.request.map(|r| r.own_env).unwrap_or_default(),
             env_file: file.env_file.map(|p| p.display().to_string()),
             env_file_error,
             pending: file.pending,

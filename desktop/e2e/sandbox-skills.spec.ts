@@ -4,7 +4,7 @@
 // one restart dialog), the Sandboxes drawer's Skills tab (its own bar) and the
 // New sandbox sheet's Skills group, on the test-only IPC stub (stub-skills.ts).
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { chooseGets, getsBox, openScreen } from "./support/app";
 
 /** The ws screen's panel Skills section (the claude pane focused). */
 async function panelSkills(page: Page, flags: Record<string, unknown> = {}) {
@@ -138,14 +138,12 @@ test("the_new_sandbox_sheet_sends_its_skill_picks", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const picker = sheet.locator(".gets .skills nsb-skill-picker");
-  await expect(picker.locator(".gh")).toContainText("Skills 2 of 4");
-  await expect(box(picker, "release-notes")).toBeChecked();
-  await box(picker, "release-notes").click();
-  await box(picker, "k8s-debug").click();
-  await expect(picker.locator(".gh")).toContainText("Skills 2 of 4");
-  await sheet.getByRole("radio", { name: "Git repo" }).click();
-  await expect(sheet.locator(".cmdline")).toContainText("skills picked here");
+  const skills = getsBox(sheet, "Skills");
+  await expect(skills).toContainText("2 of 4");
+  await skills.getByRole("button", { name: "Leave out release-notes" }).click();
+  await expect(skills).toContainText("1 of 4");
+  await chooseGets(sheet, "Skills", "k8s-debug");
+  await expect(skills).toContainText("2 of 4");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);

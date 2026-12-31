@@ -73,18 +73,12 @@ export const MODEL_MAX = 128;
 
 /**
  * A model as written: no spaces or control characters. Any such model is
- * accepted (the catalog lags new models, and the TUI takes any model); one
- * missing from the agent's list only gets {@link modelNote}.
+ * accepted: the catalog lags new models, and the TUI takes any model.
  */
 export function modelError(v: string): string {
   if (/\s/.test(v)) return "No spaces";
   if (/[\x00-\x1f\x7f]/.test(v)) return "No control characters";
   return "";
-}
-
-/** The non-blocking note under Model for one not in the agent's list ("" otherwise). */
-export function modelNote(v: string, models: readonly string[]): string {
-  return v !== "" && models.length > 0 && !models.includes(v) && modelError(v) === "" ? "Not in this agent's model list. It's passed to the agent as written." : "";
 }
 
 /** A full Windows path: a drive (`C:\\` or `C:/`), a UNC share (`\\\\server\\share`) or `~\\…`. */
@@ -284,7 +278,7 @@ export const RULES = {
   folder: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
   /** An address, or a folder of this computer. */
   repository: { maxlength: GIT_ADDRESS_MAX, validate: repositoryError } satisfies FieldRules,
-  /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
+  /** Model for the agent: any model as written. */
   model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */
   project: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,

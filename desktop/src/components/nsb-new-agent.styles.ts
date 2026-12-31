@@ -9,15 +9,15 @@ export const newAgentStyles = css`
   ${barIconStyles}
   /*
    * At most the scrim's height (less a margin): the fields scroll inside, the
-   * header, /add line, errors and buttons stay in view. Never shorter than
-   * 520 px, the header + /add line + two capped errors + buttons + the
+   * header, errors and buttons stay in view. Never shorter than
+   * 520 px, the header + two capped errors + buttons + the
    * fields' 160 px floor: on a shorter window the scrim scrolls instead, so
    * nothing is clipped.
    */
   :host {
     display: flex;
     flex-direction: column;
-    width: 680px;
+    width: 720px;
     max-width: calc(100vw - 32px);
     max-height: max(calc(100% - 24px), 520px);
     background: var(--bg-surface);
@@ -58,59 +58,31 @@ export const newAgentStyles = css`
   header nsb-icon-button {
     margin-left: auto;
   }
-  /* "All agents (N)" / "Fewer agents": only when the catalog has more than four. */
-  header .more {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-left: auto;
-    border: 0;
-    background: transparent;
-    color: var(--text-muted);
-    font: 500 var(--fs-sm) var(--sans);
-    cursor: pointer;
-    padding: 4px 6px;
-  }
-  header .more:hover {
-    color: var(--text);
-  }
-  header .more + nsb-icon-button {
-    margin-left: 0;
-  }
   /* The form's groups, one below the other as in the web app: a label above each field, no lines between them. */
   .grp {
-    padding: 10px 24px;
+    padding: 11px 24px;
   }
   .grp:first-child {
     padding-top: 0;
   }
-  .grp.gets > div + div {
-    margin-top: 16px;
-  }
   .grp > h4 {
     margin: 0 0 8px;
-    font-size: var(--fs-sm);
-    font-weight: 600;
-  }
-  .grp > nsb-entry-picker {
-    margin-bottom: 8px;
+    font-size: var(--fs-md);
+    font-weight: 500;
   }
   .agents {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    margin-bottom: 10px;
-  }
-  .form > .agents {
-    margin-bottom: 0;
   }
   .ag {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: 4px 9px;
+    gap: 8px;
     min-width: 0;
-    padding: 10px 12px;
+    min-height: 44px;
+    padding: 7px 12px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: transparent;
@@ -133,20 +105,12 @@ export const newAgentStyles = css`
   .ag nsb-agent-icon {
     --agent-icon: 26px;
   }
-  .ag b,
-  .ag span {
+  .ag b {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .ag b {
     font-size: var(--fs-md);
-    font-weight: 600;
-  }
-  .ag span {
-    grid-column: 1 / -1;
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
+    font-weight: 400;
   }
   .form {
     display: grid;
@@ -158,10 +122,11 @@ export const newAgentStyles = css`
     display: none;
   }
   .form > label {
-    font-weight: 600;
+    font-size: var(--fs-md);
+    font-weight: 500;
   }
   .form > :not(label) + label {
-    margin-top: 12px;
+    margin-top: 14px;
   }
   /* A hand-rolled form grid: every kit control fills the field column (one
      width, one left and right edge), in every group. */
@@ -171,24 +136,9 @@ export const newAgentStyles = css`
   .form > nsb-select {
     width: 100%;
   }
-  /* Project: the field takes the column, Choose folder sits at its right end. */
-  .form > .pick {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    min-width: 0;
-  }
-  .pick nsb-select {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-  .pick nsb-button {
-    flex: none;
-  }
   .form > .help {
     margin: 0;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
   .form > .help.err {
@@ -199,70 +149,45 @@ export const newAgentStyles = css`
   }
   .grp > .help {
     margin: 0 0 8px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
-  /* Timeout: the number and its unit share the field column. */
-  .form > .unit {
-    display: flex;
-    align-items: flex-start;
+  /* Own time: hours and minutes beside each other. */
+  .time,
+  .ev {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+  .time nsb-text-field,
+  .ev nsb-text-field {
+    width: 100%;
     min-width: 0;
   }
-  .unit nsb-text-field {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
+  .ev {
+    margin-bottom: 8px;
   }
-  .unit nsb-select {
-    flex: none;
-    width: 120px;
+  .grp > .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
-  /* What the /add line leaves out: a line under the command, Copy still works. */
-  .cmdline .left-out {
-    clear: both;
-    margin: 4px 0 0;
-    font: var(--fs-xs) var(--sans);
-    color: var(--text-muted);
+  .grp > .file {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 0;
+    overflow-wrap: anywhere;
   }
-  .cmdline {
+  .file code {
+    font-family: var(--mono);
+  }
+  /* What is being done, above the buttons. */
+  .doing {
     flex: none;
     margin: 12px 24px 0;
-    padding: 10px 14px;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-sm);
-    font: var(--fs-xs)/1.45 var(--mono);
     color: var(--text-muted);
-    overflow-wrap: break-word;
-  }
-  .cmdline code {
-    font: inherit;
-  }
-  /* Wrap between tokens only, never inside one such as --use-env. */
-  .cmdline .tok {
-    white-space: nowrap;
-  }
-  /* Floats on the command's last line, like the sketch. */
-  .cmdline.note {
-    font-family: var(--sans);
-  }
-  .cmdline button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .cmdline button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    float: right;
-    margin-left: 10px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    padding: 0;
-    white-space: nowrap;
+    font-size: var(--fs-sm);
   }
   /* A long error scrolls in its own box (at most ~4 lines), so it never pushes the buttons away. */
   .error {
@@ -286,7 +211,13 @@ export const newAgentStyles = css`
     border-top: 1px solid var(--border);
     margin-top: 14px;
   }
-  footer .keys {
+  footer small {
+    align-self: center;
     margin-right: auto;
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+  footer small.err {
+    color: var(--err);
   }
 `;

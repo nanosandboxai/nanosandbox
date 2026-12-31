@@ -37,6 +37,7 @@ import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 import type { AgentOption } from "./bindings/AgentOption";
 import type { CreateCheck } from "./bindings/CreateCheck";
 import type { NewAgentReq } from "./bindings/NewAgentReq";
+import type { OwnVar } from "./bindings/OwnVar";
 import type { PaletteItem } from "./bindings/PaletteItem";
 import type { ProviderStatus } from "./bindings/ProviderStatus";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
@@ -487,13 +488,8 @@ export function agentsCatalog(): Promise<AgentOption[]> {
 }
 
 /** Validate and start creating an agent; resolves to its (loading) pane id. */
-export function agentCreate(req: NewAgentReq): Promise<number> {
-  return call<number>("agent_create", { req });
-}
-
-/** The `/add …` line equivalent to `req`. */
-export function agentAddCommand(req: NewAgentReq): Promise<string> {
-  return call<string>("agent_add_command", { req });
+export function agentCreate(req: NewAgentReq, own: readonly OwnVar[] = []): Promise<number> {
+  return call<number>("agent_create", { req, own });
 }
 
 /** Recent projects (`$NANOSB_HOME/desktop/recent.json`), most recent first. */

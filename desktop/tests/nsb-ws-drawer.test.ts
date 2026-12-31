@@ -58,6 +58,7 @@ const FILES: ChangedFile[] = [
 ];
 
 const ENV: SandboxEnv = {
+  own: [],
   sandbox: "claude-3cf31efa",
   entries: [
     { id: "00000000000000a1", kind: "secret", name: "GITHUB_TOKEN", variable: "GITHUB_TOKEN", value: null, default: true, ticked: true, missing: false },

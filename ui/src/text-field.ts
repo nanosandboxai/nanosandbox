@@ -271,6 +271,7 @@ export class NsbTextField extends KindField {
               class="reveal fr"
               type="button"
               aria-label=${this.revealed ? "Hide" : "Show"}
+              title=${this.revealed ? "Hide" : "Show"}
               aria-pressed=${String(this.revealed)}
               ?disabled=${disabled}
               @click=${() => (this.revealed = !this.revealed)}

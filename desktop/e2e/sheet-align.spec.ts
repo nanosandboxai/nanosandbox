@@ -1,5 +1,5 @@
-// Alignment (skill §3a) of the New sandbox sheet and the sandbox picker it
-// shares with the panel's Env sheet, at a wide and a narrow window: a
+// Alignment (skill §3a) of the New sandbox sheet and of the picker in
+// the panel's Env sheet, at a wide and a narrow window: a
 // control and the button beside it share one height and vertical centre;
 // a section's labels, titles and tables start on one left edge; its
 // controls and buttons end on one right edge. Compared on the drawn boxes
@@ -23,21 +23,21 @@ async function sheetBoxes(page: Page): Promise<Record<string, Box | null | (Box 
     const shell = document.querySelector("nsb-shell")?.shadowRoot;
     const root = shell?.querySelector("nsb-new-agent")?.shadowRoot;
     if (!root) throw new Error("no sheet");
-    const picker = root.querySelector("nsb-entry-picker")?.shadowRoot;
+    const gets = root.querySelector("nsb-launch-library")?.shadowRoot?.querySelector("nsb-gets")?.shadowRoot;
     return {
-      model: inner(root.querySelector("#model"), ".field"),
+      model: inner(root.querySelector("#model"), ".trigger"),
       project: inner(root.querySelector("#project"), ".trigger"),
       kind: box(root.querySelector("#works-with")),
       sources: box(root.querySelector("nsb-source-list")),
-      timeout: inner(root.querySelector("#timeout"), ".field"),
-      unit: inner(root.querySelector("#timeout-unit"), ".trigger"),
+      hours: inner(root.querySelector(".time .hours"), ".field"),
+      minutes: inner(root.querySelector(".time .minutes"), ".field"),
+      name: inner(root.querySelector(".ev-name"), ".field"),
+      value: inner(root.querySelector(".ev-value"), ".field"),
       titles: [...root.querySelectorAll(".grp > h4")].map((h) => box(h)),
       labels: [...root.querySelectorAll(".form:not([hidden]) > label")].map((l) => box(l)),
-      groupTitles: [...(picker?.querySelectorAll(".gh h4") ?? [])].map((h) => box(h)),
-      groupButtons: [...(picker?.querySelectorAll(".gh nsb-button") ?? [])].map((b) => inner(b, "button")),
-      tables: [...(picker?.querySelectorAll("table") ?? [])].map((t) => box(t)),
-      fileLabel: box(picker?.querySelector(".file .lab")),
-      fileButton: inner(picker?.querySelector(".file nsb-button"), "button")
+      boxes: [...(gets?.querySelectorAll("section") ?? [])].map((s) => box(s)),
+      boxTitles: [...(gets?.querySelectorAll("header b") ?? [])].map((t) => box(t)),
+      boxButtons: [...(gets?.querySelectorAll("header .choose") ?? [])].map((t) => inner(t, "button"))
     };
   });
 }
@@ -63,6 +63,8 @@ for (const width of [1180, 560]) {
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
     await sheet.getByRole("textbox", { name: "Task" }).fill("fix the tests");
 
+    await sheet.getByRole("radio", { name: "Own time" }).click();
+
     const b = await sheetBoxes(page);
     const model = one(b.model, "Model");
     const right = model.right;
@@ -75,28 +77,22 @@ for (const width of [1180, 560]) {
       near(line.right, right, `${what}, right edge`);
     }
 
-    // The picker: titles and tables on the section's left edge; New secret / New variable centred on their title, ending on the right edge.
-    for (const t of all(b.groupTitles, "picker titles")) near(t.left, left, "picker title, left edge");
-    for (const t of all(b.tables, "picker tables")) {
-      near(t.left, left, "picker table, left edge");
-      near(t.right, right, "picker table, right edge");
+    // What it gets: each box from edge to edge, its buttons centred on its title.
+    const boxTitles = all(b.boxTitles, "box titles");
+    for (const box of all(b.boxes, "boxes")) {
+      near(box.left, left, "box, left edge");
+      near(box.right, right, "box, right edge");
     }
-    const titles = all(b.groupTitles, "picker titles");
-    all(b.groupButtons, "New secret / New variable").forEach((btn, i) => {
-      near(btn.mid, titles[i].mid, "New … vs its title, centre");
-      near(btn.right, right, "New …, right edge");
-    });
-    near(one(b.fileButton, "Load .env file").mid, one(b.fileLabel, "Env file").mid, "Load .env file vs its label, centre");
-    near(one(b.fileButton, "Load .env file").right, right, "Load .env file, right edge");
-    near(one(b.fileLabel, "Env file").left, left, "Env file, left edge");
+    all(b.boxButtons, "Choose").forEach((btn, i) => near(btn.mid, boxTitles[i].mid, "Choose vs its title, centre"));
 
-    // Timeout and its unit share one height and centre and fill the field column.
-    const timeout = one(b.timeout, "Timeout");
-    const unit = one(b.unit, "Unit of the time");
-    near(unit.top, timeout.top, "unit vs Timeout, top");
-    near(unit.height, timeout.height, "unit vs Timeout, height");
-    near(timeout.left, model.left, "Timeout, left edge");
-    near(unit.right, right, "Timeout unit, right edge");
+    // Hours and minutes, and a variable's name and value, share one height and fill the column.
+    for (const [first, second] of [["hours", "minutes"], ["name", "value"]] as const) {
+      const [one1, two] = [one(b[first], first), one(b[second], second)];
+      near(two.top, one1.top, `${second} vs ${first}, top`);
+      near(two.height, one1.height, `${second} vs ${first}, height`);
+      near(one1.left, model.left, `${first}, left edge`);
+      near(two.right, right, `${second}, right edge`);
+    }
     // Every group title and label on one left edge.
     for (const t of [...all(b.titles, "group titles"), ...all(b.labels, "labels")]) near(t.left, left, "title / label, left edge");
   });

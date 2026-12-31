@@ -134,6 +134,8 @@ pub struct CreateRecord {
     /// folder holds its conversations and sign-ins, so it is never removed),
     /// with what was read of the clone the first try saved and removed.
     pub recreate: Option<RecreateRetry>,
+    /// The variables that only its sandbox gets ([`Workspace::keep_own`]).
+    pub own: Vec<crate::env_vars::OwnVar>,
 }
 
 /// What a Recreate knew of its pane's clone ([`CreateRecord::recreate`]).
@@ -1003,8 +1005,17 @@ impl Workspace {
                 req,
                 leftover: false,
                 recreate: None,
+                own: Vec::new(),
             },
         );
+    }
+
+    /// The values of the variables that only pane `id`'s sandbox gets: in memory until it is
+    /// created ([`crate::env_vars::SandboxEnvStore::record_created`] saves them then).
+    pub fn keep_own(&self, id: u32, own: Vec<crate::env_vars::OwnVar>) {
+        if let Some(r) = self.lock().create_requests.get_mut(&id) {
+            r.own = own;
+        }
     }
 
     /// Pane `id`'s old sandbox is gone and it is created again from `req`: a
@@ -1021,6 +1032,7 @@ impl Workspace {
                 req,
                 leftover: false,
                 recreate: Some(recreate),
+                own: Vec::new(),
             },
         );
     }
@@ -2494,7 +2506,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         Plan::ClearHistory => CommandOutcome::ClearHistory,
         Plan::AddAgent(req) => {
             let (req, note) = crate::new_agent::add_line_mode(*req);
-            super::agents::start_create(app, req)?;
+            super::agents::start_create(app, req, Vec::new())?;
             // Never quietly in place: say why (info).
             if let Some(note) = note {
                 super::app::notify(app, note);

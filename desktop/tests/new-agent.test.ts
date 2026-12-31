@@ -1,58 +1,29 @@
 import { describe, expect, it } from "vitest";
-import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
 import {
   BRANCH_PLACEHOLDER,
   NON_INTERACTIVE_HELP,
-  addLineLeavesOut,
-  addLineNote,
-  agentSubtitle,
   emptyRequest,
   folderHelp,
-  namePlaceholder,
+  NAME_PLACEHOLDER,
+  keepHelp,
+  landsAfter,
+  landsOptions,
+  landsValue,
+  modelOptions,
+  ownTime,
   permissionHelp,
   permissionOptions,
   projectOptions,
-  timeoutFromSecs,
-  timeoutToSecs,
-  timeoutUnits,
-  convertTimeout,
-  visibleAgents,
+  timeParts,
   workingIn
 } from "../src/new-agent";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
 
-function agent(name: string, provider: string | null, configured: string[] = []): AgentOption {
-  return {
-    name,
-    label: name,
-    provider,
-    providers: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"].map((key) => ({ key, configured: configured.includes(key) })),
-    models: [],
-    default_model: null,
-    cpus: 2,
-    memory_mb: 2048,
-    interactive_sign_in: true
-  };
-}
-
 describe("new agent sheet helpers", () => {
-  it("card_subtitles_follow_the_sketch", () => {
-    expect(agentSubtitle(agent("claude", "anthropic", ["CLAUDE_CODE_OAUTH_TOKEN"]))).toBe("anthropic · oauth set");
-    expect(agentSubtitle(agent("codex", "openai", ["OPENAI_API_KEY"]))).toBe("openai · key set");
-    expect(agentSubtitle(agent("goose", "openrouter"))).toBe("openrouter");
-    expect(agentSubtitle(agent("opencode", null))).toBe("multi-provider");
-  });
-
-  it("features_four_agents_until_all_are_asked_for", () => {
-    const cat = ["claude", "goose", "codex", "cursor", "opencode", "aider"].map((n) => agent(n, null));
-    expect(visibleAgents(cat, false).map((a) => a.name)).toEqual(["claude", "codex", "goose", "opencode"]);
-    expect(visibleAgents(cat, true)).toHaveLength(6);
-  });
-
   it("converts_fields", () => {
     expect(emptyRequest("claude")).toMatchObject({ agent: "claude", use_env: [], headless_prompt: null });
     expect(ago(0, 1)).toBeNull();
@@ -73,39 +44,31 @@ describe("new sandbox sheet wording and units", () => {
     expect(permissionHelp("allow-all")).toContain("without asking");
   });
 
-  it("timeout_converts_between_seconds_and_the_best_unit_both_ways", () => {
-    expect(timeoutFromSecs(null)).toEqual({ text: "", unit: "minutes" });
-    expect(timeoutFromSecs(900)).toEqual({ text: "15", unit: "minutes" });
-    expect(timeoutFromSecs(7200)).toEqual({ text: "2", unit: "hours" });
-    expect(timeoutFromSecs(5400)).toEqual({ text: "90", unit: "minutes" });
-    expect(timeoutFromSecs(90)).toEqual({ text: "90", unit: "seconds" });
-    expect(timeoutToSecs("15", "minutes")).toBe(900);
-    expect(timeoutToSecs("2", "hours")).toBe(7200);
-    expect(timeoutToSecs("90", "seconds")).toBe(90);
-    expect(timeoutToSecs(" ", "hours")).toBeNull();
-    expect(timeoutUnits().map((u) => u.value)).toEqual(["seconds", "minutes", "hours"]);
-    expect(timeoutToSecs("1.5", "hours")).toBe(5400);
-    expect(convertTimeout("90", "seconds", "minutes")).toBe("1.5");
-    expect(convertTimeout("7", "seconds", "hours")).toBeNull();
-    expect(convertTimeout("", "seconds", "hours")).toBe("");
+  it("lands_after_offers_no_limit_the_times_and_an_own_one", () => {
+    expect(landsOptions().map((o) => o.label)).toEqual(["No limit", "30 min", "1 h", "2 h", "4 h", "8 h", "Own time"]);
+    for (const { value } of landsOptions().filter((o) => o.value !== "own")) expect(landsValue(landsAfter(value))).toBe(value);
+    expect(landsAfter("1800")).toBe(1800);
+    expect(landsAfter("never")).toBeNull();
+    expect(landsValue(5400)).toBe("own");
+    expect(timeParts(5400)).toEqual({ hours: "1", minutes: "30" });
+    expect(timeParts(90)).toEqual({ hours: "0", minutes: "1.5" });
+    expect(ownTime({ hours: "1", minutes: "30" })).toBe(5400);
+    expect(ownTime({ hours: "", minutes: "5" })).toBe(300);
+    for (const none of [{ hours: "", minutes: " " }, { hours: "0", minutes: "0" }, { hours: "x", minutes: "1" }]) expect(ownTime(none)).toBeNull();
   });
 
-  it("the_add_line_note_names_what_it_leaves_out", () => {
-    const a = agent("claude", "anthropic");
-    const req = { ...emptyRequest("claude"), cpus: 2, memory_mb: 2048 };
-    expect(addLineLeavesOut(req, a)).toEqual([]);
-    expect(addLineNote([])).toBe("");
-    const more = { ...req, cpus: 4, memory_mb: 4096, picks: { picked: ["s1"], excluded: [] } };
-    expect(addLineLeavesOut(more, a)).toEqual(["size", "secrets & variables picked here"]);
-    expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): size, secrets & variables picked here");
-    // Skills picked or left out here are not in the line either.
-    expect(addLineLeavesOut({ ...req, skills: { picked: [], excluded: ["k1"] } }, a)).toEqual(["skills picked here"]);
-    expect(addLineLeavesOut({ ...req, mcp: { picked: ["m1"], excluded: [] } }, a)).toEqual(["MCP servers picked here"]);
+  it("the_model_is_the_agents_default_a_known_one_or_another", () => {
+    expect(modelOptions(["opus"]).map((o) => o.label)).toEqual(["The agent's default", "Another model", "opus"]);
+  });
+
+  it("says_what_is_kept", () => {
+    expect(keepHelp(true)).toContain("The next sandbox can go on");
+    expect(keepHelp(false)).toContain("are deleted with the sandbox");
   });
 
   it("names_branches_and_headless_in_plain_words", () => {
-    expect(BRANCH_PLACEHOLDER).toBe("new branch, named automatically");
-    expect(namePlaceholder("codex")).toBe("automatic (codex-…)");
+    expect(BRANCH_PLACEHOLDER).toBe("agent/fix-login");
+    expect(NAME_PLACEHOLDER).toBe("optional, like api-refactor");
     expect(NON_INTERACTIVE_HELP).toContain("needs a provider key");
   });
 });

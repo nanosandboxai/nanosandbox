@@ -1,7 +1,7 @@
 // Artifacts: the library page, a sandbox's section in its panel, the files of
 // a new sandbox, and files dropped on a terminal (their path, never an Enter).
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { chooseGets, getsBox, openScreen } from "./support/app";
 
 const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
 
@@ -103,12 +103,13 @@ test("a_file_dropped_on_the_terminal_types_its_path_without_enter", async ({ pag
 
 test("a_new_sandbox_takes_library_files_and_its_own", async ({ page }) => {
   await openScreen(page, "new");
-  const group = page.locator("nsb-artifact-picker");
-  await expect(group.getByRole("checkbox", { name: "Use style-guide.md" })).toHaveAttribute("aria-checked", "true");
-  await group.getByRole("checkbox", { name: "Use brand-logo.svg" }).click();
-  await expect(group).toContainText("2 of 3");
-  await group.getByRole("button", { name: "Upload" }).click();
-  await expect(group.locator(".own .it").first()).toContainText("only here");
-  await page.locator("nsb-new-agent").getByRole("radio", { name: "Git repo" }).click();
-  await expect(page.locator("nsb-new-agent")).toContainText("artifacts picked here");
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  const box = getsBox(sheet, "Artifacts");
+  await expect(box.getByRole("listitem")).toHaveText([/style-guide.md/]);
+  await chooseGets(sheet, "Artifacts", "brand-logo.svg");
+  await expect(box).toContainText("2 of 3");
+  // A file of this computer that only this sandbox gets.
+  await box.getByRole("button", { name: "Upload files for this sandbox" }).click();
+  await expect(box).toContainText("2 of 3, 1 only here");
+  await expect(box.getByRole("listitem").nth(2)).toContainText("only here");
 });

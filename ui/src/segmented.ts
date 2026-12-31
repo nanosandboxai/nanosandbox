@@ -18,7 +18,8 @@ export interface SegmentedOption {
 /**
  * `<nsb-segmented>`: 2–4 exclusive options as a radiogroup, set through
  * `.options`, `--nsb-control-width` wide (280 px) with the segments sharing
- * it equally; with the `fit` attribute as wide as its words. A sliding indicator sits under the selected item. ←/→ (and
+ * it equally; with the `fit` attribute as wide as its words; with `pills` each option is a
+ * button-sized pill of its own, on as many lines as it takes. A sliding indicator sits under the selected item. ←/→ (and
  * ↑/↓) move and select, wrapping and skipping disabled items; Home/End;
  * only the selected item is in the tab order. Fires `change` with
  * `{ value }`. `label` names the group. Form-associated (resets to its
@@ -120,6 +121,36 @@ export class NsbSegmented extends FormElement {
       .item[aria-disabled="true"] {
         opacity: var(--_disabled);
         cursor: default;
+      }
+      :host([pills]) {
+        display: flex;
+        width: auto;
+      }
+      :host([pills]) .group {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 0;
+        border: 0;
+        background: none;
+      }
+      :host([pills]) .ind {
+        display: none;
+      }
+      :host([pills]) .item {
+        flex: none;
+        height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-md);
+        font: 400 var(--_fs-md)/1 var(--_sans);
+        color: var(--_text);
+      }
+      :host([pills]) .item:hover {
+        border-color: var(--_border-strong);
+      }
+      :host([pills]) .item[aria-checked="true"] {
+        border-color: var(--_accent);
+        background: var(--_wash);
       }
       .item:focus {
         outline: none;

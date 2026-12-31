@@ -11,7 +11,7 @@ use crate::agents::ProtocolKiller;
 use crate::artifact_store::ArtifactPicks;
 use crate::commands::workspace::{emit, Workspace};
 use crate::entry_store::{self, EntryPicks};
-use crate::env_vars;
+use crate::env_vars::{self, OwnVar};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::git_project;
 use crate::home_volume::HomeChoice;
@@ -206,7 +206,13 @@ pub(crate) fn env_layers(app: &AppHandle, picks: &EntryPicks) -> Result<EnvLayer
 /// validation errors (unknown agent, missing credentials, …) are returned
 /// before any pane appears. Once created, the sandbox's picks, env file and
 /// request are saved ([`env_vars::SandboxEnvStore::record_created`]).
-pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
+pub fn start_create(
+    app: &AppHandle,
+    mut req: NewAgentReq,
+    own: Vec<OwnVar>,
+) -> Result<u32, ApiError> {
+    env_vars::check_own(&own)?;
+    req.own_env = own.iter().map(|v| v.name.clone()).collect();
     // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
@@ -214,7 +220,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     let named = req.name.is_some();
     let (req, folder) = with_folder(req, &ws)?;
     let (mut prepared, status, skills, mcp) =
-        prepare_create(app, &req, None).inspect_err(|_| {
+        prepare_create(app, &req, &own, None).inspect_err(|_| {
             let home = nanosb_host::supervisor::nanosb_home();
             if let Some(folder) = &folder {
                 crate::sources::unmade(&home, folder);
@@ -235,9 +241,10 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         })?;
     // Kept until the create succeeds: a failed create is retried from it.
     ws.keep_request(id, req.clone());
+    ws.keep_own(id, own.clone());
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, (skills, mcp), started_ms)
+        created(app, id, name, ok, (&req, &own), (skills, mcp), started_ms)
     })?;
     Ok(id)
 }
@@ -272,6 +279,7 @@ fn with_folder(
 fn prepare_create(
     app: &AppHandle,
     req: &NewAgentReq,
+    vars: &[OwnVar],
     own: Option<(u32, &str)>,
 ) -> Result<
     (
@@ -294,7 +302,7 @@ fn prepare_create(
             ));
         }
     }
-    let layers = env_layers(app, &req.picks)?;
+    let layers = env_layers(app, &req.picks)?.with_own(vars.to_vec());
     let panes = app.state::<Workspace>().snapshot().panes;
     let root = nanosb_host::supervisor::sandboxes_root();
     let prepared = {
@@ -365,7 +373,7 @@ fn created(
     id: u32,
     name: &str,
     ok: bool,
-    req: &NewAgentReq,
+    (req, own): (&NewAgentReq, &[OwnVar]),
     (skills, mcp): (
         sandbox_skills::SandboxSkills,
         crate::sandbox_mcp::SandboxMcp,
@@ -407,6 +415,7 @@ fn created(
         keys.secrets(),
         name,
         req,
+        own,
         started_ms,
     ) {
         super::app::notify(
@@ -501,12 +510,13 @@ pub fn retry_create(app: &AppHandle, id: u32, home: Option<HomeChoice>) -> Resul
         .into_iter()
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
+    let own = record.own;
     let mut req = retry_req(record.req, &sandbox, branch);
     if let Some(home) = home {
         req.home_volume = home;
     }
     let (mut prepared, status, skills, mcp) =
-        prepare_create(app, &req, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
+        prepare_create(app, &req, &own, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
     prepared.resume_branch = true;
     if record.leftover {
         let killer = ProtocolKiller::new(status.helper_socket.clone());
@@ -518,6 +528,7 @@ pub fn retry_create(app: &AppHandle, id: u32, home: Option<HomeChoice>) -> Resul
     }
     // The next Retry brings no answer: it goes by this one.
     ws.keep_request(id, req.clone());
+    ws.keep_own(id, own.clone());
     ws.set_status(
         id,
         crate::store::PaneStatus::Loading {
@@ -526,7 +537,7 @@ pub fn retry_create(app: &AppHandle, id: u32, home: Option<HomeChoice>) -> Resul
     );
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, (skills, mcp), started_ms)
+        created(app, id, name, ok, (&req, &own), (skills, mcp), started_ms)
     })
 }
 
@@ -708,19 +719,15 @@ pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError
     .await
 }
 
-/// Create an agent into a new pane (see [`start_create`]).
+/// Create an agent into a new pane (see [`start_create`]). `own`: the variables that only its
+/// sandbox gets.
 #[tauri::command]
-pub async fn agent_create(app: AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
-    blocking(move || start_create(&app, req)).await
-}
-
-/// The `/add …` line equivalent to the sheet's form, or a `Conflict` whose
-/// message is the note to show when the form has no single `/add` line
-/// (a value with spaces).
-#[tauri::command]
-pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
-    req.to_add_command()
-        .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
+pub async fn agent_create(
+    app: AppHandle,
+    req: NewAgentReq,
+    own: Vec<OwnVar>,
+) -> Result<u32, ApiError> {
+    blocking(move || start_create(&app, req, own)).await
 }
 
 /// Whether agent creation can find each key (the Environment page, app
@@ -797,7 +804,13 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
         // Rust; picks the stores can't resolve have their own message.
         let keys = app.state::<super::keys::Keys>().inner().clone();
         let store_problem = keys.store_problem();
+        // Its own variables are only names here: Create gets their values.
+        let own = req.own_env.iter().map(|name| OwnVar {
+            name: name.clone(),
+            value: "set".into(),
+        });
         let creds = env_layers(&app, &req.picks).ok().and_then(|layers| {
+            let layers = layers.with_own(own.collect());
             let lookup = keys.lookup();
             let status = keys.status();
             let source = |k: &str| match status.source(k) {

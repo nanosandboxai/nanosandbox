@@ -1697,8 +1697,7 @@ lose it at their next recreate (they are marked pending). Every result is a
 yet. Add one here and choose it for a sandbox, or make it a default for
 all." (or "No variables yet. …").
 
-**Choosing per sandbox.** The New sandbox sheet's **Secrets & variables** row
-and the sandbox panel's Env sheet are one picker (`nsb-entry-picker`) with
+**Choosing per sandbox.** The launch form chooses entries in [What it gets](#what-it-gets). The sandbox panel's Env sheet has a picker (`nsb-entry-picker`) with
 two groups, **Secrets** and **Environment**, each table under a heading row
 (Name · Variable · Value): every entry as a row with a checkbox, Name,
 Variable and the value (Variable and value in mono, a secret masked),
@@ -1709,11 +1708,7 @@ Variable and says "Replaces <name> for this sandbox" under it; unticking a
 default excludes it for this sandbox. *New secret* / *New variable* open the
 store dialog and tick the new entry. The **Env file** row under the groups
 (label and help on the left, *Load .env file* / *Remove* at its right end)
-sets the sandbox's env file (read when it starts). The sheet's fields
-scroll inside it; its header, the `/add` line, any error (a long one
-scrolls in its own box) and Cancel / Create stay in view. The fields never
-get shorter than 160 px: on a window too short for that, the sheet stops
-shrinking and the window behind it scrolls instead. The sheet's Create sends the
+sets the sandbox's env file (read when it starts). The launch form sends the
 picks (`NewAgentReq.picks`, entry ids). The sheet has no field for
 `--use-env` key names (its *From this computer's environment* group was
 removed); `NewAgentReq.use_env` is unchanged. Names reach a create without
@@ -3685,10 +3680,9 @@ sandbox starts with is saved:
 New sandbox opens **Launch an agent** (`nsb-new-agent`): the fields of the web app's launch form, in its order and words, a label above
 each, and what only this computer has beside them. Top to bottom, as Tab goes: **Project**, **Works with** (folders or Git
 repositories; with a repository also the name of the sandbox's branch), **Name**, **Agent**, **Model**, **Mode**, **Task** (*Non-interactive*) or
-**Permissions** (*Interactive*), **Size**, **Lands after**, **What it gets** (Skills, MCP servers, Artifacts) and **Secrets &
-variables**. The fields scroll inside the sheet; the header, the `/add` line, the error box and the buttons stay in view. ⌘↵ launches, Esc
-closes. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Model, Branch,
-Task, Name) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
+**Permissions** (*Interactive*), **Keep the files?**, **Size**, **Lands after**, **What it gets** and **Only for this sandbox**. The fields scroll
+inside the sheet; the header, the error box and the buttons stay in view, and never get shorter than 160 px: on a window too short for that, the
+window behind the sheet scrolls. ⌘↵ launches, Esc closes. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Branch, Task) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
 value back.
 
 **Project** is one choice (`projectOptions`): *No project*, which is always there, the projects by name, and *New project*, which opens the
@@ -3717,7 +3711,7 @@ several repositories. Everything after it is the same as for a folder that holds
 repositories. One that is gone from its place is an error, never left out: its clone may have the only copy of the work.
 
 **The start branch.** Each ticked repository starts from its default branch (a folder's: the one that is checked out), or from the one
-chosen under *Start branch* (`RepositoryPick.branch`, `BranchStrategy::From`). *Changes* compares with that branch and a pull request goes to it.
+chosen in its row (*From main*) (`RepositoryPick.branch`, `BranchStrategy::From`). *Changes* compares with that branch and a pull request goes to it.
 A recreated sandbox goes on from its saved work, not from the start branch. Two sandboxes can't be on one branch of one
 repository, also when one of them has it beside others (`check_branch`).
 
@@ -3783,29 +3777,26 @@ repository in <folder> — the sandbox works in the folder directly".
 #### Fields
 
 - **Name** (optional, `NewAgentReq.name`, `/add --name`): blank names the
-  sandbox `<agent>-<8 hex>` (the placeholder says "automatic (claude-…)");
+  sandbox `<agent>-<8 hex>` (the placeholder says "optional, like api-refactor");
   a typed name follows the name rule (`RULES.name` / `validation::name`) and
   one in use shows "A sandbox named <name> already exists" under the field
   (from `agent_check`).
 - **Size** starts at Settings → Sandboxes, else *Small*, for every agent. A size
   picked in this sheet stays when the agent changes.
-- **Lands after** (the timeout): a number with a unit (*seconds* / *minutes* / *hours*;
-  placeholder "No limit" = none). The request still sends seconds
-  (`timeout_secs`); a saved default shows in the largest unit it is a whole
-  number of (7200 → 2 hours, 90 → 90 seconds). Another unit keeps the same
-  time when it converts exactly (90 seconds → 1.5 minutes, `convertTimeout`),
-  else the number stays and the unit is what changes. Seconds take the
-  timeout's rule (integer ≥ 1); minutes and hours take a decimal that comes
-  to whole seconds, at least 1 second, the maximum in that unit
-  (`RULES.timeoutIn`, `wholeSecondsError`; Rust checks the seconds).
+- **Model**: *The agent's default* (the request has none), *Another model* (its name is typed, `RULES.model`), or one that is known for the
+  agent (`modelOptions`). A default saved in Settings is chosen when the form opens.
+- **Lands after** (the timeout, `timeout_secs`): *No limit*, one of five times, or *Own time* in hours and minutes (`landsOptions`, `ownTime`),
+  which starts from the time that was chosen. A saved default that is none of the times shows as an own one.
+- **Keep the files?** says whether the next sandbox goes on with this one's tools and conversations ([the project's home](#the-projects-home)):
+  *Yes* sends `home_volume` `copy`, *No* sends `off`. It is asked with a project, or with one folder or repository; nothing else has a next sandbox.
 - **Permissions** in plain words, with one line of help for the selected
   level: *Ask first* (`default`), *Accept edits* (`accept-edits`), *Allow
   everything* (`allow-all`). A non-interactive run always allows everything (`Permissions::effective(auto_mode)`; `prepare` also sets
-  `AllowAll` when none is picked), so the field is not shown, the request sends no level (the `/add` line has no `--permissions`), and the
+  `AllowAll` when none is picked), so the field is not shown, the request sends no level, and the
   choice comes back with *Interactive*.
 - **Mode → Non-interactive** (`--prompt`) says under it that nobody is asked and that it needs a provider key. Its output shows in the pane
   as a read-only log.
-- **Branch** (Git repo) placeholder: "new branch, named automatically".
+- **Name of the new branch** (Git repositories), one name for all of them; without one it is named after the sandbox.
 - **Project** starts empty when Settings → Sandboxes → Project is *Ask*
   (the shell passes no project, and the sheet's own fallback to the most
   recent project honours it too).
@@ -3828,17 +3819,35 @@ repository in <folder> — the sandbox works in the folder directly".
   says so (`commands::agents::retry_refusal`). A request handed to the
   sheet with names would still send them, its unfound names listed above
   the buttons.
-- **The `/add` line** stays copyable when the form holds something `/add` has
-  no flag for, and a line under it names what is left out: a size
-  other than the agent's own, and secrets & variables picked (or left out)
-  here ("Not in the /add line (no flag for it): size"). A form with
-  no `/add` line at all (a git repository as a folder, a value with spaces) shows none.
+
+#### What it gets
+
+`nsb-gets` draws a box for each kind: Skills, MCP servers, Secrets & variables and Artifacts, with how many of them are chosen, the chosen ones
+(a click edits one, the cross leaves it out) and **Choose**. That opens a drawer with all of them, where nothing counts before **Use these**. It only draws
+(`src/gets.ts` has its types and rules) and tells what the user did with `nsb-gets`. `nsb-launch-library` fills it from the stores of this
+computer, and has the dialogs to make, import and edit an entry. What is made from the form is chosen at once.
+
+- One entry for each variable: ticking another one replaces it, and the drawer says which.
+- A secret without a value can't be chosen; its value is never shown.
+- A chosen remote server is checked, and its tag has *Connect*, *Reconnect*, *Add token* or *Try again* while it needs that. Launch doesn't wait
+  for it: afterwards one notification names the servers that still need something.
+- *Upload* takes files only for this sandbox (*only here*). One that can't be put into a sandbox keeps Launch off until it is left out.
+- An agent that takes no skills or MCP servers says so in the box.
+- With a project, all of it starts as in the project's last sandbox (`project_setup_get`), until something is changed by hand.
+
+#### Only for this sandbox
+
+Variables that are in no store: a name and a value in each row; lines of a `.env` file can be pasted at once (`src/own-vars.ts`). The request has
+only the names (`NewAgentReq.own_env`), so no file and no log has a value. The values travel beside it (`agent_create`'s `own`), stay in memory until the
+sandbox is there, and are then in the encrypted secret store as `sandbox:<sandbox>:<NAME>` (`env_vars::record_created`). Start, Restart,
+Recreate and Retry use them; deleting the sandbox deletes them. They go before every other variable but the ones that the app itself sets for the agent, and count when Launch checks for a
+provider key. The Env sheet names them, without their values. *Load .env file* keeps a file's path instead, which is read each time the sandbox starts.
 
 #### The project's home
 
 A new sandbox of a project gets the project's [home volume](decisions/shared-volumes.md#home-volumes), which only one sandbox can
-write to. The form does not ask about it: it sends `NewAgentReq.home_volume` `copy`, which is the home itself while it is free, and a copy
-of it while another sandbox uses it. A sandbox without a project has none (`off`). A request saved without the field reads as `auto`, which
+write to. *Keep the files?* in the form decides: *Yes* sends `NewAgentReq.home_volume` `copy`, which is the home itself while it is free, and a copy
+of it while another sandbox uses it; *No* sends `off`, an empty home that ends with the sandbox. A request saved without the field reads as `auto`, which
 asks. `agent_check` says what a create would get (`CreateCheck.home`, `home_volume::check`; nothing is made).
 
 The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
@@ -4801,8 +4810,7 @@ acknowledges first and stops later), and a real VM in
 
 Files the user keeps for sandboxes: a style guide, test data, a logo. Nothing
 leaves this computer. (`artifact_store.rs`, `sandbox_artifacts.rs`; the UI in
-`nsb-artifacts`, `nsb-artifact-dialog`, `nsb-artifact-picker` and
-`nsb-sandbox-artifacts`.)
+`nsb-artifacts`, `nsb-artifact-dialog` and `nsb-sandbox-artifacts`.)
 
 - **Library** (the Artifacts page): `settings.json` `artifacts.entries` and the
   content in `$NANOSB_HOME/desktop/artifacts/<id>/content`, at most 100 MB a

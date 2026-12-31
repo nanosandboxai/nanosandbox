@@ -1,20 +1,17 @@
-// The Artifacts screens on the Vitest IPC stub: the library page, a
-// sandbox's section in the panel, and the New sandbox group.
+// The Artifacts screens on the Vitest IPC stub: the library page and a
+// sandbox's section in the panel.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ArtifactEntry } from "../src/ipc/bindings/ArtifactEntry";
-import type { ArtifactPicks } from "../src/ipc/bindings/ArtifactPicks";
 import type { ArtifactRow } from "../src/ipc/bindings/ArtifactRow";
 import type { SandboxArtifact } from "../src/ipc/bindings/SandboxArtifact";
 import type { Confirm } from "../src/components/confirm-dialog";
 import { announceArtifactsChanged } from "../src/artifacts-sync";
-import { noArtifacts } from "../src/artifacts";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 
 const { noticeStore } = await import("../src/notices");
 await import("../src/components/nsb-artifacts");
 await import("../src/components/nsb-sandbox-artifacts");
-await import("../src/components/nsb-artifact-picker");
 
 function entry(id: string, name: string, given: ArtifactEntry["given"] = { to: "all" }): ArtifactEntry {
   return { id, name, size: 1000, content_hash: `h-${id}`, given, changed_ms: 0 };
@@ -29,7 +26,7 @@ async function settle(el: HTMLElement & { updateComplete: Promise<unknown> }): P
   }
 }
 
-async function mount<K extends "nsb-artifacts" | "nsb-sandbox-artifacts" | "nsb-artifact-picker">(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}): Promise<HTMLElementTagNameMap[K]> {
+async function mount<K extends "nsb-artifacts" | "nsb-sandbox-artifacts">(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}): Promise<HTMLElementTagNameMap[K]> {
   const el = Object.assign(document.createElement(tag), props);
   document.body.append(el);
   await settle(el);
@@ -160,34 +157,5 @@ describe("nsb-sandbox-artifacts", () => {
     await settle(el);
     expect(upload().hasAttribute("icon-only")).toBe(true);
     expect(text(upload())).toBe("");
-  });
-});
-
-describe("nsb-artifact-picker", () => {
-  it("ticks_what_the_sandbox_starts_with_and_a_change_leaves_as_picks", async () => {
-    stubIpc({ artifacts_list: () => [row(entry("a", "guide.md")), row(entry("b", "logo.svg", { to: "picked" }))] });
-    const el = await mount("nsb-artifact-picker", { picks: noArtifacts() });
-    const boxes = [...el.shadowRoot!.querySelectorAll<HTMLElement & { checked: boolean }>("nsb-checkbox")];
-    expect(boxes.map((b) => b.checked)).toEqual([true, false]);
-    const sent: ArtifactPicks[] = [];
-    el.addEventListener("change", (e) => sent.push((e as CustomEvent<ArtifactPicks>).detail));
-    boxes[0].checked = false;
-    boxes[0].dispatchEvent(new CustomEvent("change", { bubbles: true, composed: true }));
-    expect(sent).toEqual([{ picked: [], excluded: ["a"], files: [] }]);
-  });
-
-  it("a_file_that_cannot_be_used_is_a_problem_until_it_is_left_out", async () => {
-    stubIpc({ artifacts_list: () => [], artifacts_check: (a) => (a.paths as string[]).map((path) => ({ path, name: "big.iso", size: 9e9, problem: "Larger than 100 MB" })) });
-    const told: string[] = [];
-    const el = document.createElement("nsb-artifact-picker");
-    el.addEventListener("problem", (e) => told.push((e as CustomEvent<string>).detail));
-    el.picks = { ...noArtifacts(), files: ["/x/big.iso"] };
-    document.body.append(el);
-    await settle(el);
-    expect(told).toEqual(["Leave out big.iso under Artifacts: it can't be put into a sandbox."]);
-    expect(text(el.shadowRoot!.querySelector("[role=alert]"))).toBe("Larger than 100 MB");
-    icon(el, "Leave out big.iso")!.click();
-    await settle(el);
-    expect(told[1]).toBe("");
   });
 });

@@ -2,7 +2,7 @@
 // action failure is one toast at the bottom right, above the status bar, and
 // an entry in the bell; a runtime refusal is worded plainly with its action.
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, typeModel } from "./support/app";
 
 const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
 
@@ -83,8 +83,7 @@ test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ pag
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // A provider/model the stub fails with a full disk (a model passes the Model rule).
-  await sheet.getByRole("combobox", { name: "Model" }).fill("stub/full-disk");
-  await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
+  await typeModel(sheet, "stub/full-disk");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   const alert = sheet.getByRole("alert");
   await expect(alert).toHaveText("Not enough disk space to start a sandbox. 785 MB free, 2 GB needed.");

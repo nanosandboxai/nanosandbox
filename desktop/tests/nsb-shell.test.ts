@@ -82,7 +82,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     paneChangedFiles: async () => [],
     agentsCatalog: async () => [],
-    agentAddCommand: async () => "/add claude",
     projectStatus: async () => "git, clean",
     envKeys: async () => [],
     paletteComplete: async () => [],

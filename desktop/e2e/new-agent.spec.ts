@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addSource, capture, openScreen, pickProject, posixPage } from "./support/app";
+import { addSource, capture, chooseGets, getsBox, openScreen, pickProject, posixPage, typeModel } from "./support/app";
 import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
@@ -7,14 +7,10 @@ test("submit_shows_loading_pane", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
-  // The sheet starts in the most recent project, in its folder: no /add line says that.
+  // The sheet starts in the most recent project, in its folder.
   await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
-  await expect(sheet.locator(".cmdline")).toHaveCount(0);
-  // A clone has one. `~` is expanded: the shared parser needs an absolute --project.
   await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  await expect(sheet.locator(".cmdline")).toContainText("$ /add claude --model claude-opus-4 --project /Users/me/devdone-labs/nanosandbox");
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5");
 
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
@@ -69,18 +65,15 @@ test("show_log_expands_the_boot_log_of_a_starting_pane", async ({ page }) => {
   await expect(pane.getByRole("log", { name: "Boot log" })).toHaveCount(0);
 });
 
-test("a_value_with_spaces_shows_no_broken_line", async ({ page }) => {
+test("a_branch_has_no_spaces", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await addSource(sheet, "Git repositories", "/Users/me/app");
-  await expect(sheet.locator(".cmdline")).toBeVisible();
-  // A branch can't hold a space (the field leaves it out); a repository's path can.
-  await sheet.getByLabel("Name of its branch").fill("my branch");
-  await expect(sheet.getByLabel("Name of its branch")).toHaveValue("mybranch");
-  await sheet.getByRole("button", { name: "Remove app" }).click();
   await addSource(sheet, "Git repositories", "/Users/me/my project");
-  await expect(sheet.locator(".cmdline")).toHaveCount(0);
+  await sheet.getByLabel("Name of the new branch").fill("my branch");
+  await expect(sheet.getByLabel("Name of the new branch")).toHaveValue("mybranch");
+  await sheet.getByRole("button", { name: "Remove my project" }).click();
+  await expect(sheet.getByLabel("Name of the new branch")).toHaveCount(0);
 });
 
 test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
@@ -103,53 +96,41 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-source-list, .form > nsb-text-field, .form > nsb-segmented, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-source-list, .form > nsb-text-field, .form > nsb-segmented, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Project, Works with (the switch and its list), Name, Model, Mode, Permissions, Size, Lands after (number + unit).
-  expect(boxes).toHaveLength(9);
+  // Project, Works with (the switch and its list), Name, Model, Mode, Permissions, Keep the files?, Size, Lands after.
+  expect(boxes).toHaveLength(10);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
   }
 });
 
-// The Model field is the kit combobox: a themed list at least the field's
-// width with whole names (the native datalist cut them to "claude-"), typing
-// filters, ↓ + Enter picks, Esc closes the list before the sheet.
-test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
-  await page.setViewportSize({ width: 1180, height: 720 });
+// The agent's default, another one by its name, then the known ones, each with its whole name.
+test("the_model_is_the_agents_default_a_known_one_or_another", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const model = sheet.getByRole("combobox", { name: "Model" });
-  await expect(model).toHaveValue("claude-opus-4");
+  await expect(model).toContainText("The agent's default");
   await model.click();
-  const list = sheet.getByRole("listbox", { name: "Model" });
-  await expect(list.getByRole("option")).toHaveText(["claude-opus-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]);
-  const fit = await list.evaluate((l) => {
-    // Layout widths (offsetWidth): the list scales in while it opens.
-    const field = (l.getRootNode() as ShadowRoot).querySelector<HTMLElement>(".field");
-    const cut = [...l.querySelectorAll<HTMLElement>(".lbl")].filter((x) => x.scrollWidth > x.clientWidth).length;
-    return { list: (l as HTMLElement).offsetWidth, field: field?.offsetWidth ?? 0, cut };
-  });
-  expect(fit.cut).toBe(0);
-  expect(fit.list).toBeGreaterThanOrEqual(fit.field);
+  await expect(sheet.getByRole("option")).toHaveText(["The agent's default", "Another model", "claude-opus-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]);
   // Esc closes the list, not the sheet.
   await page.keyboard.press("Escape");
-  await expect(list).toBeHidden();
+  await expect(sheet.getByRole("option")).toHaveCount(0);
   await expect(sheet).toBeVisible();
-
-  await model.fill("2025");
-  await expect(list.getByRole("option")).toHaveText(["claude-sonnet-4-5-20250929"]);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect(model).toHaveValue("claude-sonnet-4-5-20250929");
-  // With the list closed, Esc closes the sheet.
-  await page.keyboard.press("Escape");
+  await model.click();
+  await sheet.getByRole("option", { name: "claude-sonnet-4-5", exact: true }).click();
+  await expect(model).toContainText("claude-sonnet-4-5");
+  await expect(sheet.getByRole("textbox", { name: "Name of the model" })).toHaveCount(0);
+  await typeModel(sheet, "claude-next-9");
+  await expect(model).toContainText("Another model");
+  await sheet.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0]?.model)).toBe("claude-next-9");
 });
 
 test("a_sandbox_starts_with_the_ticked_folders", async ({ page }) => {
@@ -161,7 +142,7 @@ test("a_sandbox_starts_with_the_ticked_folders", async ({ page }) => {
   const box = (name: string) => list.getByRole("checkbox", { name, exact: true });
   // The one folder of a project is ticked.
   await expect(box("nanosandbox")).toBeChecked();
-  await expect(sheet.getByLabel("Name of its branch")).toHaveCount(0);
+  await expect(sheet.getByLabel("Name of the new branch")).toHaveCount(0);
   // Of several, the ones of its last sandbox are.
   await pickProject(sheet, "web-shop");
   await expect(box("webshop-api")).toBeChecked();
@@ -235,8 +216,6 @@ test("no_project_is_always_a_choice", async ({ page }) => {
   await sheet.getByRole("option", { name: "No project" }).click();
   await expect(sheet.locator("nsb-source-list[pick]").getByRole("listitem")).toHaveCount(0);
   await expect(sheet.locator(".help.sources")).toContainText("or none to start empty");
-  await expect(sheet.locator(".cmdline")).toContainText("/add claude");
-  await expect(sheet.locator(".cmdline")).not.toContainText("--project");
   await expect(launch).toBeEnabled();
   await capture(page, "new-empty-app");
   // With a task it runs by itself, just as well.
@@ -245,39 +224,31 @@ test("no_project_is_always_a_choice", async ({ page }) => {
   await sheet.getByRole("textbox", { name: "Task" }).fill("Write a haiku");
   await page.keyboard.press("Tab");
   await expect(launch).toBeEnabled();
-  await expect(sheet.locator(".cmdline")).toContainText("haiku");
 });
 
-test("the_timeout_blocks_letters_and_shows_the_range", async ({ page }) => {
+test("an_own_time_is_hours_and_minutes", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const create = sheet.getByRole("button", { name: /Launch/ });
-  await expect(create).toBeEnabled();
-  const timeout = sheet.getByRole("spinbutton", { name: "Lands after", exact: true });
+  const launch = sheet.getByRole("button", { name: "Launch", exact: true });
+  const lands = sheet.getByRole("radiogroup", { name: "Lands after" });
+  await expect(lands.getByRole("radio")).toHaveText(["No limit", "30 min", "1 h", "2 h", "4 h", "8 h", "Own time"]);
+  await expect(lands.getByRole("radio", { name: "No limit" })).toBeChecked();
+  await expect(sheet.getByRole("spinbutton")).toHaveCount(0);
+  await lands.getByRole("radio", { name: "Own time" }).click();
+  const [hours, minutes] = ["Hours", "Minutes"].map((name) => sheet.getByRole("spinbutton", { name }));
   // Letters never get in.
-  await timeout.pressSequentially("ab");
-  await expect(timeout).toHaveValue("");
-  // 0: the range shows once left, Create is off.
-  await timeout.fill("0");
-  await timeout.press("Tab");
-  await expect(sheet.locator("nsb-text-field#timeout")).toContainText("Use at least 1 second");
-  await expect(timeout).toHaveAttribute("aria-invalid", "true");
-  await expect(create).toBeDisabled();
-  await timeout.fill("4");
-  await expect(create).toBeEnabled();
-  await expect(sheet.locator("nsb-text-field#timeout")).not.toContainText("Use at least");
-  // A model outside the agent's list is passed as written, with a note.
-  const model = sheet.getByRole("combobox", { name: "Model" });
-  await model.fill("claude-next-9");
-  await model.press("Tab");
-  await expect(sheet.locator("nsb-combobox#model")).toContainText("Not in this agent's model list. It's passed to the agent as written.");
-  await expect(create).toBeEnabled();
-  // A branch never gets a space.
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  const branch = sheet.getByRole("textbox", { name: "Name of its branch" });
-  await branch.pressSequentially("feat x");
-  await expect(branch).toHaveValue("featx");
+  await hours.fill("");
+  await hours.pressSequentially("ab");
+  await expect(hours).toHaveValue("");
+  await minutes.fill("");
+  await expect(sheet.getByRole("alert")).toContainText("Type hours, minutes, or both");
+  await expect(launch).toBeDisabled();
+  await minutes.fill("45");
+  await expect(launch).toBeEnabled();
+  await launch.click();
+  await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0]?.timeout_secs)).toBe(2700);
 });
 
 // A create that failed (here after its supervisor came up) is retried in
@@ -287,8 +258,7 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await sheet.getByRole("combobox", { name: "Model" }).fill("stub/fail-once");
-  await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
+  await typeModel(sheet, "stub/fail-once");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const pane = page.locator('nsb-pane[aria-label^="claude"]');
@@ -302,57 +272,63 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   expect(await page.evaluate(() => window.__NSB_RETRIES__)).toHaveLength(1);
 });
 
-// The sheet's Environment row is the sandbox picker: defaults start ticked,
-// a stored secret is picked, a default left out, New variable adds an entry
-// to Environment and ticks it; Create sends the picks (ids only, never a
-// value) and the panel's Env sheet shows what the new sandbox uses.
+// "What it gets", as in the web app: a box for each kind with the chosen ones; Choose has all of
+// them, and nothing in its drawer counts before "Use these". What is made from here is chosen.
+// Create sends the picks (ids only, never a value), and the panel's Env sheet shows them.
 test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const picker = sheet.locator("nsb-entry-picker");
-  await expect(picker.locator(".group.secret .gh")).toContainText("Secrets 1 of 3");
-  await expect(picker.locator(".group.env .gh")).toContainText("Environment 2 of 3");
-  const box = (name: string) => picker.getByRole("checkbox", { name: new RegExp(`^Use ${name} `) });
-  await expect(box("GITHUB_TOKEN")).toBeChecked();
-  await expect(box("work-openai")).not.toBeChecked();
-  // A secret's value is never on the page.
-  await expect(picker.locator('tr[data-id="00000000000000a2"] td.value')).toHaveText("••••••••");
-  await expect(picker.locator('tr[data-id="00000000000000a3"] td.value')).toHaveText("Value missing");
-  await box("work-openai").click();
-  await expect(box("work-openai")).toBeChecked();
-  // The other key for that variable: it replaces work-openai here.
-  await box("personal-openai").click();
-  await expect(box("work-openai")).not.toBeChecked();
-  await expect(picker.locator(".hint")).toHaveText("Replaces work-openai for this sandbox");
-  await box("work-openai").click();
-  await box("NODE_ENV").click();
-  await expect(box("NODE_ENV")).not.toBeChecked();
-  // New variable: the store dialog adds it to Environment and ticks it here.
-  await picker.getByRole("button", { name: "New variable" }).click();
-  const dialog = picker.locator("nsb-store-dialog");
-  await expect(page.getByRole("dialog", { name: "Add variable" })).toBeVisible();
+  const box = getsBox(sheet, "Secrets & variables");
+  const chosen = box.getByRole("listitem");
+  await expect(box).toContainText("3 of 6");
+  await expect(chosen).toHaveText([/GITHUB_TOKEN.*secret/s, /NODE_ENV/, /HTTP_PROXY/]);
+  const drawer = sheet.locator("nsb-gets nsb-sheet");
+  const open = sheet.getByRole("dialog", { name: "Secrets & variables for this sandbox" });
+  const choose = () => sheet.getByRole("button", { name: "Choose Secrets & variables" }).click();
+  const tick = (name: string) => drawer.getByRole("checkbox", { name: `Use ${name}`, exact: true });
+  await choose();
+  await capture(page, "new-choose-app");
+  // One without a value can't be chosen; a value is never on the page.
+  await expect(tick("personal-openai")).toBeDisabled();
+  await expect(drawer).toContainText("It has no value any more. Edit it to set one.");
+  await expect(drawer).not.toContainText("development");
+  await tick("work-openai").click();
+  await expect(drawer).toContainText("4 of 6 selected");
+  // Cancel, and Esc, leave it as it was; Esc closes only the drawer.
+  await drawer.getByRole("button", { name: "Cancel" }).click();
+  await expect(open).toBeHidden();
+  await expect(box).toContainText("3 of 6");
+  await choose();
+  await expect(tick("work-openai")).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await chooseGets(sheet, "Secrets & variables", "work-openai");
+  await box.getByRole("button", { name: "Leave out NODE_ENV" }).click();
+  await expect(chosen).toHaveText([/GITHUB_TOKEN/, /work-openai/, /HTTP_PROXY/]);
+  // A new one: a secret or a variable, and it is chosen here.
+  await box.getByRole("button", { name: "New", exact: false }).click();
+  const dialog = sheet.locator("nsb-store-dialog");
+  await dialog.getByRole("radio", { name: "Variable" }).click();
   await dialog.getByLabel("Name", { exact: true }).fill("FEATURE_FLAG");
   await dialog.getByLabel("Value", { exact: true }).fill("on");
   await dialog.locator("nsb-button", { hasText: "Add variable" }).click();
-  await expect(page.getByRole("dialog", { name: "Add variable" })).toBeHidden();
-  await expect(sheet).toBeVisible();
-  await expect(box("FEATURE_FLAG")).toBeChecked();
-  await picker.getByRole("button", { name: "Load .env file" }).click();
-  await expect(picker.locator(".file")).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
+  await expect(box).toContainText("4 of 7");
+  await expect(chosen.filter({ hasText: "FEATURE_FLAG" })).toHaveCount(1);
+  await sheet.getByRole("button", { name: "Load .env file" }).click();
+  await expect(sheet.locator(".grp.own .file")).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);
-  const added = await page.evaluate(() => (window.__NSB_STORE_SAVES__ ?? []).length);
-  expect(added).toBe(1);
+  expect(await page.evaluate(() => (window.__NSB_STORE_SAVES__ ?? []).length)).toBe(1);
   expect(reqs[0].picks.picked).toHaveLength(2);
   expect(reqs[0].picks.picked[0]).toBe("00000000000000a2");
   expect(reqs[0].picks.excluded).toEqual(["00000000000000b1"]);
   expect(reqs[0].env_file).toBe("/Users/me/devdone-labs/nanosandbox/.env");
-  expect(reqs[0]).not.toHaveProperty("env");
   expect(JSON.stringify(reqs[0])).not.toContain("development");
-  // The Workspace panel's Env sheet: the same picker on the new sandbox's choices.
+  // The Workspace panel's Env sheet: the new sandbox's choices.
   await expect(page.locator('nsb-pane[aria-label^="claude"]')).toHaveCount(1);
   await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Env", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
@@ -362,44 +338,38 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   await expect(panel.getByRole("checkbox", { name: /^Use NODE_ENV / })).not.toBeChecked();
 });
 
-// The picker's layout: a heading row per group (Name, Variable, Value), the
-// checkbox column on the group title's left edge, the row named "Secrets &
-// variables", the Env file row on its own line, and the /add line and the
-// buttons in view while the fields scroll.
-test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
-  await page.setViewportSize({ width: 1180, height: 720 });
+test("variables_only_for_one_sandbox_are_sent_beside_the_request", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await expect(sheet.locator("section.grp.env > h4")).toHaveText("Secrets & variables");
-  const picker = sheet.locator("nsb-entry-picker");
-  for (const g of [".group.secret", ".group.env"]) {
-    await expect(picker.locator(`${g} thead th`)).toHaveText(["", "Name", "Variable", "Value"]);
-    const title = await picker.locator(`${g} .gh h4`).boundingBox();
-    const box = await picker.locator(`${g} tbody nsb-checkbox`).first().boundingBox();
-    const table = await picker.locator(`${g} table`).boundingBox();
-    if (!title || !box || !table) throw new Error("not laid out");
-    expect(Math.abs(box.x - title.x), `${g} checkbox vs title`).toBeLessThanOrEqual(1);
-    expect(Math.abs(table.x - title.x), `${g} table vs title`).toBeLessThanOrEqual(1);
-    const size = await picker.locator(`${g} thead th`).nth(1).evaluate((el) => getComputedStyle(el).fontSize);
-    expect(size).toBe("12px");
-  }
-  const file = picker.locator(".picker > .file");
-  await expect(file.locator(".label")).toHaveText("Env file");
-  await expect(file.getByRole("button", { name: "Load .env file" })).toBeVisible();
-  const fileBox = await file.boundingBox();
-  const lastTable = await picker.locator(".group.env table").boundingBox();
-  if (!fileBox || !lastTable) throw new Error("not laid out");
-  expect(fileBox.y).toBeGreaterThanOrEqual(lastTable.y + lastTable.height);
-  // The /add line and the footer are whole and inside the sheet.
-  const sheetBox = await page.locator("nsb-new-agent").boundingBox();
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  const cmd = await sheet.locator(".cmdline").boundingBox();
-  const vh = page.viewportSize()?.height ?? 0;
-  if (!sheetBox || !cmd) throw new Error("not laid out");
-  expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(vh);
-  expect(cmd.y + cmd.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
-  await expect(sheet.getByRole("button", { name: /Launch/ })).toBeInViewport();
+  const launch = sheet.getByRole("button", { name: "Launch", exact: true });
+  const name = sheet.getByRole("textbox", { name: "Variable name" });
+  const value = sheet.getByRole("textbox", { name: "Variable value" });
+  await expect(value).toHaveAttribute("type", "password");
+  await name.fill("DB_PASS");
+  await expect(launch).toBeDisabled();
+  await value.fill("hunter2");
+  await expect(launch).toBeEnabled();
+  await sheet.getByRole("button", { name: "Add another" }).click();
+  // Lines of an env file, pasted at once.
+  await name.nth(1).evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData("text", "# from .env\nexport LEVEL=debug\nDB_PASS='hunter3'\n");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, composed: true, cancelable: true }));
+  });
+  await expect(name).toHaveCount(2);
+  await expect(value.nth(1)).toHaveValue("hunter3");
+  await launch.click();
+  await expect(sheet).toBeHidden();
+  const [req, own] = await page.evaluate(() => [window.__NSB_CREATE_REQS__?.[0], window.__NSB_CREATE_OWN__?.[0]] as const);
+  expect(own).toEqual([{ name: "LEVEL", value: "debug" }, { name: "DB_PASS", value: "hunter3" }]);
+  expect(req?.own_env).toEqual(["LEVEL", "DB_PASS"]);
+  expect(JSON.stringify(req)).not.toContain("hunter");
+  // The sandbox's own list names them, without a value.
+  await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Env", exact: true }).click();
+  const env = page.locator("nsb-ws-drawer nsb-panel-env");
+  await expect(env).toContainText("Only for this sandbox: LEVEL, DB_PASS");
+  await expect(env).not.toContainText("hunter");
 });
 
 /** The sheet's own box, its scrolling fields and the Create button. */
@@ -415,11 +385,11 @@ async function rect(loc: import("@playwright/test").Locator) {
   return b;
 }
 
-/** The /add line, every error box and the footer lie whole inside the sheet (nothing clipped). */
+/** Every error box and the footer lie whole inside the sheet (nothing clipped). */
 async function chromeInside(page: import("@playwright/test").Page): Promise<void> {
   const { host } = sheetParts(page);
   const h = await rect(host);
-  for (const sel of [".cmdline", ".error", "footer"]) {
+  for (const sel of [".error", "footer"]) {
     for (const part of await host.locator(`div[role=dialog] > ${sel}`).all()) {
       const b = await rect(part);
       expect(b.y, `${sel} top`).toBeGreaterThanOrEqual(h.y - 0.5);
@@ -475,20 +445,6 @@ test("a_long_error_scrolls_in_its_box_and_never_pushes_the_buttons_away", async 
   await expect(create).toBeInViewport();
 });
 
-test("parity_new_env", async ({ page }) => {
-  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
-  await page.setViewportSize({ width: 1180, height: 720 });
-  await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
-  const picker = page.getByRole("dialog", { name: "Launch an agent" }).locator("nsb-entry-picker");
-  await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
-  await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
-  // The fields scroll inside the sheet: down to its last group, Skills (the Env file above it).
-  await page.getByRole("dialog", { name: "Launch an agent" }).locator(".gets .skills nsb-skill-picker .it").last().scrollIntoViewIfNeeded();
-  await page.waitForTimeout(600);
-  await page.screenshot({ path: "design/parity/new-env-app.png" });
-});
-
 test("a_folder_that_cant_be_used_says_why_and_isnt_added", async ({ page }) => {
   // POSIX paths, as the stub's home is (a Windows page asks for a drive letter).
   await posixPage(page);
@@ -514,7 +470,7 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  const branch = sheet.getByRole("textbox", { name: "Name of its branch" });
+  const branch = sheet.getByRole("textbox", { name: "Name of the new branch" });
   const create = sheet.getByRole("button", { name: /Launch/ });
   await branch.fill("nanosb/a3f9c1");
   await branch.press("Tab");
@@ -527,21 +483,18 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
 });
 
 // Phase 1 of the sheet review: a picked size survives an agent switch, the
-// optional Name is checked against sandboxes in use, the timeout has a unit
-// (the request still sends seconds), and Permissions speak plain words.
-test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
+// optional Name is checked against sandboxes in use, and Permissions speak plain words.
+test("typed_values_name_time_and_permissions", async ({ page }) => {
   await openScreen(page, "ws");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const create = sheet.getByRole("button", { name: /Launch/ });
-  // Only a clone has an /add line.
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
   const large = sheet.getByRole("radio", { name: "Large", exact: true });
   await large.click();
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await expect(large).toBeChecked();
   const name = sheet.getByRole("textbox", { name: "Name", exact: true });
-  await expect(name).toHaveAttribute("placeholder", "automatic (codex-…)");
+  await expect(name).toHaveAttribute("placeholder", "optional, like api-refactor");
   await name.fill("claude-a3f9c1");
   await name.press("Tab");
   await expect(sheet.getByText("A sandbox named claude-a3f9c1 already exists", { exact: true })).toBeVisible();
@@ -549,17 +502,12 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await name.fill("review-1");
   await name.press("Tab");
   await expect(create).toBeEnabled();
-  await expect(sheet.locator(".cmdline")).toContainText("--name review-1");
-  const timeout = sheet.getByRole("spinbutton", { name: "Lands after", exact: true });
-  await expect(timeout).toHaveAttribute("placeholder", "No limit");
-  await timeout.fill("2");
-  await sheet.getByRole("combobox", { name: "Unit of the time" }).click();
-  await page.getByRole("option", { name: "hours" }).click();
-  await expect(sheet.locator(".cmdline")).toContainText("--timeout 7200");
-  // A size other than the agent's own has no /add flag: said under the line.
-  await expect(sheet.locator(".cmdline .left-out")).toHaveText("Not in the /add line (no flag for it): size");
+  await sheet.getByRole("radio", { name: "2 h", exact: true }).click();
   await expect(sheet.getByRole("radiogroup", { name: "Permissions" }).getByRole("radio", { name: "Ask first" })).toBeChecked();
   await expect(sheet.locator(".help.permissions")).toHaveText("The agent asks before it edits files or runs commands.");
+  await create.click();
+  await expect(sheet).toBeHidden();
+  expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({ agent: "codex", name: "review-1", timeout_secs: 7200, cpus: 4, memory_mb: 8192, permissions: null });
 });
 
 // A provider key that is missing is said only where a launch needs it, with the
@@ -580,7 +528,6 @@ test("a_missing_key_is_said_above_the_buttons_with_the_way_to_the_keys", async (
   const why = sheet.locator(".error.blockers");
   await expect(why).toContainText("Agent 'goose' is missing credentials");
   await expect(launch).toBeDisabled();
-  await expect(sheet.locator("nsb-entry-picker section.group")).toHaveCount(2);
   await sheet.getByRole("button", { name: "Open Provider keys" }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-settings-keys")).toBeVisible();
@@ -598,8 +545,6 @@ test("a_missing_key_is_said_above_the_buttons_with_the_way_to_the_keys", async (
 test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
   await openScreen(page, "new");
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  await addSource(sheet, "Git repositories", "~/devdone-labs/nanosandbox");
-  await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN");
   await expect(sheet.locator("#use-env")).toHaveCount(0);
   const create = sheet.getByRole("button", { name: /Launch/ });
   await expect(create).toBeEnabled();
@@ -616,14 +561,12 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const host = page.locator("nsb-new-agent");
-  await expect(host.locator("section.grp > h4")).toHaveText(["What it gets", "Secrets & variables"]);
-  await expect(host.locator(".form > label")).toHaveText(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Size", "Lands after"]);
-  // Skills and MCP servers: one title each, on the line of its Add button.
-  await expect(sheet.getByRole("heading", { name: /^Skills/ })).toHaveCount(1);
-  await expect(sheet.getByRole("heading", { name: /^MCP servers/ })).toHaveCount(1);
+  await expect(host.locator("section.grp > h4")).toHaveText(["What it gets", "Only for this sandbox"]);
+  await expect(host.locator(".form > label")).toHaveText(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+  await expect(sheet.locator("nsb-gets").getByRole("region").locator("header b")).toHaveText(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
   const res = host.locator("section.grp.resources");
   await expect(res.locator(".form > label")).toHaveText(["Size", "Lands after"]);
-  await expect(res.getByRole("radio")).toHaveText(["Small", "Standard", "Large"]);
+  await expect(res.getByRole("radiogroup", { name: "Size" }).getByRole("radio")).toHaveText(["Small", "Standard", "Large"]);
   await expect(sheet.getByRole("radio", { name: "Small", exact: true })).toBeChecked();
   await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
   await expect(res).toContainText("Most projects.");
@@ -633,31 +576,27 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
   await sheet.getByRole("radio", { name: "Ask first" }).focus();
   await page.keyboard.press(tab);
+  await expect(sheet.getByRole("radio", { name: "Yes, for the next sandbox" })).toBeFocused();
+  await page.keyboard.press(tab);
   await expect(sheet.getByRole("radio", { name: "Standard", exact: true })).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(sheet.getByRole("spinbutton", { name: "Lands after", exact: true })).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(sheet.getByRole("radio", { name: "No limit" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 });
 
-test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", async ({ page }) => {
+test("it_starts_with_what_the_projects_last_sandbox_got", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const picker = sheet.locator("nsb-skill-picker");
-  const box = (name: string) => picker.locator(".it", { hasText: name }).locator("nsb-checkbox");
-  // No saved setup for the first project: the store defaults, no line under Project.
-  await expect(box("release-notes")).toHaveAttribute("checked", "");
-  await expect(sheet.locator(".help.setup")).toHaveCount(0);
-  // A project with one: its last sandbox's ticks, said under Project.
+  const chosen = getsBox(sheet, "Skills").getByRole("listitem");
+  // No sandbox yet in the first project: what is given to all sandboxes.
+  await expect(chosen.filter({ hasText: "release-notes" })).toHaveCount(1);
   await pickProject(sheet, "web-shop");
-  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in Web shop.");
-  await expect(box("sql-conventions")).toHaveAttribute("checked", "");
-  await expect(box("release-notes")).not.toHaveAttribute("checked", "");
-  // Back to a project with none: the defaults again.
+  await expect(chosen.filter({ hasText: "sql-conventions" })).toHaveCount(1);
+  await expect(chosen.filter({ hasText: "release-notes" })).toHaveCount(0);
   await pickProject(sheet, "~/devdone-labs/nanosandbox");
-  await expect(sheet.locator(".help.setup")).toHaveCount(0);
-  await expect(box("release-notes")).toHaveAttribute("checked", "");
+  await expect(chosen.filter({ hasText: "release-notes" })).toHaveCount(1);
 });
 
 test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async ({ page }) => {
@@ -665,13 +604,13 @@ test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async (
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
-  const picker = sheet.locator("nsb-mcp-picker");
-  // Nothing is checked until it is ticked.
-  await expect(picker.locator(".it[data-id]")).toHaveCount(4);
+  const box = getsBox(sheet, "MCP servers");
+  // Nothing is checked until it is chosen.
+  await expect(box).toContainText("1 of 4");
   expect(await page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toEqual([]);
-  await picker.getByRole("checkbox", { name: "Use sentry", exact: true }).click();
+  await chooseGets(sheet, "MCP servers", "sentry");
   await expect.poll(() => page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toEqual(["0000000000000d02"]);
-  await expect(picker.getByRole("button", { name: "Connect sentry" })).toBeVisible();
+  await expect(box.getByRole("button", { name: "Connect sentry" })).toBeVisible();
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-app-toaster")).toContainText("sentry needs you to connect");
@@ -686,17 +625,17 @@ test("a_sandbox_starts_with_several_repositories", async ({ page }) => {
   await addSource(sheet, "Git repositories", "/Users/me/app");
   const list = sheet.locator("nsb-source-list[pick]");
   await list.getByRole("checkbox", { name: "acme/billing" }).click();
-  await expect(list.getByRole("listitem").nth(2)).toContainText(/app\s*Only for this sandbox\s*On this (Mac|computer)/);
+  await expect(list.getByRole("listitem").nth(2)).toContainText(/app\s*On this (Mac|computer)\s*Only for this sandbox/);
   await expect(sheet.locator(".help.sources")).toContainText("its own copy and branch of each one");
   // Each starts from its own branch, unless another one is chosen.
-  const start = (name: string) => sheet.locator("nsb-select").and(sheet.getByLabel(`Start branch of ${name}`, { exact: true })).or(sheet.locator(`nsb-select[label="Start branch of ${name}"]`)).first();
+  const start = (name: string) => list.getByRole("combobox", { name: `Start branch of ${name}`, exact: true });
   await expect(start("acme/billing")).toContainText("main");
   await start("app").click();
   await page.getByRole("option", { name: "next" }).click();
   await expect(start("app")).toContainText("next");
   await capture(page, "new-repositories-app");
   await sheet.getByRole("button", { name: "Launch", exact: true }).click();
-  await expect(sheet.locator(".cmdline.note")).toContainText("40%");
+  await expect(sheet.locator(".doing")).toContainText("40%");
   await page.evaluate(() => window.__NSB_COPY_GO__?.());
   await expect(sheet).toBeHidden();
   expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({
@@ -720,11 +659,11 @@ test("a_repository_without_access_keeps_launch_off", async ({ page }) => {
   await addSource(sheet, "Git repositories", "https://github.com/acme/secret.git");
   const list = sheet.locator("nsb-source-list[pick]");
   await expect(list.getByRole("listitem").filter({ hasText: "acme/secret" })).toContainText("No access");
-  await expect(sheet.locator(".help.err")).toContainText("acme/secret: Not found or no access.");
-  await expect(sheet.locator(".blockers")).toContainText("One repository can't be used yet.");
+  await expect(list.getByRole("alert")).toContainText("Not found or no access.");
+  await expect(sheet.locator(":scope > footer")).toContainText("One repository can't be used yet.");
   const launch = sheet.getByRole("button", { name: "Launch", exact: true });
   await expect(launch).toBeDisabled();
-  await expect(sheet.getByRole("button", { name: "Check again" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Check acme/secret again" })).toBeVisible();
   await capture(page, "new-no-access-app");
   await list.getByRole("checkbox", { name: "acme/secret" }).click();
   await expect(launch).toBeEnabled();
@@ -738,19 +677,19 @@ test("a_repository_is_copied_to_this_computer_first", async ({ page }) => {
   await sheet.getByRole("radio", { name: "Git repositories" }).click();
   const list = sheet.locator("nsb-source-list[pick]");
   await expect(list.getByRole("listitem")).toHaveText([/acme\/shop.*Public/s, /acme\/billing.*Private/s]);
-  await expect(sheet.getByLabel("Name of its branch")).toHaveCount(0);
+  await expect(sheet.getByLabel("Name of the new branch")).toHaveCount(0);
   await list.getByRole("checkbox", { name: "acme/billing" }).click();
-  await expect(sheet.getByLabel("Name of its branch")).toBeVisible();
+  await expect(sheet.getByLabel("Name of the new branch")).toBeVisible();
   await capture(page, "new-git-app");
   const launch = sheet.getByRole("button", { name: "Launch", exact: true });
   await launch.click();
   await expect(sheet.getByRole("status")).toContainText("Copying acme/billing to this computer: Copying the repository… 40%");
   // Cancel stops the copy, and closes only then.
   await sheet.locator("footer").getByRole("button", { name: "Cancel" }).click();
-  await expect(sheet.locator(".cmdline.note")).toHaveCount(0);
+  await expect(sheet.locator(".doing")).toHaveCount(0);
   await expect(launch).toBeEnabled();
   await launch.click();
-  await expect(sheet.locator(".cmdline.note")).toContainText("40%");
+  await expect(sheet.locator(".doing")).toContainText("40%");
   await page.evaluate(() => window.__NSB_COPY_GO__?.());
   await expect(sheet).toBeHidden();
   expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0])).toMatchObject({

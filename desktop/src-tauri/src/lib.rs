@@ -285,7 +285,6 @@ pub fn run() {
             commands::agents::agents_catalog,
             commands::agents::agent_create,
             commands::agents::pane_retry,
-            commands::agents::agent_add_command,
             commands::agents::env_keys,
             commands::agents::recent_projects,
             commands::agents::project_status,
