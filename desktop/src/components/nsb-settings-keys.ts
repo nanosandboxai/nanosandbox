@@ -142,16 +142,16 @@ export class NsbSettingsKeys extends LitElement {
         table-layout: fixed;
       }
       th.key {
-        width: 34%;
+        width: 28%;
       }
       th.used {
-        width: 26%;
+        width: 21%;
       }
       th.src {
-        width: 16%;
+        width: 20%;
       }
       th.acts {
-        width: 24%;
+        width: 31%;
       }
       td {
         height: 44px;

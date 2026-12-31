@@ -75,14 +75,14 @@ export class NsbTextField extends KindField {
     css`
       :host([multiline]) .field {
         height: auto;
-        padding: 6px 10px;
+        padding: 11px 14px;
       }
       textarea {
         all: unset;
         flex: 1;
         min-width: 0;
         min-height: 4.35em;
-        font: 12px/1.45 var(--_sans);
+        font: var(--_fs-md)/1.5 var(--_sans);
         color: var(--_text);
         white-space: pre-wrap;
         resize: vertical;
@@ -98,7 +98,7 @@ export class NsbTextField extends KindField {
       }
       ::slotted([slot="prefix"]),
       ::slotted([slot="suffix"]) {
-        font: 11.5px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
         color: var(--_text-muted);
         white-space: nowrap;
       }
@@ -113,9 +113,9 @@ export class NsbTextField extends KindField {
       }
       .reveal {
         all: unset;
-        width: 22px;
-        height: 22px;
-        margin-right: -6px;
+        width: 28px;
+        height: 28px;
+        margin-right: -8px;
         display: grid;
         place-items: center;
         border-radius: var(--_r-sm);
@@ -133,12 +133,12 @@ export class NsbTextField extends KindField {
       .stepper {
         display: flex;
         align-self: stretch;
-        margin-right: -10px;
+        margin-right: -14px;
         border-left: 1px solid var(--_border);
       }
       .stepper button {
         all: unset;
-        width: 22px;
+        width: 28px;
         display: grid;
         place-items: center;
         color: var(--_text-muted);
@@ -148,7 +148,7 @@ export class NsbTextField extends KindField {
         border-left: 1px solid var(--_border);
       }
       .stepper button:last-child {
-        border-radius: 0 5px 5px 0;
+        border-radius: 0 var(--_r-sm) var(--_r-sm) 0;
       }
       .stepper button:hover {
         color: var(--_text);
@@ -271,6 +271,7 @@ export class NsbTextField extends KindField {
               class="reveal fr"
               type="button"
               aria-label=${this.revealed ? "Hide" : "Show"}
+              title=${this.revealed ? "Hide" : "Show"}
               aria-pressed=${String(this.revealed)}
               ?disabled=${disabled}
               @click=${() => (this.revealed = !this.revealed)}
@@ -280,8 +281,8 @@ export class NsbTextField extends KindField {
           : nothing}
         ${isNumber
           ? html`<span class="stepper">
-              <button type="button" tabindex="-1" aria-label="Less" @click=${() => this.stepBy(-1)}>${icons.minus()}</button>
-              <button type="button" tabindex="-1" aria-label="More" @click=${() => this.stepBy(1)}>${icons.plus()}</button>
+              <button type="button" tabindex="-1" aria-label="Less" title="Less" @click=${() => this.stepBy(-1)}>${icons.minus()}</button>
+              <button type="button" tabindex="-1" aria-label="More" title="More" @click=${() => this.stepBy(1)}>${icons.plus()}</button>
             </span>`
           : nothing}
         ${this.descriptionNode()}

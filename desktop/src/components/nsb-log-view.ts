@@ -59,7 +59,7 @@ export class NsbLogView extends LitElement {
       overflow: auto;
       margin: 0;
       padding: 8px 10px;
-      font: 12px/1.45 var(--mono);
+      font: var(--fs-sm)/1.45 var(--mono);
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
@@ -69,7 +69,7 @@ export class NsbLogView extends LitElement {
     .end {
       flex: none;
       padding: 4px 10px;
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-muted);
       border-top: 1px solid var(--border-subtle);
     }

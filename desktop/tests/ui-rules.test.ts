@@ -23,6 +23,44 @@ describe("desktop UI rules", () => {
     expect(uiRuleViolations(SOURCES).filter((v) => v.endsWith("…"))).toEqual([]);
   });
 
+  // docs/desktop-ui.md "Short labels, no shortcuts".
+  it("has no long button label and no shortcut in a label", () => {
+    expect(labelViolations(SOURCES)).toEqual([]);
+  });
+
+  it("the label scan catches long labels and shortcuts, not tooltips", () => {
+    const src = [
+      "html`<nsb-button @click=${() => a()}>${barIcon(\"plus\")}Create & open terminal</nsb-button>`;",
+      "html`<button title=${withHint(\"Hide\", shortcut(\"W\"))}>Hide</button>`;",
+      "html`<button>New sandbox ${shortcut(\"N\")}</button>`;",
+      "html`<nsb-button kbd=\"⌘S\">Save</nsb-button>`;",
+      "html`<button><b>Name</b><span>Any text of a card with many words</span></button>`;",
+      'const items = [{ value: "a", label: "Save to a folder" }, { value: "b", label: "Copy path", shortcut: "⌘C" }];'
+    ].join("\n");
+    expect(labelViolations({ "../src/components/x.ts": src })).toEqual([
+      "../src/components/x.ts:1 long: Create & open terminal",
+      "../src/components/x.ts:3 shortcut",
+      "../src/components/x.ts:4 shortcut",
+      "../src/components/x.ts:6 long: Save to a folder",
+      "../src/components/x.ts:6 shortcut"
+    ]);
+  });
+
+  // docs/desktop-ui.md "The look": colours and type sizes come from the tokens.
+  // The window controls draw the system's own colours.
+  it("types no colour and no font size in the components", () => {
+    const typed = Object.entries(SOURCES)
+      .filter(([f]) => f.startsWith("../src/components/") && !f.endsWith("/nsb-window-controls.ts"))
+      .flatMap(([f, src]) =>
+        src
+          .split("\n")
+          .map((line, i) => ({ line, at: `${f}:${i + 1}` }))
+          .filter(({ line }) => /^\s*(?!mask-image)[\w-]+:.*(#[0-9a-f]{3,8}\b|rgba?\(\s*\d)/i.test(line) || /^\s*font(-size)?:\s*([\w ]+ )?\d+px/.test(line))
+          .map(({ line, at }) => `${at} ${line.trim()}`)
+      );
+    expect(typed).toEqual([]);
+  });
+
   // docs/desktop-ui.md: every form control comes from the kit (nsb-text-field,
   // nsb-combobox, nsb-select, nsb-checkbox, …), never a native one.
   it("draws no native form control in the components", () => {
@@ -95,6 +133,35 @@ function unruledFields(sources: Record<string, string>): string[] {
     }
   }
   return found;
+}
+
+/**
+ * `<file>:<line> long: <label>` for a button or menu item (`value:` with
+ * `label:`) of more than three words written in a component, and
+ * `<file>:<line> shortcut` for one that shows a keyboard shortcut. Text
+ * from an expression is not read; a button with elements in it (a row or a
+ * card) is not a label.
+ */
+function labelViolations(sources: Record<string, string>): string[] {
+  const found: { file: string; line: number; what: string }[] = [];
+  const words = (label: string) => label.trim().split(/\s+/).length;
+  const keys = /[⌘⌥⌃↵⏎]|Ctrl\+|\b(shortcut|keyHint|paletteShortcut)\(/;
+  for (const [file, src] of Object.entries(sources)) {
+    if (!file.startsWith("../src/components/")) continue;
+    const add = (at: number, what: string) => found.push({ file, line: src.slice(0, at).split("\n").length, what });
+    for (const m of src.matchAll(/<(nsb-button|button)\b((?:\$\{(?:[^{}]|\{[^{}]*\})*\}|[^>$])*)>([\s\S]*?)<\/\1\s*>/g)) {
+      const at = m.index ?? 0;
+      if (/\skbd=/.test(m[2]) || keys.test(m[3])) add(at, "shortcut");
+      const text = m[3].replace(/<(span|svg) slot="icon"[\s\S]*?<\/\1>/g, "").replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}|\(\s*\$.*?\)/g, " ").replace("( )", "").trim();
+      if (!text.includes("<") && words(text) > 3) add(at, `long: ${text}`);
+    }
+    for (const m of src.matchAll(/\bvalue: [^,{}]+, label: "([A-Z][^"]+)"([^{}]*)/g)) {
+      const at = m.index ?? 0;
+      if (words(m[1]) > 3) add(at, `long: ${m[1]}`);
+      if (/\bshortcut:/.test(m[2])) add(at, "shortcut");
+    }
+  }
+  return found.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line).map((v) => `${v.file}:${v.line} ${v.what}`);
 }
 
 /**

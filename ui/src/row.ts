@@ -61,8 +61,8 @@ export class NsbRow extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: 8px 16px;
-        min-height: 44px;
-        padding: 8px 0;
+        min-height: 60px;
+        padding: 10px 0;
         border-top: 1px solid var(--_border-subtle);
       }
       :host(:first-of-type) .row {
@@ -76,12 +76,12 @@ export class NsbRow extends LitElement {
         gap: 2px;
       }
       .label {
-        font: 400 12.5px/1.45 var(--_sans);
-        color: var(--_text-subtle);
+        font: 500 var(--_fs-md)/1.45 var(--_sans);
+        color: var(--_text);
         cursor: default;
       }
       .help {
-        font: 400 11.5px/1.4 var(--_sans);
+        font: 400 var(--_fs-sm)/1.4 var(--_sans);
         color: var(--_text-muted);
       }
       .ctl {

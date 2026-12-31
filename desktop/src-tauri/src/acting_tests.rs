@@ -49,6 +49,8 @@ impl Host for App {
 
 fn row(state: S) -> SandboxRow {
     SandboxRow {
+        project_id: None,
+        folders: Vec::new(),
         name: "web".into(),
         image: "img".into(),
         agent: None,
@@ -278,6 +280,8 @@ fn a_requested_stop_marks_row_and_panes_before_it_is_sent() {
         let ws = Workspace::default();
         let id = ws.add(
             NewPane {
+                project_id: None,
+                folders: Vec::new(),
                 sandbox: "web".into(),
                 agent: Some("claude".into()),
                 display_name: None,

@@ -134,6 +134,8 @@ pub struct CreateRecord {
     /// folder holds its conversations and sign-ins, so it is never removed),
     /// with what was read of the clone the first try saved and removed.
     pub recreate: Option<RecreateRetry>,
+    /// The variables that only its sandbox gets ([`Workspace::keep_own`]).
+    pub own: Vec<crate::env_vars::OwnVar>,
 }
 
 /// What a Recreate knew of its pane's clone ([`CreateRecord::recreate`]).
@@ -304,6 +306,8 @@ impl Workspace {
                     mode: p.mode,
                     model: p.model.clone(),
                     project: p.project.clone(),
+                    project_id: p.project_id.clone(),
+                    folders: p.folders.clone(),
                     branch: p.branch.clone(),
                     folder: p.folder,
                     project_clone: inner.projects.get(&p.id).map(|pp| PersistedClone {
@@ -403,6 +407,8 @@ impl Workspace {
                 display_name: p.display_name,
                 model: p.model,
                 project: p.project,
+                project_id: p.project_id,
+                folders: p.folders,
                 branch: p.branch,
                 folder: p.folder,
                 mode: p.mode,
@@ -999,8 +1005,17 @@ impl Workspace {
                 req,
                 leftover: false,
                 recreate: None,
+                own: Vec::new(),
             },
         );
+    }
+
+    /// The values of the variables that only pane `id`'s sandbox gets: in memory until it is
+    /// created ([`crate::env_vars::SandboxEnvStore::record_created`] saves them then).
+    pub fn keep_own(&self, id: u32, own: Vec<crate::env_vars::OwnVar>) {
+        if let Some(r) = self.lock().create_requests.get_mut(&id) {
+            r.own = own;
+        }
     }
 
     /// Pane `id`'s old sandbox is gone and it is created again from `req`: a
@@ -1017,6 +1032,7 @@ impl Workspace {
                 req,
                 leftover: false,
                 recreate: Some(recreate),
+                own: Vec::new(),
             },
         );
     }
@@ -1409,6 +1425,7 @@ impl Workspace {
                 true => pane.project.as_ref().map(PathBuf::from),
                 false => None,
             },
+            folders: pane.folders.iter().map(PathBuf::from).collect(),
             project: match pane.folder {
                 true => None,
                 false => inner.projects.get(&id).cloned(),
@@ -2489,7 +2506,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         Plan::ClearHistory => CommandOutcome::ClearHistory,
         Plan::AddAgent(req) => {
             let (req, note) = crate::new_agent::add_line_mode(*req);
-            super::agents::start_create(app, req)?;
+            super::agents::start_create(app, req, Vec::new())?;
             // Never quietly in place: say why (info).
             if let Some(note) = note {
                 super::app::notify(app, note);
@@ -2550,6 +2567,10 @@ pub struct AttachPane {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub project: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub folders: Vec<String>,
     pub branch: Option<String>,
 }
 
@@ -2587,6 +2608,8 @@ pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
                 agent: req.agent,
                 model: req.model,
                 project: req.project,
+                project_id: req.project_id,
+                folders: req.folders,
                 branch: req.branch,
                 ..NewPane::default()
             },

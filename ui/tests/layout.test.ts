@@ -39,7 +39,7 @@ describe("nsb-row", () => {
     expect(ctl).toContain("justify-content: flex-end");
     const row = /\.row \{([^}]*)\}/.exec(styles)?.[1] ?? "";
     expect(row).toContain("flex-wrap: wrap");
-    expect(row).toContain("min-height: 44px");
+    expect(row).toContain("min-height: 60px");
     const lab = /\.lab \{([^}]*)\}/.exec(styles)?.[1] ?? "";
     expect(lab).toContain("flex: 1 1 180px");
     expect(lab).toContain("min-width: 140px");

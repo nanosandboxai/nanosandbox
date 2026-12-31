@@ -29,21 +29,22 @@ describe("tokens.css", () => {
     expect(value(root, "--state-focus")).toBe("0.1");
     expect(value(root, "--state-pressed")).toBe("0.12");
     expect(value(root, "--state-disabled")).toBe("0.38");
-    expect(value(root, "--focus-ring")).toBe("rgba(255, 107, 107, 0.75)");
+    expect(value(root, "--focus-ring")).toBe("#ff6b6b");
     expect(value(root, "--focus-ring-width")).toBe("2px");
-    expect(value(root, "--radius-sm")).toBe("6px");
-    expect(value(root, "--radius-lg")).toBe("10px");
+    expect(value(root, "--radius-sm")).toBe("9px");
+    expect(value(root, "--radius-lg")).toBe("18px");
     for (const n of [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32]) expect(value(root, `--sp-${n}`)).toBe(`${n}px`);
     for (const n of [0, 1, 2, 3]) expect(value(root, `--elevation-${n}`)).toBeTruthy();
   });
 
   it("keeps the app's colour roles and adds a light theme and a system theme", () => {
     const dark = block(":root");
-    expect(value(dark, "--bg-app")).toBe("#08070d");
+    expect(value(dark, "--bg-app")).toBe("#0a0a0a");
     expect(value(dark, "--accent")).toBe("#ff6b6b");
     const light = block(':root[data-theme="light"]');
-    expect(value(light, "--bg-app")).toBe("#faf9f7");
-    expect(value(light, "--accent")).toBe("#e85555");
+    expect(value(light, "--bg-app")).toBe("#f5f5f5");
+    // The accent is the same in both; as text it is darker on light.
+    expect(value(light, "--accent-ink")).toBe("#c4282d");
     expect(tokens).toMatch(/@media \(prefers-color-scheme: light\)\s*{\s*:root\[data-theme="system"\]/);
   });
 

@@ -1,22 +1,32 @@
 import { LitElement, css, html, nothing } from "lit";
 import { errorText } from "../errors";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
 import { settingsSnapshot } from "../ipc/client";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings, settingsReadOnly } from "../settings";
-import { ICONS, strokeIconStyles } from "./icons";
 import "@nanosandbox/ui/nav-list";
 import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
+import { ICONS, type IconName } from "./icons";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
 import "./nsb-settings-terminal";
 import "./nsb-settings-shortcuts";
 import "./nsb-settings-about";
+
+/** Each section's icon in the list. */
+const SECTION_ICONS: Record<SettingsSection, IconName> = {
+  defaults: "box",
+  keys: "key",
+  storage: "disk",
+  terminal: "terminal",
+  shortcuts: "keyboard",
+  about: "info"
+};
 
 const SECTION_KEY = "nsb.settings.section";
 
@@ -40,11 +50,10 @@ function rememberSection(section: SettingsSection): void {
 }
 
 /**
- * Settings page (gear), Variant A "Sidebar sections"
- * (desktop/design/sketches/settings-variants.html): the kit's sidebar
- * `nsb-nav-list` with "Find a setting" (filters the list, jumps to the first
- * matching setting and highlights it) and one section at a time on the right. Every
- * choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
+ * Settings page: the title line, and under it the sections' list on the left
+ * with "Find a setting" above it (narrows the list, jumps to the first
+ * matching setting and highlights it), and the chosen section beside it.
+ * Every choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
  */
 export class NsbSettings extends LitElement {
   static properties = {
@@ -68,45 +77,64 @@ export class NsbSettings extends LitElement {
 
   static styles = css`
     ${boxSizing}
-    ${strokeIconStyles}
+    ${pageStyles}
     :host {
-      display: grid;
-      grid-template-columns: 220px 1fr;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
       flex: 1;
       min-height: 0;
       min-width: 0;
       align-self: stretch;
       justify-self: stretch;
     }
-    nsb-nav-list {
-      border-right: 1px solid var(--border-subtle);
+    .columns {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 216px minmax(0, 1fr);
+      gap: 20px;
       min-height: 0;
-      overflow: auto;
     }
-    /* The sketch's group headings are regular weight (the kit's are 600). */
-    [data-group] {
-      font-weight: 400;
+    .places {
+      overflow: hidden auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
     }
     .find {
-      display: block;
-      width: auto;
-      margin: 0 4px 10px;
+      flex: none;
+      --nsb-control-width: 100%;
+      width: 100%;
+    }
+    /* The kit list's own padding: outside, so that it starts where the field does. */
+    nsb-nav-list {
+      width: calc(100% + 20px);
+      margin: -14px -10px;
+      background: transparent;
+    }
+    nsb-nav-item svg {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     .none {
-      padding: 8px 10px;
+      padding: 0 11px;
       color: var(--text-muted);
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     .content {
+      flex: 1;
       overflow: auto;
       min-height: 0;
-      padding: 18px 24px;
     }
     .notice {
       padding: 6px 10px;
       margin-bottom: 12px;
-      border-radius: 6px;
-      font-size: 12px;
+      border-radius: var(--radius-sm);
+      font-size: var(--fs-sm);
       background: rgba(var(--err-rgb), 0.1);
       color: var(--err);
     }
@@ -153,17 +181,9 @@ export class NsbSettings extends LitElement {
     target?.scrollIntoView({ block: "nearest" });
   }
 
-  private renderNav() {
+  private renderPlaces() {
     const shown = visibleSections(this.query);
-    let group = "";
-    return html`<nsb-nav-list
-      label="Settings sections"
-      .value=${this.section}
-      @change=${(e: CustomEvent<ValueDetail>) => {
-        // The filter field's own change events bubble through the list too.
-        if (e.target === e.currentTarget && isSection(e.detail.value)) this.select(e.detail.value);
-      }}
-    >
+    return html`<div class="places">
       <!-- free text: "Find a setting" matches any typed text -->
       <nsb-text-field
         class="find"
@@ -179,13 +199,19 @@ export class NsbSettings extends LitElement {
           }
         }}
       ></nsb-text-field>
-      ${shown.length === 0 ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>` : nothing}
-      ${shown.map((s) => {
-        const head = s.group !== group ? html`<div data-group>${s.group}</div>` : nothing;
-        group = s.group;
-        return html`${head}<nsb-nav-item value=${s.key}><svg slot="icon" class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[s.icon]}</svg>${s.title}</nsb-nav-item>`;
-      })}
-    </nsb-nav-list>`;
+      ${shown.length === 0
+        ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>`
+        : html`<nsb-nav-list
+            label="Settings sections"
+            .value=${this.section}
+            @change=${(e: CustomEvent<ValueDetail>) => {
+              if (isSection(e.detail.value)) this.select(e.detail.value);
+            }}
+            >${shown.map(
+              (s) => html`<nsb-nav-item value=${s.key}><svg slot="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[SECTION_ICONS[s.key]]}</svg>${s.title}</nsb-nav-item>`
+            )}</nsb-nav-list
+          >`}
+    </div>`;
   }
 
   private renderSection() {
@@ -208,10 +234,13 @@ export class NsbSettings extends LitElement {
 
   render() {
     const title = SECTIONS.find((s) => s.key === this.section)?.title ?? "";
-    return html`${this.renderNav()}
+    return html`<div class="pagehead"><h2>Settings</h2></div>
+      <div class="columns">
+      ${this.renderPlaces()}
       <div class="content" aria-label=${title}>
         ${settingsReadOnly() ? html`<div class="notice" role="alert">Settings were saved by a newer Nanosandbox — changes can't be saved here.</div>` : nothing}
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}${this.renderSection()}
+      </div>
       </div>`;
   }
 }

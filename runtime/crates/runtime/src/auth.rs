@@ -1,11 +1,14 @@
 //! Registry Authentication
 //!
-//! Provides credential management for OCI registries using Docker config.json.
+//! Provides credential management for OCI registries: the logins the user gave
+//! nanosandbox itself (`nanosb_registry_logins`, written by the desktop app),
+//! then those of Docker's config.json.
 
 use crate::error::{Error, Result};
+use nanosb_registry_logins::Logins;
 use oci_client::secrets::RegistryAuth;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, warn};
 
 /// Docker config.json structure
@@ -41,6 +44,8 @@ const HELPER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Credential store for registry authentication
 #[derive(Debug)]
 pub struct CredentialStore {
+    /// The logins given to nanosandbox itself: they go before Docker's.
+    own: Logins,
     /// Parsed credentials by registry
     credentials: HashMap<String, (String, String)>,
     /// Default credential helper
@@ -58,6 +63,7 @@ impl CredentialStore {
     /// Create an empty credential store
     pub fn empty() -> Self {
         Self {
+            own: Logins::default(),
             credentials: HashMap::new(),
             default_helper: None,
             cred_helpers: HashMap::new(),
@@ -76,10 +82,20 @@ impl CredentialStore {
         store
     }
 
-    /// Load credentials from default Docker config locations
+    /// Load the logins of nanosandbox and those of the default Docker config locations
     pub fn load() -> Result<Self> {
-        let config_paths = Self::default_config_paths();
-        Self::load_from_paths(&config_paths)
+        let docker = Self::load_from_paths(&Self::default_config_paths())?;
+        Ok(docker.with_own(&nanosb_platform::sys::nanosb_home()))
+    }
+
+    /// With the logins under `home` before the others. Ones that can't be read
+    /// leave the others.
+    fn with_own(mut self, home: &Path) -> Self {
+        match nanosb_registry_logins::load(home) {
+            Ok(own) => self.own = own,
+            Err(e) => warn!("{e}"),
+        }
+        self
     }
 
     /// Load credentials from specific paths
@@ -117,6 +133,7 @@ impl CredentialStore {
         }
 
         Ok(Self {
+            own: Logins::default(),
             credentials,
             default_helper,
             cred_helpers,
@@ -195,6 +212,12 @@ impl CredentialStore {
     pub fn get_auth(&self, registry: &str) -> RegistryAuth {
         let normalized = Self::normalize_registry(registry);
 
+        // The user gave nanosandbox a login of its own.
+        if let Some((user, pass)) = self.own.get(&normalized) {
+            debug!("Using nanosandbox's own login for registry: {}", normalized);
+            return RegistryAuth::Basic(user.to_string(), pass.to_string());
+        }
+
         // Check if there's a credential helper for this registry
         if let Some(helper) = self.cred_helpers.get(&normalized) {
             if let Some(auth) = self.get_from_helper(helper, &normalized) {
@@ -215,9 +238,11 @@ impl CredentialStore {
             return RegistryAuth::Basic(user.clone(), pass.clone());
         }
 
-        // Try matching with registry prefix (e.g., ghcr.io matches ghcr.io/user)
+        // Try matching with registry prefix (e.g., ghcr.io matches ghcr.io/user, and
+        // never ghcr.io.example.com, which is somebody else's)
         for (stored_registry, (user, pass)) in &self.credentials {
-            if normalized.starts_with(stored_registry) {
+            let rest = normalized.strip_prefix(stored_registry.as_str());
+            if rest.is_some_and(|rest| rest.starts_with('/')) {
                 debug!(
                     "Found prefix-matched credentials for registry: {}",
                     normalized
@@ -294,7 +319,8 @@ impl CredentialStore {
     /// Check if credentials exist for a registry
     pub fn has_credentials(&self, registry: &str) -> bool {
         let normalized = Self::normalize_registry(registry);
-        self.credentials.contains_key(&normalized)
+        self.own.get(&normalized).is_some()
+            || self.credentials.contains_key(&normalized)
             || self.cred_helpers.contains_key(&normalized)
             || self.default_helper.is_some()
     }
@@ -382,6 +408,31 @@ mod tests {
     fn test_empty_credential_store() {
         let store = CredentialStore::empty();
         assert_eq!(store.get_auth("ghcr.io"), RegistryAuth::Anonymous);
+    }
+
+    #[test]
+    fn nanosandboxs_own_login_goes_before_dockers() {
+        let dir = TempDir::new().unwrap();
+        let (home, docker) = (dir.path(), dir.path().join("docker.json"));
+        let text = r#"{"auths":{"https://ghcr.io":{"username":"docker","password":"p"}}}"#;
+        std::fs::write(&docker, text).unwrap();
+        let load = || CredentialStore::load_from_paths(std::slice::from_ref(&docker)).unwrap();
+        let basic = |user: &str| RegistryAuth::Basic(user.into(), "p".into());
+        assert_eq!(load().with_own(home).get_auth("ghcr.io"), basic("docker"));
+        nanosb_registry_logins::save(home, "ghcr.io", "mine", Some("p")).unwrap();
+        nanosb_registry_logins::save(home, "docker.io", "hub", Some("p")).unwrap();
+        let store = load().with_own(home);
+        assert_eq!(store.get_auth("ghcr.io"), basic("mine"));
+        assert_eq!(store.get_auth("https://index.docker.io/v1/"), basic("hub"));
+        assert!(store.has_credentials("docker.io"));
+        // Never for another registry.
+        assert_eq!(store.get_auth("ghcr.io.evil.test"), RegistryAuth::Anonymous);
+        // Ones that can't be read leave Docker's.
+        let vault = home
+            .join(nanosb_registry_logins::FOLDER)
+            .join("logins.vault");
+        std::fs::write(vault, "x").unwrap();
+        assert_eq!(load().with_own(home).get_auth("ghcr.io"), basic("docker"));
     }
 
     #[test]

@@ -9,6 +9,8 @@ import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
 import { AnchoredPopover } from "./internal/popover";
 import { fieldStyles, helpText, listStyles, tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
+import "./chip";
+import type { ChipTone } from "./chip";
 
 export interface ComboboxOption {
   value: string;
@@ -16,6 +18,9 @@ export interface ComboboxOption {
   label?: string;
   /** Right-aligned muted detail. */
   detail?: string;
+  /** A chip at the right end, after the detail. */
+  chip?: string;
+  chipTone?: ChipTone;
 }
 
 /** Does `o` match the typed text? */
@@ -39,6 +44,8 @@ export const substring: ComboboxFilter = (o, text) => {
  * alone), Tab keeps the typed text. "No matches" shows only when there are
  * options. ARIA combobox: the input has `role="combobox"`, `aria-expanded`,
  * `aria-controls` and `aria-activedescendant` into the same shadow root.
+ * With `inline` the options are always there, below the field and in the page's flow, and a
+ * picked one is also told by `pick` (`{ value }`): for a box that is only there to choose one.
  * Slots `prefix` and `suffix` (before the chevron) hold affixes. Fires
  * `input` (each edit) and `change` (picked, Enter, blur) with `{ value }`. Form-associated: resets to its first value; `required`.
  * `kind`, `maxlength` and `validate` work as on `nsb-text-field`: the typed
@@ -51,6 +58,7 @@ export class NsbCombobox extends KindField {
     placeholder: {},
     help: {},
     mono: { type: Boolean, reflect: true },
+    inline: { type: Boolean, reflect: true },
     filter: { attribute: false },
     forced: { attribute: "data-state" },
     expanded: { state: true },
@@ -67,6 +75,7 @@ export class NsbCombobox extends KindField {
   placeholder = "";
   help = "";
   mono = false;
+  inline = false;
   filter: ComboboxFilter = substring;
   /** `data-state`: "hover" / "focus" draw the field so; "open" draws the list in place (gallery). */
   forced = "";
@@ -126,7 +135,22 @@ export class NsbCombobox extends KindField {
         text-overflow: ellipsis;
       }
       :host([mono]) .lbl {
-        font: 11.5px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
+      }
+      :host([inline]) .list {
+        position: static;
+        width: auto;
+        max-width: none;
+        max-height: 230px;
+        margin: 8px 0 0;
+        padding: 0;
+        overflow-y: auto;
+        border: 0;
+        background: none;
+        box-shadow: none;
+      }
+      :host([inline]) .option {
+        min-height: 36px;
       }
       mark {
         background: none;
@@ -177,13 +201,18 @@ export class NsbCombobox extends KindField {
     return this.typed && t ? this.options.filter((o) => this.filter(o, t)) : this.options;
   }
 
+  /** The options are drawn, and the arrow keys walk them. */
+  private get isOpen(): boolean {
+    return this.expanded || (this.inline && this.options.length > 0);
+  }
+
   private optId(i: number): string {
     return `${this.ids}-o${i}`;
   }
 
   /** Open the list (nothing to suggest: stays closed). */
   async show(): Promise<void> {
-    if (this.isDisabled || this.expanded || this.options.length === 0 || this.forced === "open") return;
+    if (this.isDisabled || this.inline || this.expanded || this.options.length === 0 || this.forced === "open") return;
     this.expanded = true;
     this.rendered = true;
     await this.updateComplete;
@@ -195,6 +224,7 @@ export class NsbCombobox extends KindField {
   }
 
   hide(): void {
+    if (this.inline) this.active = -1;
     if (!this.expanded) return;
     this.expanded = false;
     this.visible = false;
@@ -220,6 +250,7 @@ export class NsbCombobox extends KindField {
       emit<ValueDetail>(this, "input", { value: o.value });
     }
     this.commit();
+    if (this.inline) emit<ValueDetail>(this, "pick", { value: o.value });
   }
 
   private onInput(e: Event): void {
@@ -244,13 +275,13 @@ export class NsbCombobox extends KindField {
     const k = e.key;
     if (k === "ArrowDown" || k === "ArrowUp") {
       e.preventDefault();
-      if (this.expanded) this.move(k === "ArrowDown" ? 1 : -1);
+      if (this.isOpen) this.move(k === "ArrowDown" ? 1 : -1);
       else {
         this.typed = false;
         void this.show().then(() => this.move(k === "ArrowDown" ? 1 : -1));
       }
     } else if (k === "Enter") {
-      const o = this.expanded ? this.shown()[this.active] : undefined;
+      const o = this.isOpen ? this.shown()[this.active] : undefined;
       if (o) {
         // Picking is the whole action: a form's Enter-to-send does not run.
         e.preventDefault();
@@ -288,7 +319,8 @@ export class NsbCombobox extends KindField {
     const message = err || this.note || this.help;
     const listId = `${this.ids}-list`;
     const frozen = this.forced === "open";
-    const open = this.expanded || frozen;
+    const drawn = this.rendered || frozen || (this.inline && this.options.length > 0);
+    const open = this.isOpen || frozen;
     const shown = this.shown();
     return html`<div class="anchor">
       <div class="field" part="field" @click=${() => this.input?.focus()}>
@@ -303,7 +335,7 @@ export class NsbCombobox extends KindField {
           spellcheck="false"
           aria-autocomplete="list"
           aria-expanded=${String(open)}
-          aria-controls=${this.rendered || frozen ? listId : nothing}
+          aria-controls=${drawn ? listId : nothing}
           aria-activedescendant=${open && this.active >= 0 ? this.optId(this.active) : nothing}
           aria-label=${this.label || nothing}
           aria-invalid=${err ? "true" : nothing}
@@ -313,7 +345,7 @@ export class NsbCombobox extends KindField {
           @beforeinput=${this.onBeforeInput}
           @input=${this.onInput}
           @compositionend=${this.onInput}
-          @click=${() => this.expanded || this.toggle()}
+          @click=${() => this.isOpen || this.toggle()}
           @keydown=${this.onKey}
           @blur=${() => {
             this.hide();
@@ -322,20 +354,22 @@ export class NsbCombobox extends KindField {
           }}
         />
         <slot name="suffix"></slot>
-        <span
-          @click=${(e: Event) => {
-            e.stopPropagation();
-            this.toggle();
-          }}
-          @mousedown=${(e: Event) => e.preventDefault()}
-          >${icons.chevDown(open ? "chev open" : "chev")}</span
-        >${this.descriptionNode()}
+        ${this.inline
+          ? nothing
+          : html`<span
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.toggle();
+              }}
+              @mousedown=${(e: Event) => e.preventDefault()}
+              >${icons.chevDown(open ? "chev open" : "chev")}</span
+            >`}${this.descriptionNode()}
       </div>
-      ${this.rendered || frozen
+      ${drawn
         ? html`<div
             id=${listId}
-            class="list pop ${this.visible || frozen ? "open" : ""} ${this.up ? "up" : ""}"
-            popover=${frozen ? nothing : "manual"}
+            class="list pop ${this.visible || frozen || this.inline ? "open" : ""} ${this.up ? "up" : ""}"
+            popover=${frozen || this.inline ? nothing : "manual"}
             part="list"
             role="listbox"
             aria-label=${this.label || nothing}
@@ -355,6 +389,7 @@ export class NsbCombobox extends KindField {
                       @click=${() => this.pick(o)}
                     >
                       <span class="lbl">${this.mark(o.label ?? o.value)}</span>${o.detail ? html`<span class="meta">${o.detail}</span>` : nothing}
+                      ${o.chip ? html`<nsb-chip tone=${o.chipTone ?? "neutral"}>${o.chip}</nsb-chip>` : nothing}
                     </div>`
                 )}
           </div>`

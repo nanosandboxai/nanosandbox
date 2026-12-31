@@ -3,6 +3,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProjectSetup } from "./bindings/ProjectSetup";
+import type { RepoChoice } from "./bindings/RepoChoice";
+import type { RepositoryLook } from "./bindings/RepositoryLook";
 import type { UnsavedFiles } from "./bindings/UnsavedFiles";
 import type { SaveResult } from "./bindings/SaveResult";
 import type { Layout } from "./bindings/Layout";
@@ -35,6 +37,7 @@ import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 import type { AgentOption } from "./bindings/AgentOption";
 import type { CreateCheck } from "./bindings/CreateCheck";
 import type { NewAgentReq } from "./bindings/NewAgentReq";
+import type { OwnVar } from "./bindings/OwnVar";
 import type { PaletteItem } from "./bindings/PaletteItem";
 import type { ProviderStatus } from "./bindings/ProviderStatus";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
@@ -56,7 +59,13 @@ import type { ImageRow } from "./bindings/ImageRow";
 import type { HomeChoice } from "./bindings/HomeChoice";
 import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
+import type { ProjectFolder } from "./bindings/ProjectFolder";
+import type { ProjectForm } from "./bindings/ProjectForm";
+import type { SavedProject } from "./bindings/SavedProject";
+import type { ProjectEntry } from "./bindings/ProjectEntry";
 import type { ProjectPill } from "./bindings/ProjectPill";
+import type { CopiedProject } from "./bindings/CopiedProject";
+import type { CopyProgress } from "./bindings/CopyProgress";
 import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 
@@ -479,13 +488,8 @@ export function agentsCatalog(): Promise<AgentOption[]> {
 }
 
 /** Validate and start creating an agent; resolves to its (loading) pane id. */
-export function agentCreate(req: NewAgentReq): Promise<number> {
-  return call<number>("agent_create", { req });
-}
-
-/** The `/add …` line equivalent to `req`. */
-export function agentAddCommand(req: NewAgentReq): Promise<string> {
-  return call<string>("agent_add_command", { req });
+export function agentCreate(req: NewAgentReq, own: readonly OwnVar[] = []): Promise<number> {
+  return call<number>("agent_create", { req, own });
 }
 
 /** Recent projects (`$NANOSB_HOME/desktop/recent.json`), most recent first. */
@@ -572,11 +576,6 @@ export function fsRead(sandbox: string, path: string, maxBytes: number): Promise
 /** Upload host files/folders into `dest`; progress arrives on `app://upload`. */
 export function fsUpload(sandbox: string, hostPaths: string[], dest: string): Promise<UploadHandle> {
   return call<UploadHandle>("fs_upload", { sandbox, hostPaths, dest });
-}
-
-/** The Workspace drawer's upload: into the sandbox's uploads folder (created first). */
-export function fsUploadWorkspace(sandbox: string, hostPaths: string[]): Promise<UploadHandle> {
-  return call<UploadHandle>("fs_upload_workspace", { sandbox, hostPaths });
 }
 
 export async function onUpload(cb: (p: UploadProgress) => void): Promise<UnlistenFn> {
@@ -722,7 +721,7 @@ export function settingsReveal(which: SettingsPath): Promise<void> {
   return call<void>("settings_reveal", { which });
 }
 
-/** The title bar's selected project (saved in workspace.json), or null for all. */
+/** The title line's selected project (saved in workspace.json), or null for all. */
 export function projectCurrent(): Promise<ProjectPill | null> {
   return call<ProjectPill | null>("project_current");
 }
@@ -730,6 +729,60 @@ export function projectCurrent(): Promise<ProjectPill | null> {
 /** The project menu's rows: each path's name and current branch (null when not git). */
 export function projectPills(paths: string[]): Promise<ProjectPill[]> {
   return call<ProjectPill[]>("project_pills", { paths });
+}
+
+/** The known projects (the CLI's and the app's), most recent first. */
+export function projectsList(): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("projects_list");
+}
+
+/** Make the folder `path` a project of its own; returns the new list. */
+export function projectAdd(path: string): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("project_add", { path });
+}
+
+/** Make a project, or change one (`form.id`). */
+export function projectSave(form: ProjectForm): Promise<SavedProject> {
+  return call<SavedProject>("project_save", { form });
+}
+
+/** A folder of this computer, by its full path; refused for one that a sandbox can't have. */
+export function projectFolderLook(folder: string): Promise<ProjectFolder> {
+  return call<ProjectFolder>("project_folder_look", { folder });
+}
+
+/**
+ * Copy the repository at `address` to this computer, for the sandboxes that get a clone of it; the copy that is
+ * there already is used again. Null when {@link projectCopyCancel} stopped the copy `id`.
+ */
+export function projectCopy(id: number, address: string, onProgress: (p: CopyProgress) => void): Promise<CopiedProject | null> {
+  const channel = new Channel<CopyProgress>(onProgress);
+  return call<CopiedProject | null>("project_copy", { id, address, onProgress: channel });
+}
+
+/** Stop the copy `id`; nothing of it stays. */
+export function projectCopyCancel(id: number): Promise<void> {
+  return call<void>("project_copy_cancel", { id });
+}
+
+/** Whether the repository at an address, or in a folder of this computer, can be used, and its branches. */
+export function projectRepositoryLook(address: string): Promise<RepositoryLook> {
+  return call<RepositoryLook>("project_repository_look", { address });
+}
+
+/** The user's repositories on GitHub, the last pushed first; null without a GitHub CLI that is signed in. */
+export function projectRepositories(): Promise<RepoChoice[] | null> {
+  return call<RepoChoice[] | null>("project_repositories");
+}
+
+/** Take a project off the list (its folders and the copies stay); returns the new list. */
+export function projectForget(path: string): Promise<ProjectEntry[]> {
+  return call<ProjectEntry[]>("project_forget", { path });
+}
+
+/** Show a project's folder in Finder / the file manager. */
+export function projectReveal(path: string): Promise<void> {
+  return call<void>("project_reveal", { path });
 }
 
 /** Select a project (null = all projects); returns its pill. */

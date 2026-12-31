@@ -7,18 +7,25 @@ import { openScreen } from "./support/app";
 import { withMod } from "./support/keys";
 
 /** Open the Sandboxes screen with the drawer at `width` px (the stub's saved width). */
+/** It slides in: measure and drag it where it stays. */
+async function settled(page: Page): Promise<void> {
+  await page.locator("nsb-sandbox-drawer").evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+}
+
 async function openAt(page: Page, width = 420): Promise<void> {
   await page.setViewportSize({ width: 1180, height: 720 });
   // Only on the first load: a reload keeps what the splitter saved.
   await page.addInitScript((w: number) => {
     if (!window.sessionStorage.getItem("nsb-stub.sandboxes_drawer_width")) window.sessionStorage.setItem("nsb-stub.sandboxes_drawer_width", String(w));
   }, width);
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
+  await settled(page);
 }
 
-/** Select the table row of `name`. */
+/** Close the open panel (it lies over the table), then open the one of `name`. */
 async function select(page: Page, name: string): Promise<void> {
+  await page.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   await page.locator("nsb-sandboxes").getByRole("row", { name: new RegExp(name) }).click();
   await expect(page.locator("nsb-sandbox-drawer h3")).toHaveText(name);
 }
@@ -54,6 +61,7 @@ test("long_name_truncates_and_buttons_keep_place_at_420", async ({ page }) => {
   await page.locator("nsb-sandboxes").evaluate((el, name) => ((el as HTMLElement & { selected: string | null }).selected = name), long);
   const drawer = page.locator("nsb-sandbox-drawer");
   await expect(drawer.locator("h3")).toHaveAttribute("title", "opencode-91aa4e-feature-branch-with-a-long-name");
+  await settled(page);
   const after = await headerBoxes(page);
   // Cut with an ellipsis on one line; Open terminal, Restart, Stop, ••• and × keep their size and place.
   expect(after.name.scroll).toBeGreaterThan(after.name.client);
@@ -143,7 +151,7 @@ test("menu_keys_and_items_at_420", async ({ page }) => {
   await page.keyboard.press(await withMod(page, "Period"));
   const menu = page.getByRole("menu", { name: "Actions for claude-a3f9c1" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem")).toHaveText(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "Remove"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "Delete"]);
   // Esc closes the menu first, the drawer on a second Esc.
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
@@ -157,11 +165,11 @@ test("remove_asks_with_the_safe_flow_wording", async ({ page }) => {
   await openAt(page);
   const drawer = page.locator("nsb-sandbox-drawer");
   await drawer.getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Remove claude-a3f9c1?" });
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Delete claude-a3f9c1?" });
   await expect(dialog).toBeVisible();
   await expect(page.locator("nsb-sandboxes nsb-dialog.confirm")).toContainText("It is stopped first.");
-  await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" })).toBeVisible();
+  await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" })).toBeVisible();
   await expect(page.locator("nsb-sandboxes nsb-dialog.confirm").getByRole("button", { name: "Cancel" })).toBeFocused();
 });
 
@@ -171,13 +179,13 @@ test("width_drag_is_saved_and_restored", async ({ page }) => {
   const box = (await split.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 - 100, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.move(box.x + box.width / 2 - 80, box.y + box.height / 2, { steps: 5 });
   await page.mouse.up();
-  await expect.poll(() => page.evaluate(() => window.__NSB_SB_DRAWER_WIDTHS__ ?? [])).toEqual([540]);
+  await expect.poll(() => page.evaluate(() => window.__NSB_SB_DRAWER_WIDTHS__ ?? [])).toEqual([520]);
   // After a restart (reload) the drawer opens at the saved width.
   await page.reload();
   await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
-  await expect.poll(() => page.locator("nsb-sandbox-drawer").evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(540);
+  await expect.poll(() => page.locator("nsb-sandbox-drawer").evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(520);
 });
 
 // A sandbox that works on its own disk (Windows, 2c⁗″ / 2c⁗‴), all saved: neither
@@ -210,10 +218,10 @@ test("own_disk_recreate_and_remove_ask_first", async ({ page }) => {
   expect(shown).toContain(sent.discard);
 
   await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
-  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` })).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: `Delete ${name} and its disk?` })).toBeVisible();
   await expect(confirm).toContainText("refs/nanosb/a1b2c3d4");
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toBeVisible();
-  await page.getByRole("button", { name: "Remove anyway" }).click();
+  await page.getByRole("button", { name: "Delete anyway" }).click();
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(0);
 });

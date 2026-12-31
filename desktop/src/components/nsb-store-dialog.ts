@@ -12,6 +12,7 @@ import type { StoreList } from "../ipc/bindings/StoreList";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
@@ -44,6 +45,11 @@ interface Form {
 
 const EMPTY: Form = { id: null, name: "", variable: "", variableTouched: false, plain: "", secretTyped: false, secretBad: false, default: false, error: "" };
 
+const KINDS = [
+  { value: "secret", label: "Secret" },
+  { value: "env", label: "Variable" }
+];
+
 /** "secret" / "variable": what one entry of `kind` is called. */
 export function entryNoun(kind: StoreKind): string {
   return kind === "secret" ? "secret" : "variable";
@@ -59,13 +65,15 @@ export function entryNoun(kind: StoreKind): string {
  * value, notifies "<name> added" / "<name> saved" and fires
  * `nsb-store-saved` ({@link StoreSavedDetail}); a refusal stays inside it.
  *
- * Properties: `kind` (`"secret"` | `"env"`), `store` (the secret store's name).
+ * Properties: `kind` (`"secret"` | `"env"`), `store` (the secret store's name), `both` (a new
+ * entry may be either: the form asks which, a secret first).
  * Methods: {@link NsbStoreDialog.openAdd}, {@link NsbStoreDialog.openEdit}.
  */
 export class NsbStoreDialog extends LitElement {
   static properties = {
     kind: {},
     store: {},
+    both: { type: Boolean },
     open: { state: true },
     form: { state: true },
     busy: { state: true }
@@ -73,6 +81,7 @@ export class NsbStoreDialog extends LitElement {
 
   kind: StoreKind = "env";
   store = "encrypted secret store";
+  both = false;
   open = false;
   form: Form = EMPTY;
   busy = false;
@@ -96,16 +105,35 @@ export class NsbStoreDialog extends LitElement {
 
   /** Open on a new entry; `name` pre-fills Name (and Variable, when it is one). */
   openAdd(name = ""): void {
+    if (this.both) this.kind = "secret";
     this.form = { ...EMPTY, name, variable: validVariable(name) ? name : "" };
     this.clearValue();
     this.open = true;
   }
 
   /** Open on `entry` (a secret's value is never filled in). */
-  openEdit(entry: StoreEntry): void {
+  openEdit(entry: Pick<StoreEntry, "id" | "name" | "variable" | "value" | "default">): void {
     this.form = { ...EMPTY, id: entry.id, name: entry.name, variable: entry.variable, variableTouched: true, plain: entry.value ?? "", default: entry.default };
     this.clearValue();
     this.open = true;
+  }
+
+  /** Open on an entry of `kind`. */
+  openEditOf(kind: StoreKind, entry: Pick<StoreEntry, "id" | "name" | "variable" | "value" | "default">): void {
+    this.kind = kind;
+    this.openEdit(entry);
+  }
+
+  private setKind(kind: string): void {
+    if (kind !== "secret" && kind !== "env") return;
+    // A typed value stays in the field.
+    const typed = this.valueField()?.value ?? "";
+    this.kind = kind;
+    this.patch({ plain: typed, secretTyped: typed !== "", secretBad: problem(typed, RULES.secretValue) !== "" });
+    void this.updateComplete.then(() => {
+      const field = this.valueField();
+      if (field && this.secret) field.value = typed;
+    });
   }
 
   private patch(p: Partial<Form>): void {
@@ -179,6 +207,11 @@ export class NsbStoreDialog extends LitElement {
     return html`<nsb-dialog heading=${heading} .open=${this.open} @close=${() => this.closed()}>
       ${about}
       <div slot="body">
+        ${this.both && add
+          ? html`<nsb-row label="Kind" help=${this.secret ? "The value is encrypted and never shown again" : "The value stays visible here"}>
+              <nsb-segmented label="Kind" .options=${KINDS} .value=${this.kind} @change=${(e: CustomEvent<ValueDetail>) => this.setKind(e.detail.value)}></nsb-segmented>
+            </nsb-row>`
+          : nothing}
         <nsb-row label="Name" help=${`A label for this ${noun}, e.g. ${this.secret ? "work-openai" : "staging-api"}`}>
           <nsb-text-field
             class="name"

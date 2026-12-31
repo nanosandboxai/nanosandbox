@@ -4,7 +4,7 @@
 // Apply and the one restart dialog), the Sandboxes drawer's MCP tab (its own bar) and the
 // New sandbox sheet's MCP servers group, on the test-only IPC stub (stub-mcp.ts).
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { chooseGets, getsBox, openScreen } from "./support/app";
 
 /** The ws screen's panel MCP servers section (the claude pane focused). */
 async function panelMcp(page: Page, flags: Record<string, unknown> = {}, rows = 1) {
@@ -125,6 +125,9 @@ test("a_failed_refresh_shows_try_again_on_the_panel_row", async ({ page }) => {
   const section = await panelMcp(page, { ...PICKED, __NSB_MCP_AUTH__: { sentry: "refresh_failed" } }, 3);
   const sentry = section.locator('nsb-mcp-picker .it[data-id="0000000000000d02"]');
   await expect(sentry.locator(".act")).toContainText("Couldn't refresh");
+  // The words stand beside the server's chip, not over it.
+  const [chip, act] = [await sentry.locator(".nm nsb-chip").first().boundingBox(), await sentry.locator(".act").boundingBox()];
+  expect(chip!.x + chip!.width).toBeLessThanOrEqual(act!.x);
   await expect(sentry.getByRole("button", { name: "Connect sentry" })).toHaveCount(0);
   await sentry.getByRole("button", { name: "Try refreshing sentry again" }).click();
   await expect(sentry.locator(".act")).toHaveCount(0);
@@ -183,7 +186,7 @@ test("the_proxy_not_running_turns_connect_off", async ({ page }) => {
 });
 
 test("the_sandboxes_drawer_has_an_mcp_tab", async ({ page }) => {
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "MCP" }).click();
   const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-mcp");
   await expect(tab.locator("nsb-mcp-picker .it[data-id]")).toHaveCount(4);
@@ -195,14 +198,11 @@ test("the_sandboxes_drawer_has_an_mcp_tab", async ({ page }) => {
 
 test("the_new_sandbox_sheet_sends_its_mcp_picks", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  const picker = sheet.locator("section.grp.mcp nsb-mcp-picker");
-  await expect(picker.locator(".gh")).toContainText("MCP servers 1 of 4");
-  await box(picker, "github").click();
-  await box(picker, "sentry").click();
-  await expect(sheet.locator(".cmdline")).toContainText("MCP servers picked here");
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await expect(getsBox(sheet, "MCP servers")).toContainText("1 of 4");
+  await chooseGets(sheet, "MCP servers", "github", "sentry");
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);

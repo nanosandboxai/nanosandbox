@@ -12,6 +12,7 @@ import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { isMac } from "../keymap";
 import { drawerMenu, headerPlan, statusLine, type HeaderButton, type MenuAction } from "../sandbox-drawer";
+import "./nsb-agent-icon";
 import { barIcon, kitIcon } from "./icons";
 
 /** The ••• button's shortcut hint (⌘. on macOS, Ctrl+Shift+. elsewhere). */
@@ -70,6 +71,7 @@ function labelled(b: HeaderButton, o: HeaderOptions, filled: boolean, busy: bool
   return html`<nsb-button
     class=${filled ? "primary" : "second"}
     variant=${filled ? "filled" : "outline"}
+    size="sm"
     ?disabled=${b.disabled !== null || (busy && b.kind !== "open")}
     aria-busy=${pressed ? "true" : nothing}
     title=${b.disabled ?? (b.kind === "action" ? `${b.label} ${o.row.name}` : b.label)}
@@ -85,6 +87,7 @@ function iconAction(b: HeaderButton, o: HeaderOptions, busy: boolean) {
   return html`<nsb-icon-button
     class="ia"
     label=${pressed ? label : (b.disabled ?? label)}
+    tip=${pressed ? (b.doing ?? "") : b.disabled === null ? b.label : ""}
     aria-busy=${pressed ? "true" : nothing}
     ?disabled=${b.disabled !== null || busy}
     @click=${() => b.action && o.onAction(b.action)}
@@ -115,6 +118,7 @@ export function renderHeader(o: HeaderOptions) {
 
   return html`<header class="hd">
     <div class="l1">
+      <nsb-agent-icon .agent=${row.agent}></nsb-agent-icon>
       <nsb-status-dot tone=${stateTone(row.state)} label=${row.state}></nsb-status-dot>
       <h3 title=${row.name}>${row.name}</h3>
       <div class="acts">
@@ -139,10 +143,12 @@ export function renderHeader(o: HeaderOptions) {
 
 export const headerStyles = css`
   .hd {
-    padding: 12px 12px 10px 16px;
+    flex: none;
+    padding: 11px 10px 11px 16px;
     display: flex;
     flex-direction: column;
     gap: 4px;
+    border-bottom: 1px solid var(--border);
   }
   .l1 {
     display: flex;
@@ -150,13 +156,16 @@ export const headerStyles = css`
     gap: 8px;
     min-width: 0;
   }
+  .l1 nsb-agent-icon {
+    --agent-icon: 22px;
+  }
   .l1 nsb-status-dot {
     flex: none;
   }
   .l1 h3 {
     flex: 1 1 auto;
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -185,7 +194,7 @@ export const headerStyles = css`
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-subtle);
     min-width: 0;
     white-space: nowrap;

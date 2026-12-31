@@ -241,7 +241,7 @@ until you remove them, and say so when they start:
   was not saved, start it and stop it again. `nanosb -r` starts a session's sandbox
   that way too: it goes on with what is on its disk.
 - A Kill refuses while its work is not all in the project, and keeps its clone;
-  its disk stays in any case. Remove and Recreate ask, with what was saved and what
+  its disk stays in any case. Delete and Recreate ask, with what was saved and what
   is only on its disk (see *What a save does not bring* below).
 - To work in the shared clone, stop it, copy out what you need, and choose Recreate
   and *Recreate anyway* (in the TUI `/restart --discard-unsaved`). The agent's
@@ -303,7 +303,7 @@ In detail:
   supervisor writes how far it got to `save-progress.json` in the sandbox's
   folder (`started_ms`, `moved_bytes`, `moved_ms`), and every wait for a stop
   goes by it the same way (`nanosb_host::supervisor::save_progress`): `nanosb
-  stop`, `nanosb apply`, the desktop's Stop, Remove and Recreate wait their
+  stop`, `nanosb apply`, the desktop's Stop, Delete and Recreate wait their
   usual time (75 s; the desktop's "taking longer than usual" after 50 s), and
   beyond it as long as the save moves on (it grew in the last 20 s, for 2 h at
   most), then 30 s for the flush and the VM's end. Meanwhile the desktop says
@@ -344,7 +344,7 @@ In detail:
   `/gc` and the desktop's Remove, Prune and clean-up keep it, and `nanosb apply`
   does not make it again with another project, mount point or `mode: shared`. Start it, then stop it, to
   save its work (the desktop's *Save and remove* does both, then removes it);
-  `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
+  `nanosb rm --discard-unsaved` or the desktop's *Delete without saving*
   removes it anyway.
 
   **What a save does not bring.** A save brings what git has: commits, and what it
@@ -367,7 +367,7 @@ In detail:
   snapshot restored over it. Nothing is stopped before such a refusal, and `nanosb
   apply --dry-run` says "refused".
   Copy out what you need, then remove it with `nanosb rm --discard-unsaved` or the
-  desktop's *Remove anyway*; a damaged disk is replaced with `nanosb restart
+  desktop's *Delete anyway*; a damaged disk is replaced with `nanosb restart
   --new-disk --discard-unsaved`.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by

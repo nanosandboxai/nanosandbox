@@ -374,6 +374,8 @@ mod tests {
 
     fn new_pane(sandbox: &str) -> NewPane {
         NewPane {
+            project_id: None,
+            folders: Vec::new(),
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
             display_name: None,

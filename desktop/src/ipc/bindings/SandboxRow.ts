@@ -26,7 +26,17 @@ ends_with_run: string | null, exit_code: number | null,
  * `host->guest/proto` strings. The list protocol does not carry published
  * ports, so this is empty until it does.
  */
-ports: Array<string>, project: string | null, branch: string | null, 
+ports: Array<string>, project: string | null, 
+/**
+ * The app's project it is of ([`label_keys::PROJECT_ID`]): `""` for none, `None`
+ * when it doesn't say, and `project` tells.
+ */
+project_id: string | null, 
+/**
+ * The folders it works in when it has several ([`label_keys::FOLDERS`]); `project`
+ * is then a folder of its own.
+ */
+folders: Array<string>, branch: string | null, 
 /**
  * Unix epoch milliseconds of the last start, if known.
  */

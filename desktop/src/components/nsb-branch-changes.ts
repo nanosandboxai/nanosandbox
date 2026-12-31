@@ -102,7 +102,7 @@ export class NsbBranchChanges extends LitElement {
       }
       .head h3 {
         margin: 0;
-        font-size: 13px;
+        font-size: var(--fs-md);
         font-weight: 600;
         flex: 1;
         min-width: 0;
@@ -116,7 +116,7 @@ export class NsbBranchChanges extends LitElement {
         flex-direction: column;
         gap: 6px;
         padding: 10px 12px 4px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .sum .l {
@@ -135,7 +135,7 @@ export class NsbBranchChanges extends LitElement {
         color: var(--err);
       }
       .sum .tot {
-        font: 11.5px var(--mono);
+        font: var(--fs-xs) var(--mono);
       }
       .body {
         flex: 1;
@@ -159,7 +159,7 @@ export class NsbBranchChanges extends LitElement {
         border-radius: 0;
         background: transparent;
         color: var(--text-subtle);
-        font: 12.5px var(--sans);
+        font: var(--fs-sm) var(--sans);
         text-align: left;
         cursor: pointer;
         min-width: 0;
@@ -172,7 +172,7 @@ export class NsbBranchChanges extends LitElement {
       }
       button.file.on {
         background: rgba(var(--accent-rgb), 0.1);
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         border-top-color: transparent;
         color: var(--text);
       }
@@ -182,7 +182,7 @@ export class NsbBranchChanges extends LitElement {
       button.file:focus-visible {
         outline: 1px solid var(--border-focus);
         outline-offset: -1px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
       }
       .row {
         display: flex;
@@ -209,7 +209,7 @@ export class NsbBranchChanges extends LitElement {
       }
       .when {
         flex: none;
-        font-size: 11px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
       }
@@ -217,7 +217,7 @@ export class NsbBranchChanges extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
     `
@@ -400,7 +400,7 @@ export class NsbBranchChanges extends LitElement {
     const d = this.data;
     const v = this.viewing;
     return html`<div class="head">
-        <nsb-icon-button label=${v ? "Back to this branch's changes" : "Back to the sandbox panel"} title=${v ? "Back to this branch (Esc)" : "Back to the sandbox panel (Esc)"} @click=${() => this.back()}
+        <nsb-icon-button label=${v ? "Back to this branch's changes" : "Back to the sandbox panel"} tip="Back" @click=${() => this.back()}
           >${barIcon("back")}</nsb-icon-button
         >
         <h3>${v ? v.name : "Changes"}</h3>

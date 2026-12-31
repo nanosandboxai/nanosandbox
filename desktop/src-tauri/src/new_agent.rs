@@ -18,13 +18,17 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::agents::{kill_and_teardown_claimed, SandboxKiller};
+use crate::artifact_store::ArtifactPicks;
 use crate::commands::pty::{write_pane_command, PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::home_volume::{HomeCheck, HomeChoice, HomeInUse};
+use crate::extra_volumes::{self, ExtraVolume};
+use crate::git_project;
+use crate::home_volume::{HomeCheck, HomeChoice, HomeFound, HomeInUse};
 use crate::settings_store::CustomKey;
+use crate::sources::{self, Sources};
 use crate::startup::StartupProgress;
 use crate::store::{NewPane, PaneMode, PaneStatus};
 
@@ -70,6 +74,10 @@ pub struct NewAgentReq {
     pub use_env: Vec<String>,
     #[ts(type = "string | null")]
     pub env_file: Option<PathBuf>,
+    /// The NAMES of the variables that only this sandbox has. Their values travel beside the
+    /// request ([`crate::env_vars::OwnVar`]). Not expressible in `/add`.
+    #[serde(default)]
+    pub own_env: Vec<String>,
     /// The store entries the sandbox picks and the defaults it excludes
     /// (ids only, never a value). Not expressible in `/add`. Saved per
     /// sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).
@@ -85,16 +93,33 @@ pub struct NewAgentReq {
     /// once it exists ([`crate::sandbox_mcp::SandboxMcp`]).
     #[serde(default)]
     pub mcp: EntryPicks,
+    /// The files it starts with: from the Artifacts library and only for it.
+    /// Not expressible in `/add`. Recorded per sandbox once they are there
+    /// ([`crate::sandbox_artifacts::Record`]).
+    #[serde(default)]
+    pub artifacts: ArtifactPicks,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
     /// The home of a sandbox with a project. Not expressible in `/add`.
     #[serde(default)]
     pub home_volume: HomeChoice,
+    /// What the project's home volume is called when it is made with this sandbox; `None`:
+    /// as the project. Not expressible in `/add`.
+    #[serde(default)]
+    pub home_name: Option<String>,
+    /// Not expressible in `/add`.
+    #[serde(default)]
+    pub extra_volumes: Vec<ExtraVolume>,
+    /// What the launch form chose, and its project ([`crate::sources`], which settles
+    /// `project`, `project_mode` and `branch` from it). `None`: another caller, or a
+    /// request from before. Not expressible in `/add`.
+    #[serde(default)]
+    pub sources: Option<Sources>,
 }
 
 impl NewAgentReq {
-    /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
+    /// The equivalent `/add …` line, to test the way back. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
     /// the rest of the line. `picks` (the store entries it uses) and `skills`
@@ -103,6 +128,7 @@ impl NewAgentReq {
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
     /// written: that returns [`Unrepresentable`] instead of a broken line.
+    #[cfg(test)]
     pub fn to_add_command(&self) -> Result<String, Unrepresentable> {
         let check = |field: &'static str, v: &str| {
             if v.chars().any(char::is_whitespace) {
@@ -206,13 +232,18 @@ impl NewAgentReq {
             permissions,
             use_env,
             env_file: env_file.map(PathBuf::from),
+            own_env: Vec::new(),
             picks: EntryPicks::default(),
             skills: EntryPicks::default(),
             mcp: EntryPicks::default(),
+            artifacts: ArtifactPicks::default(),
             image,
             tag,
             run_as_root,
-            home_volume: HomeChoice::Auto,
+            home_volume: HomeChoice::Copy,
+            home_name: None,
+            extra_volumes: Vec::new(),
+            sources: None,
         })
     }
 
@@ -229,11 +260,13 @@ impl NewAgentReq {
 /// A request that has no `/add` line: the shared parser splits on
 /// whitespace and has no quoting, so `field` (which contains whitespace)
 /// cannot be written.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unrepresentable {
     pub field: &'static str,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for Unrepresentable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.field == "prompt" {
@@ -404,7 +437,13 @@ pub fn credential_status(
                 None
             } else if r.use_env.contains(&key) {
                 source(&key).or(Some(CredentialSource::Sandbox))
-            } else if layers.sandbox.iter().any(|(k, _)| *k == key) || file_keys.contains(&key) {
+            } else if file_keys.contains(&key)
+                || layers
+                    .sandbox
+                    .iter()
+                    .chain(&layers.own)
+                    .any(|(k, _)| *k == key)
+            {
                 Some(CredentialSource::Sandbox)
             } else if let Some(s) = source(&key).filter(|_| host(&key).is_some()) {
                 Some(s)
@@ -457,7 +496,7 @@ fn credentials_check(
     credential_status(req, host, custom, layers, &|_| None, None).and_then(|s| s.missing)
 }
 
-fn conflict(message: impl Into<String>) -> ApiError {
+pub(crate) fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
 }
 
@@ -469,13 +508,23 @@ pub struct EnvLayers {
     pub app: Vec<(String, String)>,
     /// The store entries it picks (above its env file).
     pub sandbox: Vec<(String, String)>,
+    /// The variables that only it has (above the ones it picks).
+    pub own: Vec<(String, String)>,
+}
+
+impl EnvLayers {
+    /// These, with the sandbox's own variables.
+    pub fn with_own(mut self, own: Vec<crate::env_vars::OwnVar>) -> Self {
+        self.own = own.into_iter().map(|v| (v.name, v.value)).collect();
+        self
+    }
 }
 
 /// The agent's environment. Later layers win: the default entries
 /// (`layers.app`), then the agent's credential keys `host` finds (the key
 /// resolver: app env → login shell → secret store) and the keys the user added
 /// (`custom`) that pass to this agent, then the sandbox's env file, then the
-/// entries it picks (`layers.sandbox`), then Goose's provider/model, then the
+/// entries it picks (`layers.sandbox`), then its own variables (`layers.own`), then Goose's provider/model, then the
 /// explicitly picked `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
@@ -504,7 +553,7 @@ pub fn agent_env(
         }
         env.extend(parsed.vars.into_iter().map(|(_, k, v)| (k, v)));
     }
-    env.extend(layers.sandbox.iter().cloned());
+    env.extend(layers.sandbox.iter().chain(&layers.own).cloned());
     if req.agent == "goose" {
         nanosb_host::agent::resolve_goose_env(&mut env, req.model.as_deref());
     }
@@ -579,12 +628,29 @@ pub fn check_branch(
             .collect(),
         sandbox::ProjectLayout::NoGit => return BranchCheck::default(),
     };
+    check_branch_in(&repos, Some(&pm.source_path), branch, panes, own)
+}
+
+/// [`check_branch`] in `repos`, each with its name in a project with several
+/// (`source`, when it has a folder).
+fn check_branch_in(
+    repos: &[(PathBuf, Option<PathBuf>)],
+    source: Option<&Path>,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> BranchCheck {
+    let home = nanosb_host::supervisor::nanosb_home();
     let mut note = None;
-    let mut kept = false;
-    for (repo, rel) in &repos {
+    let mut user = None;
+    for (repo, rel) in repos {
         let got = sandbox::project::unique_branch_name(repo, branch);
         if got == branch {
-            kept = true;
+            // Its work would go where that of the other sandbox goes.
+            user = user
+                .or_else(|| branch_user(source.unwrap_or(repo), branch, panes, own))
+                .or_else(|| branch_user(repo, branch, panes, own))
+                .or_else(|| gathered_user(&home, repo, branch, panes, own));
         } else if note.is_none() {
             note = Some(match rel {
                 None => format!("Exists — the sandbox will use {got}"),
@@ -595,11 +661,45 @@ pub fn check_branch(
             });
         }
     }
-    let error = kept
-        .then(|| branch_user(&pm.source_path, branch, panes, own))
-        .flatten()
-        .map(|s| branch_used_message(branch, &s));
+    let error = user.map(|s| branch_used_message(branch, &s));
     BranchCheck { note, error }
+}
+
+/// The sandbox of several repositories whose clone of `repo` is on `branch`
+/// ([`sandbox::gathered`]).
+fn gathered_user(
+    home: &Path,
+    repo: &Path,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let on = |clone: PathBuf| sandbox::project::clone_branch(&clone).as_deref() == Some(branch);
+    let all = sandbox::gathered::with(home, repo).into_iter();
+    let mut users = all.filter_map(|(folder, name)| {
+        let folder = real(&folder);
+        let mut its = panes.iter().filter(|p| {
+            let project = p.project.as_deref();
+            project.is_some_and(|p| real(Path::new(p)) == folder)
+        });
+        let pane = its.next();
+        if own.is_some() && pane.map(|p| p.id) == own {
+            return None;
+        }
+        // (Its clone may still be on the way.)
+        if let Some(user) = branch_user(&folder, branch, panes, own) {
+            return Some(user);
+        }
+        let clones = sandbox::project::clones_dirs(&folder).into_iter();
+        let mut clones = clones
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flat_map(|rd| rd.flatten());
+        let clone = clones.find(|c| on(c.path().join(&name)))?;
+        let id = || clone.file_name().to_string_lossy().into_owned();
+        Some(pane.map_or_else(id, |p| p.sandbox.clone()))
+    });
+    users.next()
 }
 
 /// The sandbox whose clone of `source` is on `branch`: a pane's (not
@@ -708,12 +808,18 @@ pub fn add_folder_notice(folder: &Path) -> String {
 pub enum CheckField {
     Name,
     Branch,
+    /// The folders or repositories it starts with.
+    Sources,
     Cpus,
     Memory,
     EnvFile,
     Picks,
     /// The agent can't start without a provider key ([`credential_status`]).
     Credentials,
+    /// The name of the volume that keeps its files.
+    Home,
+    /// Its extra volumes.
+    Volumes,
 }
 
 /// One message for the sheet (an error blocks Create, a note does not).
@@ -739,6 +845,10 @@ pub struct CreateCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub home: Option<HomeCheck>,
+    /// The home volume that is made with the sandbox, when the project has none yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_home: Option<String>,
 }
 
 /// What running sandboxes leave of the admission budget (`None`: not
@@ -794,8 +904,13 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
         .as_deref()
         .map(str::trim)
         .filter(|b| !b.is_empty());
-    if let (Some(p), Some(b), ProjectMode::Git) = (&req.project, branch, req.project_mode) {
-        let c = check_branch(&expand_home(p), b, ctx.panes, None);
+    if let (Some(b), ProjectMode::Git) = (branch, req.project_mode) {
+        let home = nanosb_host::supervisor::nanosb_home();
+        let c = match (sources::repositories(req, &home), &req.project) {
+            (Some(repos), _) => check_branch_in(&repos, None, b, ctx.panes, None),
+            (None, Some(p)) => check_branch(&expand_home(p), b, ctx.panes, None),
+            (None, None) => BranchCheck::default(),
+        };
         out.errors
             .extend(c.error.map(|m| msg(CheckField::Branch, m)));
         out.notes.extend(c.note.map(|m| msg(CheckField::Branch, m)));
@@ -809,9 +924,32 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     }
     let name = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let name = name.map_or_else(|| generate_name(&req.agent), str::to_string);
+    let home = nanosb_host::supervisor::nanosb_home();
+    if let Err(e) = sources::check(req, &home) {
+        out.errors.push(msg(CheckField::Sources, e.message));
+    }
+    let req = &sources::planned(req, &home, &name);
     let dir = nanosb_protocol::dir_of(ctx.sandboxes_root, &name);
-    match crate::home_volume::check(&mut base_config(req, &name), &dir, ctx.volumes, ctx.panes) {
-        Ok(home) => out.home = home,
+    let mut config = base_config(req, &name);
+    let project = config.sandbox.project.as_ref();
+    let project = project.map(|p| p.mount_point.clone());
+    let extras = extra_volumes::problems(&req.extra_volumes, project.as_deref(), ctx.volumes);
+    let extras = extras.into_iter().map(|m| msg(CheckField::Volumes, m));
+    out.errors.extend(extras);
+    match crate::home_volume::check(&mut config, &dir, ctx.volumes, ctx.panes) {
+        Ok(HomeFound::Kept(home)) => out.home = Some(home),
+        Ok(HomeFound::New(volume)) => {
+            // The name that was asked for is not free: it would get another one.
+            let asked = home_name(req).filter(|_| req.home_volume != HomeChoice::Off);
+            if let Some(why) = asked.and_then(|n| {
+                let bad = crate::validation::name(n).err();
+                bad.or_else(|| (n != volume).then(|| "Another volume has this name.".into()))
+            }) {
+                out.errors.push(msg(CheckField::Home, why));
+            }
+            out.new_home = Some(volume);
+        }
+        Ok(HomeFound::None) => {}
         // Create says it.
         Err(e) => eprintln!("nanosb-desktop: the home volume could not be checked: {e:#}"),
     }
@@ -849,9 +987,14 @@ pub struct Prepared {
     /// [`recorded_repo_branches`]): each sub-repo resumes its own; see
     /// `nanosb_host::agent::CreateAgent::resume_repo_branches`.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// The repositories that start from another branch ([`sources::starts`]); see
+    /// `nanosb_host::agent::CreateAgent::start_from`.
+    pub start_from: Vec<(PathBuf, String)>,
     /// The claim on this start a recreate already has; see
     /// `nanosb_host::agent::CreateAgent::starting`.
     pub starting: Option<std::sync::Arc<nanosb_host::starting::StartClaim>>,
+    /// The files put into it once it runs ([`CreateEnv::place`]).
+    pub artifacts: ArtifactPicks,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -913,6 +1056,10 @@ pub fn check_fields(
     if let Some(p) = &req.project {
         field_error("Project", v::project_path(&p.to_string_lossy()))?;
         field_error("Project", v::project_dir(&expand_home(p)))?;
+        let home = nanosb_host::supervisor::nanosb_home();
+        if req.works_in_folder() && git_project::is_copy(&home, &expand_home(p)) {
+            field_error("Project", Err(git_project::COPY_ONLY_CLONED.into()))?;
+        }
     }
     if req.project_mode == ProjectMode::Git {
         if let Some(b) = given(&req.branch) {
@@ -927,6 +1074,9 @@ pub fn check_fields(
     }
     if let Some(n) = given(&req.name) {
         field_error("Name", v::name(&n))?;
+    }
+    if let Some(n) = home_name(req) {
+        field_error("Name of the volume", v::name(n))?;
     }
     if let Some(c) = req.cpus {
         field_error("vCPUs", v::cpus(c, host))?;
@@ -957,6 +1107,21 @@ pub fn prepare(
 
 /// How many fresh names [`prepare_with`] tries before it gives up.
 const NAME_TRIES: usize = 16;
+
+/// The request's name, or a new one; an error when it is `taken`.
+pub(crate) fn pick_name(
+    req: &NewAgentReq,
+    taken: &dyn Fn(&str) -> bool,
+) -> Result<String, ApiError> {
+    match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) if taken(n) => Err(conflict(name_taken_message(n))),
+        Some(n) => Ok(n.to_string()),
+        None => (0..NAME_TRIES)
+            .map(|_| generate_name(req.agent.trim()))
+            .find(|n| !taken(n))
+            .ok_or_else(|| conflict("Could not find a free sandbox name — try again")),
+    }
+}
 
 /// The default vCPUs and memory of the request's agent.
 fn compute_of(req: &NewAgentReq) -> sandbox::AgentComputeDefaults {
@@ -1002,8 +1167,21 @@ fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
         // deploy plan then mounts the project path itself read-write.
         config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
     }
+    // Several folders: each in the sandbox's own one, under its name.
+    let several = req.several_folders();
+    if let Some(at) = config
+        .sandbox
+        .project
+        .as_ref()
+        .map(|p| p.mount_point.clone())
+    {
+        let named = several.iter().zip(sources::names(&several));
+        let mounts = named.map(|(f, name)| sandbox::Mount::virtiofs(f, format!("{at}/{name}")));
+        config.sandbox.mounts.extend(mounts);
+    }
     config.agent_type = agent.parse::<sandbox::AgentType>().ok();
     config.home_volume = req.home_volume.into();
+    config.home_owner = home_owner(req);
     // A custom image with no known agent (`/add shell --image alpine`) has no
     // agent command; without one the deploy plan falls back to Claude's and
     // the pane fails to spawn `claude`. Its pane runs a login shell instead.
@@ -1013,6 +1191,33 @@ fn base_config(req: &NewAgentReq, name: &str) -> sandbox::AgentSandboxConfig {
         config.sandbox.command_args = args.iter().map(|a| a.to_string()).collect();
     }
     config
+}
+
+/// What a home volume that is made with the sandbox is called, when that was typed.
+fn home_name(req: &NewAgentReq) -> Option<&str> {
+    let typed = req.home_name.as_deref().map(str::trim);
+    typed.filter(|n| !n.is_empty())
+}
+
+/// Whose home it gets: the project's, whichever of its folders it works in; without a
+/// project that of the folder or the repository itself.
+fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
+    let Some(id) = req.sources.as_ref().and_then(|s| s.project.as_ref()) else {
+        return Some(sandbox::HomeOwner {
+            id: expand_home(req.project.as_ref()?).to_string_lossy().into(),
+            name: home_name(req)?.into(),
+        });
+    };
+    let (home, stores) = (
+        nanosb_host::supervisor::nanosb_home(),
+        crate::commands::projects_cmd::ProjectStores::default_paths(),
+    );
+    let project = crate::project_list::project(&home, &stores, id);
+    let name = project.map_or_else(|_| crate::commands::project::project_name(id), |p| p.name);
+    Some(sandbox::HomeOwner {
+        id: id.clone(),
+        name: home_name(req).map_or(name, Into::into),
+    })
 }
 
 /// Whether the sandbox works in the project folder itself. One that is not a git
@@ -1090,19 +1295,17 @@ pub fn prepare_with(
         return Err(conflict(msg));
     }
 
-    let name = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) if taken(n) => return Err(conflict(name_taken_message(n))),
-        Some(n) => n.to_string(),
-        None => (0..NAME_TRIES)
-            .map(|_| generate_name(agent))
-            .find(|n| !taken(n))
-            .ok_or_else(|| conflict("Could not find a free sandbox name — try again"))?,
-    };
+    let name = pick_name(req, taken)?;
     let project = req.project.as_deref().map(expand_home);
 
     let folder = stays_in_folder(req);
     let branch = if folder { None } else { req.branch.as_deref() };
     let mut config = base_config(req, &name);
+    let at = config.sandbox.project.as_ref();
+    let at = at.map(|p| p.mount_point.clone());
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let extras = extra_volumes::mounts(&req.extra_volumes, at.as_deref(), &volumes);
+    config.sandbox.mounts.extend(extras.map_err(conflict)?);
     config.model = model.map(str::to_string);
     if req.headless() {
         config.auto_mode = true;
@@ -1125,6 +1328,20 @@ pub fn prepare_with(
     if let Some(p) = &project {
         labels.insert(label_keys::PROJECT.into(), p.display().to_string());
     }
+    if let Some(id) = req.project_id() {
+        labels.insert(label_keys::PROJECT_ID.into(), id);
+    }
+    let paths = req.several_folders().into_iter();
+    let folders: Vec<String> = paths.map(|f| f.to_string_lossy().into_owned()).collect();
+    if !folders.is_empty() {
+        let list = serde_json::to_string(&folders).unwrap_or_default();
+        labels.insert(label_keys::FOLDERS.into(), list);
+    }
+    let repositories = req.several_repositories();
+    if !repositories.is_empty() {
+        let list = serde_json::to_string(&repositories).unwrap_or_default();
+        labels.insert(label_keys::REPOSITORIES.into(), list);
+    }
 
     let pane = NewPane {
         sandbox: name.clone(),
@@ -1132,6 +1349,8 @@ pub fn prepare_with(
         display_name: req.name.clone().filter(|n| !n.trim().is_empty()),
         model: model.map(str::to_string),
         project: project.as_ref().map(|p| p.display().to_string()),
+        project_id: req.project_id(),
+        folders,
         branch: branch.map(str::to_string),
         folder,
         mode: if req.headless() {
@@ -1146,7 +1365,9 @@ pub fn prepare_with(
         pane,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        start_from: sources::starts(req, &nanosb_host::supervisor::nanosb_home()),
         starting: None,
+        artifacts: req.artifacts.clone(),
     })
 }
 
@@ -1415,8 +1636,36 @@ pub struct CreateEnv<'a> {
     /// Tell the user something about the create (a background notice).
     pub notice: &'a (dyn Fn(String) + Sync),
     pub now_ms: u64,
+    /// Put the files a sandbox starts with into it (its name, the picks, its
+    /// project): it runs, and its pane has not attached its agent yet.
+    pub place: &'a (dyn Fn(&str, &ArtifactPicks, Option<&str>) + Sync),
     /// Epoch ms now (the start-up steps' times).
     pub clock: &'a (dyn Fn() -> u64 + Sync),
+}
+
+/// Note what `folder` is before `sandbox` has it, as `record`: its repositories, and
+/// its other files with earlier copies of the text ones (copied beside the start).
+fn note_folder(
+    env: &CreateEnv<'_>,
+    desktop: &Path,
+    (sandbox, record): (&str, &str),
+    folder: &Path,
+    again: bool,
+) {
+    let there = nanosb_protocol::dir_of(&env.sandboxes_root, sandbox)
+        .symlink_metadata()
+        .is_ok();
+    let again = again || there;
+    crate::folder_git::note(desktop, &env.sandboxes_root, record, folder, again);
+    let repos: Vec<String> = crate::folder_git::noted(desktop, record, folder)
+        .map(|r| {
+            let used = r.repos.into_iter().filter(|x| x.start.is_some());
+            used.map(|x| x.repo).collect()
+        })
+        .unwrap_or_default();
+    if !repos.iter().any(String::is_empty) {
+        let _ = crate::folder_changes::record_before_start(desktop, record, folder, &repos);
+    }
 }
 
 /// Drive the blocking create for pane `pane_id` (already `Loading`): show
@@ -1438,6 +1687,7 @@ pub fn run_create(
     }
     let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
     let name = prepared.name.clone();
+    let artifacts = prepared.artifacts.clone();
     // What a folder it works in is, before its agent can change that.
     let folder = prepared
         .pane
@@ -1446,31 +1696,10 @@ pub fn run_create(
         .filter(|_| prepared.pane.folder);
     if let (Some(folder), Some(desktop)) = (folder, env.recent_file.parent()) {
         let again = prepared.resume_branch;
-        crate::folder_git::note(
-            desktop,
-            &env.sandboxes_root,
-            &name,
-            Path::new(folder),
-            again,
-        );
-        // Its other files, with earlier copies of the text ones (copied
-        // beside the start).
-        let repos: Vec<String> = crate::folder_git::noted(desktop, &name, Path::new(folder))
-            .map(|r| {
-                r.repos
-                    .into_iter()
-                    .filter(|x| x.start.is_some())
-                    .map(|x| x.repo)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !repos.iter().any(String::is_empty) {
-            let _ = crate::folder_changes::record_before_start(
-                desktop,
-                &name,
-                Path::new(folder),
-                &repos,
-            );
+        note_folder(env, desktop, (&name, &name), Path::new(folder), again);
+        for (n, folder) in prepared.pane.folders.iter().enumerate() {
+            let record = sources::record_name(&name, n);
+            note_folder(env, desktop, (&name, &record), Path::new(folder), again);
         }
     }
     // A boot phase was reported: the supervisor was spawned.
@@ -1487,6 +1716,7 @@ pub fn run_create(
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
         resume_repo_branches: prepared.resume_repo_branches,
+        start_from: prepared.start_from,
         starting: prepared.starting,
         before_spawn: Some(pane_command_hook()),
         flush: Some(crate::home_volume::flush),
@@ -1510,7 +1740,15 @@ pub fn run_create(
         result
     });
     match result {
-        Ok(created) => finish_create(env, pane_id, created),
+        Ok(created) => {
+            if env.ws.has_pane(pane_id) {
+                // Files are given to a project by its id.
+                let id = prepared.pane.project_id.as_deref();
+                let of = id.or(prepared.pane.project.as_deref());
+                (env.place)(&name, &artifacts, of);
+            }
+            finish_create(env, pane_id, created)
+        }
         Err(e) => {
             let home = HomeInUse::of(&e);
             let msg = spawn_failure(format!("{e:#}"), &exe);
@@ -1608,6 +1846,12 @@ pub fn finish_create(
             ));
         }
     }
+    let project_id = env
+        .ws
+        .panes()
+        .into_iter()
+        .find(|p| p.id == pane_id)
+        .and_then(|p| p.project_id);
     // The clone's source, or the folder a folder-mode pane works in.
     let source = project
         .as_ref()
@@ -1622,6 +1866,13 @@ pub fn finish_create(
         .map(|s| format!("{name}: {}", sandbox::project::skipped_loose_note(s)));
     if let (Some(project), Some(desktop)) = (&project, env.recent_file.parent()) {
         crate::repos::note_other_files(project, &name, desktop);
+    }
+    // Before the sandbox can have work that has to come back there.
+    let cloned = source.as_ref().filter(|_| project.is_some());
+    if let (Some(from), Some(desktop)) = (cloned, env.recent_file.parent()) {
+        if let Err(e) = crate::project_list::note_cloned(desktop, from) {
+            (env.notice)(format!("{name}: {from} was not noted: {e}"));
+        }
     }
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
@@ -1639,7 +1890,10 @@ pub fn finish_create(
     for note in boot_notices(&name) {
         (env.notice)(note);
     }
-    if let Some(source) = source {
+    let home = env.recent_file.parent().and_then(Path::parent);
+    let project = |p: &String| !home.is_some_and(|h| crate::uncategorized::is_in(h, Path::new(p)));
+    // (What the launch form chose is of a project that has a list of its own.)
+    if let Some(source) = source.filter(project).filter(|_| project_id.is_none()) {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
         }
@@ -1709,6 +1963,7 @@ mod tests {
     fn req(agent: &str) -> NewAgentReq {
         NewAgentReq {
             agent: agent.into(),
+            home_volume: HomeChoice::Copy,
             ..NewAgentReq::default()
         }
     }
@@ -2156,6 +2411,7 @@ mod tests {
         let picked = EnvLayers {
             app: Vec::new(),
             sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+            ..EnvLayers::default()
         };
         assert_eq!(credentials_check(&headless, &no_env, &[], &picked), None);
         // A --use-env key the app can't find, or an unreadable env file, has
@@ -2241,6 +2497,7 @@ mod tests {
         let picked = EnvLayers {
             app: Vec::new(),
             sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+            ..EnvLayers::default()
         };
         let s = credential_status(&claude, &no_env, &[], &picked, &src, None).unwrap();
         assert_eq!(s.keys[0].source, Some(CredentialSource::Sandbox));
@@ -2259,6 +2516,7 @@ mod tests {
         let default = EnvLayers {
             app: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
             sandbox: Vec::new(),
+            ..EnvLayers::default()
         };
         let s = credential_status(&claude, &no_env, &[], &default, &src, None).unwrap();
         assert_eq!(s.keys[0].source, Some(CredentialSource::Default));
@@ -2389,12 +2647,16 @@ mod tests {
         }
     }
 
+    /// What `place` was told: name, files, project, whether its pane still loads.
+    type Placed = (String, String, Option<String>, bool);
+
     struct Harness {
         ws: Workspace,
         root: tempfile::TempDir,
         killer: FakeKiller,
         notified: AtomicUsize,
         notices: Mutex<Vec<String>>,
+        placed: Mutex<Vec<Placed>>,
         clock: std::sync::atomic::AtomicU64,
     }
 
@@ -2406,6 +2668,7 @@ mod tests {
                 killer: FakeKiller(Mutex::new(Vec::new())),
                 notified: AtomicUsize::new(0),
                 notices: Mutex::new(Vec::new()),
+                placed: Mutex::new(Vec::new()),
                 clock: std::sync::atomic::AtomicU64::new(1_000),
             }
         }
@@ -2428,6 +2691,21 @@ mod tests {
                 },
                 now_ms: 42,
                 clock: &|| self.clock.fetch_add(100, Ordering::SeqCst),
+                place: &|name, picks, project| {
+                    // Its agent has not started: the pane still loads.
+                    let loading = self
+                        .ws
+                        .snapshot()
+                        .panes
+                        .iter()
+                        .any(|p| matches!(p.status, PaneStatus::Loading { .. }));
+                    self.placed.lock().unwrap_or_else(|p| p.into_inner()).push((
+                        name.to_string(),
+                        picks.files.join(","),
+                        project.map(str::to_string),
+                        loading,
+                    ));
+                },
             };
             f(&env);
         }
@@ -2463,7 +2741,9 @@ mod tests {
             },
             resume_branch: false,
             resume_repo_branches: Vec::new(),
+            start_from: Vec::new(),
             starting: None,
+            artifacts: ArtifactPicks::default(),
         }
     }
 
@@ -2691,6 +2971,10 @@ mod tests {
             project: Some(folder.path().to_path_buf()),
             project_mode: ProjectMode::Folder,
             name: Some("claude-folder01".into()),
+            artifacts: ArtifactPicks {
+                files: vec!["/f/a.txt".into()],
+                ..Default::default()
+            },
             ..req("claude")
         };
         let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
@@ -2712,6 +2996,12 @@ mod tests {
                 .find(|p| p.id == id)
                 .unwrap();
         assert!(pane.folder);
+        // Its files are put there while the pane still loads: before its agent.
+        let project = Some(folder.path().display().to_string());
+        assert_eq!(
+            *h.placed.lock().unwrap(),
+            vec![("claude-folder01".into(), "/f/a.txt".into(), project, true)]
+        );
         assert!(h.ws.persisted().panes[0].folder, "saved as folder");
         assert!(h.ws.take_project(id).is_none(), "no clone to tear down");
         let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
@@ -3298,6 +3588,8 @@ mod tests {
 
     fn a_pane(id: u32, sandbox: &str, project: &Path, branch: Option<&str>) -> crate::store::Pane {
         crate::store::Pane {
+            project_id: None,
+            folders: Vec::new(),
             id,
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
@@ -3523,6 +3815,29 @@ mod tests {
                 message: "Exists — the sandbox will use feat/x-2".into()
             }]
         );
+    }
+
+    /// Two sandboxes on one branch would write over each other's work, also when one of
+    /// them has the repository beside others.
+    #[test]
+    fn a_branch_is_used_by_a_sandbox_of_several_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("web");
+        std::fs::create_dir(&repo).unwrap();
+        repo_with_commit(&repo);
+        let home = tmp.path().join("home");
+        let list = [sandbox::gathered::Gathered {
+            name: "web".into(),
+            path: repo.clone(),
+        }];
+        let folder = sandbox::gathered::gather(&home, "box", &list).unwrap();
+        let panes = [a_pane(3, "box", &folder, Some("feat/y"))];
+        let user = |branch, own| gathered_user(&home, &repo, branch, &panes, own);
+        assert_eq!(user("feat/y", None).as_deref(), Some("box"));
+        assert_eq!(user("feat/y", Some(3)), None);
+        assert_eq!(user("feat/z", None), None);
+        let other = tmp.path().join("other");
+        assert_eq!(gathered_user(&home, &other, "feat/y", &panes, None), None);
     }
 
     /// The env file, the picks and the free resources are told before Create.

@@ -49,7 +49,7 @@ interface Form {
   default: boolean;
   /** Remote only: how the app reaches it. */
   auth: Auth;
-  /** "Use my own OAuth app" was chosen (or the server has a client ID). */
+  /** "Use my own" was chosen (or the server has a client ID). */
   ownApp: boolean;
   clientId: string;
   /** Typed only; empty keeps a stored one. */
@@ -69,7 +69,7 @@ const REMOTE: SegmentedOption[] = [
 ];
 const AUTH: SelectOption[] = [
   { value: "none", label: "None or headers" },
-  { value: "oauth", label: "OAuth, signed in in the app" }
+  { value: "oauth", label: "OAuth" }
 ];
 
 function formOf(input: McpInput, editing: boolean, secretStored = false): Form {
@@ -115,9 +115,9 @@ function toInput(f: Form): McpInput {
  * `value: null`. *Default for all sandboxes*. Remote only: **Test
  * connection** (`mcp_test`, never stored) says "Connected: <name> <version>
  * · N tools" or why not, inline; a server that asks for OAuth picks
- * **Sign-in** "OAuth, signed in in the app" and says to sign in from the MCP
+ * **Sign-in** "OAuth" and says to sign in from the MCP
  * page after saving. Sign-in (Remote): "None or headers" or OAuth signed in
- * in the app; "Use my own OAuth app" shows Client ID and Client secret (a
+ * in the app; "Use my own" shows Client ID and Client secret (a
  * stored secret shows empty, kept unless retyped). Save goes through `mcp_save` (or, for a
  * catalog server that needed input, `mcp_add` with its catalog source);
  * a refusal that starts with "Name:", "URL:", "Command:", "Header:" or
@@ -169,10 +169,10 @@ export class NsbMcpDialog extends LitElement {
       .warn {
         margin: 0 0 6px;
         padding: 6px 10px;
-        border-radius: 6px;
-        background: rgba(252, 211, 77, 0.08);
+        border-radius: var(--radius-sm);
+        background: rgba(var(--warn-rgb), 0.08);
         color: var(--warn);
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       .notice.in-form {
         margin-top: 8px;
@@ -201,11 +201,11 @@ export class NsbMcpDialog extends LitElement {
       }
       .note {
         grid-column: 1 / -1;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
       }
       .grid .err {
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--err);
       }
       .result {
@@ -424,7 +424,7 @@ export class NsbMcpDialog extends LitElement {
           <nsb-checkbox class="secret" .checked=${live(r.secret)} @change=${(e: CustomEvent<CheckedDetail>) => this.patchRow(i, { secret: e.detail.checked, stored: e.detail.checked && r.stored })}
             >Secret</nsb-checkbox
           >
-          <nsb-icon-button label="Remove ${r.key || `${what} ${i + 1}`}" @click=${() => this.removeRow(i)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Remove ${r.key || `${what} ${i + 1}`}" tip="Remove" @click=${() => this.removeRow(i)}>${barIcon("x")}</nsb-icon-button>
           ${rowHint(r, this.notes[r.key]) ? html`<span class="note">${rowHint(r, this.notes[r.key])}</span>` : nothing}
         </div>`
       )}
@@ -447,7 +447,7 @@ export class NsbMcpDialog extends LitElement {
             @input=${(e: CustomEvent<ValueDetail>) => this.patch({ args: args.map((x, j) => (j === i ? e.detail.value : x)) })}
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
           ></nsb-text-field>
-          <nsb-icon-button label="Remove argument ${i + 1}" @click=${() => this.patch({ args: args.filter((_, j) => j !== i) })}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Remove argument ${i + 1}" tip="Remove" @click=${() => this.patch({ args: args.filter((_, j) => j !== i) })}>${barIcon("x")}</nsb-icon-button>
         </div>`
       )}
     </div>`;
@@ -490,7 +490,7 @@ export class NsbMcpDialog extends LitElement {
       </nsb-row>
       ${f.auth === "oauth" && !own
         ? html`<nsb-row label="OAuth app" help="The app registers itself with the server">
-            <nsb-button size="sm" variant="ghost" class="own-app" @click=${() => this.patch({ ownApp: true })}>Use my own OAuth app</nsb-button>
+            <nsb-button size="sm" variant="ghost" class="own-app" @click=${() => this.patch({ ownApp: true })}>Use my own</nsb-button>
           </nsb-row>`
         : nothing}
       ${own

@@ -84,9 +84,9 @@ export class NsbPanelEnv extends LitElement {
         align-items: center;
         gap: 6px;
         padding: 6px 6px 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--accent-rgb), 0.08);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-subtle);
       }
       .pending span {
@@ -99,18 +99,23 @@ export class NsbPanelEnv extends LitElement {
       .blocked {
         margin-top: -6px;
         padding: 0 10px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
+      .own {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .own,
       .unmanaged {
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .changed {
         display: flex;
         align-items: center;
         gap: 8px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
     `
@@ -210,6 +215,7 @@ export class NsbPanelEnv extends LitElement {
         @nsb-env-load-file=${() => void this.onLoadFile()}
         @nsb-env-file-clear=${() => void this.onFileClear()}
       ></nsb-entry-picker>
+      ${env.own.length > 0 ? html`<p class="own">Only for this sandbox: ${env.own.join(", ")}</p>` : nothing}
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
         ${recreateBody(env.recreate_keeps, true)}${snapshotLost(this.row)} ${endsNote(endsWith(this.row))}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>

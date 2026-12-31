@@ -215,7 +215,8 @@ pub struct GitRepo {
     pub relative_path: PathBuf,
     /// Absolute path to the repository.
     pub absolute_path: PathBuf,
-    /// The currently checked-out branch.
+    /// The branch the clone starts from: the currently checked-out one, but for
+    /// [`BranchStrategy::From`].
     pub current_branch: String,
 }
 
@@ -242,6 +243,10 @@ pub enum BranchStrategy {
     /// sub-repo with no recorded name, or a project that is not multi-repo,
     /// is an error. Opt-in (the desktop's recreate).
     ResumeEach(Vec<(PathBuf, String)>),
+    /// Another strategy, in which the repositories named here (`(absolute repo
+    /// path, ref in it)`) start from that ref instead of HEAD: the work of a
+    /// branch that is resumed goes before it.
+    From(Box<BranchStrategy>, Vec<(PathBuf, String)>),
 }
 
 impl BranchStrategy {
@@ -257,7 +262,27 @@ impl BranchStrategy {
                 repos.first().map(|(_, b)| b.clone()).unwrap_or_default(),
                 true,
             ),
+            BranchStrategy::From(how, _) => how.branch(short_id),
         }
+    }
+
+    /// The ref that the clone of `repo` starts from; `None`: its HEAD.
+    fn start(&self, repo: &Path) -> Option<&str> {
+        let BranchStrategy::From(_, starts) = self else {
+            return None;
+        };
+        let one = starts.iter().find(|(path, _)| path == repo);
+        one.map(|(_, start)| start.as_str())
+    }
+
+    /// What `repo` was started from, as [`GitRepo::current_branch`] has it.
+    fn started(&self, repo: &Path, current: &str) -> String {
+        let name = self.start(repo).map(|start| {
+            let heads = start.strip_prefix("refs/heads/");
+            let remote = || start.strip_prefix("refs/remotes/")?.split_once('/');
+            heads.or_else(|| Some(remote()?.1)).unwrap_or(start)
+        });
+        name.unwrap_or(current).to_string()
     }
 
     /// The branch `repo` of a multi-repo project works on: its recorded
@@ -277,6 +302,7 @@ impl BranchStrategy {
                     )
                 }),
             BranchStrategy::Resume(_) => Ok(base.to_string()),
+            BranchStrategy::From(how, _) => how.repo_branch(repo, base, unique),
             _ if unique => Ok(resolve_branch_name(&repo.absolute_path, base)),
             _ => Ok(base.to_string()),
         }
@@ -285,6 +311,7 @@ impl BranchStrategy {
     /// [`BranchStrategy::ResumeEach`] only applies to a multi-repo project.
     fn check_layout(&self, layout: &ProjectLayout) -> Result<(), String> {
         match (self, layout) {
+            (BranchStrategy::From(how, _), _) => how.check_layout(layout),
             (BranchStrategy::ResumeEach(_), ProjectLayout::MultiRepo { .. }) => Ok(()),
             (BranchStrategy::ResumeEach(_), _) => Err(
                 "per-repository branches only apply to a project with several repositories"
@@ -417,25 +444,36 @@ fn resume_commit(
     branch_name: &str,
 ) -> Result<Option<git2::Oid>, String> {
     let saved = branch_to_nanosb_ref(branch_name);
+    fetch_ref(cloned, repo_path, &saved, &saved)
+}
+
+/// The commit of `from` in the source repo, fetched into the clone as `to`; `None`
+/// when the source has no such ref.
+fn fetch_ref(
+    cloned: &git2::Repository,
+    repo_path: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Option<git2::Oid>, String> {
     let source =
         git2::Repository::open(repo_path).map_err(|e| format!("git2 open source failed: {}", e))?;
-    if source.find_reference(&saved).is_err() {
+    if source.find_reference(from).is_err() {
         return Ok(None);
     }
     let mut remote = cloned
         .remote_anonymous(repo_path.to_string_lossy().as_ref())
         .map_err(|e| format!("git2 remote_anonymous failed: {}", e))?;
-    let refspec = format!("+{saved}:{saved}");
+    let refspec = format!("+{from}:{to}");
     remote.fetch(&[&refspec], None, None).map_err(|e| {
-        let msg = format!("git2 fetch of {} failed: {}", saved, e);
-        warn!("resume_commit: {} (repo={})", msg, repo_path.display());
+        let msg = format!("git2 fetch of {} failed: {}", from, e);
+        warn!("fetch_ref: {} (repo={})", msg, repo_path.display());
         msg
     })?;
     let oid = cloned
-        .find_reference(&saved)
+        .find_reference(to)
         .and_then(|r| r.peel_to_commit())
         .map(|c| c.id())
-        .map_err(|e| format!("git2 resolve {} failed: {}", saved, e))?;
+        .map_err(|e| format!("git2 resolve {} failed: {}", to, e))?;
     Ok(Some(oid))
 }
 
@@ -446,6 +484,7 @@ fn start_commit<'r>(
     repo_path: &Path,
     branch_name: &str,
     resume: bool,
+    start: Option<&str>,
 ) -> Result<git2::Commit<'r>, String> {
     if resume {
         if let Some(oid) = resume_commit(cloned, repo_path, branch_name)? {
@@ -453,6 +492,21 @@ fn start_commit<'r>(
                 .find_commit(oid)
                 .map_err(|e| format!("git2 find commit failed: {}", e));
         }
+    }
+    if let Some(start) = start {
+        // Only for the fetch: the agent is not shown it.
+        let here = "refs/nanosb-start";
+        let oid = fetch_ref(cloned, repo_path, start, here)?.ok_or_else(|| {
+            let name = start.rsplit_once("origin/").map(|(_, name)| name);
+            let name = name.or(start.strip_prefix("refs/heads/")).unwrap_or(start);
+            format!("The repository has no branch {name}")
+        })?;
+        if let Ok(mut fetched) = cloned.find_reference(here) {
+            let _ = fetched.delete();
+        }
+        return cloned
+            .find_commit(oid)
+            .map_err(|e| format!("git2 find commit failed: {}", e));
     }
     cloned
         .head()
@@ -572,6 +626,7 @@ fn git_clone_local(
     clone_path: &Path,
     branch_name: &str,
     resume: bool,
+    start: Option<&str>,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch) — no source branch created.
     let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
@@ -591,10 +646,11 @@ fn git_clone_local(
 
     // Create and checkout a new branch in the clone (at the saved commit
     // when resuming).
-    let head_commit = start_commit(&cloned, repo_path, branch_name, resume).map_err(|msg| {
-        warn!("git_clone_local: {} (clone={})", msg, clone_path.display());
-        msg
-    })?;
+    let head_commit =
+        start_commit(&cloned, repo_path, branch_name, resume, start).map_err(|msg| {
+            warn!("git_clone_local: {} (clone={})", msg, clone_path.display());
+            msg
+        })?;
     // (A fetch took it away again.)
     cut_as(repo_path, clone_path)?;
     let branch = cloned
@@ -641,6 +697,7 @@ fn git_clone_local_from_head(
     clone_path: &Path,
     branch_name: &str,
     resume: bool,
+    start: Option<&str>,
 ) -> Result<Vec<SkippedLooseItem>, String> {
     // Clone from current HEAD (default branch).
     let cloned = clone_for_guest(repo_path, clone_path).map_err(|e| {
@@ -660,14 +717,15 @@ fn git_clone_local_from_head(
 
     // Create and checkout a new branch in the clone (at the saved commit
     // when resuming).
-    let head_commit = start_commit(&cloned, repo_path, branch_name, resume).map_err(|msg| {
-        warn!(
-            "git_clone_local_from_head: {} (clone={})",
-            msg,
-            clone_path.display()
-        );
-        msg
-    })?;
+    let head_commit =
+        start_commit(&cloned, repo_path, branch_name, resume, start).map_err(|msg| {
+            warn!(
+                "git_clone_local_from_head: {} (clone={})",
+                msg,
+                clone_path.display()
+            );
+            msg
+        })?;
     // (A fetch took it away again.)
     cut_as(repo_path, clone_path)?;
     let branch = cloned
@@ -3734,6 +3792,10 @@ impl ProjectMount {
             }
         }
 
+        if let Some(listed) = crate::gathered::listed(&state_home(), &canonical)? {
+            return Self::of_gathered(canonical, listed);
+        }
+
         // Check if the path itself is a git repo
         if canonical.join(".git").exists() {
             if let Some(branch) = git_current_branch(&canonical)? {
@@ -3830,6 +3892,57 @@ impl ProjectMount {
         })
     }
 
+    /// The project whose repositories are `listed` ([`crate::gathered`]). Each one has
+    /// to be there: one that is left out would lose its clone's work.
+    fn of_gathered(
+        source_path: PathBuf,
+        listed: Vec<crate::gathered::Gathered>,
+    ) -> Result<Self, String> {
+        let repos = listed.into_iter().map(|r| {
+            let gone = || format!("There is no Git repository at {}", r.path.display());
+            let absolute_path = r.path.canonicalize().map_err(|_| gone())?;
+            if !absolute_path.join(".git").exists() {
+                return Err(gone());
+            }
+            let branch = git_current_branch(&absolute_path)?;
+            Ok(GitRepo {
+                relative_path: r.name.into(),
+                current_branch: branch.ok_or_else(|| {
+                    format!("The repository at {} has no commits yet", r.path.display())
+                })?,
+                absolute_path,
+            })
+        });
+        Ok(ProjectMount {
+            source_path,
+            layout: ProjectLayout::MultiRepo {
+                repos: repos.collect::<Result<_, String>>()?,
+                loose_items: Vec::new(),
+            },
+            worktree_base: None,
+            created_branches: Vec::new(),
+            deferred_branch: None,
+            skipped_loose: Vec::new(),
+        })
+    }
+
+    /// The branches the clones start from, where `strategy` names others than the
+    /// checked-out ones.
+    fn note_starts(&mut self, strategy: &BranchStrategy) {
+        match &mut self.layout {
+            ProjectLayout::SingleRepo {
+                repo_path,
+                current_branch,
+            } => *current_branch = strategy.started(repo_path, current_branch),
+            ProjectLayout::MultiRepo { repos, .. } => {
+                for r in repos {
+                    r.current_branch = strategy.started(&r.absolute_path, &r.current_branch);
+                }
+            }
+            ProjectLayout::NoGit => {}
+        }
+    }
+
     /// Set up local clones for the project, creating an isolated copy for the sandbox.
     ///
     /// Returns the path to the clone base directory that should be mounted into the VM.
@@ -3858,6 +3971,7 @@ impl ProjectMount {
         };
 
         strategy.check_layout(&self.layout)?;
+        self.note_starts(strategy);
         let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
@@ -3983,8 +4097,13 @@ impl ProjectMount {
                 } else {
                     resolve_branch_name(&repo_path, &branch_name)
                 };
-                self.skipped_loose =
-                    git_clone_local(&repo_path, &clone_path, &branch_name, resume)?;
+                self.skipped_loose = git_clone_local(
+                    &repo_path,
+                    &clone_path,
+                    &branch_name,
+                    resume,
+                    strategy.start(&repo_path),
+                )?;
                 mark_owned(&clone_path);
 
                 self.created_branches.push((repo_path.clone(), branch_name));
@@ -4031,8 +4150,13 @@ impl ProjectMount {
                 let mut skipped = Vec::new();
                 for (repo, resolved) in repos.iter().zip(names) {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    let left =
-                        git_clone_local(&repo.absolute_path, &clone_path, &resolved, resume)?;
+                    let left = git_clone_local(
+                        &repo.absolute_path,
+                        &clone_path,
+                        &resolved,
+                        resume,
+                        strategy.start(&repo.absolute_path),
+                    )?;
                     skipped.extend(left.into_iter().map(|mut item| {
                         item.path = repo.relative_path.join(item.path);
                         item
@@ -4076,6 +4200,7 @@ impl ProjectMount {
         };
 
         strategy.check_layout(&self.layout)?;
+        self.note_starts(strategy);
         let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
@@ -4124,8 +4249,13 @@ impl ProjectMount {
 
                 let clone_path = free_clone_dir(&clones, short_id, &self.source_path);
 
-                self.skipped_loose =
-                    git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
+                self.skipped_loose = git_clone_local_from_head(
+                    &repo_path,
+                    &clone_path,
+                    &branch_name,
+                    resume,
+                    strategy.start(&repo_path),
+                )?;
                 mark_owned(&clone_path);
 
                 self.deferred_branch = Some((repo_path, branch_name));
@@ -4170,8 +4300,13 @@ impl ProjectMount {
                 let mut skipped = Vec::new();
                 for (repo, name) in repos.iter().zip(names) {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    let left =
-                        git_clone_local_from_head(&repo.absolute_path, &clone_path, &name, resume)?;
+                    let left = git_clone_local_from_head(
+                        &repo.absolute_path,
+                        &clone_path,
+                        &name,
+                        resume,
+                        strategy.start(&repo.absolute_path),
+                    )?;
                     skipped.extend(left.into_iter().map(|mut item| {
                         item.path = repo.relative_path.join(item.path);
                         item
@@ -4662,25 +4797,45 @@ pub fn setup_project_mount_with(
     resume: bool,
     on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
-    setup_project_mount_strategy(config, on_progress, on_clone, |branch| match branch {
-        Some(name) if resume => BranchStrategy::Resume(name.clone()),
-        Some(name) => BranchStrategy::Named(name.clone()),
-        None => BranchStrategy::Auto,
+    setup_project_mount_from(config, on_progress, resume, &[], on_clone)
+}
+
+/// [`setup_project_mount_with`], in which the repositories of `starts` start from
+/// another ref than their HEAD ([`BranchStrategy::From`]).
+pub fn setup_project_mount_from(
+    config: &mut runtime_config::SandboxConfig,
+    on_progress: Option<&ProgressFn>,
+    resume: bool,
+    starts: &[(PathBuf, String)],
+    on_clone: &dyn Fn(&Path),
+) -> crate::error::Result<Option<ProjectMount>> {
+    setup_project_mount_strategy(config, on_progress, on_clone, |branch| {
+        let how = match branch {
+            Some(name) if resume => BranchStrategy::Resume(name.clone()),
+            Some(name) => BranchStrategy::Named(name.clone()),
+            None => BranchStrategy::Auto,
+        };
+        match starts {
+            [] => how,
+            _ => BranchStrategy::From(Box::new(how), starts.to_vec()),
+        }
     })
 }
 
 /// [`setup_project_mount`] for a multi-repo project whose sub-repos resume
 /// their own recorded branches (`(absolute repo path, branch)`, see
 /// [`BranchStrategy::ResumeEach`]); any other layout, or a sub-repo with no
-/// recorded branch, is an error.
+/// recorded branch, is an error. `starts` as in [`setup_project_mount_from`].
 pub fn setup_project_mount_resuming_each(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
     repos: &[(PathBuf, String)],
+    starts: &[(PathBuf, String)],
     on_clone: &dyn Fn(&Path),
 ) -> crate::error::Result<Option<ProjectMount>> {
     setup_project_mount_strategy(config, on_progress, on_clone, |_| {
-        BranchStrategy::ResumeEach(repos.to_vec())
+        let how = BranchStrategy::ResumeEach(repos.to_vec());
+        BranchStrategy::From(Box::new(how), starts.to_vec())
     })
 }
 
@@ -7082,6 +7237,128 @@ pub(crate) mod tests {
         assert!(pm.clone_targets().len() == 2);
         // Leave the kept clone to the temp dir.
         let _ = pm.teardown();
+    }
+
+    /// Two repositories from different folders, listed for the sandbox `box`.
+    fn gathered_pair(home: &TestHome) -> (TempDir, PathBuf, PathBuf, PathBuf) {
+        let away = TempDir::new().unwrap();
+        let (web, api) = (away.path().join("a/web"), away.path().join("b/api"));
+        let list = [("web", &web), ("api", &api)].map(|(name, path)| {
+            std::fs::create_dir_all(path).unwrap();
+            git_init(path);
+            crate::gathered::Gathered {
+                name: name.into(),
+                path: path.clone(),
+            }
+        });
+        let state = home.dir.path().join(".nanosandbox");
+        let folder = crate::gathered::gather(&state, "box", &list).unwrap();
+        (away, web, api, folder)
+    }
+
+    /// Each repository's work goes back to that repository, and a clone is never
+    /// dropped because its repository is out of reach.
+    #[test]
+    fn gathered_repositories_keep_their_own_work() {
+        let home = TestHome::new();
+        let (_away, web, api, folder) = gathered_pair(&home);
+        let clones = TempDir::new().unwrap();
+        let mut first = ProjectMount::detect(&folder).unwrap();
+        let base = first
+            .setup_in(clones.path(), "gath0001", &BranchStrategy::Auto)
+            .unwrap();
+        let recorded = first.created_branches.clone();
+        std::fs::write(base.join("web/w.txt"), "w").unwrap();
+        std::fs::write(base.join("api/a.txt"), "a").unwrap();
+        assert!(!base.join("repositories.json").exists());
+        first.teardown().unwrap();
+        for (repo, file) in [(&web, "w.txt"), (&api, "a.txt")] {
+            let saved = format!("refs/nanosb/gath0001:{file}");
+            git_in(repo, &["cat-file", "-e", &saved]);
+        }
+
+        // Recreated from the same list, each goes on from its own work.
+        let mut second = ProjectMount::detect(&folder).unwrap();
+        let base = second
+            .setup_in(
+                clones.path(),
+                "gath0002",
+                &BranchStrategy::ResumeEach(recorded),
+            )
+            .unwrap();
+        assert!(base.join("web/w.txt").exists() && base.join("api/a.txt").exists());
+        std::fs::write(base.join("api/more.txt"), "m").unwrap();
+
+        // One that is gone is an error, not a project with fewer.
+        let elsewhere = api.with_file_name("moved");
+        std::fs::rename(&api, &elsewhere).unwrap();
+        let err = ProjectMount::detect(&folder).unwrap_err();
+        assert!(err.contains("There is no Git repository at"), "{err}");
+        let _ = second.teardown();
+        assert!(
+            base.join("api/more.txt").exists(),
+            "the work is still there"
+        );
+        std::fs::rename(&elsewhere, &api).unwrap();
+    }
+
+    #[test]
+    fn a_clone_starts_from_the_branch_that_was_chosen() {
+        let home = TestHome::new();
+        let (_away, web, api, folder) = gathered_pair(&home);
+        git_in(&api, &["checkout", "-q", "-b", "next"]);
+        std::fs::write(api.join("next.txt"), "n").unwrap();
+        git_in(&api, &["add", "next.txt"]);
+        git_in(&api, &["commit", "-q", "-m", "next"]);
+        git_in(&api, &["checkout", "-q", "main"]);
+        // The app's own copies have the branches of the server only.
+        git_in(&api, &["update-ref", "refs/remotes/origin/v/2", "next"]);
+        let api = api.canonicalize().unwrap();
+        let from = |how, start: &str| {
+            BranchStrategy::From(Box::new(how), vec![(api.clone(), start.to_string())])
+        };
+        let clones = TempDir::new().unwrap();
+        for (id, start, name) in [
+            ("start001", "refs/heads/next", "next"),
+            ("start002", "refs/remotes/origin/v/2", "v/2"),
+        ] {
+            let mut pm = ProjectMount::detect(&folder).unwrap();
+            let base = pm
+                .setup_in(clones.path(), id, &from(BranchStrategy::Auto, start))
+                .unwrap();
+            assert!(base.join("api/next.txt").exists());
+            assert_eq!(rev(&base.join("api"), "refs/nanosb-start"), None);
+            assert_eq!(rev(&base.join("web"), "HEAD"), rev(&web, "main"));
+            let ProjectLayout::MultiRepo { repos, .. } = &pm.layout else {
+                panic!("several");
+            };
+            let on: Vec<_> = repos.iter().map(|r| r.current_branch.as_str()).collect();
+            assert_eq!(on, ["main", name]);
+            std::fs::write(base.join("api/work.txt"), id).unwrap();
+            let recorded = pm.created_branches.clone();
+            pm.teardown().unwrap();
+
+            // Work that is there goes before the branch it was started from.
+            let mut again = ProjectMount::detect(&folder).unwrap();
+            let how = BranchStrategy::ResumeEach(recorded);
+            let base = again
+                .setup_in(clones.path(), &format!("{id}b"), &from(how, start))
+                .unwrap();
+            assert!(base.join("api/work.txt").exists());
+            again.teardown().unwrap();
+        }
+
+        let mut pm = ProjectMount::detect(&folder).unwrap();
+        let gone = from(BranchStrategy::Auto, "refs/remotes/origin/v/3");
+        let err = pm.setup_in(clones.path(), "start003", &gone).unwrap_err();
+        assert!(err.contains("has no branch v/3"), "{err}");
+
+        // One repository alone.
+        let mut one = ProjectMount::detect(&api).unwrap();
+        let how = from(BranchStrategy::Auto, "refs/heads/next");
+        let clone = one.setup_in(clones.path(), "start004", &how).unwrap();
+        assert!(clone.join("next.txt").exists());
+        one.teardown().unwrap();
     }
 
     /// `nanosb cleanup` of a leftover clone whose agent moved HEAD to

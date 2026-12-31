@@ -152,7 +152,7 @@ function paneFixture(sandbox: string): Pane {
     agent: "claude",
     display_name: null,
     model: "opus-4",
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: "nanosb/a3f9c1",
     folder: false,
     mode: "Interactive",

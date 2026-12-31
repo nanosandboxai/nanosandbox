@@ -14,12 +14,13 @@ import { count } from "./bulk";
 import { logTime } from "./drawer";
 import { needsAction } from "./mcp-check";
 import { blocked, busyReason, exitCode, snapshotted } from "./sandboxes";
+import { CUSTOM, sizeName } from "./sizes";
 import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
 
 /** The drawer's width (px): default and range (persist.rs `SANDBOXES_DRAWER_WIDTH_*`). */
-export const SANDBOXES_DRAWER_WIDTH = { default: 440, min: 420, max: 720 } as const;
+export const SANDBOXES_DRAWER_WIDTH = { default: 480, min: 420, max: 720 } as const;
 
 /** The splitter's range on a page `page` px wide: 420 up to 720 and at most half the page (never under 420). */
 export function sandboxesDrawerBounds(page: number): { min: number; max: number } {
@@ -121,20 +122,21 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
   const why = busyReason(row);
   const off = (b: HeaderButton, busy = false): HeaderButton => ({ ...b, disabled: why, ...(busy ? { busy } : {}) });
   const kill: HeaderButton | null = row.overdue ? { kind: "action", action: "kill", label: "Kill", doing: "Killing", disabled: null } : null;
+  // Past its grace, Kill takes the place of Restart and Stop: the name keeps its room.
   switch (row.state) {
     case "running":
       return { primary: open, secondary: null, icons: [restart, stop] };
     case "pausing":
-      return { primary: off(open), secondary: kill, icons: [off(restart), off(stop)], busy: why ?? undefined };
+      return { primary: off(open), secondary: kill, icons: kill ? [] : [off(restart), off(stop)], busy: why ?? undefined };
     case "snapshotting":
     case "held":
       return { primary: { ...open, disabled: blocked("open", row) }, secondary: null, icons: [restart, stop] };
     case "resuming":
       return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: kill, icons: [off(stop)], busy: why ?? undefined };
     case "stopping":
-      return { primary: off(open), secondary: kill, icons: [off(restart), off(stop, true)], busy: why ?? undefined };
+      return { primary: off(open), secondary: kill, icons: kill ? [] : [off(restart), off(stop, true)], busy: why ?? undefined };
     case "restarting":
-      return { primary: off(open), secondary: kill, icons: [off(restart, true), off(stop)], busy: why ?? undefined };
+      return { primary: off(open), secondary: kill, icons: kill ? [] : [off(restart, true), off(stop)], busy: why ?? undefined };
     case "removing":
       return { primary: off(start), secondary: null, icons: [], busy: why ?? undefined };
     case "stopped":
@@ -201,7 +203,7 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "restarting":
       return [{ text: "Restarting" }, ...stopping(row)];
     case "removing":
-      return [{ text: "Removing" }];
+      return [{ text: "Deleting" }];
     case "stopped":
     case "error": {
       // The last run's word once it is there: a stop the app asked for is no
@@ -224,11 +226,11 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
 export type MenuAction = "snapshot" | "fork" | "recreate" | "copy" | "reveal" | "remove";
 
 /** One ••• item (icons from icons.ts `BAR_ICONS`). */
-export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "x"; danger?: boolean; disabled?: boolean; title?: string } | { separator: true };
+export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "trash"; danger?: boolean; disabled?: boolean; title?: string } | { separator: true };
 
 /**
  * The ••• menu (sketch 2c″), in order: Snapshot, Fork, Recreate, Copy name,
- * Reveal folder, a separator, Remove. An item that does not apply is left
+ * Reveal folder, a separator, Delete. An item that does not apply is left
  * out: Snapshot and Fork without `snapshots`, Recreate for a sandbox the app
  * did not create, Reveal folder with no project. Snapshot and Fork are off
  * while it is paused: its guest can't write out what it holds in memory; and
@@ -249,7 +251,7 @@ export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate
     { value: "copy", label: "Copy name", icon: "copy" },
     ...(row.project ? [{ value: "reveal", label: "Reveal folder", icon: "folder" } as const] : []),
     { separator: true },
-    { value: "remove", label: "Remove", icon: "x", danger: true }
+    { value: "remove", label: "Delete", icon: "trash", danger: true }
   ];
 }
 
@@ -343,12 +345,16 @@ export function memText(mb: number): string {
   return `${Number((mb / 1024).toFixed(1))} GB`;
 }
 
-/** The Resources line: `2 vCPU · 4 GB · no timeout`; null when nothing is known. */
+/**
+ * The Resources line: `Standard · 2 vCPU · 4 GB · no timeout`, for numbers no
+ * size has `Custom (8 vCPU, 16 GB) · no timeout`; null when nothing is known.
+ */
 export function resourcesText(d: SandboxDetails | null): string | null {
   if (!d || (d.cpus === null && d.memory_mb === null && d.timeout_secs === null)) return null;
+  const numbers = [...(d.cpus !== null ? [`${d.cpus} vCPU`] : []), ...(d.memory_mb !== null ? [memText(d.memory_mb)] : [])];
+  const name = sizeName(d.cpus, d.memory_mb);
   return [
-    ...(d.cpus !== null ? [`${d.cpus} vCPU`] : []),
-    ...(d.memory_mb !== null ? [memText(d.memory_mb)] : []),
+    ...(name !== CUSTOM ? [name, ...numbers] : numbers.length === 2 ? [`${name} (${numbers.join(", ")})`] : numbers),
     ...(d.timeout_secs !== null ? [d.timeout_secs === 0 ? "no timeout" : `timeout ${span(d.timeout_secs * 1000)}`] : [])
   ].join(" · ");
 }

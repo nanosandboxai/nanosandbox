@@ -5,6 +5,7 @@
 // `fieldProblem` the kit uses) to keep Create / Save disabled. Mirrored in
 // Rust by `desktop/src-tauri/src/validation.rs` with the same messages
 // (both run `desktop/tests/validation-cases.json`). Pure: no IPC.
+import { isHere } from "./projects";
 import { directive, Directive, PartType, type ElementPart, type PartInfo } from "lit/directive.js";
 import { noChange } from "lit";
 import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
@@ -72,18 +73,12 @@ export const MODEL_MAX = 128;
 
 /**
  * A model as written: no spaces or control characters. Any such model is
- * accepted (the catalog lags new models, and the TUI takes any model); one
- * missing from the agent's list only gets {@link modelNote}.
+ * accepted: the catalog lags new models, and the TUI takes any model.
  */
 export function modelError(v: string): string {
   if (/\s/.test(v)) return "No spaces";
   if (/[\x00-\x1f\x7f]/.test(v)) return "No control characters";
   return "";
-}
-
-/** The non-blocking note under Model for one not in the agent's list ("" otherwise). */
-export function modelNote(v: string, models: readonly string[]): string {
-  return v !== "" && models.length > 0 && !models.includes(v) && modelError(v) === "" ? "Not in this agent's model list. It's passed to the agent as written." : "";
 }
 
 /** A full Windows path: a drive (`C:\\` or `C:/`), a UNC share (`\\\\server\\share`) or `~\\…`. */
@@ -102,6 +97,75 @@ export function projectError(v: string, windows: boolean = isWindows()): string 
   const home = v === "~" || v.startsWith("~/");
   if (windows) return home || isWindowsFullPath(v) ? "" : "Use a full path (starting with a drive letter, \\\\ or ~)";
   return home || v.startsWith("/") ? "" : "Use a full path (starting with / or ~)";
+}
+
+/** A Git address's length limit. */
+const GIT_ADDRESS_MAX = 2000;
+const GIT_ADDRESS_FULL = "Use an address like https://… or git@host:owner/repo";
+
+/** The parts of a Git address: `https://…`, `ssh://…` or `[user@]host:path`; null for anything else. */
+function gitAddressParts(v: string): { user: string; host: string; path: string } | null {
+  const url = /^(?:https|ssh):\/\/(?:([^/]*)@)?([^/@:]*)(?::(\d+))?\/(.*)$/.exec(v);
+  if (url) return { user: url[1] ?? "", host: url[2] ?? "", path: url[4] ?? "" };
+  if (v.includes("://")) return null;
+  const short = /^(?:([^:]*)@)?([^:@]{2,}):(?!:)(.*)$/.exec(v);
+  return short ? { user: short[1] ?? "", host: short[2] ?? "", path: short[3] ?? "" } : null;
+}
+
+/**
+ * The address of a Git repository to copy: https or ssh, and no password or
+ * token in it. Mirrored by validation.rs `git_address`.
+ */
+export function gitAddressError(text: string): string {
+  const v = text.trim();
+  if (v === "") return "Fill in this field.";
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f]/.test(v)) return "No spaces";
+  if (v.length > GIT_ADDRESS_MAX) return `Use at most ${GIT_ADDRESS_MAX} characters`;
+  if (v.startsWith("http://")) return "Use https:// instead of http://";
+  const p = gitAddressParts(v);
+  if (p === null) return GIT_ADDRESS_FULL;
+  if (p.user.includes(":") || /^(gh[pous]_|github_pat_|glpat-)/.test(p.user)) return "Leave the password or token out: the app uses this computer's Git sign-in";
+  if (!/^[A-Za-z0-9.][A-Za-z0-9.-]*$/.test(p.host) || !/^([A-Za-z0-9._+%][A-Za-z0-9._+%-]*)?$/.test(p.user)) return GIT_ADDRESS_FULL;
+  if (/[?#\\]/.test(p.path) || p.path.startsWith("-")) return "Use the repository's address, without ? or #";
+  return p.path.replace(/^\/+|\/+$/g, "") === "" ? GIT_ADDRESS_FULL : "";
+}
+
+/** A repository of a project: its address, or its folder when it is only on this computer (`project_list.rs` `check_repositories`). */
+export function repositoryError(v: string): string {
+  if (v.trim() === "") return "";
+  return isHere(v.trim()) ? projectError(v) : gitAddressError(v);
+}
+
+/** A project's name: at most this many characters (project_list.rs `NAME_MAX`). */
+export const PROJECT_NAME_MAX = 64;
+
+/** Why a project can't have this name ("" when it can); the core also refuses another project's. */
+export function projectNameError(v: string): string {
+  if (v.trim() === "") return "Enter a name";
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(v) ? "Use a name without line breaks or control characters" : "";
+}
+
+/** An image registry: a host with its port, as an image's name has it before the first slash. Checked again by registry_logins.rs. */
+export function registryError(text: string): string {
+  const v = text.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/+$/, "");
+  if (v === "") return "Fill in this field.";
+  if (/^index\.docker\.io\/v1$/.test(v)) return "";
+  const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(v);
+  const named = m !== null && (m[1]!.includes(".") || m[2] !== undefined || m[1] === "localhost") && !/\.\.|\.-|-\./.test(m[1]!);
+  return named && (m[2] === undefined || (Number(m[2]) > 0 && Number(m[2]) < 65_536)) ? "" : "Name the registry only, such as ghcr.io";
+}
+
+/** The project name a Git address suggests: the repository's own ("" while there is none). */
+export function gitAddressName(text: string): string {
+  if (gitAddressError(text) !== "") return "";
+  const last = text.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
+  return last
+    .replace(/\.git$/, "")
+    .replace(/[^A-Za-z0-9._-]/g, "-")
+    .replace(/^[._-]+/, "")
+    .slice(0, NAME_MAX);
 }
 
 /** A headless prompt: required, at most 32 KiB. */
@@ -129,6 +193,18 @@ export const SKILL_NAME_MAX = 64;
 export function skillNameError(v: string): string {
   if (!/^[a-z0-9-]*$/.test(v)) return "Lowercase letters, digits and - only";
   if (v.startsWith("-")) return "Start with a letter or digit";
+  return "";
+}
+
+/** A library file's name: at most this many bytes (validation.rs `ARTIFACT_NAME_MAX`). */
+export const ARTIFACT_NAME_MAX = 200;
+
+/** Why a library file's Name cannot be saved ("" when it can); `RULES.artifactName` runs it after the kit's checks, mirrored by validation.rs `artifact_name`. */
+export function artifactNameError(v: string): string {
+  if (v.includes("/") || v === "." || v === "..") return "Use a file name without a folder";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(v)) return "Use a name without line breaks or control characters";
+  if (new TextEncoder().encode(v).length > ARTIFACT_NAME_MAX) return "Use a shorter name";
   return "";
 }
 
@@ -194,7 +270,15 @@ export const RULES = {
   secretValue: { validate: envValueError } satisfies FieldRules,
   /** Branch. */
   branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
-  /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
+  /** A project's own name. */
+  projectName: { required: true, maxlength: PROJECT_NAME_MAX, validate: projectNameError } satisfies FieldRules,
+  /** The address of a Git repository to copy. */
+  gitAddress: { required: true, maxlength: GIT_ADDRESS_MAX, validate: gitAddressError } satisfies FieldRules,
+  /** A folder of this computer. */
+  folder: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
+  /** An address, or a folder of this computer. */
+  repository: { maxlength: GIT_ADDRESS_MAX, validate: repositoryError } satisfies FieldRules,
+  /** Model for the agent: any model as written. */
   model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */
   project: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
@@ -204,6 +288,8 @@ export const RULES = {
   entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
   /** A store entry's Variable: the environment variable it sets. */
   entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
+  /** An artifact's Name: a file name without a folder, at most 200 bytes, unique in the library (the library checks). */
+  artifactName: { required: true, validate: artifactNameError } satisfies FieldRules,
   /** A skill's Name: lowercase letters, digits and -, 1–64 (a folder name in the guest), unique in the store. */
   skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
   /** A skill catalog's Name: 1–64 characters, unique among the catalogs (any case; the store checks). */
@@ -225,7 +311,11 @@ export const RULES = {
   /** Environment variable value. */
   envValue: { validate: envValueError } satisfies FieldRules,
   /** Image reference to pull. */
-  imageRef: { validate: referenceError } satisfies FieldRules
+  imageRef: { validate: referenceError } satisfies FieldRules,
+  /** A private image registry (Images, Registries). */
+  registry: { required: true, maxlength: 255, validate: registryError } satisfies FieldRules,
+  /** Who signs in there. */
+  registryUser: { required: true, maxlength: 4096, validate: (v: string) => (v.includes(":") ? "A user name has no colon" : "") } satisfies FieldRules
 };
 
 /** Why `value` breaks `rules` ("" when it does not): exactly what the field shows. */
@@ -263,30 +353,15 @@ class RulesDirective extends Directive {
 
 export const fieldRules = directive(RulesDirective);
 
-/** `"2.5"` GB → `2560` MiB (the text passed `RULES.memoryGb`). */
-export function gbToMb(text: string): number {
-  return Math.round(Number(text) * 1024);
-}
-
-/** `2048` MiB → `"2"` (GB shown in a memory field). */
-export function mbToGb(mb: number): string {
-  const gb = mb / 1024;
-  return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 2) / 2);
-}
-
 /**
- * A memory value (MiB, e.g. a saved default or the agent's own) as the
- * memory field can hold it: rounded to the 0.5 GB step and kept within
- * 0.5 … `maxGb` (the host's RAM; null: unknown). `note` says what changed
- * ("" when nothing did), so the change is visible, never silent.
+ * A saved memory value (MiB) as a sandbox can have it: rounded to the 0.5 GB
+ * step and kept within 0.5 … `maxGb` (the host's RAM; null: unknown). `note`
+ * says that it was changed ("" when it was not), so it is never silent.
  */
-export function normalizeMemory(mb: number, maxGb: number | null): { text: string; mb: number; note: string } {
+export function normalizeMemory(mb: number, maxGb: number | null): { mb: number; note: string } {
   const stepped = Math.round((mb / 1024) * 2) / 2;
-  const gb = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped));
-  const text = String(gb);
-  const out = gbToMb(text);
-  const was = Number((mb / 1024).toFixed(2));
-  return { text, mb: out, note: out === mb ? "" : `Set to ${gb} GB (was ${was} GB): memory goes in 0.5 GB steps up to this computer's RAM` };
+  const out = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped)) * 1024;
+  return { mb: out, note: out === mb ? "" : "The saved memory was adjusted to what this computer can give." };
 }
 
 /** A field's text as a number, or null when blank (the text passed its rule). */

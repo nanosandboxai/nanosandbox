@@ -29,7 +29,7 @@ import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/dialog";
 import { noPending, type SectionPending } from "../panel-changes";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, kitIcon } from "./icons";
 import "./nsb-skill-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
 
@@ -153,9 +153,9 @@ export class NsbSandboxSkills extends LitElement {
         align-items: center;
         gap: 6px;
         padding: 6px 6px 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--accent-rgb), 0.08);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-subtle);
       }
       .bar span {
@@ -167,13 +167,13 @@ export class NsbSandboxSkills extends LitElement {
       }
       .note {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
         overflow-wrap: anywhere;
       }
       h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
@@ -194,7 +194,7 @@ export class NsbSandboxSkills extends LitElement {
         min-width: 0;
         padding: 5px 0;
         border-top: 1px solid var(--border-subtle);
-        font: 12px var(--mono);
+        font: var(--fs-sm) var(--mono);
         color: var(--text-subtle);
       }
       .ro div:first-child {
@@ -209,10 +209,10 @@ export class NsbSandboxSkills extends LitElement {
       .error {
         margin-top: 8px;
         padding: 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--err-rgb), 0.1);
         color: var(--err);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         overflow-wrap: anywhere;
       }
     `
@@ -389,7 +389,7 @@ export class NsbSandboxSkills extends LitElement {
   /** The panel's folding section (as the picker's) around read-only content or an error. */
   private section(n: number, content: unknown) {
     return this.variant === "panel"
-      ? html`<nsb-disclosure heading="Skills" .count=${n} persist="panel.skills">${content}</nsb-disclosure>`
+      ? html`<nsb-disclosure quiet heading="Skills" .count=${n} persist="panel.skills">${kitIcon("book", "icon")}${content}</nsb-disclosure>`
       : html`${this.head()}${content}`;
   }
 

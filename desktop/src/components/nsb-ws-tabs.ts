@@ -20,9 +20,8 @@ export interface TabItem {
 }
 
 /**
- * The Workspace tab strip (the TUI's `render_agent_tabs`, in the sketch's
- * `.ph` language): one 28 px tab per visible pane — status dot, bold name,
- * mono short id — with the active tab underlined in the focus coral. When
+ * The Workspace tab strip (the TUI's `render_agent_tabs`): one tab per visible pane (status dot, name, mono short id), the
+ * active one washed in the accent. When
  * two tabs share a name every tab shows its pane index. Hide (x) on hover hides the
  * pane. Overflow scrolls horizontally (fading at the edges); tabs never
  * wrap. Fires `nsb-tab` (detail: TabAction).
@@ -48,17 +47,30 @@ export class NsbWsTabs extends LitElement {
       display: block;
       position: relative;
       flex: none;
-      height: 28px;
-      background: var(--bg-header);
-      border-bottom: 1px solid var(--border-subtle);
-      font-size: 12px;
+      height: 48px;
+      /* The shown pane's actions sit at this line's end (nsb-pane, tabbed). */
+      padding: 0 8px;
+      container-type: inline-size;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      font-size: var(--fs-md);
     }
     .strip {
+      /* The pane's views (as words when there is room, nsb-pane) and actions. */
+      margin-right: 246px;
       display: flex;
+      align-items: center;
+      gap: 2px;
       height: 100%;
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: none;
+    }
+    @container (min-width: 860px) {
+      .strip {
+        margin-right: 400px;
+      }
     }
     .strip::-webkit-scrollbar {
       display: none;
@@ -78,10 +90,10 @@ export class NsbWsTabs extends LitElement {
       display: flex;
       align-items: center;
       gap: 8px;
-      height: 100%;
-      padding: 0 10px;
+      height: 34px;
+      padding: 0 13px;
       border: 0;
-      border-right: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
       background: transparent;
       color: var(--text-muted);
       font: inherit;
@@ -89,25 +101,19 @@ export class NsbWsTabs extends LitElement {
       cursor: pointer;
     }
     .tab:hover {
-      color: var(--text-subtle);
-      background: rgba(var(--accent-rgb), 0.04);
+      color: var(--text);
     }
     .tab[aria-selected="true"] {
       color: var(--text);
-      background: var(--bg-term);
+      background: var(--wash);
     }
-    .tab[aria-selected="true"]::after {
-      content: "";
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: -1px;
-      height: 2px;
-      background: var(--accent);
+    .tab:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       flex: none;
       border-radius: 50%;
       background: var(--ok);
@@ -122,12 +128,12 @@ export class NsbWsTabs extends LitElement {
       background: var(--err);
     }
     .n {
-      font-weight: 600;
+      font-weight: 500;
     }
     .m,
     .ix {
       color: var(--text-muted);
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     /* Over the tab's end, shown on hover, so tabs are as wide as the sketch's. */
     .x {
@@ -135,19 +141,21 @@ export class NsbWsTabs extends LitElement {
       top: 0;
       right: 0;
       bottom: 0;
-      width: 24px;
+      width: 28px;
       display: grid;
       place-items: center;
       border: 0;
+      border-radius: inherit;
       padding: 0;
-      background: var(--bg-header);
+      background: var(--bg-surface);
       color: var(--text-muted);
-      font: 11px var(--sans);
+      font: var(--fs-xs) var(--sans);
       cursor: pointer;
       visibility: hidden;
     }
+    /* The wash over the card, opaque, so that the id does not show through. */
     .tab[aria-selected="true"] .x {
-      background: var(--bg-term);
+      background: linear-gradient(var(--wash), var(--wash)), var(--bg-surface);
     }
     .tab:hover .x,
     .tab:focus-within .x {

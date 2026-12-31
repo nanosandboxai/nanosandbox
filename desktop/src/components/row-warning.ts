@@ -21,7 +21,7 @@ export const rowWarningStyles = css`
   .warn-i {
     display: inline-flex;
     color: var(--warn);
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     cursor: default;
     outline: none;
   }

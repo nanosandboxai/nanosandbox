@@ -110,5 +110,6 @@ test("the_sections_and_the_bar_are_aligned", async ({ page }) => {
     const b = (await drawer.getByRole("button", { name }).boundingBox())!;
     expect(Math.abs(b.x + b.width - (row.x + row.width))).toBeLessThan(1);
   }
-  expect(Math.abs(row.x - heads[0]!)).toBeLessThan(1);
+  // A head's text starts 10px inside its hover area, where the rows start.
+  expect(Math.abs(row.x - (heads[0]! + 10))).toBeLessThan(1);
 });

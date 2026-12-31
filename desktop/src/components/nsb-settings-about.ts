@@ -49,11 +49,11 @@ export class NsbSettingsAbout extends LitElement {
         align-items: center;
       }
       .brand .name {
-        font-size: 15px;
+        font-size: var(--fs-lg);
         font-weight: 600;
       }
       .brand .muted {
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       .warn {
         color: var(--warn);
@@ -64,10 +64,10 @@ export class NsbSettingsAbout extends LitElement {
         align-items: center;
         gap: 8px;
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: var(--bg-input);
         padding: 4px 4px 4px 10px;
-        font: 12px/20px var(--mono);
+        font: var(--fs-sm)/20px var(--mono);
       }
       .cmd code {
         flex: 1;

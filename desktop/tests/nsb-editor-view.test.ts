@@ -318,7 +318,7 @@ describe("nsb-editor-view", () => {
     el.removing = true;
     await el.updateComplete;
     expect(button(el, "Save")).toBeNull();
-    expect(text(root(el).querySelector(".why"))).toBe("This sandbox is being removed.");
+    expect(text(root(el).querySelector(".why"))).toBe("This sandbox is being deleted.");
     expect(fake.readOnly.at(-1)).toBe(true);
     // ⌘S does nothing.
     type("mine\n");

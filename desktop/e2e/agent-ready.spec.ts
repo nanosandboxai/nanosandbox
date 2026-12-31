@@ -4,7 +4,7 @@
 // agent enters its full-screen UI. The stub's agent prints its banner at
 // once and its UI after __NSB_SLOW_AGENT__ ms.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, restartFromPanel } from "./support/app";
 
 const SLOW_MS = 2000;
 
@@ -35,10 +35,10 @@ async function waitsForTheAgent(pane: Locator, label: string): Promise<void> {
 test("create_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => {
   await slowAgent(page);
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   // The create's steps stay above it, done.
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
@@ -56,8 +56,7 @@ test("restart_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => 
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   // The restored pane's agent starts first.
   await waitsForTheAgent(pane, "Claude Code");
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   await expect(pane.locator(".ph .chip.state")).toHaveText("Restarting");
   await waitsForTheAgent(pane, "Claude Code");
 });
@@ -88,10 +87,10 @@ test("a_static_progress_banner_keeps_the_view_until_the_ui_is_up", async ({ page
     window.__NSB_STATIC_BANNER__ = true;
   });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step.locator(".det")).toHaveText("Starting background server...", { timeout: 10_000 });
@@ -109,8 +108,8 @@ test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ p
     window.__NSB_SLOW_OPEN_ANSWER__ = 800;
   });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await page.evaluate(() => {
     const w = window as unknown as { __bare: number; __connected: boolean };
@@ -133,7 +132,7 @@ test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ p
     };
     sample();
   });
-  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await sheet.getByRole("button", { name: /Launch/ }).click();
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   await expect.poll(() => bufferText(pane), { timeout: 10_000 }).toContain("Codex: agent ready");
   await expect(pane.locator(".loading")).toHaveCount(0);

@@ -2,7 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { RULES, fieldRules } from "../validation";
 import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove } from "../ipc/client";
 import type { ImageRow } from "../ipc/bindings/ImageRow";
@@ -26,6 +28,7 @@ import {
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
+import "./nsb-registries";
 import type { Confirm } from "./confirm-dialog";
 import { bulkNotice, count, keepShown, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
@@ -34,6 +37,8 @@ import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/segmented";
+import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/text-field";
 
 /**
@@ -42,6 +47,12 @@ import "@nanosandbox/ui/text-field";
  * earlier shares of the rest.
  */
 export const IMAGE_COLUMNS = [2.5, 36.55, 14.12, 12.38, 14.57, 11.88, 8.0] as const;
+
+type View = "images" | "registries";
+const VIEWS: SegmentedOption[] = [
+  { value: "images", label: "On this computer" },
+  { value: "registries", label: "Registries" }
+];
 
 const IMAGE: Noun = ["image", "images"];
 
@@ -61,7 +72,8 @@ interface ImageConfirm extends Confirm {
  * temporary row at the top until the pull ends. Remove and Prune unused ask
  * in a danger dialog. Without the runtime's `images` capability it shows the
  * sketch's amber "Preview — needs the images protocol capability" banner and
- * lists nothing.
+ * lists nothing. Its second view, Registries, has the logins for private
+ * ones (`nsb-registries`).
  */
 export class NsbImages extends LitElement {
   static properties = {
@@ -78,7 +90,8 @@ export class NsbImages extends LitElement {
     confirmBusy: { state: true },
     starting: { state: true },
     loaded: { state: true },
-    picked: { state: true }
+    picked: { state: true },
+    view: { state: true }
   };
 
   capabilities: string[] = [];
@@ -105,14 +118,19 @@ export class NsbImages extends LitElement {
   loaded = false;
   /** References ticked for bulk delete. */
   picked: string[] = [];
+  view: View = "images";
   private handle: PullHandle | null = null;
   /** Bumped per pull so a late event from an older pull is ignored. */
   private generation = 0;
+
+  private readonly pages = new Pager(this, "images");
 
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -121,60 +139,29 @@ export class NsbImages extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      gap: 8px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
     .banner {
-      margin: 0 16px 10px;
+      margin: 0;
       padding: 8px 12px;
-      border: 1px solid rgba(252, 211, 77, 0.3);
-      background: rgba(252, 211, 77, 0.06);
-      border-radius: 8px;
-      font-size: 12px;
+      border: 1px solid rgba(var(--warn-rgb), 0.45);
+      background: rgba(var(--warn-rgb), 0.12);
+      border-radius: var(--radius-md);
+      font-size: var(--fs-sm);
       color: var(--warn);
     }
     .notice,
     .note {
-      margin: 0 16px 10px;
+      margin: 0;
     }
     .empty {
       padding: 40px 16px;
-    }
-    table {
-      table-layout: fixed;
     }
     td:nth-child(n + 2):nth-child(-n + 6) {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .rowact {
-      gap: 2px;
     }
     td.rowpull {
       padding-top: 0;
@@ -186,7 +173,7 @@ export class NsbImages extends LitElement {
       justify-content: flex-end;
       gap: 8px;
       min-width: 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .rowpull .status {
@@ -209,7 +196,7 @@ export class NsbImages extends LitElement {
       flex-direction: column;
       gap: 6px;
       padding: 8px 0 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .pulling .muted {
@@ -270,9 +257,9 @@ export class NsbImages extends LitElement {
   }
 
   /** Open the Pull image dialog (while a pull runs it shows that pull's progress). */
-  openPull(): void {
+  openPull(reference = ""): void {
     if (!this.busy) {
-      this.reference = "";
+      this.reference = reference;
       this.tried = false;
       this.dialogError = "";
     }
@@ -489,15 +476,16 @@ export class NsbImages extends LitElement {
     const p = this.running;
     const key = p ? normalizeReference(p.reference) : null;
     const inTable = key !== null && this.rows.some((r) => normalizeReference(r.reference) === key);
-    if (this.rows.length === 0 && !p) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
+    if (this.rows.length === 0 && !p) return (this.error ? nothing : html`<div class="blank"><nsb-agent-icon></nsb-agent-icon><h3>No cached images</h3><p>Pull an image, or create a sandbox.</p></div>`);
     const now = Date.now();
-    const ids = this.rows.map((r) => r.reference);
+    const shown = this.pages.rows(this.rows);
+    const ids = shown.map((r) => r.reference);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-      <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "images")}</th><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
       <tbody>
         ${p && !inTable ? this.renderPullRow(p) : nothing}
-        ${this.rows.map((r) => {
+        ${shown.map((r) => {
           const used = usedByLabel(r);
           const pulling = p !== null && normalizeReference(r.reference) === key;
           const picked = this.picked.includes(r.reference);
@@ -518,10 +506,10 @@ export class NsbImages extends LitElement {
               : html`<td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">
-                <nsb-icon-button label="Pull ${r.reference} again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
+                <nsb-icon-button label="Pull ${r.reference} again" tip="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
                   >${barIcon("refresh")}</nsb-icon-button
                 >
-                <nsb-icon-button label="Remove ${r.reference}" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
+                <nsb-icon-button label="Remove ${r.reference}" tip="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
               </span>
             </td>`}
           </tr>`;
@@ -589,7 +577,31 @@ export class NsbImages extends LitElement {
     </nsb-dialog>`;
   }
 
+  private renderViews() {
+    return html`<nsb-segmented
+      label="Show"
+      .options=${VIEWS}
+      .value=${this.view}
+      @change=${(e: CustomEvent<{ value: string }>) => (this.view = e.detail.value as View)}
+    ></nsb-segmented>`;
+  }
+
+  private renderRegistries() {
+    return html`
+      <div class="pagehead">
+        <h2>Images</h2>
+        <div class="r">
+          ${this.renderViews()}
+          <nsb-button @click=${() => this.renderRoot.querySelector("nsb-registries")?.edit()}>Add registry</nsb-button>
+        </div>
+      </div>
+      <nsb-registries @nsb-try-registry=${(e: CustomEvent<string>) => this.openPull(`${e.detail}/`)}></nsb-registries>
+      ${this.renderPullDialog()}
+    `;
+  }
+
   render() {
+    if (this.supported && this.view === "registries") return this.renderRegistries();
     if (!this.supported) {
       return html`
         <div class="pagehead">
@@ -610,13 +622,14 @@ export class NsbImages extends LitElement {
         <h2>Images</h2>
         <span class="sub">${imageSummary(this.rows)}</span>
         <div class="r">
+          ${this.renderViews()}
           ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <nsb-button @click=${() => this.openPull()}>Pull image</nsb-button>
           <nsb-button ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</nsb-button>
         </div>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      <div class="tablewrap">${this.renderTable()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderTable()}</div>${this.pages.render()}</section>
       ${this.renderPullDialog()} ${this.renderConfirm()}
     `;
   }

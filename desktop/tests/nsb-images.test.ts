@@ -142,7 +142,7 @@ describe("nsb-images with the images capability", () => {
 
   it("says_how_to_fill_an_empty_cache", async () => {
     const el = await mount(["lifecycle", "images"], []);
-    expect(text(el)).toContain("No cached images. Pull an image, or create a sandbox.");
+    expect(text(el)).toContain("No cached imagesPull an image, or create a sandbox.");
     el.remove();
   });
 

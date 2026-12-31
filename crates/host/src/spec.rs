@@ -51,7 +51,7 @@ fn shared_volume_mount(name: &str, spec: &MountSpec) -> Result<Mount, MountError
 }
 
 /// The mount of the disk of the shared volume `name`.
-pub(crate) fn shared_disk_mount(
+pub fn shared_disk_mount(
     name: &str,
     disk: std::path::PathBuf,
     guest_path: &str,

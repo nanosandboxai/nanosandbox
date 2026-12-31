@@ -1,61 +1,30 @@
 import { describe, expect, it } from "vitest";
-import type { AgentOption } from "../src/ipc/bindings/AgentOption";
-import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
+import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
 import {
   BRANCH_PLACEHOLDER,
-  HEADLESS_HELP,
-  addLineLeavesOut,
-  addLineNote,
-  agentSubtitle,
-  credentialState,
+  NON_INTERACTIVE_HELP,
   emptyRequest,
-  namePlaceholder,
+  folderHelp,
+  NAME_PLACEHOLDER,
+  keepHelp,
+  landsAfter,
+  landsOptions,
+  landsValue,
+  modelOptions,
+  ownTime,
   permissionHelp,
   permissionOptions,
-  timeoutFromSecs,
-  timeoutToSecs,
-  timeoutUnits,
-  convertTimeout,
-  visibleAgents
+  projectOptions,
+  timeParts,
+  workingIn
 } from "../src/new-agent";
-import { gbToMb, mbToGb } from "../src/validation";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
 
-function agent(name: string, provider: string | null, configured: string[] = []): AgentOption {
-  return {
-    name,
-    label: name,
-    provider,
-    providers: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"].map((key) => ({ key, configured: configured.includes(key) })),
-    models: [],
-    default_model: null,
-    cpus: 2,
-    memory_mb: 2048,
-    interactive_sign_in: true
-  };
-}
-
 describe("new agent sheet helpers", () => {
-  it("card_subtitles_follow_the_sketch", () => {
-    expect(agentSubtitle(agent("claude", "anthropic", ["CLAUDE_CODE_OAUTH_TOKEN"]))).toBe("anthropic · oauth set");
-    expect(agentSubtitle(agent("codex", "openai", ["OPENAI_API_KEY"]))).toBe("openai · key set");
-    expect(agentSubtitle(agent("goose", "openrouter"))).toBe("openrouter");
-    expect(agentSubtitle(agent("opencode", null))).toBe("multi-provider");
-  });
-
-  it("features_four_agents_until_all_are_asked_for", () => {
-    const cat = ["claude", "goose", "codex", "cursor", "opencode", "aider"].map((n) => agent(n, null));
-    expect(visibleAgents(cat, false).map((a) => a.name)).toEqual(["claude", "codex", "goose", "opencode"]);
-    expect(visibleAgents(cat, true)).toHaveLength(6);
-  });
-
   it("converts_fields", () => {
-    expect(mbToGb(2048)).toBe("2");
-    expect(mbToGb(2560)).toBe("2.5");
-    expect(gbToMb("2.5")).toBe(2560);
     expect(emptyRequest("claude")).toMatchObject({ agent: "claude", use_env: [], headless_prompt: null });
     expect(ago(0, 1)).toBeNull();
     expect(ago(1_000, 1_000 + 3 * 86_400_000)).toBe("3d ago");
@@ -70,70 +39,54 @@ describe("new sandbox sheet wording and units", () => {
       { value: "accept-edits", label: "Accept edits" },
       { value: "allow-all", label: "Allow everything" }
     ]);
-    expect(permissionHelp(null, false)).toBe("The agent asks before it edits files or runs commands.");
-    expect(permissionHelp("accept-edits", false)).toBe("File edits go ahead without asking; commands still ask.");
-    expect(permissionHelp("allow-all", false)).toContain("without asking");
-    // Headless: the runtime always allows everything (Permissions::effective).
-    expect(permissionHelp("default", true)).toBe("Headless runs always allow everything: no one is there to answer.");
+    expect(permissionHelp(null)).toBe("The agent asks before it edits files or runs commands.");
+    expect(permissionHelp("accept-edits")).toBe("File edits go ahead without asking; commands still ask.");
+    expect(permissionHelp("allow-all")).toContain("without asking");
   });
 
-  it("timeout_converts_between_seconds_and_the_best_unit_both_ways", () => {
-    expect(timeoutFromSecs(null)).toEqual({ text: "", unit: "minutes" });
-    expect(timeoutFromSecs(900)).toEqual({ text: "15", unit: "minutes" });
-    expect(timeoutFromSecs(7200)).toEqual({ text: "2", unit: "hours" });
-    expect(timeoutFromSecs(5400)).toEqual({ text: "90", unit: "minutes" });
-    expect(timeoutFromSecs(90)).toEqual({ text: "90", unit: "seconds" });
-    expect(timeoutToSecs("15", "minutes")).toBe(900);
-    expect(timeoutToSecs("2", "hours")).toBe(7200);
-    expect(timeoutToSecs("90", "seconds")).toBe(90);
-    expect(timeoutToSecs(" ", "hours")).toBeNull();
-    expect(timeoutUnits().map((u) => u.value)).toEqual(["seconds", "minutes", "hours"]);
-    expect(timeoutToSecs("1.5", "hours")).toBe(5400);
-    expect(convertTimeout("90", "seconds", "minutes")).toBe("1.5");
-    expect(convertTimeout("7", "seconds", "hours")).toBeNull();
-    expect(convertTimeout("", "seconds", "hours")).toBe("");
+  it("lands_after_offers_no_limit_the_times_and_an_own_one", () => {
+    expect(landsOptions().map((o) => o.label)).toEqual(["No limit", "30 min", "1 h", "2 h", "4 h", "8 h", "Own time"]);
+    for (const { value } of landsOptions().filter((o) => o.value !== "own")) expect(landsValue(landsAfter(value))).toBe(value);
+    expect(landsAfter("1800")).toBe(1800);
+    expect(landsAfter("never")).toBeNull();
+    expect(landsValue(5400)).toBe("own");
+    expect(timeParts(5400)).toEqual({ hours: "1", minutes: "30" });
+    expect(timeParts(90)).toEqual({ hours: "0", minutes: "1.5" });
+    expect(ownTime({ hours: "1", minutes: "30" })).toBe(5400);
+    expect(ownTime({ hours: "", minutes: "5" })).toBe(300);
+    for (const none of [{ hours: "", minutes: " " }, { hours: "0", minutes: "0" }, { hours: "x", minutes: "1" }]) expect(ownTime(none)).toBeNull();
   });
 
-  it("the_add_line_note_names_what_it_leaves_out", () => {
-    const a = agent("claude", "anthropic");
-    const req = { ...emptyRequest("claude"), cpus: 2, memory_mb: 2048 };
-    expect(addLineLeavesOut(req, a)).toEqual([]);
-    expect(addLineNote([])).toBe("");
-    const more = { ...req, cpus: 4, memory_mb: 4096, picks: { picked: ["s1"], excluded: [] } };
-    expect(addLineLeavesOut(more, a)).toEqual(["vCPUs", "memory", "secrets & variables picked here"]);
-    expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): vCPUs, memory, secrets & variables picked here");
-    // Skills picked or left out here are not in the line either.
-    expect(addLineLeavesOut({ ...req, skills: { picked: [], excluded: ["k1"] } }, a)).toEqual(["skills picked here"]);
-    expect(addLineLeavesOut({ ...req, mcp: { picked: ["m1"], excluded: [] } }, a)).toEqual(["MCP servers picked here"]);
+  it("the_model_is_the_agents_default_a_known_one_or_another", () => {
+    expect(modelOptions(["opus"]).map((o) => o.label)).toEqual(["The agent's default", "Another model", "opus"]);
+  });
+
+  it("says_what_is_kept", () => {
+    expect(keepHelp(true)).toContain("The next sandbox can go on");
+    expect(keepHelp(false)).toContain("are deleted with the sandbox");
   });
 
   it("names_branches_and_headless_in_plain_words", () => {
-    expect(BRANCH_PLACEHOLDER).toBe("new branch, named automatically");
-    expect(namePlaceholder("codex")).toBe("automatic (codex-…)");
-    expect(HEADLESS_HELP).toContain("needs a provider key");
-    expect(HEADLESS_HELP).toContain("read-only log");
+    expect(BRANCH_PLACEHOLDER).toBe("agent/fix-login");
+    expect(NAME_PLACEHOLDER).toBe("optional, like api-refactor");
+    expect(NON_INTERACTIVE_HELP).toContain("needs a provider key");
   });
 });
 
-describe("credentials row", () => {
-  const st = (over: Partial<CredentialStatus> = {}): CredentialStatus => ({ keys: [], sign_in: false, missing: null, store_problem: null, ...over });
-  it("renders_only_what_rust_resolved_and_the_refusal_wins", () => {
-    expect(credentialState(undefined, true)).toEqual({ kind: "checking" });
-    expect(credentialState(undefined, false)).toEqual({ kind: "unknown" });
-    // Found for the agent, but Rust refuses for this model: the refusal wins.
-    const k = (key: string, source: CredentialStatus["keys"][number]["source"]) => ({ key, source });
-    expect(credentialState(st({ keys: [k("OPENAI_API_KEY", null)], missing: "no key" }), false)).toEqual({ kind: "missing", keys: ["OPENAI_API_KEY"], store: null });
-    // The refusal wins over the store problem (which it then also names);
-    // a found key or a model with no key is not replaced by it.
-    expect(credentialState(st({ keys: [k("A", null)], missing: "no key", store_problem: "bad" }), false)).toEqual({ kind: "missing", keys: ["A"], store: "bad" });
-    expect(credentialState(st({ keys: [k("A", "environment")], store_problem: "bad" }), false)).toEqual({ kind: "found", keys: [k("A", "environment")] });
-    expect(credentialState(st({ store_problem: "bad" }), false)).toEqual({ kind: "none" });
-    expect(credentialState(st({ keys: [k("A", null)], sign_in: true, store_problem: "bad" }), false)).toEqual({ kind: "store", problem: "bad" });
-    expect(credentialState(st(), false)).toEqual({ kind: "none" });
-    expect(credentialState(st({ keys: [k("A", "login_shell"), k("B", null)] }), false)).toEqual({ kind: "found", keys: [k("A", "login_shell")] });
-    expect(credentialState(st({ keys: [k("A", null)], sign_in: true }), false)).toEqual({ kind: "sign-in" });
+describe("project choice", () => {
+  it("always_offers_none_and_a_new_one", () => {
+    expect(projectOptions([])).toEqual([{ value: "", label: "No project" }, { value: "new", label: "New project" }]);
+    expect(projectOptions([{ id: "shop", name: "Web shop" }]).map((o) => o.label)).toEqual(["No project", "Web shop", "New project"]);
   });
 
+  it("says_who_else_changes_the_same_files", () => {
+    const row = (name: string, over: Partial<SandboxRow> = {}) => ({ name, project: "/a/web", folders: [], branch: null, state: "running", ...over }) as unknown as SandboxRow;
+    const rows = [row("one"), row("clone", { branch: "nanosb/1" }), row("ended", { state: "stopped" }), row("other", { project: "/a/api" }), row("several", { project: null, folders: ["/a/api", "/a/web"] })];
+    expect(workingIn(rows, "/a/web")).toEqual(["one", "several"]);
+    expect(workingIn([row("none", { project: null })], "/a/web")).toEqual([]);
+    expect(folderHelp("web", ["one"])).toBe("one works in web too, and they all change the same files.");
+    expect(folderHelp("web", ["one", "two"])).toBe("2 sandboxes work in web too, and they all change the same files.");
+  });
 });
 
 describe("palette groups", () => {
@@ -144,6 +97,8 @@ describe("palette groups", () => {
     display_name: null,
     model: null,
     project: null,
+    project_id: null,
+    folders: [],
     branch,
     folder: false,
     mode: "Interactive",
@@ -159,7 +114,7 @@ describe("palette groups", () => {
   ];
   const panes = [pane(1, "claude", "nanosb/a3f9c1", { kind: "Connected" }), pane(2, "goose", "nanosb/c41d08", { kind: "Loading", step: "Booting microVM" })];
   const now = 1_000_000_000;
-  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
+  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, project_id: null, folders: [], branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
 
   it("groups_commands_arguments_and_go_to", () => {
     const groups = paletteGroups("/k", items, panes, rows, [{ key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" }], now);

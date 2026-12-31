@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { capture, openScreen } from "./support/app";
 
 test("images_lists_the_cache_like_the_sketch", async ({ page }) => {
   await openScreen(page, "img");
@@ -67,6 +67,37 @@ test("images_remove_and_prune_confirm_first", async ({ page }) => {
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await view.getByRole("button", { name: "Prune unused" }).click();
   await expect(page.getByRole("alertdialog", { name: "Prune 1 unused image?" })).toBeVisible();
+});
+
+test("a_login_for_a_private_registry_is_added_tried_and_deleted", async ({ page }) => {
+  await openScreen(page, "img");
+  const view = page.locator("nsb-images");
+  await view.getByRole("radio", { name: "Registries" }).click();
+  const table = view.getByRole("table", { name: "Registries" });
+  await expect(table.getByRole("row", { name: /ghcr\.io/ })).toContainText("dana");
+  await capture(page, "img-registries-app");
+  await view.getByRole("button", { name: "Add registry" }).click();
+  const dialog = view.locator("nsb-dialog.login");
+  await dialog.getByRole("textbox", { name: "Registry" }).fill("registry.example.com/team");
+  await dialog.getByRole("textbox", { name: "Registry" }).press("Tab");
+  await expect(dialog).toContainText("Name the registry only");
+  await dialog.getByRole("textbox", { name: "Registry" }).fill("registry.example.com:5000");
+  await dialog.getByLabel("User name").fill("robot");
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  await expect(dialog.getByLabel("Password")).toHaveAttribute("type", "password");
+  await dialog.getByLabel("Password").fill("token");
+  await capture(page, "img-registry-add-app");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(table.getByRole("row", { name: /registry\.example\.com:5000/ })).toContainText("robot");
+
+  await view.getByRole("button", { name: "Try registry.example.com:5000" }).click();
+  await expect(view.locator("nsb-dialog.pull").getByRole("textbox")).toHaveValue("registry.example.com:5000/");
+  await view.locator("nsb-dialog.pull").getByRole("button", { name: "Cancel" }).click();
+
+  await view.getByRole("button", { name: "Delete the login for ghcr.io" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Delete the login for ghcr.io?" })).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
+  await expect(table.getByRole("row", { name: /ghcr\.io/ })).toHaveCount(0);
 });
 
 test("images_without_the_capability_shows_the_preview_banner", async ({ page }) => {

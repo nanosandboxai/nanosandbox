@@ -1,4 +1,4 @@
-//! Save to a folder (sketch 3l / 3m): copy a group of a sandbox with no
+//! Save (sketch 3l / 3m): copy a group of a sandbox with no
 //! project out of the guest into a folder on this computer.
 //!
 //! The files come from a fresh listing ([`guest_files`]), each read whole

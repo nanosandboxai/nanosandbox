@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use runtime_config::{Mount, SandboxConfig, GUEST_HOME};
-use sandbox::HomeVolume;
+use sandbox::{HomeOwner, HomeVolume};
 
 use crate::mounts::running_mounts_of;
 use crate::volumes::{VolumeError, VolumeRegistry};
@@ -246,11 +246,13 @@ impl Claim {
 }
 
 /// Which home a new sandbox of `config` gets, `None` when it has none. Nothing is
-/// made yet. `sandboxes` is the folder of the sandboxes that may use the volumes. The
-/// error is [`InUse`] when the user has to be asked.
+/// made yet. `owner` is whose home it is (`None`: the project's folder), and `sandboxes`
+/// the folder of the sandboxes that may use the volumes. The error is [`InUse`] when the
+/// user has to be asked.
 pub fn plan(
     config: &SandboxConfig,
     choice: HomeVolume,
+    owner: Option<&HomeOwner>,
     volumes: &VolumeRegistry,
     sandboxes: &Path,
 ) -> anyhow::Result<Option<Home>> {
@@ -258,8 +260,11 @@ pub fn plan(
         Some(project) if wanted(config, choice) => project,
         _ => return Ok(None),
     };
-    let folder = project.path.canonicalize();
-    let folder = folder.as_deref().unwrap_or(&project.path).to_string_lossy();
+    let named = |o: &HomeOwner| (PathBuf::from(&o.id), PathBuf::from(&o.name));
+    let (id, name) = owner.map_or_else(|| (project.path.clone(), project.path.clone()), named);
+    // (An id that is no folder stays as it is.)
+    let folder = id.is_absolute().then(|| id.canonicalize().ok()).flatten();
+    let folder = folder.as_deref().unwrap_or(&id).to_string_lossy();
     let all = volumes.list();
     let taken = |name: &str| {
         // One folder on a file system that knows no capital letters.
@@ -275,7 +280,7 @@ pub fn plan(
     let (name, make) = match home {
         Some(home) => (home.name.clone(), Make::Nothing),
         None => {
-            let place = runtime_config::project_mount_point(&project.path);
+            let place = runtime_config::project_mount_point(&name);
             let base = place.rsplit('/').next().unwrap_or("project").to_string();
             let more = (2..).map(|n| format!("{base}-{n}"));
             let project = folder.to_string();
@@ -339,7 +344,8 @@ pub fn attach(
         return Ok(None);
     }
     let sandboxes = sandbox_dir.parent().unwrap_or(sandbox_dir);
-    let home = plan(&config.sandbox, config.home_volume, volumes, sandboxes)?;
+    let (choice, owner) = (config.home_volume, config.home_owner.as_ref());
+    let home = plan(&config.sandbox, choice, owner, volumes, sandboxes)?;
     let mount = home.as_ref().map(|h| h.mount(volumes));
     config.sandbox.mounts.extend(mount);
     // Only here: a sandbox from before has its conversations in its own folder, where
@@ -475,7 +481,7 @@ mod tests {
 
     impl Host {
         fn plan(&self, c: &SandboxConfig, choice: HomeVolume) -> anyhow::Result<Option<Home>> {
-            plan(c, choice, &self.volumes, &self.sandboxes)
+            plan(c, choice, None, &self.volumes, &self.sandboxes)
         }
 
         fn made(&self, c: &SandboxConfig, choice: HomeVolume) -> Home {
@@ -527,6 +533,30 @@ mod tests {
         std::fs::write(dir.join("config.json"), &config_json).unwrap();
         h.volumes.remove("My-App").unwrap();
         assert!(fork(&dir, &h.volumes, &|_| None).is_err());
+    }
+
+    #[test]
+    fn a_home_can_belong_to_something_else_than_the_folder() {
+        let h = host();
+        let owner = HomeOwner {
+            id: "p-1".into(),
+            name: "Web shop".into(),
+        };
+        let plan = |folder: &str| {
+            let c = config(&h.project.with_file_name(folder));
+            let of = Some(&owner);
+            plan(&c, HomeVolume::Auto, of, &h.volumes, &h.sandboxes)
+                .unwrap()
+                .unwrap()
+        };
+        let first = plan("one");
+        assert_eq!(first.volume, "Web-shop");
+        first.make(&h.volumes, &|_| None).unwrap();
+        let made = h.volumes.get("Web-shop").unwrap();
+        assert_eq!(made.home_of.as_deref(), Some("p-1"));
+        assert_eq!(plan("two").volume, "Web-shop", "another folder, one home");
+        let alone = h.plan(&config(&h.project), HomeVolume::Auto).unwrap();
+        assert_eq!(alone.unwrap().volume, "My-App");
     }
 
     #[test]

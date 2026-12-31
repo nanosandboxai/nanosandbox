@@ -2,7 +2,9 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { notify, type NotifyOptions } from "../notices";
 import { errorText, notifyError } from "../errors";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, pageStyles } from "../styles/shared";
+import { Pager, pagerStyles } from "./pager";
+import "./nsb-agent-icon";
 import { skillCatalogs, skillDelete, skillSetDefault, skillUsage, skillUpdate, skillUpdatePreview, skillsCatalog, skillsList } from "../ipc/skills";
 import type { SkillUpdatePreview } from "../ipc/bindings/SkillUpdatePreview";
 import type { CatalogItem } from "../ipc/bindings/CatalogItem";
@@ -99,10 +101,14 @@ export class NsbSkills extends LitElement {
   preview: SkillUpdatePreview | null = null;
   updateBusy = false;
 
+  private readonly pages = new Pager(this, "skills");
+
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
     ${bulkStyles}
+    ${pageStyles}
+    ${pagerStyles}
     ${barIconStyles}
     :host {
       display: flex;
@@ -112,40 +118,11 @@ export class NsbSkills extends LitElement {
       flex: 1;
       align-self: stretch;
       justify-self: stretch;
+      gap: 14px;
       position: relative;
     }
-    .pagehead {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .pagehead .r {
-      margin-left: auto;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
     .notice {
-      margin: 0 16px 10px;
-    }
-    .tablewrap {
-      flex: 1;
-      overflow: auto;
-      padding: 0 4px;
-      min-height: 0;
-    }
-    table {
-      table-layout: fixed;
+      margin: 0;
     }
     td:nth-child(n + 2):nth-child(-n + 4) {
       overflow: hidden;
@@ -153,40 +130,23 @@ export class NsbSkills extends LitElement {
       white-space: nowrap;
     }
     td.name {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
     }
     td.desc {
       color: var(--text-subtle);
     }
-    .rowact {
-      gap: 2px;
-    }
     .rowact nsb-chip {
       margin-right: 4px;
-    }
-    .blank {
-      padding: 56px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-    }
-    .blank p {
-      margin: 0 auto 14px;
-      max-width: 440px;
-    }
-    .blank .acts {
-      display: inline-flex;
-      gap: 8px;
     }
     .preview {
       display: flex;
       flex-direction: column;
       gap: 6px;
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .preview .lbl {
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     .preview pre.body {
@@ -195,9 +155,9 @@ export class NsbSkills extends LitElement {
       overflow: auto;
       padding: 8px 10px;
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       background: var(--bg-input);
-      font: 11.5px/1.5 var(--mono);
+      font: var(--fs-xs)/1.5 var(--mono);
       color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
@@ -511,8 +471,8 @@ export class NsbSkills extends LitElement {
           ${this.updateAvailable(s)
             ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => void this.openUpdate(s)}>Update</nsb-chip>`
             : nothing}
-          <nsb-icon-button label="Edit ${s.name}" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Edit ${s.name}" tip="Edit" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;
@@ -521,19 +481,20 @@ export class NsbSkills extends LitElement {
   private renderBody() {
     if (!this.loaded || this.error !== null) return nothing;
     if (this.skills.length === 0) {
-      return html`<div class="blank">
+      return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <p>${SKILLS_EMPTY}</p>
         <span class="acts">${this.renderActions()}</span>
       </div>`;
     }
-    const ids = this.skills.map((s) => s.id);
+    const shown = this.pages.rows(this.skills);
+    const ids = shown.map((s) => s.id);
     return html`<table aria-label="Skills" @keydown=${(ev: KeyboardEvent) => tableKeydown(ev, ids, this.setPicked)}>
-      <colgroup>${SKILL_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+      <colgroup class="pick">${SKILL_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead>
         <tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "skills")}</th><th>Name</th><th>Description</th><th>Source</th><th>Default</th><th></th></tr>
       </thead>
       <tbody>
-        ${this.skills.map((s) => this.renderRow(s))}
+        ${shown.map((s) => this.renderRow(s))}
       </tbody>
     </table>`;
   }
@@ -566,7 +527,7 @@ export class NsbSkills extends LitElement {
         </div>
       </div>
       ${this.error !== null ? html`<div class="notice" role="alert">Could not load the skills: ${this.error}</div>` : nothing}
-      <div class="tablewrap">${this.renderBody()}</div>
+      <section class="panel"><div class="tablewrap">${this.renderBody()}</div>${this.pages.render()}</section>
       <nsb-skill-add-sheet mode="store" @nsb-skills-added=${() => void this.load()}></nsb-skill-add-sheet>
       <nsb-skill-dialog @nsb-skill-saved=${() => void this.load()}></nsb-skill-dialog>
       <nsb-skill-catalogs

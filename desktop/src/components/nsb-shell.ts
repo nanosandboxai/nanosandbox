@@ -10,9 +10,11 @@ import {
   onSandboxes,
   paneAttach,
   projectBranches,
+  projectAdd,
   projectCurrent,
+  projectForget,
   projectSelect,
-  recentProjects,
+  projectsList,
   runtimeFiles,
   runtimeInfo,
   runtimeState,
@@ -35,6 +37,8 @@ import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
 import "./nsb-startup";
+import "./nsb-project-dialog";
+import "./nsb-title-tooltips";
 import {
   RUNTIME_ACTION_EVENT,
   RUNTIME_RESTARTED_EVENT,
@@ -44,9 +48,12 @@ import {
   setCurrentCanRepair,
   setCurrentRuntimeState
 } from "../runtime-state";
+import { PROJECTS_SOURCE, knowProjects, projectAt, projectName } from "../projects";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { SavedProject } from "../ipc/bindings/SavedProject";
+import type { ProjectEntry } from "../ipc/bindings/ProjectEntry";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { appActions, type GoToView, type PaletteAction } from "../palette";
@@ -55,7 +62,7 @@ import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
-import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
+import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-titlebar";
@@ -73,29 +80,28 @@ import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, warnBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
 import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
 import { renderRuntimeConfirm } from "./runtime-confirm";
+import { savedSlim } from "../menu";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
 import { appQuit, discardsRun, installQuitGuard, reportUnsaved, setUnsavedAsker } from "../quit-guard";
 import { renderUnsavedDialog, type UnsavedAnswer } from "./unsaved-dialog";
 import type { RecentProject } from "./nsb-first-run";
 
-export { projectName } from "./nsb-titlebar";
+export { projectName };
 
 /**
  * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
  * Workspace's tabs (Settings → Keyboard shortcuts), they do not switch views.
  */
 export const GO_TO_VIEWS: readonly GoToView[] = [
-  { key: "workspace", title: "Workspace" },
-  { key: "sandboxes", title: "Sandboxes" },
-  ...[...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
+  ...[...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...RAIL_ITEMS.slice(TOP), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
 ];
 
 /** How many recent projects the empty Workspace lists (sketch screen 6). */
 const RECENT_SHOWN = 5;
 
 /**
- * Recent projects from `recent.json` as the empty Workspace lists them, with
+ * The last used projects as the empty Workspace lists them, with
  * each project's count of agent branches (`nanosb/*`, review refs) when known.
  */
 export function recentList(entries: readonly RecentProjectEntry[], now: number, branches: ReadonlyMap<string, number> = new Map()): RecentProject[] {
@@ -113,7 +119,7 @@ function isView(key: string): key is ViewKey {
   return GO_TO_VIEWS.some((v) => v.key === key);
 }
 
-/** App window (sketch `.win`): 42 px toolbar (own window controls), 52 px rail, main view, 24 px status bar. */
+/** App window: the 34 px strip (own window controls), and under it the floating menu beside the view. */
 export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
@@ -125,10 +131,15 @@ export class NsbShell extends LitElement {
     runtimeAsk: { state: true },
     runtimeAsking: { state: true },
     view: {},
+    slim: { state: true },
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
     focusProject: { state: true },
     project: { attribute: false },
+    projects: { state: true },
+    projectsError: { state: true },
+    adding: { state: true },
+    editing: { state: true },
     sheet: { attribute: false },
     palette: { attribute: false },
     importPath: { attribute: false },
@@ -154,9 +165,11 @@ export class NsbShell extends LitElement {
   /** The runtime confirm dialog is open. */
   runtimeAsking = false;
   view: ViewKey = "workspace";
+  /** The menu is slim (its foot follows). */
+  slim = savedSlim();
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
-  /** `recent.json` as read (the New sandbox sheet's Project list). */
+  /** The projects by their ids, the last used first (the title line's menu). */
   recentEntries: RecentProjectEntry[] = [];
   /** The open New sandbox sheet's prefill, or null when closed. */
   sheet: Partial<NewAgentReq> | null = null;
@@ -164,9 +177,17 @@ export class NsbShell extends LitElement {
   palette: string | null = null;
   /** The manifest the Import sandbox.yml sheet shows (toolbar menu), or null when closed. */
   importPath: string | null = null;
-  /** The focused pane's project path (New sandbox's fallback project). */
+  /** The focused pane's project (New sandbox's fallback project). */
   focusProject: string | null = null;
-  /** The title bar's selected project (filters the Workspace), or null for all. */
+  /** The known projects (menu and Projects page), or null before they are read. */
+  projects: ProjectEntry[] | null = null;
+  /** Why the projects could not be read. */
+  projectsError: string | null = null;
+  /** The New / Edit project dialog is open. */
+  adding = false;
+  /** The project it changes; null makes a new one. */
+  editing: ProjectEntry | null = null;
+  /** The title line's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
   sandboxes: SandboxRow[] = [];
@@ -220,7 +241,7 @@ export class NsbShell extends LitElement {
     :host {
       position: relative;
       display: grid;
-      grid-template-rows: 42px auto 1fr 24px;
+      grid-template-rows: 34px auto minmax(0, 1fr);
       height: 100vh;
       background: var(--bg-app);
       color: var(--text);
@@ -228,28 +249,14 @@ export class NsbShell extends LitElement {
     nsb-titlebar {
       grid-row: 1;
     }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: transparent;
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
     ${bannerStyles}
     .body {
       grid-row: 3;
       display: grid;
-      grid-template-columns: 52px 1fr;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 14px;
       min-height: 0;
-    }
-    nsb-statusbar {
-      grid-row: 4;
+      padding: 0 14px 14px;
     }
     main > nsb-workspace[hidden] {
       display: none;
@@ -262,15 +269,13 @@ export class NsbShell extends LitElement {
     }
     .scrim {
       position: absolute;
-      inset: 42px 0 24px 0;
+      inset: 34px 0 0 0;
       z-index: 30;
       display: flex;
       justify-content: center;
       align-items: flex-start;
       padding-top: 70px;
       background: var(--scrim);
-      backdrop-filter: blur(2px);
-      -webkit-backdrop-filter: blur(2px);
     }
     .scrim.sheet {
       overflow: auto;
@@ -278,7 +283,7 @@ export class NsbShell extends LitElement {
     /* The startup screen: in place of the body and status bar (the toolbar's window controls stay). */
     nsb-startup.startup {
       position: absolute;
-      inset: 42px 0 0 0;
+      inset: 34px 0 0 0;
       z-index: 20;
     }
   `;
@@ -364,7 +369,7 @@ export class NsbShell extends LitElement {
       // The table that owned the metrics subscription is gone; on the
       // Workspace the panel's meters want its sandbox.
       if (this.view === "workspace") this.subscribeMetrics(this.panelSandbox ? [this.panelSandbox] : []);
-      else if (changed.get("view") === "sandboxes" || changed.get("view") === "workspace") this.subscribeMetrics([]);
+      else if (["overview", "sandboxes", "workspace"].includes(changed.get("view") as string)) this.subscribeMetrics([]);
     }
   }
 
@@ -423,24 +428,20 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** (Re)read `recent.json`. */
+  /** (Re)read the projects, and the last used ones for the lists of the Workspace. */
   async loadRecent(): Promise<void> {
-    try {
-      this.recentEntries = await recentProjects();
-    } catch (err) {
-      console.warn(`nanosb: could not read recent projects: ${toApiError(err).message}`);
-      return;
-    }
-    this.recentProjects = recentList(this.recentEntries, Date.now());
+    await this.loadProjects();
     // Branch counts are extra detail: a project that is gone or not git
     // simply shows none.
     const counts = new Map<string, number>();
     await Promise.all(
-      this.recentEntries.slice(0, RECENT_SHOWN).map(async (e) => {
+      (this.projects ?? []).slice(0, RECENT_SHOWN).map(async (p) => {
+        const folder = p.folders.find((f) => f.exists && f.git);
+        if (!folder) return;
         try {
-          counts.set(e.path, (await projectBranches(e.path)).length);
+          counts.set(p.id, (await projectBranches(folder.path)).length);
         } catch (err) {
-          console.info(`nanosb: no branch count for ${e.path}: ${toApiError(err).message}`);
+          console.info(`nanosb: no branch count for ${folder.path}: ${toApiError(err).message}`);
         }
       })
     );
@@ -471,10 +472,66 @@ export class NsbShell extends LitElement {
   private async openFolder(): Promise<void> {
     try {
       const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
-      if (typeof picked === "string") await this.selectProject(picked);
+      if (typeof picked !== "string") return;
+      const before = new Set(this.projects?.map((p) => p.id));
+      const all = await projectAdd(picked);
+      this.keepProjects(all);
+      const added = all.find((p) => !before.has(p.id)) ?? projectAt(picked, all) ?? all.find((p) => p.folders.some((f) => f.path === picked));
+      await this.selectProject(added?.id ?? picked);
     } catch (err) {
       notifyError("Could not open the folder", err, { source: "shell" });
     }
+  }
+
+  /** New project, or Edit project for the one with this id. */
+  private askProject(id: string | null): void {
+    this.editing = projectAt(id) ?? null;
+    this.adding = true;
+  }
+
+  private async projectSaved({ id, projects }: SavedProject): Promise<void> {
+    this.adding = false;
+    this.keepProjects(projects);
+    if (this.editing === null) await this.selectProject(id);
+    else void this.loadProject();
+  }
+
+  /** A project's name in the menu or on its page: the Workspace with its panes. */
+  private async openProject(path: string): Promise<void> {
+    await this.selectProject(path);
+    if (this.project?.path === path) this.view = "workspace";
+  }
+
+  /** The projects as the core has them now; their names follow everywhere. */
+  private keepProjects(projects: ProjectEntry[]): void {
+    knowProjects(projects);
+    this.projects = projects;
+    this.recentEntries = projects.map((p) => ({ path: p.id, last_used_ms: p.last_used_ms }));
+    this.recentProjects = recentList(this.recentEntries, Date.now());
+  }
+
+  /** Read the known projects. */
+  async loadProjects(): Promise<void> {
+    try {
+      this.keepProjects(await projectsList());
+      this.projectsError = null;
+    } catch (err) {
+      this.projectsError = errorText(err);
+    }
+  }
+
+  /** Delete a project; its folders and the copies of its repositories stay. */
+  private async forgetProject(path: string): Promise<void> {
+    const name = projectName(path);
+    try {
+      this.keepProjects(await projectForget(path));
+    } catch (err) {
+      notifyError(`Could not delete ${name}`, err, { source: PROJECTS_SOURCE });
+      return;
+    }
+    notify({ tone: "success", title: `${name} deleted`, detail: "Its folders and repositories stay on this computer.", source: PROJECTS_SOURCE });
+    void this.loadRecent();
+    void this.loadProject();
   }
 
   // ── New sandbox sheet & palette ──────────────────────────────────────────
@@ -509,7 +566,7 @@ export class NsbShell extends LitElement {
   }
 
   /**
-   * Open New sandbox. Its project: the prefill's, else the title bar's
+   * Open New sandbox. Its project: the prefill's, else the title line's
    * selection, else (Settings → Sandboxes → Project "Last used") the
    * focused pane's or the most recent one; "Ask" starts with none.
    */
@@ -525,8 +582,7 @@ export class NsbShell extends LitElement {
       return;
     }
     const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;
-    const project = prefill.project ?? this.project?.path ?? lastUsed;
-    this.sheet = { project, ...prefill };
+    this.sheet = { ...prefill, project: prefill.project !== undefined ? prefill.project : (this.project?.path ?? lastUsed) };
   }
 
   openPalette(query: string): void {
@@ -669,7 +725,9 @@ export class NsbShell extends LitElement {
         <nsb-new-agent
           .initial=${this.sheet}
           .defaults=${settings().defaults}
-          .recent=${this.recentEntries}
+          .sandboxes=${this.sandboxes}
+          .projects=${this.projects}
+          @nsb-project-added=${() => void this.loadProjects()}
           @nsb-close=${() => (this.sheet = null)}
           @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}
@@ -837,7 +895,7 @@ export class NsbShell extends LitElement {
     if (this.error?.code === "RuntimeIncompatible") {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(null)}</div>`;
     }
-    // Starting / restarting: the status bar says so; pages show loading.
+    // Starting / restarting: the menu's foot says so; pages show loading.
     if (this.error && !isStarting(st)) {
       return errorBanner("Runtime unavailable", this.error.message, this.runtimeActions());
     }
@@ -880,6 +938,8 @@ export class NsbShell extends LitElement {
         agent: row?.agent ?? null,
         model: row?.model ?? null,
         project: row?.project ?? null,
+        project_id: row?.project_id ?? null,
+        folders: row?.folders ?? [],
         branch: row?.branch ?? null
       });
       this.view = "workspace";
@@ -892,22 +952,42 @@ export class NsbShell extends LitElement {
     return html`
       <nsb-titlebar
         data-tauri-drag-region
-        .pill=${this.project}
-        .recent=${this.recentEntries}
-        .sandboxes=${this.sandboxes}
+      ></nsb-titlebar>
+      ${this.renderBanner()}
+      <div
+        class="body"
         @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
-        @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
-        @nsb-new-agent=${() => this.openSheet()}
-      ></nsb-titlebar>
-      ${this.renderBanner()}
-      <div class="body">
+        @nsb-add-project=${() => this.askProject(null)}
+        @nsb-edit-project=${(e: CustomEvent<string>) => this.askProject(e.detail)}
+        @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
+        @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
+        @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
+      >
         <nsb-rail
           .active=${this.view}
           .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
+          .sandboxes=${this.sandboxes}
+          .projects=${this.projects ?? []}
+          .project=${this.project?.path ?? null}
           @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
-        ></nsb-rail>
+          @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
+          @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
+          @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
+          @nsb-open-section=${(e: CustomEvent<SettingsSection>) => void this.openSettingsSection(e.detail)}
+          @nsb-menu-slim=${(e: CustomEvent<boolean>) => (this.slim = e.detail)}
+        >
+          <nsb-statusbar
+            slot="foot"
+            ?slim=${this.slim}
+            .bootstrap=${this.bootstrap}
+            .error=${this.error}
+            .runtimeState=${this.runtimeState}
+            .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
+            .starting=${startingCount(this.sandboxes)}
+          ></nsb-statusbar>
+        </nsb-rail>
         <main>
           <!-- Always rendered, only hidden on other views, so panes (their
                terminals and agents) keep running across view switches. -->
@@ -919,9 +999,10 @@ export class NsbShell extends LitElement {
             .sandboxes=${this.sandboxes}
             .metrics=${this.metrics}
             .project=${this.project?.path ?? null}
+            .pill=${this.project}
+            .recentEntries=${this.recentEntries}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
-            @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
             @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
             @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
             @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
@@ -931,20 +1012,17 @@ export class NsbShell extends LitElement {
           ${renderPage(this.view, {
             capabilities: this.bootstrap?.runtime.capabilities ?? [],
             sandboxes: this.sandboxes,
+            projects: this.projects,
+            projectsError: this.projectsError,
             metrics: this.metrics,
             onVisibleNames: (names) => this.subscribeMetrics(names),
             onOpenTerminal: (name) => void this.openTerminal(name),
+            onNavigate: (view) => (this.view = view),
+            onOpenSandbox: (name) => void this.openSandbox(name),
             runtimeState: this.runtimeState
           })}
         </main>
       </div>
-      <nsb-statusbar
-        .bootstrap=${this.bootstrap}
-        .error=${this.error}
-        .runtimeState=${this.runtimeState}
-        .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
-        .starting=${startingCount(this.sandboxes)}
-      ></nsb-statusbar>
       ${this.startupOpen && this.startup
         ? html`<nsb-startup
             class="startup"
@@ -957,12 +1035,19 @@ export class NsbShell extends LitElement {
           ></nsb-startup>`
         : nothing}
       ${this.renderOverlay()}
+      <nsb-project-dialog
+        .open=${this.adding}
+        .project=${this.editing}
+        @nsb-close=${() => (this.adding = false)}
+        @nsb-project-saved=${(e: CustomEvent<SavedProject>) => void this.projectSaved(e.detail)}
+      ></nsb-project-dialog>
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
         this.runtimeAsking = false;
         if (action) void this.runtimeAction(action);
       })}
       ${renderUnsavedDialog(this.leaveAsk?.name ?? null, (a) => this.leaveAsk?.resolve(a))}
       <nsb-app-toaster></nsb-app-toaster>
+      <nsb-title-tooltips></nsb-title-tooltips>
     `;
   }
 }

@@ -1,26 +1,22 @@
 // The Settings page's sections and its "Find a setting" index (Variant A of
 // desktop/design/sketches/settings-variants.html). Pure: no DOM, no IPC.
 import { html, type TemplateResult } from "lit";
-import type { IconName } from "./components/icons";
 
 export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "shortcuts" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
   title: string;
-  group: "Sandboxes" | "System" | "App";
-  /** The nav item's stroke icon (the rail's look, see `components/icons.ts`). */
-  icon: IconName;
 }
 
-/** The sub-navigation, in order. */
+/** The sections, in the order the list shows them. */
 export const SECTIONS: readonly SectionInfo[] = [
-  { key: "defaults", title: "Sandboxes", group: "Sandboxes", icon: "box" },
-  { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
-  { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
-  { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
-  { key: "shortcuts", title: "Keyboard shortcuts", group: "System", icon: "keyboard" },
-  { key: "about", title: "About", group: "App", icon: "info" }
+  { key: "defaults", title: "Sandboxes" },
+  { key: "keys", title: "Provider keys" },
+  { key: "storage", title: "Runtime & storage" },
+  { key: "terminal", title: "Terminal & appearance" },
+  { key: "shortcuts", title: "Keyboard shortcuts" },
+  { key: "about", title: "About" }
 ];
 
 export function isSection(value: string): value is SettingsSection {
@@ -43,8 +39,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("defaults", "Project", "last used", "ask", "folder"),
   entry("defaults", "Default model", "model", "provider catalog"),
   entry("defaults", "Resources & policy", "resources", "policy"),
-  entry("defaults", "vCPUs", "cpu", "cores", "resources"),
-  entry("defaults", "Memory", "ram", "gb", "resources"),
+  entry("defaults", "Size", "small", "standard", "large", "cpu", "vcpu", "cores", "memory", "ram", "resources"),
   entry("defaults", "Timeout", "lifetime", "seconds"),
   entry("defaults", "Permissions", "accept-edits", "allow-all", "policy"),
   entry("keys", "Keys", "api key", "anthropic", "openai", "gemini", "openrouter", "token", "credentials", "provider"),

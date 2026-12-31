@@ -107,7 +107,7 @@ export class NsbMcpPicker extends LitElement {
       :host {
         display: block;
         min-width: 0;
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .gh {
         display: flex;
@@ -117,7 +117,7 @@ export class NsbMcpPicker extends LitElement {
       }
       .gh h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
@@ -164,7 +164,7 @@ export class NsbMcpPicker extends LitElement {
         align-items: center;
         gap: 4px;
         flex: none;
-        font: 12px var(--mono);
+        font: var(--fs-sm) var(--mono);
         color: var(--text);
         white-space: nowrap;
       }
@@ -175,9 +175,17 @@ export class NsbMcpPicker extends LitElement {
         flex: none;
         min-width: 0;
       }
+      /* Beside a long action the chips go under the name, never under the action. */
+      .panel .head,
+      .panel .nm {
+        flex: 0 1 auto;
+      }
+      .panel .nm {
+        flex-wrap: wrap;
+      }
       .d {
         min-width: 0;
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
         white-space: nowrap;
         overflow: hidden;
@@ -189,7 +197,7 @@ export class NsbMcpPicker extends LitElement {
       .note,
       .empty {
         padding: 6px 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .end {
@@ -343,14 +351,14 @@ export class NsbMcpPicker extends LitElement {
             })}
             ${ignorable
               ? html`<nsb-menu class="row-menu" label="Actions for ${s.name}" align="end" .items=${[{ value: "ignore", label: "Ignore", icon: kitIcon("hide") }]} @select=${() => void ignoreSignIn(s)}>
-                  <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
+                  <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" tip="More" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
                 </nsb-menu>`
               : nothing}
             ${panel
               ? html`<nsb-icon-button
                   class="rm"
                   size="sm"
-                  label="Remove ${s.name} from ${this.sandbox || "this sandbox"}"
+                  label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" tip="Remove"
                   ?disabled=${this.disabled}
                   @click=${() => void this.removeRow(s.id, this.listedIds())}
                   >${barIcon("x")}</nsb-icon-button
@@ -396,7 +404,7 @@ export class NsbMcpPicker extends LitElement {
     if (panel) {
       // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
       return html`<section class="panel" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
-        <nsb-disclosure heading="MCP servers" .count=${n} ?dot=${this.pending} persist="panel.mcp">${add}${body}</nsb-disclosure>
+        <nsb-disclosure quiet heading="MCP servers" .count=${n} ?dot=${this.pending} persist="panel.mcp">${kitIcon("plug", "icon")}${add}${body}</nsb-disclosure>
         ${sheet}
       </section>`;
     }

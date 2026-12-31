@@ -100,10 +100,10 @@ export class NsbSkillDialog extends LitElement {
       .warn {
         margin: 0 0 6px;
         padding: 6px 10px;
-        border-radius: 6px;
-        background: rgba(252, 211, 77, 0.08);
+        border-radius: var(--radius-sm);
+        background: rgba(var(--warn-rgb), 0.08);
         color: var(--warn);
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       .caution {
         color: var(--warn);

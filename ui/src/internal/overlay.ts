@@ -117,7 +117,7 @@ export abstract class OverlayElement extends LitElement {
       border: 0;
       background: transparent;
       color: var(--_text);
-      font: 13px/1.45 var(--_sans);
+      font: var(--_fs-md)/1.45 var(--_sans);
       overflow: hidden;
     }
     :host([data-state="open"]) dialog {
@@ -152,7 +152,7 @@ export abstract class OverlayElement extends LitElement {
     }
     h3 {
       margin: 0;
-      font: 600 15px/1.3 var(--_sans);
+      font: 600 var(--_fs-lg)/1.3 var(--_sans);
     }
     [hidden] {
       display: none !important;

@@ -4,8 +4,8 @@ import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { shortcut } from "../keymap";
-import { KeyHints, keyHint } from "../key-hints";
+import { KeyHints } from "../key-hints";
+import { projectOf } from "../projects";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
@@ -26,7 +26,10 @@ export function projectDetail(branch: string | null | undefined, count: number):
 /** Sandboxes per project path (rows without a project are not counted). */
 export function sandboxCounts(rows: readonly SandboxRow[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const r of rows) if (r.project) counts.set(r.project, (counts.get(r.project) ?? 0) + 1);
+  for (const r of rows) {
+    const project = projectOf(r);
+    if (project) counts.set(project, (counts.get(project) ?? 0) + 1);
+  }
   return counts;
 }
 
@@ -151,7 +154,7 @@ export class NsbProjectMenu extends LitElement {
     }
     if (row.kind === "open") {
       return html`<button role="menuitem" tabindex="-1" class="it sepd${act}" @click=${click}>
-        ${barIcon("plus")}Open folder<span class="d">${keyHint("open-folder", shortcut("O"))}</span>
+        ${barIcon("plus")}Open folder
       </button>`;
     }
     const { item } = row;

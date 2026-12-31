@@ -50,13 +50,24 @@ import { agentWaitSteps, type AgentWait } from "../agent-ready";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
+import "./nsb-drawer-files";
+import "./nsb-drawer-logs";
+import type { NsbDrawerLogs } from "./nsb-drawer-logs";
 import "./nsb-conversations";
 import type { ConversationChoice } from "./nsb-conversations";
 import { conversationChanged } from "../conversations";
+import { PANE_VIEWS, SHELL_KEY, type PaneView } from "../pane-views";
 import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import "./nsb-artifact-dialog";
+import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
+import { dropNoteStyles, renderDropNote, type Dropped } from "./drop-note";
+import { dropStyles, renderDropHere } from "./drop-here";
+import { SIZE_HINT, typedPaths } from "../artifacts";
+import { putArtifacts } from "../artifacts-put";
+import { FileDrop } from "../file-drop";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/progress";
@@ -65,6 +76,9 @@ import "@nanosandbox/ui/progress";
 function loadingStep(label: string, running: boolean): StartupStep {
   return { id: `loading:${label}`, label, state: running ? "active" : "done", started_ms: null, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };
 }
+
+/** The note about dropped files goes on its own after this. */
+const DROP_NOTE_MS = 12_000;
 
 /** What a pane header asks the workspace to do. */
 export type PaneAction = "focus" | "zoom" | "hide" | "kill";
@@ -115,7 +129,11 @@ export class NsbPane extends LitElement {
     confirm: { state: true },
     busy: { state: true },
     agentWait: { state: true },
-    agentOpening: { state: true }
+    agentOpening: { state: true },
+    dropped: { state: true },
+    capabilities: { attribute: false },
+    view: { state: true },
+    shellOpen: { state: true }
   };
 
   pane: Pane | null = null;
@@ -127,6 +145,12 @@ export class NsbPane extends LitElement {
   zoomed = false;
   /** Shown under a tab (Tabs layout): the header leaves the name to the tab. */
   tabbed = false;
+  /** The runtime's capabilities: they say which views there are. */
+  capabilities: readonly string[] = [];
+  /** What the panel shows of its sandbox. */
+  view: PaneView = "agent";
+  /** The Shell view was opened: its session stays while another view shows. */
+  shellOpen = false;
   menuOpen = false;
   /** *Conversations* (the pane's saved conversations sheet) is open. */
   conversationsOpen = false;
@@ -183,39 +207,71 @@ export class NsbPane extends LitElement {
   /** The agent's display name its terminal last reported ("Codex"). */
   private agentLabel: string | null = null;
 
+  /** What became of files dropped on the pane (the note at its top). */
+  dropped: Dropped | null = null;
+  private noteTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly drop: FileDrop = new FileDrop(this, {
+    target: (): Element | null => (this.takesFiles() ? this.renderRoot.querySelector(".body") : null),
+    onFiles: (paths) => void this.giveFiles(paths)
+  });
+
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
     :host {
+      container: pane / inline-size;
       display: flex;
       flex-direction: column;
       min-height: 0;
       min-width: 0;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
       background: var(--bg-term);
       overflow: hidden;
       position: relative;
     }
     :host([focused]) {
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.15);
+      border-color: rgba(var(--accent-rgb), 0.65);
+    }
+    /* Tabs: the pane fills the window under the tabs, and its actions sit at the end of their line. */
+    :host([tabbed]) {
+      border: 0;
+      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+      overflow: visible;
+    }
+    :host([tabbed]) .ph {
+      position: absolute;
+      z-index: 4;
+      top: -48px;
+      right: 0;
+      height: 47px;
+      padding: 0 8px 0 10px;
+      border: 0;
+      border-radius: 0 var(--radius-lg) 0 0;
+    }
+    :host([tabbed]) .ph .act {
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+    }
+    /* The panel says these. */
+    :host([tabbed]) .ph .chip:not(.state, .e) {
+      display: none;
     }
     .ph {
-      height: 28px;
+      height: 44px;
       flex: none;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 0 10px;
-      background: var(--bg-header);
+      padding: 0 8px 0 14px;
+      background: var(--bg-surface);
       border-bottom: 1px solid var(--border-subtle);
-      font-size: 12px;
+      font-size: var(--fs-md);
       min-width: 0;
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       flex: none;
       border-radius: 50%;
       background: var(--ok);
@@ -230,20 +286,24 @@ export class NsbPane extends LitElement {
       background: var(--err);
     }
     .n {
+      flex: 0 1 auto;
+      min-width: 24px;
       font-weight: 600;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .m {
       color: var(--text-muted);
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .chip {
-      font: 10.5px var(--mono);
-      padding: 0 6px;
-      border-radius: 4px;
+      font: var(--fs-micro) var(--mono);
+      padding: 2px 8px;
+      border-radius: var(--radius-full);
       border: 1px solid var(--border);
       color: var(--text-subtle);
       white-space: nowrap;
@@ -252,8 +312,7 @@ export class NsbPane extends LitElement {
       max-width: 160px;
     }
     .chip.br {
-      color: var(--accent-2);
-      border-color: rgba(139, 123, 255, 0.35);
+      color: var(--text-muted);
     }
     .chip.e {
       color: var(--err);
@@ -263,7 +322,57 @@ export class NsbPane extends LitElement {
       flex: none;
       max-width: none;
     }
+    .views {
+      margin-left: auto;
+      display: flex;
+      flex: none;
+      gap: 2px;
+    }
+    .vw {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      min-width: 30px;
+      padding: 0 7px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      font: var(--fs-sm) var(--sans);
+      cursor: pointer;
+    }
+    .vw:hover {
+      color: var(--text);
+      background: rgba(var(--text-rgb), 0.08);
+    }
+    .vw:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 1px;
+    }
+    .vw[aria-pressed="true"] {
+      color: var(--text);
+      background: rgba(var(--accent-rgb), 0.16);
+    }
+    .views + .act {
+      margin-left: 0;
+      padding-left: 6px;
+      border-left: 1px solid var(--border-subtle);
+    }
+    /* Icons alone, and no branch or model (the side panel has them), when the panel is narrow. */
+    @container pane (max-width: 859px) {
+      .vw .w {
+        display: none;
+      }
+    }
+    @container pane (max-width: 519px) {
+      .ph .chip:not(.state, .e) {
+        display: none;
+      }
+    }
     .act {
+      flex: none;
       margin-left: auto;
       display: flex;
       align-items: center;
@@ -276,31 +385,82 @@ export class NsbPane extends LitElement {
       background: transparent;
       color: inherit;
       cursor: pointer;
-      font: 12px var(--sans);
+      font: var(--fs-sm) var(--sans);
       padding: 0;
     }
     .act button:hover {
       color: var(--text);
     }
     ${iconButtonStyles}
-    /* The 28 px header: icon actions take the 24 px minimum hit target. */
+    ${dropStyles}
+    ${dropNoteStyles}
+    /* The header's icon actions. */
     .act button.ib {
-      width: 24px;
-      height: 24px;
+      width: 30px;
+      height: 30px;
+    }
+    @container pane (max-width: 379px) {
+      .ph {
+        gap: 6px;
+        padding-left: 10px;
+      }
+      .vw,
+      .act button.ib {
+        min-width: 26px;
+        width: 26px;
+        padding: 0;
+      }
+      .views,
+      .act {
+        gap: 0;
+      }
+      .ph .m {
+        display: none;
+      }
+    }
+    /* The views move into the More menu before they would squeeze the name; a state's words need room too. */
+    .menu .nv {
+      display: none;
+    }
+    @container pane (max-width: 339px) {
+      .views {
+        display: none;
+      }
+      .views + .act {
+        margin-left: auto;
+        padding-left: 0;
+        border-left: 0;
+      }
+      .menu .nv {
+        display: flex;
+      }
+    }
+    @container pane (max-width: 419px) {
+      .ph:has(.chip.state) .views {
+        display: none;
+      }
+      .ph:has(.chip.state) .views + .act {
+        margin-left: auto;
+        padding-left: 0;
+        border-left: 0;
+      }
+      .ph:has(.chip.state) .menu .nv {
+        display: flex;
+      }
     }
     .menu {
       position: absolute;
-      top: 26px;
+      top: calc(100% + 4px);
       right: 0;
       z-index: 5;
-      min-width: 150px;
+      min-width: 190px;
       display: flex;
       flex-direction: column;
-      padding: 4px;
+      padding: 6px;
       border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      border-radius: var(--radius-lg);
+      background: var(--bg-app);
+      box-shadow: var(--shadow-2);
     }
     .menu button {
       display: flex;
@@ -308,13 +468,17 @@ export class NsbPane extends LitElement {
       gap: 8px;
       white-space: nowrap;
       text-align: left;
-      padding: 5px 8px;
-      border-radius: 4px;
-      font-size: 12px;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      font-size: var(--fs-md);
       color: var(--text);
     }
+    .menu button.nv[aria-checked="true"] {
+      background: rgba(var(--accent-rgb), 0.16);
+    }
     .menu button:hover {
-      background: var(--bg-input);
+      background: rgba(var(--text-rgb), 0.07);
     }
     .menu button.danger {
       color: var(--err);
@@ -331,11 +495,32 @@ export class NsbPane extends LitElement {
       position: relative;
       display: flex;
       min-height: 0;
+      border-radius: inherit;
+      overflow: hidden;
     }
     nsb-terminal {
       flex: 1;
       /* Its own stacking context: xterm's z-indexed layers stay under the start-up overlay. */
       z-index: 0;
+    }
+    nsb-terminal.shell {
+      position: absolute;
+      inset: 0;
+    }
+    /* Another view shows: the session goes on, at its size. */
+    .off {
+      visibility: hidden;
+    }
+    .page {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      display: flex;
+      padding: 12px 14px;
+      background: var(--bg-surface);
+    }
+    .page > * {
+      min-width: 0;
     }
     .loading {
       position: absolute;
@@ -375,7 +560,7 @@ export class NsbPane extends LitElement {
       flex-direction: column;
     }
     .steps {
-      font-size: 12px;
+      font-size: var(--fs-sm);
       line-height: 2;
     }
     .steps > div {
@@ -436,7 +621,7 @@ export class NsbPane extends LitElement {
     }
     .startup .t {
       color: var(--text-muted);
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       font-variant-numeric: tabular-nums;
       text-align: right;
     }
@@ -445,7 +630,7 @@ export class NsbPane extends LitElement {
       /* A running step's detail changes as it runs: it never widens the column. */
       contain: inline-size;
       color: var(--text-muted);
-      font: 11px/16px var(--mono);
+      font: var(--fs-xs)/16px var(--mono);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -461,7 +646,7 @@ export class NsbPane extends LitElement {
       margin-bottom: 4px;
       color: var(--text);
       font-weight: 600;
-      font-size: 13px;
+      font-size: var(--fs-md);
     }
     .startup .head.fail {
       color: var(--err);
@@ -471,7 +656,7 @@ export class NsbPane extends LitElement {
       display: block;
       margin: 6px 0 0;
       color: var(--err);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       line-height: 16px;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -506,9 +691,9 @@ export class NsbPane extends LitElement {
       overflow: auto;
       padding: 6px 8px;
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
-      background: var(--bg-header);
-      font: 11px/1.45 var(--mono);
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      font: var(--fs-xs)/1.45 var(--mono);
       color: var(--text-muted);
       /* Wraps inside the column; long logs scroll in the box. */
       white-space: pre-wrap;
@@ -519,6 +704,10 @@ export class NsbPane extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("pane")) this.paneChanged(changed);
     const pane = this.pane;
+    // A shell ends with its sandbox's run; shown again, it opens anew.
+    if (this.view === "shell") this.shellOpen = true;
+    if (this.shellOpen && !this.guestLives()) this.shellOpen = false;
+    if (!this.views().some((v) => v.value === this.view)) this.view = "agent";
     this.syncTicker((pane !== null && showsStartup(pane) && pane.status.kind === "Loading") || this.waitingForAgent() || (pane !== null && inTransition(pane.status)));
   }
 
@@ -626,12 +815,12 @@ export class NsbPane extends LitElement {
     if (changed.has("row") && pane && this.row?.state === "running" && this.wasPaused) {
       // Resumed: a terminal that could not open while it was paused opens now.
       this.wasPaused = false;
-      if (pane.status.kind === "Error" || pane.status.kind === "Exited") void this.reconnect();
+      if (pane.status.kind === "Error" || pane.status.kind === "Exited") void this.reconnect({ agent: true });
     } else if (this.row?.state === "paused") this.wasPaused = true;
     if (changed.has("pane") && this.recreating && pane && canOpenTerminal(pane.status)) {
       this.recreating = false;
       // The sandbox runs again: its agent starts over on an empty terminal.
-      void this.reconnect({ fresh: true });
+      void this.reconnect({ fresh: true, agent: true });
     }
   }
 
@@ -781,7 +970,37 @@ export class NsbPane extends LitElement {
   }
 
   private get terminal(): NsbTerminal | null {
-    return this.renderRoot.querySelector("nsb-terminal");
+    return this.renderRoot.querySelector("nsb-terminal:not(.shell)");
+  }
+
+  private get shell(): NsbTerminal | null {
+    return this.renderRoot.querySelector("nsb-terminal.shell");
+  }
+
+  /** The views its sandbox has: a headless pane's own view is its log already. */
+  private views(): typeof PANE_VIEWS {
+    const pane = this.pane;
+    if (!pane || createFailed(pane)) return PANE_VIEWS.slice(0, 1);
+    return PANE_VIEWS.filter((v) => (v.cap === null || this.capabilities.includes(v.cap)) && !(v.value === "logs" && this.headless));
+  }
+
+  /** Its sandbox runs (paused too), whatever its agent's terminal does: a shell and its files can be asked for. */
+  private guestLives(): boolean {
+    const pane = this.pane;
+    if (!pane || createFailed(pane) || this.ending() !== null) return false;
+    const { status } = pane;
+    if (status.kind === "Stopped" || inTransition(status) || (status.kind === "Loading" && !isAttaching(status))) return false;
+    // Connected says so itself, while its row may still be the one before a start.
+    return status.kind === "Connected" || !this.row || !["stopped", "error", "starting", "restarting"].includes(this.row.state);
+  }
+
+  /** Show `view`; a terminal takes the focus. */
+  async show(view: PaneView): Promise<void> {
+    this.menuOpen = false;
+    this.view = view;
+    if (!this.focused) this.act("focus");
+    await this.updateComplete;
+    if (view === "agent" || view === "shell") this.focusTerminal();
   }
 
   private get logView(): NsbLogView | null {
@@ -817,14 +1036,16 @@ export class NsbPane extends LitElement {
 
   /** Give the terminal keyboard focus. */
   focusTerminal(): void {
-    this.terminal?.focusTerminal();
+    if (this.view === "shell") this.shell?.focusTerminal();
+    else if (this.view === "agent") this.terminal?.focusTerminal();
   }
 
   /**
    * `/reconnect`: reopen the terminal session. None for a failed create (its
    * sandbox does not exist) or a stopped sandbox (it offers Start instead).
+   * In the Shell view that is the shell's, unless the `agent`'s is meant.
    */
-  reconnect(opts: { fresh?: boolean } = {}): Promise<void> {
+  reconnect(opts: { fresh?: boolean; agent?: boolean } = {}): Promise<void> {
     if (this.pane && createFailed(this.pane)) return Promise.resolve();
     // A stop or restart under way: its terminal is reattached (or the pane stopped) by it.
     if (this.ending() !== null) return Promise.resolve();
@@ -849,6 +1070,7 @@ export class NsbPane extends LitElement {
       this.saySnapshot();
       return Promise.resolve();
     }
+    if (this.view === "shell" && !opts.agent) return this.shell?.reconnect(opts) ?? Promise.resolve();
     if (this.headless) return this.logView?.restart() ?? Promise.resolve();
     return this.terminal?.reconnect(opts) ?? Promise.resolve();
   }
@@ -864,7 +1086,8 @@ export class NsbPane extends LitElement {
       notifyError("Could not start a new conversation", err, { source: "pane" });
       return;
     }
-    await this.reconnect({ fresh: true });
+    this.view = "agent";
+    await this.reconnect({ fresh: true, agent: true });
     conversationChanged(pane.id);
   }
 
@@ -908,7 +1131,8 @@ export class NsbPane extends LitElement {
     }
     try {
       await paneResumeSession(pane.id, id);
-      await this.reconnect({ fresh: true });
+      this.view = "agent";
+      await this.reconnect({ fresh: true, agent: true });
     } catch (err) {
       notifyError("Could not open the conversation", err, { source: "pane" });
     } finally {
@@ -933,8 +1157,22 @@ export class NsbPane extends LitElement {
 
   /** `/copy`: copy the terminal's text to the clipboard. */
   async copy(): Promise<void> {
-    const text = (this.headless ? this.logView?.text() : this.terminal?.bufferText()) ?? "";
+    const shown = {
+      agent: () => (this.headless ? this.logView?.text() : this.terminal?.bufferText()),
+      shell: () => this.shell?.bufferText(),
+      logs: () => this.renderRoot.querySelector<NsbDrawerLogs>("nsb-drawer-logs")?.text(),
+      files: () => ""
+    };
+    const text = shown[this.view]() ?? "";
     await navigator.clipboard.writeText(text);
+  }
+
+  /** Files can be put into the sandbox now. */
+  private takesFiles(): boolean {
+    const pane = this.pane;
+    // The Files view puts them into the folder it shows.
+    if (!pane || this.view === "files" || createFailed(pane) || showsPaused(pane, this.row) || this.held) return false;
+    return this.headless ? canFollowLogs(pane.status) : canOpenTerminal(pane.status);
   }
 
   /** Plain text run from the palette, sent like the TUI does (with Enter). */
@@ -951,6 +1189,48 @@ export class NsbPane extends LitElement {
       return;
     }
     this.terminal?.sendText(`${text}\r`);
+  }
+
+  /** Type guest paths at the prompt, never an Enter; false when no terminal takes them now. */
+  typePaths(paths: string[]): boolean {
+    const terminal = this.headless ? null : this.terminal;
+    if (!terminal?.ready || this.held) return false;
+    terminal.sendText(typedPaths(paths));
+    this.view = "agent";
+    terminal.focusTerminal();
+    return true;
+  }
+
+  /** Files dropped on the pane: into the sandbox, then their paths at the prompt. */
+  async giveFiles(paths: string[]): Promise<void> {
+    const pane = this.pane;
+    if (!pane || (this.dropped?.busy ?? 0) > 0) return;
+    this.keepNote();
+    this.dropped = { busy: paths.length, paths: [], typed: false, error: "" };
+    try {
+      const there = await putArtifacts(pane.sandbox, [], paths);
+      if (this.pane?.id !== pane.id) return;
+      this.dropped = { busy: 0, paths: there, typed: this.typePaths(there), error: "" };
+      this.noteTimer = setTimeout(() => (this.dropped = null), DROP_NOTE_MS);
+    } catch (err) {
+      if (this.pane?.id === pane.id) this.dropped = { busy: 0, paths: [], typed: false, error: errorText(err) };
+    }
+  }
+
+  /** The note stays until it is closed. */
+  private keepNote(): void {
+    if (this.noteTimer !== null) clearTimeout(this.noteTimer);
+    this.noteTimer = null;
+  }
+
+  private closeNote(): void {
+    this.keepNote();
+    this.dropped = null;
+  }
+
+  private keepInLibrary(path: string): void {
+    this.closeNote();
+    if (this.pane) void this.renderRoot.querySelector<NsbArtifactDialog>("nsb-artifact-dialog")?.openKeep(this.pane.sandbox, path);
   }
 
   private saySnapshot(): void {
@@ -1012,6 +1292,7 @@ export class NsbPane extends LitElement {
     const noKill = this.row?.overdue || this.row?.state === "starting" ? null : acting;
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
+      ${this.renderViewItems()}
       ${stopped && !settling
         ? pane !== null && this.startable(pane)
           ? html`<button role="menuitem" @click=${() => void this.start()}>${barIcon("play")}Start</button>`
@@ -1028,9 +1309,65 @@ export class NsbPane extends LitElement {
                 ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New conversation</button>
                     <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Conversations</button>`
                 : nothing}`}
-      <button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>
+      ${this.view === "files" ? nothing : html`<button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>`}
       <button role="menuitem" class="danger" ?disabled=${noKill !== null} title=${noKill ?? nothing} @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>
     </div>`;
+  }
+
+  /** The views of its sandbox, at the end of the bar (words when there is room, their icons else). */
+  private renderViews() {
+    const views = this.views();
+    if (views.length < 2) return nothing;
+    return html`<span class="views" role="group" aria-label="View">
+      ${views.map(
+        (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}<span class="w">${v.label}</span></button>`
+      )}
+    </span>`;
+  }
+
+  /** The views again, in the More menu of a panel that is too narrow for them in its bar. */
+  private renderViewItems() {
+    const views = this.views();
+    if (views.length < 2) return nothing;
+    return views.map(
+      (v) => html`<button role="menuitemradio" class="nv" aria-checked=${this.view === v.value ? "true" : "false"} @click=${() => {
+          this.menuOpen = false;
+          void this.show(v.value);
+        }}>${barIcon(v.icon)}${v.label}</button>`
+    );
+  }
+
+  /** The view that shows, over the agent's terminal (which keeps its session and its size). */
+  private renderView(pane: Pane, paused: boolean) {
+    const on = this.view;
+    const shell = this.shellOpen
+      ? html`<nsb-terminal
+          class=${classMap({ shell: true, off: on !== "shell" })}
+          .sandbox=${pane.sandbox}
+          .paneId=${pane.id + SHELL_KEY}
+          .active=${!paused && !this.held}
+          .paused=${paused || this.held}
+          @focusin=${() => !this.focused && this.act("focus")}
+          @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
+          @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
+          @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => this.shellEnded(e)}
+          @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
+        ></nsb-terminal>`
+      : nothing;
+    // Logs are kept by a stopped sandbox too; a shell and the files need it to run.
+    const ready = this.guestLives() && !paused && !this.held;
+    return html`${shell}
+      ${on === "logs" ? html`<div class="page"><nsb-drawer-logs .sandbox=${pane.sandbox}></nsb-drawer-logs></div>` : nothing}
+      ${on === "files" && ready ? html`<div class="page"><nsb-drawer-files .sandbox=${pane.sandbox} .capabilities=${[...this.capabilities]}></nsb-drawer-files></div>` : nothing}
+      ${on === "agent" || (on !== "logs" && !ready) ? this.renderSteps(pane) : nothing}`;
+  }
+
+  /** `exit` in the shell closes it: back to the agent. A lost one stays, with what it said. */
+  private shellEnded(e: CustomEvent<PtyExit>): void {
+    e.stopPropagation();
+    if (e.detail.code === null) return;
+    this.shellOpen = false;
+    if (this.view === "shell") void this.show("agent");
   }
 
   private renderChips(pane: Pane) {
@@ -1147,8 +1484,8 @@ export class NsbPane extends LitElement {
         <div class="head" role="heading" aria-level="3">${stateHeadline(pane)}</div>
         <div class="msg plain">${by ?? "Another sandbox"} is using it. Only one sandbox can use it at a time. A copy has the same files, and what changes there stays in the copy.</div>
         <div class="foot home">
-          <nsb-button variant="filled" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("copy")}>Start with a copy</nsb-button>
-          <nsb-button variant="outline" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("off")}>Start with an empty home</nsb-button>
+          <nsb-button variant="filled" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("copy")}>Use a copy</nsb-button>
+          <nsb-button variant="outline" size="sm" ?disabled=${disabled} title=${off ?? nothing} @click=${() => void this.retry("off")}>Start empty</nsb-button>
           ${by && this.homePane
             ? html`<nsb-button variant="outline" size="sm" @click=${() => this.dispatchEvent(new CustomEvent<string>("nsb-open-pane", { detail: by, bubbles: true, composed: true }))}>Open ${by}</nsb-button>`
             : nothing}
@@ -1316,7 +1653,7 @@ export class NsbPane extends LitElement {
           : html`<span class="dot ${paused || this.held || asksHome(pane) ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
               <span class="m">${shortId(pane)}</span>`}
-        ${this.renderChips(pane)}
+        ${this.renderChips(pane)} ${this.renderViews()}
         <span class="act">
           ${loading
             ? nothing
@@ -1328,8 +1665,9 @@ export class NsbPane extends LitElement {
       </div>
       <div class="body">
         ${pane.mode === "Headless"
-          ? html`<nsb-log-view .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !createFailed(pane) && !this.hidden}></nsb-log-view>`
+          ? html`<nsb-log-view class=${classMap({ off: this.view !== "agent" })} .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !createFailed(pane) && !this.hidden}></nsb-log-view>`
           : html`<nsb-terminal
+          class=${classMap({ off: this.view !== "agent" })}
           .sandbox=${pane.sandbox}
           .paneId=${pane.id}
           .active=${canOpenTerminal(pane.status) && !createFailed(pane) && !paused && !this.held}
@@ -1347,8 +1685,11 @@ export class NsbPane extends LitElement {
             if (!e.detail.wait && !e.detail.opening && !(this.pane && inTransition(this.pane.status))) this.transitionHeading = null;
           }}
         ></nsb-terminal>`}
-        ${this.renderSteps(pane)}
+        ${this.renderView(pane, paused)}
+        ${this.dropped ? renderDropNote(this.dropped, { keep: (path) => this.keepInLibrary(path), close: () => this.closeNote() }) : nothing}
+        ${this.drop.over ? renderDropHere("Drop to give it to the agent", this.headless ? SIZE_HINT : `${SIZE_HINT}. Its path goes into the prompt, and you press Enter`) : nothing}
       </div>
+      <nsb-artifact-dialog></nsb-artifact-dialog>
       ${pane.mode === "Interactive" && continuesConversation(pane)
         ? html`<nsb-conversations
             .paneId=${pane.id}

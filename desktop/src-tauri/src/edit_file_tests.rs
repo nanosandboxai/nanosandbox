@@ -492,7 +492,7 @@ fn a_sandbox_being_removed_is_read_only() {
         (e.code, &*e.message),
         (ApiErrorCode::Conflict, BEING_REMOVED)
     );
-    assert_eq!(BEING_REMOVED, "This sandbox is being removed.");
+    assert_eq!(BEING_REMOVED, "This sandbox is being deleted.");
     let o = opened("a.ts", Some(b"x\n"), 2, Some("y\n".into()), None);
     assert_eq!(while_removing(o.clone(), false), o);
     let ro = while_removing(o, true);

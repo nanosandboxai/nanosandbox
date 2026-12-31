@@ -14,8 +14,8 @@ async function openSettings(page: Page, section: string): Promise<ReturnType<Pag
 test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   const view = await openSettings(page, "defaults");
   await expect(view.getByRole("heading", { name: "Sandboxes" })).toBeVisible();
-  await view.getByRole("button", { name: /Runtime & storage/ }).click();
-  await expect(view.getByRole("button", { name: /Runtime & storage/ })).toHaveAttribute("aria-current", "page");
+  await view.getByRole("button", { name: "Runtime & storage" }).click();
+  await expect(view.getByRole("button", { name: "Runtime & storage" })).toHaveAttribute("aria-current", "page");
   const runtime = view.getByRole("region", { name: "Runtime" });
   await expect(runtime).toContainText("Started by the app (its own runtime)");
   await expect(runtime).toContainText("/Users/me/.nanosandbox/desktop/helper.sock");
@@ -28,14 +28,14 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   await find.fill("scroll");
   await expect(view.getByRole("heading", { name: "Terminal & appearance" })).toBeVisible();
   await expect(view.locator("mark").first()).toHaveText("Scroll");
-  // The items are slotted into the kit list's <nav>, so count the hosts.
-  await expect(view.locator("nsb-nav-item")).toHaveCount(1);
+  const sections = view.locator("nsb-nav-item");
+  await expect(sections).toHaveCount(1);
   await find.fill("shortcut");
-  await expect(view.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveAttribute("aria-current", "page");
+  await expect(view.getByRole("button", { name: "Keyboard shortcuts" })).toHaveAttribute("aria-current", "page");
   await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
   await find.press("Escape");
-  await expect(view.locator("nsb-nav-item")).toHaveCount(6);
-  await view.getByRole("button", { name: /Terminal & appearance/ }).click();
+  await expect(sections).toHaveCount(6);
+  await view.getByRole("button", { name: "Terminal & appearance" }).click();
   await view.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
@@ -54,15 +54,25 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await expect(view.getByRole("radio", { name: "Ask" })).toBeChecked();
   await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // "Ask": the title bar's project is still used when one is selected.
-  await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
+  await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
+  const starts = async () => {
+    await expect(sheet.getByRole("radio", { name: /Codex/ })).toHaveAttribute("aria-checked", "true");
+    await expect(sheet.getByRole("combobox", { name: "Model" })).toContainText("gpt-5.4-mini");
+    // 900 seconds is none of the times: an own one.
+    await expect(sheet.getByRole("radio", { name: "Own time" })).toBeChecked();
+    await expect(sheet.getByRole("spinbutton", { name: "Minutes" })).toHaveValue("15");
+  };
+  await starts();
   // Overriding in the sheet leaves the saved defaults alone.
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
+  await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await starts();
 });
 
 test("provider_keys_never_show_a_value", async ({ page }) => {
@@ -195,7 +205,7 @@ test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
   await field.click();
   await expect(field).toHaveAccessibleName("New sandbox, Press keys");
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // The recorder takes the combination: the app does not act on it.
   await page.keyboard.press(next.press);
   await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
@@ -244,12 +254,12 @@ for (const theme of ["dark", "light"]) {
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     let checked = 0;
     // Each section's input-type controls (Sandboxes: agent, project, the stub
-    // catalog's 4 models, vCPUs, memory, timeout, permissions; Terminal &
+    // catalog's 4 models, size, timeout, permissions; Terminal &
     // appearance: theme, layout, font size, scrollback, cursor).
-    const sections: [RegExp, number][] = [
-      [/^Sandboxes/, 10],
-      [/Runtime & storage/, 0],
-      [/Terminal & appearance/, 5]
+    const sections: [string, number][] = [
+      ["Sandboxes", 9],
+      ["Runtime & storage", 0],
+      ["Terminal & appearance", 5]
     ];
     for (const [section, controls] of sections) {
       await view.getByRole("button", { name: section }).click();
@@ -266,7 +276,7 @@ for (const theme of ["dark", "light"]) {
         }
       }
     }
-    expect(checked).toBe(15);
+    expect(checked).toBe(14);
   });
 }
 
@@ -309,7 +319,7 @@ test("settings_light_theme_shows_focus_ring_and_switch_track", async ({ page }) 
   });
   const card = await env.evaluate((el) => getComputedStyle(el).backgroundColor);
   const transparent = ["", "transparent", "rgba(0, 0, 0, 0)"];
-  expect(look.ring).toBe("rgba(232, 85, 85, 0.8)");
+  expect(look.ring).toBe("#ff6b6b");
   expect(look.outlineStyle).toBe("solid");
   expect(transparent).not.toContain(look.outline);
   expect(transparent).not.toContain(track);
@@ -326,20 +336,18 @@ test("parity_settings_keys_light", async ({ page }) => {
 
 test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   const view = await openSettings(page, "defaults");
-  const cpus = view.getByRole("spinbutton", { name: "vCPUs" });
-  await cpus.pressSequentially("x");
-  await expect(cpus).toHaveValue("");
-  for (const v of ["0", "999"]) {
-    await cpus.fill(v);
-    await cpus.press("Tab");
-    await expect(view.locator("nsb-text-field#cpus")).toContainText("Use a value from 1 to 10");
-    await expect(cpus).toHaveAttribute("aria-invalid", "true");
-  }
-  // Nothing was saved: New sandbox still starts from the agent's own vCPUs.
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  // Resources start as their one-line summary: the agent's own 2 vCPUs.
-  await expect(page.locator("nsb-new-agent section.grp.resources .rsum")).toContainText("2 vCPU · ");
-  await sheet.getByRole("button", { name: "Edit resources" }).click();
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toHaveValue("2");
+  const timeout = view.getByRole("spinbutton", { name: "Timeout" });
+  await timeout.pressSequentially("x");
+  await expect(timeout).toHaveValue("");
+  await timeout.fill("0");
+  await timeout.press("Tab");
+  await expect(view.locator("nsb-text-field#timeout")).toContainText("Use a value from 1");
+  await expect(timeout).toHaveAttribute("aria-invalid", "true");
+  // The size is saved, the timeout was not: New sandbox starts from both.
+  await view.getByRole("radio", { name: "Large", exact: true }).click();
+  await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await expect(sheet.getByRole("radio", { name: "Large", exact: true })).toBeChecked();
+  await expect(sheet.getByRole("radio", { name: "No limit" })).toBeChecked();
 });

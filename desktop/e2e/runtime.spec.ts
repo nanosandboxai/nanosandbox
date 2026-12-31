@@ -141,10 +141,10 @@ test("missing_runtime_files_show_a_banner_and_new_sandbox_waits", async ({ page 
   await expect(banner.locator("pre")).toContainText(fix);
   await expect(banner.getByRole("button", { name: "Open runtime settings" })).toBeVisible();
 
-  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
-  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const create = sheet.getByRole("button", { name: /Launch/ });
   await expect(create).toBeDisabled();
   await expect(sheet.locator(".error.files")).toHaveText(`${reason} ${fix}`);
   await expect(page.locator("nsb-pane")).toHaveCount(0);

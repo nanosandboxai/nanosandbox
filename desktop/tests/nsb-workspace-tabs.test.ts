@@ -116,7 +116,7 @@ function pane(id: number, extra: Partial<Pane> = {}): Pane {
     agent: "claude",
     display_name: null,
     model: null,
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: `nanosb/${id}0000${id}`,
     folder: false,
     mode: "Interactive",

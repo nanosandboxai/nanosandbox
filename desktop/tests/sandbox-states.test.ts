@@ -67,7 +67,7 @@ const CAPS = ["lifecycle", "pause", "restart", "logs", "fs", "fs_write_relay", "
 type State = SandboxRow["state"];
 
 function row(state: State, over: Partial<SandboxRow> = {}): SandboxRow {
-  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
+  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
 }
 
 async function mount(rows: SandboxRow[], selected: string | null = null) {
@@ -116,21 +116,21 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["starting", {}, "Starting", true, ["Open terminal", "Kill"], ["Open terminal", "Stop", "•••"]],
   ["running", {}, "running", false, ["Open terminal", "Pause", "Kill"], ["Open terminal", "icon", "icon", "•••"]],
   ["pausing", {}, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill (off)"], ["Open terminal (off)", "icon (off)", "icon (off)", "••• (off)"]],
-  ["pausing", { overdue: true }, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill"], ["Open terminal (off)", "Kill", "icon (off)", "icon (off)", "••• (off)"]],
+  ["pausing", { overdue: true }, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill"], ["Open terminal (off)", "Kill", "••• (off)"]],
   ["paused", {}, "paused", false, ["Resume", "Kill"], ["Resume", "icon", "•••"]],
   ["resuming", {}, "resuming", false, ["Resuming (busy)", "Kill (off)"], ["Resuming (busy)", "icon (off)", "••• (off)"]],
   ["snapshotting", {}, "snapshotting", false, ["Open terminal", "Pause (off)", "Kill"], ["Open terminal", "icon", "icon", "•••"]],
   ["held", {}, "snapshotting", false, ["Open terminal (off)", "Pause (off)", "Kill"], ["Open terminal (off)", "icon", "icon", "•••"]],
   ["stopping", {}, "Stopping", true, [], ["Open terminal (off)", "icon (off)", "Stopping (busy)", "••• (off)"]],
-  ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "icon (off)", "Stopping (busy)", "••• (off)"]],
+  ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "••• (off)"]],
   ["restarting", {}, "Restarting", true, [], ["Open terminal (off)", "Restarting (busy)", "icon (off)", "••• (off)"]],
-  ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "Restarting (busy)", "icon (off)", "••• (off)"]],
-  ["removing", {}, "Removing", true, [], ["Start (off)", "••• (busy)"]],
-  ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]],
+  ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "••• (off)"]],
+  ["removing", {}, "Deleting", true, [], ["Start (off)", "••• (busy)"]],
+  ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Delete"], ["Start", "•••"]],
+  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Delete"], ["Start", "Show log", "•••"]],
   // 255 is "not known", not an exit code.
-  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Remove"], ["Start", "•••"]],
-  ["error", { exit_code: 255 }, "error", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
+  ["stopped", { exit_code: 255 }, "stopped", false, ["Restart", "Delete"], ["Start", "•••"]],
+  ["error", { exit_code: 255 }, "error", false, ["Restart", "Delete"], ["Start", "Show log", "•••"]]
 ];
 
 describe("sandbox states", () => {
@@ -166,7 +166,7 @@ describe("sandbox states", () => {
     expect([stateCell(el)?.textContent?.trim(), rowButtons(el), el.inflight]).toEqual(["Stopping", [], {}]);
     el.applyPatch({ upserted: [row("stopped", { exit_code: 137 })], removed: [] });
     await el.updateComplete;
-    expect(rowButtons(el)).toEqual(["Restart", "Remove"]);
+    expect(rowButtons(el)).toEqual(["Restart", "Delete"]);
   });
 
   it("a_click_spins_its_button_until_the_core_answers_then_the_row_decides", async () => {
@@ -384,13 +384,14 @@ describe("sandbox states", () => {
       el.row = r;
       await el.updateComplete;
       const menu = el.shadowRoot?.querySelector("nsb-menu") as unknown as { items: { value?: string; disabled?: boolean; title?: string }[] };
-      return menu.items.filter((i) => ["resume", "restart", "stop", "kill"].includes(i.value ?? "")).map((i) => `${i.value}${i.disabled ? ` (${i.title})` : ""}`);
+      const icons = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".act") ?? [])].map((b) => ({ value: b.dataset.action, disabled: b.disabled, title: b.title }));
+      return [...icons, ...menu.items].filter((i) => ["resume", "restart", "stop", "kill"].includes(i.value ?? "")).map((i) => `${i.value}${i.disabled ? ` (${i.title})` : ""}`);
     };
     expect(await items(row("running"))).toEqual(["restart", "stop", "kill"]);
     expect(await items(row("stopping"))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill (web is stopping)"]);
     expect(await items(row("stopping", { overdue: true }))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill"]);
     expect(await items(row("paused"))).toEqual(["resume", "restart", "stop", "kill"]);
-    expect(await items(row("stopped"))).toEqual(["restart", "stop (web is not running)", "kill"]);
+    expect(await items(row("stopped"))).toEqual(["kill"]);
   });
 
   it("a_paused_pane_says_so_takes_no_input_and_resumes", async () => {
@@ -446,7 +447,7 @@ describe("sandbox states", () => {
   it("restart_and_recreate_in_the_panels_are_off_while_it_stops", async () => {
     const env = document.createElement("nsb-panel-env");
     env.sandbox = "web";
-    env.env = { sandbox: "web", entries: [], picks: { picked: [], excluded: [] }, env_file: null, env_file_error: null, pending: true, managed: true, changed_since_start: false, recreate_blocked: null, recreate_keeps: null };
+    env.env = { sandbox: "web", entries: [], picks: { picked: [], excluded: [] }, env_file: null, env_file_error: null, own: [], pending: true, managed: true, changed_since_start: false, recreate_blocked: null, recreate_keeps: null };
     env.acting = "web is stopping";
     document.body.append(env);
     const skills = document.createElement("nsb-sandbox-skills");
@@ -493,5 +494,5 @@ describe("sandbox states", () => {
 });
 
 function paneOf(over: Partial<Pane>): Pane {
-  return { id: 1, sandbox: "web", agent: "claude", display_name: null, model: null, project: null, branch: null, folder: false, mode: "Interactive", status: { kind: "Connected" }, startup: null, stopping: null, resumable: false, ...over };
+  return { id: 1, sandbox: "web", agent: "claude", display_name: null, model: null, project_id: null, folders: [], project: null, branch: null, folder: false, mode: "Interactive", status: { kind: "Connected" }, startup: null, stopping: null, resumable: false, ...over };
 }

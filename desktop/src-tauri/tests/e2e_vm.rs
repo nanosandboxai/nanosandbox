@@ -38,11 +38,14 @@
 //! row's state follows a real pause, resume, kill, start, stop and remove.
 //!
 //! Three more cover the panel's changed files: a sandbox with no project on an
-//! Alpine and a Debian image (the listing from the guest, Save to a folder
+//! Alpine and a Debian image (the listing from the guest, Save
 //! byte by byte, Save again, what a remove would lose, the remove), a project
 //! with two repositories (a group for each, the Create PR dialog's data, one
 //! branch pushed to a local bare remote), and Folder sandboxes in a Git
 //! worktree and in a folder without Git (its earlier copies' real diff).
+//!
+//! Two more start a sandbox from different places of this computer: two repositories, one
+//! from another branch, whose work goes back to each, also after a recreate; and two folders.
 //!
 //! One more covers the editor drawer's Save check: a file the agent changed
 //! after it was opened is a `Conflict` and nothing is replaced, Overwrite
@@ -810,7 +813,7 @@ fn links_and_executable_files_reach_the_project() {
 /// file in Git LFS with its content in the clone's store among it, reaches
 /// the project at the kill, content included and checked; the project stays
 /// shallow and whole. A second sandbox on the saved branch gets the content.
-/// Then a kill whose save the user ends with Close pane, keep the clone: the
+/// Then a kill whose save the user ends with Close pane: the
 /// clone stays, marked as kept.
 #[test]
 #[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, git-lfs and network"]
@@ -1633,6 +1636,137 @@ fn a_home_in_use_is_a_question_and_a_copy_has_its_files() {
     }
 }
 
+/// A sandbox of an image that the app knows nothing of, with a shared volume and a folder
+/// as extra volumes; one that only reads the shared one meanwhile; and a project whose
+/// home volume gets the name that was typed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn an_own_image_has_extra_volumes_and_a_home_has_the_typed_name() {
+    use nanosb_desktop::commands::volumes as page;
+    use nanosb_desktop::extra_volumes::{problems, ExtraVolume};
+    use nanosb_desktop::home_volume::HomeChoice;
+    use nanosb_desktop::sources::{settle, Sources};
+
+    let status = helper();
+    let caps = status.capabilities.clone();
+    let socket = status.helper_socket.clone();
+    let client = nanosb_client::SandboxClient::connect(&socket).unwrap();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let home = nanosb_host::supervisor::nanosb_home();
+    let state = tempfile::tempdir().unwrap();
+    let id = std::process::id();
+    let (data, docs, typed) = (
+        format!("e2e-data-{id}"),
+        format!("e2e-docs-{id}"),
+        format!("e2e-tools-{id}"),
+    );
+    let shop = state.path().canonicalize().unwrap().join("shop");
+    let folder = state.path().canonicalize().unwrap().join("docs");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("read.me"), "from-the-host\n").unwrap();
+    page::create_shared(&client, &caps, &data, 1).unwrap();
+    page::create(&client, &caps, &docs, None, folder.to_str()).unwrap();
+    let extra = |name: &str, path: &str, readonly| ExtraVolume {
+        name: name.into(),
+        path: path.into(),
+        readonly,
+    };
+    let ws = Workspace::default();
+    let own = |name: &str, extra_volumes: Vec<ExtraVolume>| NewAgentReq {
+        agent: "custom".into(),
+        image: Some(hub("alpine:latest")),
+        name: Some(format!("{name}-{id}")),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        sources: Some(Sources::default()),
+        extra_volumes,
+        ..NewAgentReq::default()
+    };
+    let make = |req: &NewAgentReq| {
+        let name = req.name.clone().unwrap();
+        let req = settle(req, &home, &name).expect("settle").0;
+        let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        KillOnDrop {
+            name,
+            socket: socket.clone(),
+        }
+    };
+    let ask = |name: &str, line: &str| {
+        let line = format!("{line}; sync; echo did-$((6*7))");
+        run_and_expect(name, shell_command(), Some(&line), "shell", |s| {
+            s.contains("did-42")
+        })
+    };
+
+    let both = vec![extra(&data, "/data", false), extra(&docs, "/docs", true)];
+    let writer = make(&own("e2e-own", both));
+    let out = ask(
+        &writer.name,
+        "id; echo one > /data/kept && cat /docs/read.me /data/kept; echo no > /docs/new",
+    );
+    assert!(
+        out.contains("from-the-host") && out.contains("one"),
+        "{out:?}"
+    );
+    assert!(!folder.join("new").exists(), "{out:?}");
+    // The same user as in the pane, which starts from the image's own shell.
+    let pane = pane_command(&nanosb_client::sandbox_dir(&writer.name), None).unwrap();
+    run_and_expect(
+        &writer.name,
+        pane,
+        Some("echo two >> /data/kept; cat /data/kept; echo did-$((6*7))"),
+        "pane",
+        |s| s.contains("two") && s.contains("did-42"),
+    );
+
+    let volumes = nanosb_host::volumes::VolumeRegistry::new();
+    let says = |readonly| problems(&[extra(&data, "/data", readonly)], None, &volumes).join("");
+    assert!(says(false).contains("can only read it"), "{}", says(false));
+    if page::save(&client, &caps, &data).is_ok() {
+        assert_eq!(says(true), "");
+        let req = own("e2e-reads", vec![extra(&data, "/data", true)]);
+        let reader = make(&req);
+        let out = ask(&reader.name, "cat /data/kept; echo no > /data/other");
+        assert!(out.contains("one") && out.contains("Read-only"), "{out:?}");
+        // Made again, it has what is saved by then.
+        ask(&writer.name, "echo three >> /data/kept");
+        page::save(&client, &caps, &data).unwrap();
+        drop(reader);
+        let again = make(&req);
+        assert!(ask(&again.name, "cat /data/kept").contains("three"));
+    } else {
+        eprintln!("this disk cannot be cloned while it is in use: no reader of it is tried");
+    }
+
+    // A project's folder with an agent, whose files are kept under the typed name.
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        home_volume: HomeChoice::Copy,
+        home_name: Some(typed.clone()),
+        sources: Some(Sources {
+            folders: vec![shop.to_string_lossy().into_owned()],
+            ..Sources::default()
+        }),
+        ..own("e2e-home", Vec::new())
+    };
+    let kept = make(&req);
+    ask(&kept.name, "echo kept > ~/kept");
+    let rows = page::list(&client, &caps, &root).unwrap();
+    let row = rows.iter().find(|r| r.name == typed).expect("the volume");
+    assert_eq!(row.written_by.as_deref(), Some(kept.name.as_str()));
+
+    drop((writer, kept));
+    for name in [&data, &docs, &typed] {
+        page::remove(&client, &caps, name).unwrap();
+    }
+    assert!(
+        folder.join("read.me").exists(),
+        "the user's own folder stays"
+    );
+}
+
 /// How often `what` is in the disk image `file`. Holes are not read.
 fn on_disk(file: &std::path::Path, what: &str) -> usize {
     use std::io::{Seek, SeekFrom};
@@ -2260,7 +2394,7 @@ fn in_guest(name: &str, line: &str) {
 }
 
 /// A sandbox with no project, on an Alpine (BusyBox) and a Debian (GNU)
-/// image: the listing from the guest, Save to a folder byte by byte, Save
+/// image: the listing from the guest, Save byte by byte, Save
 /// again into the app's own folder, what a remove would lose, and the remove.
 #[test]
 #[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
@@ -2325,7 +2459,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
             .map(|l| format!("{}{}", l.kind, l.text))
             .collect();
         assert_eq!(shown, ["+line one", "+line two"], "{image}");
-        // Save to a folder: byte by byte, nothing hidden, nothing executable.
+        // Save: byte by byte, nothing hidden, nothing executable.
         let out = tempfile::tempdir().unwrap();
         let files = save_out::of_group(&listing, "todo-app");
         let from = Guest {
@@ -2525,6 +2659,151 @@ fn two_repositories_each_push_their_own_branch() {
         discard: false,
     };
     let _ = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()));
+}
+
+/// What the launch form chose: folders or repositories from different places.
+fn launch(sources: nanosb_desktop::sources::Sources, name: &str) -> NewAgentReq {
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some(hub("alpine:latest")),
+        name: Some(name.into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        sources: Some(sources),
+        ..NewAgentReq::default()
+    };
+    let home = nanosb_host::supervisor::nanosb_home();
+    nanosb_desktop::sources::settle(&req, &home, name)
+        .expect("settle")
+        .0
+}
+
+/// Two repositories from different folders, one from a branch that is not checked out:
+/// each has its own changes, and the work of each goes back to it, whether the sandbox
+/// is made again or killed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn repositories_from_different_places_keep_their_own_work() {
+    use nanosb_desktop::repos;
+    use nanosb_desktop::sources::{RepositoryPick, Sources};
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = nanosb_platform::path::simplify(&state.path().canonicalize().unwrap());
+    let (web, api) = (root.join("one/web"), root.join("two/api"));
+    trepo(&web);
+    trepo(&api);
+    tgit(&api, &["checkout", "-q", "-b", "next"]);
+    std::fs::write(api.join("next.txt"), "next\n").unwrap();
+    tgit(&api, &["add", "-A"]);
+    tgit(&api, &["commit", "-q", "-m", "next"]);
+    tgit(&api, &["checkout", "-q", "main"]);
+    let pick = |path: &std::path::Path, branch: Option<&str>| RepositoryPick {
+        address: path.to_string_lossy().into_owned(),
+        branch: branch.map(Into::into),
+    };
+    let sources = Sources {
+        repositories: vec![pick(&web, None), pick(&api, Some("next"))],
+        ..Sources::default()
+    };
+    let name = format!("e2e-repos-{}", std::process::id());
+    let req = launch(sources, &name);
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat api/next.txt && echo web > web/new.txt && echo api > api/new.txt && sync",
+    );
+    let groups = repos::groups(&ws, state.path(), pane).unwrap();
+    let all = repos::changes(&groups, &|_, _| None);
+    let shown: Vec<_> = all
+        .iter()
+        .map(|g| {
+            let files: Vec<_> = g.files.iter().map(|f| f.path.as_str()).collect();
+            (g.repo.as_str(), g.base_name.as_str(), files)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("web", "main", vec!["new.txt"]),
+            ("api", "next", vec!["new.txt"])
+        ]
+    );
+    let branch = ws.snapshot().panes[0].branch.clone().expect("a branch");
+    let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    for (repo, text) in [(&web, "web"), (&api, "api")] {
+        assert_eq!(tgit(repo, &["show", &format!("{saved}:new.txt")]), text);
+        assert_eq!(tgit(repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+        assert!(!repo.join("new.txt").exists());
+    }
+    let next = tgit(&api, &["rev-parse", "next"]);
+    tgit(&api, &["merge-base", "--is-ancestor", &next, &saved]);
+
+    // Made again on that branch, it goes on from what was saved.
+    let again = NewAgentReq {
+        name: Some(format!("{name}-b")),
+        branch: Some(branch),
+        ..req
+    };
+    let (name, pane) = recreate(&status, &ws, state.path(), &again);
+    let _again = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat web/new.txt api/new.txt api/next.txt && echo more >> api/new.txt && sync",
+    );
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let text = tgit(&api, &["show", &format!("{saved}:new.txt")]);
+    assert_eq!(text, "api\nmore");
+}
+
+/// Two folders from different places are beside each other, and are the user's own.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn folders_from_different_places_are_worked_on_in_place() {
+    use nanosb_desktop::sources::Sources;
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let root = nanosb_platform::path::simplify(&state.path().canonicalize().unwrap());
+    let (docs, notes) = (root.join("one/docs"), root.join("two/notes"));
+    for dir in [&docs, &notes] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("here.txt"), "here\n").unwrap();
+    }
+    let sources = Sources {
+        folders: [&docs, &notes].map(|d| d.to_string_lossy().into()).to_vec(),
+        ..Sources::default()
+    };
+    let name = format!("e2e-folders-{}", std::process::id());
+    let ws = Workspace::default();
+    let req = launch(sources, &name);
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    in_guest(
+        &name,
+        "cat docs/here.txt && echo docs > docs/new.txt && echo notes > notes/new.txt && sync",
+    );
+    for (dir, text) in [(&docs, "docs\n"), (&notes, "notes\n")] {
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), text);
+    }
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    ws.kill_pane(pane, &killer).expect("kill");
+    assert!(docs.join("new.txt").exists() && notes.join("here.txt").exists());
 }
 
 /// A Folder sandbox in a Git worktree, and one in a folder without Git whose

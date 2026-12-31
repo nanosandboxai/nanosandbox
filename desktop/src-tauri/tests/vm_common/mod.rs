@@ -252,6 +252,7 @@ fn create_as(
             .unwrap_or(0)
     };
     let env = CreateEnv {
+        place: &|_, _, _| {},
         ws,
         sandboxes_root: sandbox_dir.parent().unwrap().to_path_buf(),
         recent_file: state.join("recent.json"),

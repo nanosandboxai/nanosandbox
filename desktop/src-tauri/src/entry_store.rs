@@ -687,6 +687,7 @@ pub fn layers(
             .into_iter()
             .map(value)
             .collect::<Result<_, _>>()?,
+        own: Vec::new(),
     })
 }
 

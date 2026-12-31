@@ -34,6 +34,7 @@ nanosb-protocol = { path = "../../../crates/protocol" }
 runtime-config = { path = "../runtime-config" }
 # OS-specific primitives (process control, local IPC) behind one seam.
 nanosb-platform = { path = "../../../crates/platform" }
+nanosb-registry-logins = { path = "../../../crates/registry-logins" }
 nanosb-ext4 = { path = "../../../crates/ext4" }
 
 # OCI/Container support

@@ -115,7 +115,7 @@ test("without_gh_the_button_pushes_and_opens_github", async ({ page }) => {
   const drawer = page.locator("nsb-ws-drawer");
   await drawer.locator(".brow").getByRole("button", { name: "Create PR" }).click();
   const dialog = drawer.locator("nsb-pr-dialog nsb-dialog");
-  await expect(dialog.getByRole("button", { name: "Push and open on GitHub" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Push and open" })).toBeVisible();
   await expect(dialog.getByRole("switch", { name: "Draft" })).toHaveCount(0);
 });
 

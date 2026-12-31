@@ -6,11 +6,37 @@ project skill
 keep the two in agreement. Architecture and runtime notes are in
 [`desktop.md`](desktop.md); the kit's API is in [`ui/README.md`](../ui/README.md).
 
+## The look
+
+The values, icons and robots are in this repository, and nothing is read from
+elsewhere at build time.
+
+- **Tokens**: `ui/src/tokens.css` is the one place for colours, type, sizes
+  and radii, dark and light. The app has no
+  token file of its own.
+- **Type**: Space Grotesk for the UI, JetBrains Mono for names, ids, paths
+  and keys. Titles of a page are large and sit on the title line.
+- **Surfaces**: the page is the darkest layer; panels (the menu, a table, the
+  terminal, the sandbox panel) lie on it with a 1 px line and a large radius.
+  Buttons are pills, fields and lists have a medium radius.
+- **Colour**: coral is for the one main action, the current item and focus.
+  States are green, amber and red, always with a word.
+- **Layout**: a thin top strip (window controls only), the menu as a floating
+  panel at the left (search, pages, projects, library; the account button and
+  the bell at its foot), then the page: title line, filters, content.
+  Details open in a panel over the page's right side; a form is a dialog or a
+  sheet.
+- **Tables** have their bulk actions on the title line and pages at the foot
+  (`pager.ts`).
+
 ## Sketch first
 
-`desktop/design/sketches/index.html` is the binding visual spec for the app and
-`desktop/design/sketches/ui-kit.html` the binding reference for the kit. Change
-the sketch first, get it approved, then change the app or kit. A UI change
+`desktop/design/sketches/index.html` says what each screen of the app holds and
+does, and `desktop/design/sketches/ui-kit.html` the same for the kit. They were
+drawn before the app took its present look: where colours, type, shapes or the
+place of the menu, the toolbar and the details differ, *The look* and the app
+pictures in `desktop/design/parity/` win. Change the sketch first for a new
+screen or flow, get it approved, then change the app or kit. A UI change
 re-captures the affected pairs in `desktop/design/parity/` and keeps that
 folder's list of remaining differences current.
 
@@ -27,7 +53,7 @@ allowlist). Do not hand-roll a
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
-and stay under the 32 KB gz size gate (`npm --prefix ui run build`).
+and stay under the 33 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
 index: the app still defines an `nsb-*` tag of its own (`nsb-split-button`)
@@ -39,10 +65,10 @@ and defining a tag twice throws.
 | `nsb-icon-button` | A glyph-only action (always with a `label`). |
 | `nsb-text-field` | Free text, secrets, numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | One of a known list; never a native `<select>`. |
-| `nsb-combobox` | Free text with suggestions (model, project, key name); never a native `<datalist>`. |
+| `nsb-combobox` | Free text with suggestions (model, project, key name); never a native `<datalist>`. `inline` keeps the list in the page below the field and fires `pick` for the option that was taken. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
 | `nsb-checkbox` | Choices in lists, tables, dialogs; mixed for "some". |
-| `nsb-segmented` | 2-4 exclusive options side by side. |
+| `nsb-segmented` | 2-4 exclusive options side by side. `pills` shows the choices as pills that wrap. |
 | `nsb-slider` | A bounded number where the range matters. |
 | `nsb-shortcut-field` | A keyboard shortcut (key caps); click records the next combination, refusals say why. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for empty states. `heading` / `hint` slots take markup (the Settings search mark). |
@@ -56,7 +82,7 @@ and defining a tag twice throws.
 | `nsb-status-dot` | A sandbox's state next to its name. |
 | `nsb-tooltip` | Naming an icon button (label + shortcut), or the reason behind a list row's warning icon (`wrap`; `rowWarning()` in `desktop/src/components/row-warning.ts`, never a cut-off reason line); never interactive content. |
 | `nsb-toast` | Something finished or failed, out of the way. In the app only through `notify()` (see Notifications). |
-| `nsb-banner` | A problem with the app itself, under the title bar. |
+| `nsb-banner` | A problem with the app itself, under the top strip. |
 | `nsb-progress` | Work under way; determinate when known. |
 | `nsb-step` | One row of a step list (the startup screen): status icon, label, one line of detail, a bar while it copies; the fix slotted under it. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
@@ -64,7 +90,7 @@ and defining a tag twice throws.
 | `nsb-menu` | Row actions and overflow lists anchored to a button. |
 | `nsb-sheet` | Forms and detail needing more room than a dialog. |
 | `nsb-tabs` | Views of one thing (Overview / Logs / Files). |
-| `nsb-nav-list` / `nsb-nav-item` | Places in the app: main rail, Settings sidebar. |
+| `nsb-nav-list` / `nsb-nav-item` | A list of places in a sheet or a side column. |
 | `nsb-table` | Records with columns, selection and row actions. |
 
 ## The row rule
@@ -82,8 +108,8 @@ right edge. Switches and checkboxes sit at the right end; buttons align right.
 Screens set no width of their own on these controls. Several input controls in
 one row break the edge: give each its own row (the terminal's *Cursor* and
 *Cursor blink*). A number field right-aligns its placeholder ("Agent default",
-"No timeout") and its value alike, next to the unit, a muted suffix ("vCPU",
-"GB", "seconds"), so nothing moves when you type or clear it.
+"No timeout") and its value alike, next to the unit, a muted suffix
+("seconds"), so nothing moves when you type or clear it.
 Hand-rolled form grids (the New sandbox sheet) fill one field column, so their
 controls share a left and right edge too.
 
@@ -176,7 +202,7 @@ form uses it; the backend checks the same values again in
   `<!-- free text: <reason> -->`. `desktop/tests/ui-rules.test.ts` fails on a
   field with neither.
 - **Wrong characters never get in.** The field blocks them while typing
-  (letters in vCPUs do nothing); pasted text is filtered and a short note says
+  (letters in Timeout do nothing); pasted text is filtered and a short note says
   characters were left out.
 - **The reason shows under the field**, once you leave it or press the
   form's button: "Use a value from 1 to 10", "Use steps of 0.5", "Can't
@@ -189,8 +215,7 @@ form uses it; the backend checks the same values again in
 
 | Field | Rule |
 |---|---|
-| vCPUs | integer 1 … the host's CPUs |
-| Memory (GB) | decimal (a `,` is the separator), step 0.5, 0.5 … the host's RAM; a saved or agent value off the step or above the RAM is adjusted, with a note under the field |
+| Size | one of three, off when this computer has less ([Sandbox sizes](desktop.md#sandbox-sizes)) |
 | Timeout (s) | integer ≥ 1 (blank = none) |
 | Scrollback | integer 1,000 … 100,000 |
 | Shared volume size (GB) | integer 1 … 1,024 |
@@ -244,6 +269,31 @@ A 16 px icon sits in a hit target of at least 28 px (never under 24 px); the
 rail uses 18 px. Spinners are the kit's, at 16 px. Every icon-only button has a
 tooltip (`title`) and an accessible name (`label` or `aria-label`).
 
+## Short labels, no shortcuts
+
+A button or menu item has one or two words, three at most, and starts with what
+it does: "Create", not "Create & open terminal". What else happens goes into the
+tooltip, the row's help or the dialog's text. A choice that loses something still
+says so: "Remove without saving".
+
+A label never shows a keyboard shortcut. Shortcuts differ by system (⌘ on macOS,
+Ctrl+Shift elsewhere) and by the user's own bindings. They are in tooltips
+(`withHint()`), in the command palette's list and in Settings → Keyboard shortcuts.
+`desktop/tests/ui-rules.test.ts` checks both rules for labels written in the source.
+
+## Tooltips on icon buttons
+
+A button that shows only an icon has a tooltip of one to three words that says
+what it does. No exceptions. The accessible name may say more: `<nsb-icon-button
+label="Delete orders.csv" tip="Delete">`. On a disabled button the tooltip says why
+it is off.
+
+Give a raw element a `title`; `nsb-icon-button` sets its own. The one
+`nsb-title-tooltips` in the shell draws every `title` in the look of `nsb-tooltip`:
+after 250 ms of hover, at once when another one just closed, and at once on keyboard
+focus. It takes the `title` off meanwhile, so the system doesn't draw a second one.
+`desktop/e2e/tooltips.spec.ts` looks for icon buttons without one on every screen.
+
 ## No "…" on actions
 
 A button or menu item says what it does and never ends in "…": "Pull image",
@@ -262,7 +312,7 @@ line.
 ## Tokens and theming
 
 Colours, spacing, radii, shadows and motion come only from tokens
-(`ui/src/tokens.css`; app `desktop/src/styles/tokens.css`). No hard-coded hex in
+(`ui/src/tokens.css`). No hard-coded hex in
 components. Check dark and light for every change.
 
 ## Motion

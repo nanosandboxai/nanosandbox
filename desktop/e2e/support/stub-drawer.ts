@@ -82,6 +82,7 @@ function details(name: string): SandboxDetails {
     timeout_secs: 0,
     workdir: project,
     ports: name === "web-preview" ? ["3000 → 3000"] : name === "pg-test" ? ["5432 → 5432"] : [],
+    volumes: name === "pg-test" ? ["pg-data → /var/lib/postgresql"] : [],
     home: "/Users/me"
   };
 }

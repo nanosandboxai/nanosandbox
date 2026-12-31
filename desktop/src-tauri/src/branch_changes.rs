@@ -318,7 +318,10 @@ pub fn summary(
 /// Where an earlier branch left the project's branch: the merge base of
 /// `reference` and `base_name` (the ref's parent when there is none).
 fn fork_point(source: &UserRepo, reference: &str, base_name: &str) -> Option<String> {
-    git_out(At::Own(source), &["merge-base", base_name, reference])
+    let fork = |base: &str| git_out(At::Own(source), &["merge-base", base, reference]);
+    // (The app's copy has only its own branch, and the server's.)
+    fork(base_name)
+        .or_else(|| fork(&format!("origin/{base_name}")))
         .or_else(|| git_out(At::Own(source), &["rev-parse", &format!("{reference}^")]))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -401,7 +404,7 @@ pub fn earlier_files(
 }
 
 /// Only a `refs/nanosb/<id>` (or `refs/nanosb-more/…`) that exists is read.
-fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
+pub(crate) fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
     let ok = (reference.starts_with("refs/nanosb/") || reference.starts_with("refs/nanosb-more/"))
         && !reference.contains("..")
         && git_out(

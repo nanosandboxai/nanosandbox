@@ -101,18 +101,18 @@ export class NsbTable extends LitElement {
         width: 100%;
         border-collapse: separate;
         border-spacing: 0;
-        font: 12.5px/1.45 var(--_sans);
+        font: var(--_fs-md)/1.45 var(--_sans);
         color: var(--_text);
       }
       th {
         position: sticky;
         top: 0;
         z-index: 1;
-        padding: 7px 12px;
+        padding: 12px 12px;
         background: var(--_bg-surface);
         border-bottom: 1px solid var(--_border);
         color: var(--_text-muted);
-        font-size: 11.5px;
+        font-size: var(--_fs-sm);
         font-weight: 500;
         text-align: left;
         white-space: nowrap;
@@ -140,7 +140,7 @@ export class NsbTable extends LitElement {
         vertical-align: -2px;
       }
       td {
-        padding: 8px 12px;
+        padding: 10px 12px;
         border-bottom: 1px solid var(--_border-subtle);
         white-space: nowrap;
         transition: background-color var(--_fast) var(--_ease);
@@ -153,13 +153,13 @@ export class NsbTable extends LitElement {
       }
       tbody tr:hover td,
       tr[data-state="hover"] td {
-        background: rgba(var(--_text-rgb), 0.03);
+        background: rgba(var(--_text-rgb), 0.04);
       }
       tr[aria-selected="true"] td {
-        background: rgba(var(--_accent-rgb), 0.07);
+        background: var(--_wash);
       }
       tr[aria-selected="true"] td:first-child {
-        box-shadow: inset 2px 0 0 var(--_accent);
+        box-shadow: inset 3px 0 0 var(--_accent);
       }
       tbody tr:focus-visible {
         outline: var(--focus-ring-width, 2px) solid var(--_focus-ring);
@@ -167,7 +167,7 @@ export class NsbTable extends LitElement {
       }
       .num {
         text-align: right;
-        font: 11.5px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
         color: var(--_text-subtle);
       }
       .cb {

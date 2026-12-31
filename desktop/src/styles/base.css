@@ -1,0 +1,71 @@
+/* The page's base rules. Every colour, size and radius is a token of the kit
+   (ui/src/tokens.css), which both the kit and the app read; only the
+   agents' robots, which the kit doesn't know, have theirs here. */
+/* The agents' robots: the face, the eyes and each agent's own colour. */
+:root {
+  --bot-face: #110808;
+  --bot-eyes: #e5e7eb;
+  --agent-claude: #d97757;
+  --agent-goose: #ffffff;
+  --agent-codex: #7a9dff;
+  --agent-cursor: #d4d4d4;
+  --agent-opencode: #b0b0b0;
+  --agent-aider: #3ecf5a;
+  --agent-gemini: #4c97ff;
+  --agent-crush: #c58bff;
+  --agent-oh-my-openagent: #4fd1d9;
+  --agent-oh-my-codex: #b1a7ff;
+  --agent-oh-my-claude: #eda98f;
+}
+
+:root[data-theme="light"] {
+  --bot-face: #ffffff;
+  --bot-eyes: #111111;
+  --agent-claude: #b85a3c;
+  --agent-goose: #111111;
+  --agent-codex: #3941ff;
+  --agent-cursor: #3a3a3a;
+  --agent-opencode: #555555;
+  --agent-aider: #1b7f31;
+  --agent-gemini: #1a68d8;
+  --agent-crush: #7d3fd0;
+  --agent-oh-my-openagent: #0b7780;
+  --agent-oh-my-codex: #5b4fd6;
+  --agent-oh-my-claude: #a5532f;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --bot-face: #ffffff;
+    --bot-eyes: #111111;
+    --agent-claude: #b85a3c;
+    --agent-goose: #111111;
+    --agent-codex: #3941ff;
+    --agent-cursor: #3a3a3a;
+    --agent-opencode: #555555;
+    --agent-aider: #1b7f31;
+    --agent-gemini: #1a68d8;
+    --agent-crush: #7d3fd0;
+    --agent-oh-my-openagent: #0b7780;
+    --agent-oh-my-codex: #5b4fd6;
+    --agent-oh-my-claude: #a5532f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg-app);
+  color: var(--text);
+  font: var(--type-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}

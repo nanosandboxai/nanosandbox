@@ -1,31 +1,32 @@
 import { css } from "lit";
-import { boxSizing } from "../styles/shared";
+import { boxSizing, buttonStyles } from "../styles/shared";
 import { barIconStyles } from "./icons";
 
 /** The New sandbox sheet's styles (sketch screen 3 `#new`). */
 export const newAgentStyles = css`
   ${boxSizing}
+  ${buttonStyles}
   ${barIconStyles}
   /*
    * At most the scrim's height (less a margin): the fields scroll inside, the
-   * header, /add line, errors and buttons stay in view. Never shorter than
-   * 520 px, the header + /add line + two capped errors + buttons + the
+   * header, errors and buttons stay in view. Never shorter than
+   * 520 px, the header + two capped errors + buttons + the
    * fields' 160 px floor: on a shorter window the scrim scrolls instead, so
    * nothing is clipped.
    */
   :host {
     display: flex;
     flex-direction: column;
-    width: 640px;
+    width: 720px;
     max-width: calc(100vw - 32px);
     max-height: max(calc(100% - 24px), 520px);
     background: var(--bg-surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-3);
     overflow: hidden;
     color: var(--text);
-    font: 13px/1.45 var(--sans);
+    font: var(--fs-md)/1.45 var(--sans);
   }
   [role="dialog"] {
     display: flex;
@@ -43,286 +44,169 @@ export const newAgentStyles = css`
   }
   header {
     flex: none;
-    padding: 16px 18px 8px;
+    padding: 18px 16px 12px 24px;
     gap: 10px;
     display: flex;
     align-items: center;
   }
   h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-xl);
     font-weight: 600;
+    letter-spacing: -0.03em;
   }
-  .kbd {
-    font: 11px var(--mono);
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--text-muted);
-  }
-  header .kbd {
+  header nsb-icon-button {
     margin-left: auto;
   }
-  /* "All agents (N)" / "Fewer agents": only when the catalog has more than four. */
-  header .more {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-left: auto;
-    border: 0;
-    background: transparent;
-    color: var(--text-muted);
-    font: 11.5px var(--sans);
-    cursor: pointer;
-    padding: 2px 0;
-  }
-  header .more + .kbd {
-    margin-left: 0;
-  }
-  /* The form's titled groups, top to bottom: Agent, Project, Run, Resources, Credentials, Secrets & variables. */
+  /* The form's groups, one below the other as in the web app: a label above each field, no lines between them. */
   .grp {
-    padding: 12px 18px 4px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 11px 24px;
   }
   .grp:first-child {
     padding-top: 0;
-    border-top: 0;
-  }
-  .grp:last-child {
-    padding-bottom: 8px;
   }
   .grp > h4 {
     margin: 0 0 8px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-subtle);
-  }
-  .grp > .creds,
-  .grp > nsb-entry-picker {
-    margin-bottom: 8px;
-  }
-  /* Resources while closed: the one-line summary and Edit at its right end. */
-  .rsum {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding-bottom: 8px;
-    font-size: 12.5px;
-    color: var(--text-subtle);
-  }
-  .rsum nsb-button {
-    flex: none;
+    font-size: var(--fs-md);
+    font-weight: 500;
   }
   .agents {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    margin-bottom: 10px;
   }
   .ag {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 7px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px;
-    background: var(--bg-elevated);
-    text-align: left;
+    border-radius: var(--radius-md);
+    background: transparent;
     color: var(--text);
     font: inherit;
+    text-align: left;
     cursor: pointer;
-    min-width: 0;
+  }
+  .ag:hover {
+    border-color: var(--border-strong);
   }
   .ag.on {
-    border-color: var(--border-focus);
-    background: rgba(var(--accent-rgb), 0.07);
+    border-color: var(--accent);
+    background: var(--wash);
+  }
+  .ag:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .ag .box {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    color: var(--text-muted);
+  }
+  .ag nsb-agent-icon {
+    --agent-icon: 26px;
   }
   .ag b {
-    display: block;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .ag span {
-    display: block;
-    line-height: 18.85px;
-    font-size: 11px;
-    color: var(--text-muted);
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-md);
+    font-weight: 400;
   }
   .form {
     display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 10px 14px;
-    padding: 0 0 8px;
-    align-items: center;
-    font-size: 12.5px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    font-size: var(--fs-sm);
   }
   .form[hidden] {
     display: none;
   }
   .form > label {
-    color: var(--text-muted);
+    font-size: var(--fs-md);
+    font-weight: 500;
+  }
+  .form > :not(label) + label {
+    margin-top: 14px;
   }
   /* A hand-rolled form grid: every kit control fills the field column (one
      width, one left and right edge), in every group. */
   .form > nsb-combobox,
   .form > nsb-text-field,
   .form > nsb-segmented,
-  .form > nsb-select,
-  .form > nsb-tooltip > nsb-segmented {
+  .form > nsb-select {
     width: 100%;
   }
-  /* Project: the field takes the column, Choose folder sits at its right end. */
-  .form > .pick {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    min-width: 0;
-  }
-  .pick nsb-combobox {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .pick nsb-button {
-    flex: none;
-  }
-  .form > nsb-tooltip {
-    display: flex;
-    width: 100%;
+  .form > nsb-launch-volumes {
+    margin-top: 14px;
   }
   .form > .help {
-    grid-column: 2;
-    margin: -4px 0 0;
-    font-size: 11.5px;
+    margin: 0;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
-  /* Who uses the project's home, with Open at the right end of the line. */
-  .form > .home-used {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 0;
-    color: var(--warn);
+  .form > .help.err {
+    color: var(--err);
   }
-  .home-used nsb-button {
-    flex: none;
+  .form > .help.note {
+    color: var(--warn);
   }
   .grp > .help {
     margin: 0 0 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
-  .muted {
-    color: var(--text-muted);
-  }
-  .info {
-    margin-left: 6px;
-    white-space: nowrap;
-    color: var(--text-muted);
-    font: 11.5px var(--sans);
-  }
-  /* Timeout: the number and its unit share the field column. */
-  .form > .unit {
-    display: flex;
-    align-items: flex-start;
+  /* Own time: hours and minutes beside each other. */
+  .time,
+  .ev {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+  .time nsb-text-field,
+  .ev nsb-text-field {
+    width: 100%;
     min-width: 0;
   }
-  .unit nsb-text-field {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
+  .ev {
+    margin-bottom: 8px;
   }
-  .unit nsb-select {
-    flex: none;
-    width: 120px;
-  }
-  /* What the /add line leaves out: a line under the command, Copy still works. */
-  .cmdline .left-out {
-    clear: both;
-    margin: 4px 0 0;
-    font: 11.5px var(--sans);
-    color: var(--text-muted);
-  }
-  .chips {
+  .grp > .acts {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
+    gap: 8px;
   }
-  nsb-chip .i {
-    width: 10px;
-    height: 10px;
-  }
-  /* Credentials: one line of status for the chosen agent. */
-  .creds {
+  .grp > .file {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .creds.missing {
-    padding: 6px 6px 6px 10px;
-    border-radius: 6px;
-    background: rgba(var(--err-rgb), 0.1);
-  }
-  /* The message takes the room left of Open Provider keys (wrapping there), so the button stays on its line, centred on it, at the right end. */
-  .creds.missing .needs {
-    flex: 1 1 0;
-    min-width: 0;
-    color: var(--err);
-    font-size: 12px;
+    gap: 8px;
+    margin: 8px 0 0;
     overflow-wrap: anywhere;
   }
-  .cmdline {
+  .file code {
+    font-family: var(--mono);
+  }
+  /* What is being done, above the buttons. */
+  .doing {
     flex: none;
-    margin: 12px 18px 0;
-    padding: 8px 10px;
-    border: 1px dashed var(--border);
-    border-radius: 6px;
-    font: 11.5px/1.45 var(--mono);
+    margin: 12px 24px 0;
     color: var(--text-muted);
-    overflow-wrap: break-word;
-  }
-  .cmdline code {
-    font: inherit;
-  }
-  /* Wrap between tokens only, never inside one such as --use-env. */
-  .cmdline .tok {
-    white-space: nowrap;
-  }
-  /* Floats on the command's last line, like the sketch. */
-  .cmdline.note {
-    font-family: var(--sans);
-  }
-  .cmdline button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .cmdline button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    float: right;
-    margin-left: 10px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    padding: 0;
-    white-space: nowrap;
+    font-size: var(--fs-sm);
   }
   /* A long error scrolls in its own box (at most ~4 lines), so it never pushes the buttons away. */
   .error {
     flex: none;
     max-height: 72px;
     overflow: auto;
-    margin: 10px 18px 0;
+    margin: 10px 24px 0;
     color: var(--err);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
   }
   .error p {
@@ -331,35 +215,19 @@ export const newAgentStyles = css`
   footer {
     flex: none;
     display: flex;
-    gap: 8px;
+    gap: 10px;
     justify-content: flex-end;
-    padding: 14px 18px;
-    border-top: 1px solid var(--border-subtle);
+    padding: 16px 24px;
+    border-top: 1px solid var(--border);
     margin-top: 14px;
   }
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text);
-    border-radius: 6px;
-    padding: 5px 10px;
-    font: 500 12px var(--sans);
-    white-space: nowrap;
-    cursor: pointer;
+  footer small {
+    align-self: center;
+    margin-right: auto;
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
-  .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #1a0a0c;
-  }
-  .btn.ghost {
-    background: transparent;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: default;
+  footer small.err {
+    color: var(--err);
   }
 `;

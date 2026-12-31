@@ -13,7 +13,8 @@ use crate::branch_changes::{self as bc, BranchChanges};
 use crate::commit::{self, Committed};
 use crate::edit_file::{self, OpenedFile, SavedFile};
 use crate::error::{ApiError, ApiErrorCode};
-use crate::file_view::{self, FileView};
+use crate::file_history::{self, FileHistory};
+use crate::file_view::{self, FileContent, FileView};
 use crate::guest_files;
 use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
@@ -31,7 +32,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The app's data folder.
-fn desktop() -> PathBuf {
+pub(crate) fn desktop() -> PathBuf {
     crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home())
 }
 
@@ -202,6 +203,69 @@ pub async fn pane_file_view(
                 ))
             }
         }
+    })
+    .await
+}
+
+/// Run `f` where the history of a file of `repo` is read, up to which commit:
+/// the pane's branch, or (with `reference`) an earlier one.
+fn in_history<T>(
+    app: &AppHandle,
+    id: u32,
+    repo: &str,
+    reference: Option<&str>,
+    f: impl FnOnce(nanosb_host::gitcmd::At<'_>, &str) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    use nanosb_host::gitcmd::At;
+    let none = || ApiError::new(ApiErrorCode::NotFound, "these files have no history");
+    let work = app.state::<Workspace>().work_of(id)?;
+    if work.folder.is_none() && work.project.is_none() {
+        return Err(none());
+    }
+    match repos::group(&app.state::<Workspace>(), &desktop(), id, repo)? {
+        Group::Files(_) => Err(none()),
+        Group::Repo(t) => match reference {
+            Some(reference) => {
+                let source = t.source()?;
+                bc::check_reference(source, reference)?;
+                f(At::Own(source), reference)
+            }
+            None => f(At::Clone(&super::workspace::open_clone(&t.place)?), "HEAD"),
+        },
+    }
+}
+
+/// The last commits that touched a file of `repo` ([`file_history::list`]).
+#[tauri::command]
+pub async fn pane_file_history(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    path: String,
+    reference: Option<String>,
+) -> Result<FileHistory, ApiError> {
+    blocking(move || {
+        in_history(&app, id, &repo, reference.as_deref(), |at, rev| {
+            file_history::list(at, rev, &path)
+        })
+    })
+    .await
+}
+
+/// What one commit of that history did to the file ([`file_history::change`]).
+#[tauri::command]
+pub async fn pane_file_commit(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    path: String,
+    commit: String,
+    reference: Option<String>,
+) -> Result<FileContent, ApiError> {
+    blocking(move || {
+        in_history(&app, id, &repo, reference.as_deref(), |at, rev| {
+            file_history::change(at, rev, &commit, &path)
+        })
     })
     .await
 }

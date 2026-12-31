@@ -72,6 +72,10 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
         exit_code: info.exit_code,
         ports: Vec::new(),
         project: label(label_keys::PROJECT),
+        project_id: info.labels.get(label_keys::PROJECT_ID).cloned(),
+        folders: label(label_keys::FOLDERS)
+            .and_then(|f| serde_json::from_str(&f).ok())
+            .unwrap_or_default(),
         branch: label(label_keys::BRANCH),
         started_at_ms: info.started_at.as_deref().and_then(parse_started_at_ms),
         labels: info

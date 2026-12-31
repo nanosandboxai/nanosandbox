@@ -20,6 +20,11 @@ workdir: string | null,
  */
 ports: Array<string>, 
 /**
+ * Volumes and folders added to it, `name → guest path`; not its project
+ * and nothing the app mounts for itself.
+ */
+volumes: Array<string>, 
+/**
  * The host home folder, so the drawer can write the project as `~/…`.
  */
 home: string | null, };

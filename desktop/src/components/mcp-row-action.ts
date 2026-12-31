@@ -99,7 +99,7 @@ export const rowActionStyles = css`
     gap: 4px;
     flex: none;
     white-space: nowrap;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
   .act-status {

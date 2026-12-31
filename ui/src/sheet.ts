@@ -49,11 +49,13 @@ export class NsbSheet extends OverlayElement {
       .panel {
         display: flex;
         flex-direction: column;
-        width: var(--sheet-width, 320px);
-        max-width: 100%;
-        height: 100%;
+        width: var(--sheet-width, 480px);
+        max-width: calc(100% - 28px);
+        height: calc(100% - 28px);
+        margin: 14px;
         min-height: 0;
-        border-width: 0 0 0 1px;
+        border-radius: var(--_r-lg);
+        overflow: hidden;
         opacity: 0;
         transform: translateX(calc(var(--_shift) * (1 - var(--_reduce))));
         transition:
@@ -78,7 +80,8 @@ export class NsbSheet extends OverlayElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        padding: 14px 12px 10px 16px;
+        padding: 12px 12px 12px 20px;
+        border-bottom: 1px solid var(--_border);
       }
       .actions {
         display: flex;
@@ -96,22 +99,22 @@ export class NsbSheet extends OverlayElement {
         margin-left: 0;
       }
       .sub {
-        padding: 0 16px 10px;
+        padding: 12px 20px;
         color: var(--_text-muted);
-        font-size: 12px;
+        font-size: var(--_fs-sm);
         border-bottom: 1px solid var(--_border-subtle);
       }
       .content {
         flex: 1;
         min-height: 0;
         overflow: auto;
-        padding: 4px 16px;
+        padding: 14px 20px;
       }
       footer {
         display: flex;
         justify-content: flex-end;
         gap: 8px;
-        padding: 12px 16px;
+        padding: 14px 20px;
         border-top: 1px solid var(--_border-subtle);
       }
     `

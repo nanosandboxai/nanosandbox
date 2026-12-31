@@ -62,7 +62,7 @@ pub fn clamp_drawer_width(width: u32) -> u32 {
 /// The Sandboxes page drawer's width (px) when none was saved (sketch 2c);
 /// double-clicking its splitter returns to it. A separate panel from the
 /// Workspace panel ([`DRAWER_WIDTH_DEFAULT`]).
-pub const SANDBOXES_DRAWER_WIDTH_DEFAULT: u32 = 440;
+pub const SANDBOXES_DRAWER_WIDTH_DEFAULT: u32 = 480;
 /// The narrowest the Sandboxes drawer gets (keeps its seven tabs on one line).
 pub const SANDBOXES_DRAWER_WIDTH_MIN: u32 = 420;
 /// The widest the Sandboxes drawer gets (the WebView also keeps it at most
@@ -305,6 +305,12 @@ pub struct PersistedPane {
     /// Host project path, when the sandbox mounts one.
     #[serde(default)]
     pub project: Option<String>,
+    /// See [`crate::store::Pane::project_id`]. Additive, like the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// See [`crate::store::Pane::folders`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     #[serde(default)]
     pub branch: Option<String>,
     /// The sandbox works directly in `project` (no clone); older files read
@@ -889,6 +895,7 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
         |line| eprintln!("nanosb-desktop: {}", line.replace('\n', " · ")),
     );
     projects.extend(read_recent_projects(&desktop_dir(home).join(RECENT_FILE)));
+    projects.extend(crate::project_list::cloned_from(home));
     let mut referenced = ws.referenced_clones();
     let sandboxes_root = home.join("sandboxes");
     // Evidence 1: panes whose sandbox the runtime said does not exist (and
@@ -928,6 +935,8 @@ mod tests {
 
     fn pane(id: u32, sandbox: &str) -> PersistedPane {
         PersistedPane {
+            project_id: None,
+            folders: Vec::new(),
             id,
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
@@ -1125,7 +1134,7 @@ mod tests {
         assert_eq!(loaded.workspace.sandboxes_drawer_width, None);
         let ws = Workspace::from_persisted(loaded.workspace);
         assert_eq!(ws.sandboxes_drawer_width(), SANDBOXES_DRAWER_WIDTH_DEFAULT);
-        assert_eq!(SANDBOXES_DRAWER_WIDTH_DEFAULT, 440);
+        assert_eq!(SANDBOXES_DRAWER_WIDTH_DEFAULT, 480);
         write_atomic(&file, &ws.persisted()).unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -1186,6 +1195,8 @@ mod tests {
         };
         let ws = Workspace::default();
         let new_pane = |sandbox: &str| NewPane {
+            project_id: None,
+            folders: Vec::new(),
             sandbox: sandbox.into(),
             agent: Some("claude".into()),
             display_name: None,

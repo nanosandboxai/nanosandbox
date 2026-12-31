@@ -46,7 +46,7 @@ describe("nsb-tabs", () => {
     });
     expect(el.hasAttribute("compact")).toBe(true);
     const css = (customElements.get("nsb-tabs") as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join(" ").replace(/\s+/g, " ");
-    expect(css).toContain(':host([compact]) [role="tab"] { padding: 8px 6px 9px;');
+    expect(css).toContain(':host([compact]) [role="tab"] { padding: 10px 6px 11px;');
     expect(css).toContain(':host([compact]) [role="tablist"] { gap: 2px; }');
   });
 

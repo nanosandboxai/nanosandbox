@@ -1,4 +1,4 @@
-// What tooltips, menus and buttons show as an action's shortcut: today's
+// What tooltips show (never a label, docs/desktop-ui.md) as an action's shortcut: today's
 // text while the action has its default keys, else the user's binding from
 // Settings → Keyboard shortcuts (settings.json `shortcuts`).
 import type { ReactiveController, ReactiveControllerHost } from "lit";

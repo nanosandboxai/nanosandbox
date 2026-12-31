@@ -303,6 +303,29 @@ pub fn skill_name(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A library file's name: at most this many bytes (a file system keeps 255,
+/// and a second one of the name gets a number).
+pub const ARTIFACT_NAME_MAX: usize = 200;
+
+/// A library file's Name (`RULES.artifactName`, `artifactNameError`): filled
+/// in, one plain file name (no `/`, not `.` or `..`, no control characters)
+/// of at most [`ARTIFACT_NAME_MAX`] bytes. Unique is checked by the library.
+pub fn artifact_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    if v.contains('/') || v == "." || v == ".." {
+        return Err("Use a file name without a folder".into());
+    }
+    if v.chars().any(|c| c < ' ' || c == '\u{7f}') {
+        return Err("Use a name without line breaks or control characters".into());
+    }
+    if v.len() > ARTIFACT_NAME_MAX {
+        return Err("Use a shorter name".into());
+    }
+    Ok(())
+}
+
 /// A skill catalog's name: at most this many characters.
 pub const CATALOG_NAME_MAX: usize = 64;
 
@@ -431,6 +454,74 @@ pub fn permissions(v: &str) -> Result<(), String> {
     v.parse::<sandbox::Permissions>()
         .map(|_| ())
         .map_err(|_| "Use default, accept-edits or allow-all".into())
+}
+
+/// A Git address's length limit.
+pub const GIT_ADDRESS_MAX: usize = 2000;
+/// The message for anything but an https or ssh address.
+pub const GIT_ADDRESS_FULL: &str = "Use an address like https://… or git@host:owner/repo";
+
+/// The address of a Git repository to copy (`RULES.gitAddress`): `https://…`,
+/// `ssh://…` or git's short form `[user@]host:path`. Nothing secret in it: git
+/// keeps the address in the copy. Other kinds can start programs, or are
+/// folders, which are added as such.
+pub fn git_address(v: &str) -> Result<(), String> {
+    let v = v.trim();
+    let fail = |m: &str| Err(m.to_string());
+    if v.is_empty() {
+        return fail(REQUIRED);
+    }
+    if v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return fail("No spaces");
+    }
+    max_chars(v, GIT_ADDRESS_MAX)?;
+    if v.starts_with("http://") {
+        return fail("Use https:// instead of http://");
+    }
+    let (user, host, path) = match v.split_once("://") {
+        Some(("https" | "ssh", rest)) => {
+            let Some((at, path)) = rest.split_once('/') else {
+                return fail(GIT_ADDRESS_FULL);
+            };
+            let (user, host) = at.rsplit_once('@').map_or(("", at), |(u, h)| (u, h));
+            let (host, port) = host.split_once(':').unwrap_or((host, "1"));
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return fail(GIT_ADDRESS_FULL);
+            }
+            (user, host, path)
+        }
+        Some(_) => return fail(GIT_ADDRESS_FULL),
+        None => {
+            let Some((at, path)) = v.split_once(':') else {
+                return fail(GIT_ADDRESS_FULL);
+            };
+            let (user, host) = at.rsplit_once('@').map_or(("", at), |(u, h)| (u, h));
+            // (One letter is a Windows drive; `ext::…` runs a program.)
+            if host.len() < 2 || path.starts_with(':') {
+                return fail(GIT_ADDRESS_FULL);
+            }
+            (user, host, path)
+        }
+    };
+    let token = ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-"];
+    if user.contains(':') || token.iter().any(|t| user.starts_with(t)) {
+        return fail("Leave the password or token out: the app uses this computer's Git sign-in");
+    }
+    let plain = |s: &str, more: &str| {
+        !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    if host.is_empty() || !plain(host, ".-") || !plain(user, ".-_+%") {
+        return fail(GIT_ADDRESS_FULL);
+    }
+    if path.contains(['?', '#', '\\']) || path.starts_with('-') {
+        return fail("Use the repository's address, without ? or #");
+    }
+    if path.trim_matches('/').is_empty() {
+        return fail(GIT_ADDRESS_FULL);
+    }
+    Ok(())
 }
 
 /// A project path as typed, for this platform ([`project_path_for`]).
@@ -593,6 +684,7 @@ mod tests {
             "volume_size_gb" => volume_size_gb(value.parse().ok()?),
             "name" => name(value),
             "branch" => branch(value),
+            "git_address" => git_address(value),
             "model" => model(value),
             "env_key" => env_key(value),
             "prompt" => prompt(value),
@@ -602,6 +694,7 @@ mod tests {
             "entry_name" => entry_name(value),
             "entry_variable" => entry_variable(value),
             "skill_name" => skill_name(value),
+            "artifact_name" => artifact_name(value),
             "catalog_name" => catalog_name(value),
             "catalog_url" => catalog_url(value),
             "mcp_name" => mcp_name(value),

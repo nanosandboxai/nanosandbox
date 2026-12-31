@@ -2,26 +2,39 @@
 //! Workspace grid and pre-fills New agent. The selection is saved in
 //! `workspace.json` (an optional `project` field).
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use nanosb_host::gitcmd::{At, UserRepo};
+use nanosb_host::supervisor::nanosb_home;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use ts_rs::TS;
 
+use super::projects_cmd::{add_project, forget, now_ms, ProjectStores};
 use super::sandboxes::blocking;
 use super::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::git_project::{self, CopiedProject, CopyProgress};
+use crate::new_agent::expand_home;
 use crate::persist::Persister;
+use crate::project_list::{self, ProjectEntry, ProjectFolder, ProjectForm};
+use crate::pull_request::Tools;
+use crate::repo_list::{self, RepoChoice};
+use crate::repo_look::{self, RepositoryLook};
 
-/// The switcher pill: `◇ <name> · <branch>`.
+/// The switcher's project: `◇ <name> · <branch>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProjectPill {
+    /// The project's id: the path of one from before.
     pub path: String,
-    /// The last path segment.
     pub name: String,
-    /// The project's current branch; `None` when it is not a git repo.
+    /// The current branch of its one folder, when that is a Git repository.
     pub branch: Option<String>,
 }
 
@@ -56,37 +69,39 @@ pub fn project_name(path: &str) -> String {
         .to_string()
 }
 
-/// The pill for `path` (runs git).
-pub fn pill(path: &str) -> ProjectPill {
+fn pill_of(p: ProjectEntry) -> ProjectPill {
     ProjectPill {
-        path: path.to_string(),
-        name: project_name(path),
-        branch: current_branch_of_project(Path::new(path)),
+        branch: match &p.folders[..] {
+            [one] => one.branch.clone(),
+            _ => None,
+        },
+        path: p.id,
+        name: p.name,
     }
 }
 
-/// How many rows the project menu asks branches for at most.
+/// How many projects are asked for their branches at most.
 pub const MAX_PILLS: usize = 20;
 
-/// The pills of `paths` (the project menu's recent projects), at most
-/// [`MAX_PILLS`]. Git runs only in absolute paths; any other path, or one
-/// that is gone or not a repo, has no branch.
-pub fn pills(paths: &[String]) -> Vec<ProjectPill> {
-    paths
-        .iter()
-        .take(MAX_PILLS)
-        .map(|p| {
-            if Path::new(p).is_absolute() {
-                pill(p)
-            } else {
-                ProjectPill {
-                    path: p.clone(),
-                    name: project_name(p),
-                    branch: None,
-                }
-            }
-        })
-        .collect()
+/// The pills of the projects `ids`, at most [`MAX_PILLS`]; one that is in no list is
+/// named like its folder.
+pub fn pills(home: &Path, stores: &ProjectStores, ids: &[String]) -> Vec<ProjectPill> {
+    let mut all = project_list::entries(home, stores);
+    let mut of = |id: &String| match all.iter().position(|p| p.id == *id) {
+        Some(at) => pill_of(all.swap_remove(at)),
+        None => ProjectPill {
+            path: id.clone(),
+            name: project_name(id),
+            branch: None,
+        },
+    };
+    ids.iter().take(MAX_PILLS).map(&mut of).collect()
+}
+
+fn pill(id: &str) -> Option<ProjectPill> {
+    let stores = ProjectStores::default_paths();
+    let project = project_list::project(&nanosb_home(), &stores, id);
+    project.ok().map(pill_of)
 }
 
 /// A selectable project: an absolute path to an existing directory.
@@ -115,7 +130,7 @@ pub async fn project_current(app: AppHandle) -> Result<Option<ProjectPill>, ApiE
         Ok(app
             .state::<Workspace>()
             .selected_project()
-            .map(|p| pill(&p)))
+            .and_then(|p| pill(&p)))
     })
     .await
 }
@@ -123,24 +138,196 @@ pub async fn project_current(app: AppHandle) -> Result<Option<ProjectPill>, ApiE
 /// The project menu's rows: name and current branch of each recent project.
 #[tauri::command]
 pub async fn project_pills(paths: Vec<String>) -> Result<Vec<ProjectPill>, ApiError> {
-    blocking(move || Ok(pills(&paths))).await
+    blocking(move || {
+        Ok(pills(
+            &nanosb_home(),
+            &ProjectStores::default_paths(),
+            &paths,
+        ))
+    })
+    .await
 }
 
-/// Select `path` (or "All projects" with `None`) and save it.
+/// Select the project `path` (its id, or "All projects" with `None`) and save it.
 #[tauri::command]
 pub async fn project_select(
     app: AppHandle,
     path: Option<String>,
 ) -> Result<Option<ProjectPill>, ApiError> {
     blocking(move || {
-        if let Some(p) = &path {
-            check_project(p)?;
+        if let Some(id) = &path {
+            project_list::project(&nanosb_home(), &ProjectStores::default_paths(), id)?;
         }
         app.state::<Workspace>().select_project(path.clone());
         if let Some(persister) = app.try_state::<Persister>() {
             persister.touch();
         }
-        Ok(path.as_deref().map(pill))
+        Ok(path.as_deref().and_then(pill))
+    })
+    .await
+}
+
+/// The known projects, as the Projects page shows them.
+pub fn entries(stores: &ProjectStores) -> Vec<ProjectEntry> {
+    project_list::entries(&nanosb_home(), stores)
+}
+
+/// The known projects (the CLI's and the app's), most recent first.
+#[tauri::command]
+pub async fn projects_list() -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(|| Ok(entries(&ProjectStores::default_paths()))).await
+}
+
+/// Make the folder `path` a project of its own.
+#[tauri::command]
+pub async fn project_add(path: String) -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(move || {
+        check_project(&path)?;
+        let stores = ProjectStores::default_paths();
+        add_project(&stores, Path::new(&path), now_ms())?;
+        Ok(entries(&stores))
+    })
+    .await
+}
+
+/// The projects after a change of one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SavedProject {
+    pub id: String,
+    pub projects: Vec<ProjectEntry>,
+}
+
+/// Make a project, or change one ([`project_list::save`]).
+#[tauri::command]
+pub async fn project_save(form: ProjectForm) -> Result<SavedProject, ApiError> {
+    blocking(move || {
+        let stores = ProjectStores::default_paths();
+        let id = project_list::save(&nanosb_home(), &stores, &form)?;
+        let projects = entries(&stores);
+        Ok(SavedProject { id, projects })
+    })
+    .await
+}
+
+/// The folder `folder`, for the forms; refused when a sandbox can't have it.
+#[tauri::command]
+pub async fn project_folder_look(folder: String) -> Result<ProjectFolder, ApiError> {
+    blocking(move || {
+        let path = project_list::real(&folder);
+        crate::validation::field_error("Folder", crate::validation::project_dir(Path::new(&path)))?;
+        Ok(project_list::look(&path, true))
+    })
+    .await
+}
+
+/// The copies that are being made, by the number the page gave them.
+#[derive(Default)]
+pub struct Copies(Mutex<HashMap<u32, Arc<AtomicBool>>>);
+
+impl Copies {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Copy the repository at `address` to this computer, for the sandboxes that get a
+/// clone of it. The one that is there already is used again. `None` when
+/// `project_copy_cancel` stopped it.
+#[tauri::command]
+pub async fn project_copy(
+    app: AppHandle,
+    id: u32,
+    address: String,
+    on_progress: Channel<CopyProgress>,
+) -> Result<Option<CopiedProject>, ApiError> {
+    let stop = Arc::new(AtomicBool::new(false));
+    app.state::<Copies>().lock().insert(id, stop.clone());
+    let copied = blocking(move || {
+        let told = move |p| {
+            // (A closed page: the copy goes on.)
+            let _ = on_progress.send(p);
+        };
+        git_project::copy(&nanosb_home(), &address, &Tools::find(), &stop, told)
+    })
+    .await;
+    app.state::<Copies>().lock().remove(&id);
+    copied
+}
+
+/// Stop the copy `id`; nothing of it stays.
+#[tauri::command]
+pub fn project_copy_cancel(copies: State<'_, Copies>, id: u32) {
+    if let Some(stop) = copies.lock().get(&id) {
+        stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The user's repositories on GitHub to pick from ([`repo_list::list`]);
+/// `None` without a `gh` that is signed in.
+#[tauri::command]
+pub async fn project_repositories() -> Result<Option<Vec<RepoChoice>>, ApiError> {
+    blocking(|| match crate::pull_request::find_gh() {
+        Some(gh) => repo_list::list(&gh),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Whether the repository at `address` (or in that folder of this computer) can be used,
+/// who can read it, and its branches ([`repo_look`]).
+#[tauri::command]
+pub async fn project_repository_look(address: String) -> Result<RepositoryLook, ApiError> {
+    blocking(move || {
+        let folder = expand_home(Path::new(address.trim()));
+        match folder.is_absolute() {
+            true => Ok(repo_look::look_here(&folder)),
+            false => repo_look::look(&nanosb_home(), &address, &Tools::find()),
+        }
+    })
+    .await
+}
+
+/// Take the project `path` off the list (its folders and the app's copies stay as they
+/// are), and stop showing only it when it is the selected one.
+#[tauri::command]
+pub async fn project_forget(app: AppHandle, path: String) -> Result<Vec<ProjectEntry>, ApiError> {
+    blocking(move || {
+        let stores = ProjectStores::default_paths();
+        let ws = app.state::<Workspace>();
+        if ws
+            .panes()
+            .iter()
+            .any(|p| p.project_id.as_deref() == Some(&path))
+        {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "The project still has sandboxes. Remove them first",
+            ));
+        }
+        for p in project_list::known(&stores, &path) {
+            forget(&stores, &p)?;
+        }
+        project_list::forget(&stores, &path)?;
+        if ws.selected_project().is_some_and(|p| p == path) {
+            ws.select_project(None);
+            if let Some(persister) = app.try_state::<Persister>() {
+                persister.touch();
+            }
+        }
+        Ok(entries(&stores))
+    })
+    .await
+}
+
+/// Show a project's folder in Finder / the file manager.
+#[tauri::command]
+pub async fn project_reveal(app: AppHandle, path: String) -> Result<(), ApiError> {
+    blocking(move || {
+        check_project(&path)?;
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| ApiError::internal(format!("cannot show {path}: {e}")))
     })
     .await
 }
@@ -193,12 +380,6 @@ mod tests {
             super::current_branch_of_project(&dir.path().join("gone")),
             None
         );
-
-        let p = pill(repo.to_str().unwrap());
-        assert_eq!(
-            (p.name.as_str(), p.branch.as_deref()),
-            ("app", Some("feature/x"))
-        );
     }
 
     #[test]
@@ -235,33 +416,31 @@ mod tests {
     }
 
     #[test]
-    fn pills_name_every_path_and_branch_only_absolute_repos() {
+    fn pills_have_the_names_of_the_list_and_the_branch_of_one_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("app");
+        let root = std::path::PathBuf::from(project_list::real(dir.path().to_str().unwrap()));
+        let stores = ProjectStores {
+            registry: root.join("projects.json"),
+            recent: root.join("recent.json"),
+        };
+        let repo = root.join("app");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "dev"]);
-        std::fs::write(repo.join("a"), "1").unwrap();
-        git(&repo, &["add", "a"]);
-        git(&repo, &["commit", "-q", "-m", "i"]);
-        let paths = vec![
-            repo.to_str().unwrap().to_string(),
-            dir.path().join("gone").to_str().unwrap().to_string(),
-            "app".to_string(),
-        ];
-        let got: Vec<(String, Option<String>)> = pills(&paths)
-            .into_iter()
-            .map(|p| (p.name, p.branch))
-            .collect();
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "i"]);
+        add_project(&stores, &repo, 1).unwrap();
+        let form = ProjectForm {
+            name: "Notes".into(),
+            ..ProjectForm::default()
+        };
+        let notes = project_list::save(&root, &stores, &form).unwrap();
+        let ids = [repo.to_str().unwrap(), &notes, "/gone/web"].map(str::to_string);
+        let got = pills(&root, &stores, &ids).into_iter();
+        let got: Vec<_> = got.map(|p| (p.name, p.branch)).collect();
+        let of = |name: &str, branch: Option<&str>| (name.into(), branch.map(str::to_string));
         assert_eq!(
             got,
-            [
-                ("app".to_string(), Some("dev".to_string())),
-                ("gone".to_string(), None),
-                ("app".to_string(), None),
-            ]
+            [of("app", Some("dev")), of("Notes", None), of("web", None)]
         );
-        let many: Vec<String> = (0..MAX_PILLS + 5).map(|i| format!("rel{i}")).collect();
-        assert_eq!(pills(&many).len(), MAX_PILLS);
     }
 
     #[test]

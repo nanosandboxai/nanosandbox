@@ -16,6 +16,14 @@ id: number, sandbox: string, agent: string | null, display_name: string | null, 
  */
 project: string | null, 
 /**
+ * The app's project it is of: `""` for none, `None` when `project` tells.
+ */
+project_id: string | null, 
+/**
+ * The folders beside `project` it works in, when it has several.
+ */
+folders: Array<string>, 
+/**
  * The project clone's branch (`nanosb/<id>` by default).
  */
 branch: string | null, 

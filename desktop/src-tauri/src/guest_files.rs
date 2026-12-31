@@ -506,7 +506,7 @@ pub fn read_whole(
     if stat.size > max {
         return Ok((stat.size, None));
     }
-    // Exactly its size (as Save to a folder reads it): an older guest agent
+    // Exactly its size (as Save reads it): an older guest agent
     // answers nothing past the end.
     let data = sb.fs_read_range(&full, 0, stat.size)?;
     if data.len() as u64 != stat.size {
@@ -625,6 +625,25 @@ pub fn write(
             "" => "it ended early".to_string(),
             why => why.to_string(),
         })),
+    }
+}
+
+/// Delete the guest's file `full` (an absolute path) as its workload user;
+/// one that is not there is fine. A folder stays.
+pub fn remove(client: &SandboxClient, sandbox: &str, full: &str) -> Result<(), ApiError> {
+    let script = format!("rm -f -- {} && echo removed", quoted(full));
+    let deadline = Duration::from_secs(SAVE_SECS);
+    let failed = |why: String| {
+        let name = full.rsplit('/').next().unwrap_or(full);
+        ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The sandbox didn't delete {name}: {why}"),
+        )
+    };
+    let (out, code) = run_with(client, sandbox, script, "", deadline).map_err(failed)?;
+    match code {
+        Some(0) if out.trim() == "removed" => Ok(()),
+        _ => Err(failed("it refused".to_string())),
     }
 }
 

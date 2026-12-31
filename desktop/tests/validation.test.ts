@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
 import { entryNameError, validVariable } from "../src/env-vars";
-import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gitAddressName, hostLimits, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -22,6 +22,8 @@ function rule(field: string): FieldRules {
       return RULES.name;
     case "branch":
       return RULES.branch;
+    case "git_address":
+      return RULES.gitAddress;
     case "model":
       return RULES.model;
     case "env_key":
@@ -40,6 +42,8 @@ function rule(field: string): FieldRules {
       return RULES.entryVariable;
     case "skill_name":
       return RULES.skillName;
+    case "artifact_name":
+      return RULES.artifactName;
     case "catalog_name":
       return RULES.catalogName;
     case "catalog_url":
@@ -77,26 +81,17 @@ describe("validation table (shared cases with validation.rs)", () => {
     });
   }
 
-  it("a model outside the agent's list is accepted with a note", () => {
+  it("a model outside the agent's list is accepted", () => {
     expect(problem("my-new-model", RULES.model)).toBe("");
-    expect(modelNote("my-new-model", cases.models)).toBe("Not in this agent's model list. It's passed to the agent as written.");
-    expect(modelNote("claude-sonnet-4-5", cases.models)).toBe("");
-    expect(modelNote("", cases.models)).toBe("");
-    expect(modelNote("any", [])).toBe("");
   });
 
   it("normalises a saved or agent memory to what the field can hold, with a note", () => {
-    expect(normalizeMemory(4096, 24)).toEqual({ text: "4", mb: 4096, note: "" });
-    expect(normalizeMemory(3000, 24)).toEqual({ text: "3", mb: 3072, note: "Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
-    expect(normalizeMemory(256, 24)).toEqual({ text: "0.5", mb: 512, note: "Set to 0.5 GB (was 0.25 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
+    const note = "The saved memory was adjusted to what this computer can give.";
+    expect(normalizeMemory(4096, 24)).toEqual({ mb: 4096, note: "" });
+    expect(normalizeMemory(3000, 24)).toEqual({ mb: 3072, note });
+    expect(normalizeMemory(256, 24)).toEqual({ mb: 512, note });
     expect(normalizeMemory(64 * 1024, 16).mb).toBe(16 * 1024);
     expect(normalizeMemory(64 * 1024, null).mb).toBe(64 * 1024);
-  });
-
-  it("converts memory between the field (GB) and the request (MiB)", () => {
-    expect(mbToGb(2048)).toBe("2");
-    expect(mbToGb(2560)).toBe("2.5");
-    expect(gbToMb("2.5")).toBe(2560);
   });
 });
 
@@ -118,5 +113,12 @@ describe("store entry Name and Variable", () => {
     expect(validVariable("1KEY")).toBe(false);
     expect(validVariable("PATH")).toBe(false);
     expect(validVariable("A".repeat(129))).toBe(false);
+  });
+});
+
+describe("gitAddressName", () => {
+  it("is_the_repositorys_own_name", () => {
+    const names = ["https://github.com/acme/web.git", "git@github.com:acme/my.app/", "work:shop", "https://git.example.test/a/.dot repo", "https://git.example.test/a/.w%20x", "nonsense"].map(gitAddressName);
+    expect(names).toEqual(["web", "my.app", "shop", "", "w-20x", ""]);
   });
 });

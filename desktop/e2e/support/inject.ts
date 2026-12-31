@@ -11,7 +11,7 @@ if (config) {
   if (screen) {
     void customElements.whenDefined("nsb-shell").then(async () => {
       const shell = document.querySelector("nsb-shell");
-      if (shell) await showScreen(shell, screen, stubTab(config.tab));
+      if (shell) await showScreen(shell, screen, config.tab === null ? null : stubTab(config.tab));
     });
   }
 }

@@ -27,6 +27,7 @@ import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/splitter";
 import "./nsb-commit-bar";
+import "./nsb-file-history";
 
 /** What the editor drawer shows: a file of a group of the panel, or of an earlier branch (read-only). */
 export interface FileTarget {
@@ -44,7 +45,7 @@ const CHANGES_KEY = "editor.changes";
 /** The core's word for a file that changed since it was opened (`edit_file::CHANGED`). */
 const CHANGED = "changed since you opened it";
 /** Why the file of a sandbox the app is removing is read-only (`edit_file::BEING_REMOVED`). */
-export const BEING_REMOVED = "This sandbox is being removed.";
+export const BEING_REMOVED = "This sandbox is being deleted.";
 /** Pictures: shown from their bytes (`pane_file_view`), never as text. */
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
 
@@ -89,7 +90,8 @@ type Leave = "save" | "discard" | "cancel";
  * Save; a picture is drawn from its bytes. In Changes mode each block of
  * the diff has "↶ Undo" (it edits the text; Save writes it). A file of a
  * repository the app cloned has the commit bar under it (`nsb-commit-bar`,
- * its group read with `pane_repos`). Its left edge drags
+ * its group read with `pane_repos`), and one of any repository has History
+ * (`nsb-file-history`). Its left edge drags
  * (`FILE_VIEW_MIN` to `max`, `nsb-editor-width`, remembered); `cover`: the
  * window is too narrow for both, so it covers the panel with a back arrow.
  */
@@ -111,6 +113,8 @@ export class NsbEditorView extends LitElement {
     picture: { state: true },
     stats: { state: true },
     group: { state: true },
+    tracked: { state: true },
+    past: { state: true },
     preview: { state: true },
     previewHtml: { state: true }
   };
@@ -140,6 +144,10 @@ export class NsbEditorView extends LitElement {
   stats = { chunks: 0, added: 0, removed: 0 };
   /** The file's repository when the app cloned it (`RepoChanges.commit`): the commit bar. */
   group: RepoChanges | null = null;
+  /** It is in a repository: History is offered. */
+  tracked = false;
+  /** Its history is open. */
+  past = false;
   /** A Markdown file shows as a page (Preview), else in the editor (Edit); kept while the drawer is open (sketch 3v). */
   preview = true;
   /** The preview's HTML (`editor/markdown`: nothing in it runs or loads); null until drawn. */
@@ -223,10 +231,10 @@ export class NsbEditorView extends LitElement {
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-right: 0;
-      border-radius: 8px 0 0 8px;
+      border-radius: var(--radius-md) 0 0 var(--radius-md);
       box-shadow: var(--shadow-2);
       position: relative;
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     :host([hidden]) {
       display: none;
@@ -249,7 +257,7 @@ export class NsbEditorView extends LitElement {
       padding: 6px 8px 6px 14px;
       min-height: 41px;
       border-bottom: 1px solid var(--border-subtle);
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       color: var(--text-muted);
       min-width: 0;
     }
@@ -348,7 +356,7 @@ export class NsbEditorView extends LitElement {
       min-height: 0;
       overflow: auto;
       padding: 18px 26px;
-      font: 13.5px/1.6 var(--sans);
+      font: var(--fs-md)/1.6 var(--sans);
       color: var(--text);
       background: var(--bg-surface);
       overflow-wrap: anywhere;
@@ -372,21 +380,21 @@ export class NsbEditorView extends LitElement {
       line-height: 1.3;
     }
     .md h1 {
-      font-size: 20px;
+      font-size: var(--fs-xl);
       padding-bottom: 8px;
       border-bottom: 1px solid var(--border-subtle);
       margin-bottom: 10px;
     }
     .md h2 {
-      font-size: 15px;
+      font-size: var(--fs-lg);
     }
     .md h3 {
-      font-size: 14px;
+      font-size: var(--fs-md);
     }
     .md h4,
     .md h5,
     .md h6 {
-      font-size: 13.5px;
+      font-size: var(--fs-md);
     }
     .md p,
     .md ul,
@@ -416,16 +424,16 @@ export class NsbEditorView extends LitElement {
       cursor: pointer;
     }
     .md code {
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       background: var(--bg-elevated);
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       padding: 1px 5px;
     }
     .md pre {
-      font: 12px/18px var(--mono);
+      font: var(--fs-sm)/18px var(--mono);
       background: var(--bg-term);
       border: 1px solid var(--border-subtle);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       padding: 10px 12px;
       overflow: auto;
     }
@@ -440,7 +448,7 @@ export class NsbEditorView extends LitElement {
     }
     .md table {
       border-collapse: collapse;
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
       display: block;
       overflow: auto;
     }
@@ -463,9 +471,9 @@ export class NsbEditorView extends LitElement {
       display: block;
       padding: 14px;
       border: 1px dashed var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       color: var(--text-muted);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       text-align: center;
     }
     .md .wait {
@@ -582,6 +590,9 @@ export class NsbEditorView extends LitElement {
     this.picture = null;
     this.stats = { chunks: 0, added: 0, removed: 0 };
     this.group = null;
+    // An earlier branch is always one of a repository.
+    this.tracked = t !== null && t.reference !== null;
+    this.past = false;
     this.previewHtml = null;
     this.previewSeq++;
     if (!t) return;
@@ -623,7 +634,9 @@ export class NsbEditorView extends LitElement {
     try {
       const all = await paneRepos(t.paneId);
       if (seq !== this.groupSeq) return;
-      this.group = all.find((g) => g.repo === t.repo && g.commit !== null) ?? null;
+      const group = all.find((g) => g.repo === t.repo);
+      this.group = group && group.commit !== null ? group : null;
+      this.tracked = group?.kind === "Repository" || group?.kind === "Worktree";
     } catch (err) {
       // The bar keeps what it showed.
       console.info(`nanosb: the commit bar of ${t.path} not read: ${toApiError(err).message}`);
@@ -883,7 +896,7 @@ export class NsbEditorView extends LitElement {
     const menu = [{ value: "copy", label: "Copy path" }, ...(own ? [{ value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }] : [])];
     const nav = diff && this.changes && this.handle !== null && !this.previewing();
     return html`<div class="head">
-      ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
+      ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" tip="Back" @click=${() => void this.closeAsked()}>${barIcon("back")}</nsb-icon-button>` : nothing}
       <span class="where">${shortPath(t?.path ?? "", true)}${repo ? html`<span class="repo">&nbsp;· ${repo}</span>` : nothing}${this.dirty
           ? html`<span class="dirty" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>`
           : nothing}</span>
@@ -916,11 +929,12 @@ export class NsbEditorView extends LitElement {
             <nsb-icon-button label="Next change" title="Next change" ?disabled=${this.stats.chunks === 0} @click=${() => this.handle?.go(1)}>${barIcon("chev")}</nsb-icon-button>`
         : nothing}
       ${this.editable()
-        ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} kbd=${isMac() ? "⌘S" : "Ctrl+S"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
+        ? html`<nsb-button size="sm" variant=${this.dirty ? "filled" : "outline"} ?loading=${this.saving} ?disabled=${!this.handle} @click=${() => void this.save()}>Save</nsb-button>`
         : nothing}
-      ${own ? html`<nsb-icon-button label="Open in editor" title="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
+      ${this.tracked ? html`<nsb-icon-button label="History" @click=${() => (this.past = true)}>${barIcon("snapshot")}</nsb-icon-button>` : nothing}
+      ${own ? html`<nsb-icon-button label="Open in editor" @click=${() => void this.openOutside(false)}>${barIcon("open")}</nsb-icon-button>` : nothing}
       <nsb-menu label="File actions" align="end" .items=${menu} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
-        <nsb-icon-button slot="trigger" label="More" title=${`More: ${menu.map((m) => m.label).join(", ")}`}>${barIcon("more")}</nsb-icon-button>
+        <nsb-icon-button slot="trigger" label="More">${barIcon("more")}</nsb-icon-button>
       </nsb-menu>
       ${this.cover ? nothing : html`<nsb-icon-button label="Close" title="Close (Esc)" @click=${() => void this.closeAsked()}>${barIcon("x")}</nsb-icon-button>`}
     </div>`;
@@ -977,7 +991,8 @@ export class NsbEditorView extends LitElement {
 
   private renderDialogs() {
     const name = this.name();
-    return html`<nsb-dialog
+    return html`<nsb-file-history .target=${this.target} .open=${this.past} @nsb-close=${() => (this.past = false)}></nsb-file-history>
+      <nsb-dialog
         class="conflict"
         heading=${`${name} changed since you opened it`}
         .open=${live(this.conflict)}

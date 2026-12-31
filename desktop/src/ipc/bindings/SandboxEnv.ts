@@ -19,7 +19,11 @@ managed: boolean, entries: Array<PickRow>,
  * ([`crate::entry_store::tick`]). Rebuilding them from `entries` would
  * lose a pick of an entry that became a default later.
  */
-picks: EntryPicks, env_file: string | null, 
+picks: EntryPicks, 
+/**
+ * The names of the variables that only it has ([`OwnVar`]).
+ */
+own: Array<string>, env_file: string | null, 
 /**
  * Why the env file could not be read, when it could not.
  */

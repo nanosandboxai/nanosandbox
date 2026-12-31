@@ -80,7 +80,7 @@ const UNDER_WAY: Partial<Record<SandboxRow["state"], string>> = {
   resuming: "is being resumed",
   stopping: "is stopping",
   restarting: "is restarting",
-  removing: "is being removed"
+  removing: "is being deleted"
 };
 
 /** Why every control of `row` is off while the app acts on it ("web is stopping"); null when it does not. */

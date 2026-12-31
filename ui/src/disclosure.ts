@@ -8,7 +8,7 @@ export const DISCLOSURE_STORAGE_PREFIX = "nsb-disclosure:";
 /**
  * `<nsb-disclosure heading="Skills" count="2" dot persist="panel.skills">`:
  * a section of a panel or drawer that folds. Its header is one line: a
- * button (chevron, uppercase cap `heading`, `count` in mono, and a dot
+ * button (chevron, `heading`, `count` in mono, and a dot
  * when `dot` is set — e.g. changes not applied, named by `dot-label`)
  * that folds and opens the section, then the `actions` slot at the right
  * end (the section's list button: Add …, Refresh), which stays on the line
@@ -19,6 +19,9 @@ export const DISCLOSURE_STORAGE_PREFIX = "nsb-disclosure:";
  * `<details>`' `ToggleEvent`; it does not bubble). With `persist`, the open state is kept in
  * `localStorage` under `nsb-disclosure:<persist>`, read when the element
  * connects, so every section with that key opens as it was left.
+ *
+ * `quiet` is the look of a panel full of sections: the `icon` slot takes
+ * the chevron's place, and an open section has a wash of its own.
  */
 export class NsbDisclosure extends LitElement {
   static properties = {
@@ -27,7 +30,8 @@ export class NsbDisclosure extends LitElement {
     open: { type: Boolean, reflect: true },
     dot: { type: Boolean, reflect: true },
     dotLabel: { attribute: "dot-label" },
-    persist: {}
+    persist: {},
+    quiet: { type: Boolean, reflect: true }
   };
 
   heading = "";
@@ -38,6 +42,8 @@ export class NsbDisclosure extends LitElement {
   dotLabel = "Changes not applied";
   /** Key for the remembered open state ("" = not remembered). */
   persist = "";
+  /** The look of a panel full of sections: an icon (slot `icon`) for the chevron, washed while open. */
+  quiet = false;
 
   static styles = [
     tokens,
@@ -46,7 +52,7 @@ export class NsbDisclosure extends LitElement {
       :host {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 2px;
         min-width: 0;
         color: var(--_text);
       }
@@ -57,7 +63,7 @@ export class NsbDisclosure extends LitElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        min-height: 26px;
+        min-height: 44px;
       }
       .toggle {
         flex: 1;
@@ -65,7 +71,7 @@ export class NsbDisclosure extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 26px;
+        height: 44px;
         margin: 0;
         padding: 0;
         border: 0;
@@ -94,10 +100,8 @@ export class NsbDisclosure extends LitElement {
         transform: rotate(-90deg);
       }
       .cap {
-        font: 600 10.5px/1.4 var(--_sans);
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--_text-muted);
+        font: 600 var(--_fs-md)/1.4 var(--_sans);
+        color: var(--_text);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -106,7 +110,7 @@ export class NsbDisclosure extends LitElement {
         color: var(--_text);
       }
       .n {
-        font: 11px var(--_mono);
+        font: var(--_fs-xs) var(--_mono);
         color: var(--_text-muted);
       }
       .dot {
@@ -121,6 +125,36 @@ export class NsbDisclosure extends LitElement {
         align-items: center;
         gap: 4px;
         flex: none;
+      }
+      :host([quiet]) {
+        border-radius: var(--_r-md);
+      }
+      :host([quiet][open]) {
+        background: rgba(var(--_text-rgb), 0.04);
+      }
+      :host([quiet]) .head {
+        padding-right: 10px;
+      }
+      :host([quiet]) .toggle {
+        gap: 11px;
+        padding: 0 10px;
+        border-radius: var(--_r-md);
+      }
+      :host([quiet]) .toggle:hover {
+        background: rgba(var(--_text-rgb), 0.05);
+      }
+      :host([quiet]) .cap {
+        font-weight: 500;
+      }
+      :host([quiet]) .n {
+        font: var(--_fs-sm) var(--_sans);
+      }
+      :host([quiet]) .body {
+        padding: 2px 10px 12px;
+      }
+      ::slotted([slot="icon"]) {
+        flex: none;
+        color: var(--_text-muted);
       }
       .body[hidden] {
         display: none;
@@ -175,7 +209,7 @@ export class NsbDisclosure extends LitElement {
     const count = this.count === "" || this.count === null || this.count === undefined ? "" : String(this.count);
     return html`<div class="head" part="header">
         <button class="toggle" type="button" aria-expanded=${this.open ? "true" : "false"} aria-controls="body" @click=${() => this.toggle()}>
-          ${icons.chevDown("chev")}
+          ${this.quiet ? html`<slot name="icon"></slot>` : icons.chevDown("chev")}
           <span class="cap" part="heading">${this.heading}</span>
           ${count ? html`<span class="n">${count}</span>` : nothing}
           ${this.dot ? html`<span class="dot" role="img" aria-label=${this.dotLabel}></span>` : nothing}

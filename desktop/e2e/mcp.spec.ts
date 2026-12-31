@@ -102,11 +102,11 @@ test("new_remote_server_tests_its_connection", async ({ page }) => {
   await dialog.getByLabel("URL", { exact: true }).fill("https://denied.example/mcp");
   await dialog.getByRole("button", { name: "Test connection" }).click();
   await expect(dialog.locator(".result")).toContainText("HTTP 401");
-  // A server that signs in with OAuth is reachable: Test picks OAuth, signed in in the app.
+  // A server that signs in with OAuth is reachable: Test picks OAuth.
   await dialog.getByLabel("URL", { exact: true }).fill("https://mcp.oauth.example/mcp");
   await dialog.getByRole("button", { name: "Test connection" }).click();
   await expect(dialog.locator(".result")).toContainText("This server signs in with OAuth. Connect it from the MCP page after saving.");
-  await expect(dialog.getByRole("combobox", { name: "Sign-in" })).toContainText("OAuth, signed in in the app");
+  await expect(dialog.getByRole("combobox", { name: "Sign-in" })).toContainText("OAuth");
   await dialog.locator("nsb-button.save").click();
   await expect(toasts(page)).toContainText("tracker added");
   await expect(row(view, "tracker")).toContainText("Remote");

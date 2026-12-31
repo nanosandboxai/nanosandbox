@@ -35,20 +35,20 @@ export class NsbCard extends LitElement {
         border: 1px solid var(--_border);
         border-radius: var(--_r-lg);
         background: var(--_bg-surface);
-        padding: 14px 16px;
+        padding: 18px 20px;
         color: var(--_text);
       }
       :host([hidden]) {
         display: none;
       }
       :host([variant="stat"]) {
-        background: var(--_bg-elevated);
-        padding: 10px 12px;
+        background: var(--_bg-app);
+        padding: 14px 18px;
       }
       :host([variant="empty"]) {
         border-style: dashed;
         color: var(--_text-muted);
-        font: 400 12px/1.45 var(--_sans);
+        font: 400 var(--_fs-sm)/1.45 var(--_sans);
       }
       :host([variant="empty"]) .body {
         display: flex;
@@ -69,16 +69,16 @@ export class NsbCard extends LitElement {
       }
       h4 {
         margin: 0 0 2px;
-        font: 600 13px/1.4 var(--_sans);
+        font: 600 var(--_fs-lg)/1.4 var(--_sans);
       }
       .hint {
         margin: 0 0 12px;
         color: var(--_text-muted);
-        font: 400 12px/1.45 var(--_sans);
+        font: 400 var(--_fs-sm)/1.45 var(--_sans);
       }
       :host([variant="stat"]) h4 {
         margin: 0;
-        font: 400 11.5px/1.4 var(--_sans);
+        font: 400 var(--_fs-xs)/1.4 var(--_sans);
         color: var(--_text-muted);
       }
     `

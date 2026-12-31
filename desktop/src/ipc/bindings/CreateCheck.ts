@@ -15,4 +15,8 @@ credentials?: CredentialStatus,
 /**
  * The project's home volume, once it has one.
  */
-home?: HomeCheck, };
+home?: HomeCheck, 
+/**
+ * The home volume that is made with the sandbox, when the project has none yet.
+ */
+new_home?: string, };

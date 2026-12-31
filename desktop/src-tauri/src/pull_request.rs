@@ -429,8 +429,12 @@ pub fn info(
     }
     if let Some(name) = &remote.default_branch {
         out.bases.retain(|b| b != name);
-        out.bases.insert(0, name.clone());
-        out.base_name = name.clone();
+        // Work that was started from another branch of the server goes back to that one.
+        let first = usize::from(t.starts_from_another());
+        out.bases.insert(first.min(out.bases.len()), name.clone());
+        if first == 0 {
+            out.base_name = name.clone();
+        }
     }
     if let Some((f, at)) = &at {
         out.on_default = f.needs_a_name(at, remote.default_branch.as_deref());

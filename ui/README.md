@@ -3,7 +3,7 @@
 The Nanosandbox UI kit: design tokens and small `nsb-*` web components built
 on [Lit](https://lit.dev) only. It is a dependency of the desktop app (`desktop/`); screens migrate onto it
 as they are touched. The web app can install it later. The binding visual and behaviour reference is
-the approved gallery sketch
+the gallery sketch (its content and behaviour; the look is `src/tokens.css`)
 [`desktop/design/sketches/ui-kit.html`](../desktop/design/sketches/ui-kit.html).
 The app-level UI guidelines are in [`docs/desktop-ui.md`](../docs/desktop-ui.md).
 
@@ -42,10 +42,10 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
 | `nsb-text-field` | Free text, secrets (password), numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
-| `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. |
+| `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. `inline` keeps the list in the page below the field and fires `pick` for the option that was taken. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
 | `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
-| `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
+| `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). `pills` shows the choices as pills that wrap. |
 | `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
 | `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code` names; a letter is the one the layout types, other keys are physical). `shortcutParts` / `shortcutText` format a binding. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. `heading` / `hint` are strings, or the `heading` / `hint` slots for markup (a search `<mark>`). |
@@ -200,9 +200,10 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **32 KB gz** (raised from 28 KB for input kinds and validation,
+above **33 KB gz** (raised from 28 KB for input kinds and validation,
 decision K2, then to 32 KB for card slots, the interactive chip, the warning
-toast and undo-safe filtering, decision L2). The kit is at about **31.6 KB
+toast and undo-safe filtering, decision L2, then to 33 KB for the new look, `pills`
+and the `inline` combobox of the launch form). The kit is at about **32.2 KB
 gz** of that budget; a change that would cross it plans a budget change
 (raise the gate deliberately, with the reason, or shrink something first).
 The figure depends a little on the zlib of the Node that measures it (CI's

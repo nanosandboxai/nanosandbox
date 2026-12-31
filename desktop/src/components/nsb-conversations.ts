@@ -96,7 +96,7 @@ export class NsbConversations extends LitElement {
       .note {
         margin: 12px 0;
         color: var(--text-muted);
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
       }
       .sk {
         display: flex;

@@ -3,4 +3,4 @@
 /**
  * Open a pane on an existing sandbox (Sandboxes → Open terminal).
  */
-export type AttachPane = { sandbox: string, agent: string | null, model: string | null, project: string | null, branch: string | null, };
+export type AttachPane = { sandbox: string, agent: string | null, model: string | null, project: string | null, project_id: string | null, folders: Array<string>, branch: string | null, };

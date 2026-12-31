@@ -107,7 +107,7 @@ export class NsbEnvEditor extends LitElement {
         color: var(--text-muted);
       }
       .empty {
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
         padding: 4px 0 8px;
       }
@@ -117,7 +117,7 @@ export class NsbEnvEditor extends LitElement {
       .skipped {
         margin: 8px 0 0;
         padding-left: 16px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       nsb-dialog.import {

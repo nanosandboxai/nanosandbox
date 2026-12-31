@@ -22,7 +22,7 @@ import "@nanosandbox/ui/text-field";
 
 /** The dialog's title and the Create button, by whether `gh` can open the pull request. */
 export function prButton(info: PrInfo | null): string {
-  return info && !info.gh ? "Push and open on GitHub" : "Create PR";
+  return info && !info.gh ? "Push and open" : "Create PR";
 }
 
 /** The line under the heading: what Create does, and as whom. A changed address is not named here: the ticks below show it. */
@@ -133,8 +133,8 @@ export class NsbPrDialog extends LitElement {
     .notice {
       margin: 8px 0 0;
       padding: 6px 10px;
-      border-radius: 6px;
-      font-size: 12px;
+      border-radius: var(--radius-sm);
+      font-size: var(--fs-sm);
       line-height: 1.45;
       overflow-wrap: anywhere;
       white-space: pre-wrap;
@@ -153,9 +153,9 @@ export class NsbPrDialog extends LitElement {
     .confirm {
       margin: 0 0 8px;
       padding: 8px 10px;
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       background: rgba(var(--warn-rgb), 0.08);
-      font-size: 12px;
+      font-size: var(--fs-sm);
     }
     .confirm .t {
       color: var(--warn);
@@ -179,7 +179,7 @@ export class NsbPrDialog extends LitElement {
     }
     .confirm .was,
     .confirm .now {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-muted);
       overflow-wrap: anywhere;
     }
@@ -188,11 +188,11 @@ export class NsbPrDialog extends LitElement {
     }
     .lfs {
       padding: 2px 0 6px;
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     .lfs code {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-subtle);
       overflow-wrap: anywhere;
     }
@@ -204,7 +204,7 @@ export class NsbPrDialog extends LitElement {
       display: flex;
       gap: 8px;
       padding: 2px 0;
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
       color: var(--text-muted);
       white-space: nowrap;
       min-width: 0;
@@ -246,7 +246,7 @@ export class NsbPrDialog extends LitElement {
     }
     .small {
       padding: 4px 0 0;
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     .small.warn {

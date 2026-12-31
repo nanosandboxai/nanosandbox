@@ -83,7 +83,7 @@ export function prMenu(r: RepoChanges): { value: string; label: string; disabled
     if (r.github !== null) items.push({ value: "draft", ...offItem("Create draft PR", pr, short(pr)) });
     items.push({ value: "push", ...offItem("Push branch only", push, short(push)) });
   }
-  if (r.github !== null) items.push({ value: "github", label: "Open branch on GitHub" });
+  if (r.github !== null) items.push({ value: "github", label: "Open on GitHub" });
   items.push({ value: "copy", label: "Copy branch name" });
   return items;
 }

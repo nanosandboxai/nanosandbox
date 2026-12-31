@@ -8,6 +8,7 @@ import "@nanosandbox/ui/sparkline";
 import "@nanosandbox/ui/tooltip";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
+import { projectName, projectOf, repositoriesOf } from "../projects";
 import { boxSizing } from "../styles/shared";
 import { logsRecent, sandboxDetails } from "../ipc/client";
 import type { LastRun } from "../ipc/bindings/LastRun";
@@ -88,19 +89,17 @@ export class NsbSandboxOverview extends LitElement {
       flex-direction: column;
       gap: 10px;
       min-width: 0;
-      font-size: 12px;
+      font-size: var(--fs-sm);
       color: var(--text-subtle);
     }
     .cap {
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
+      font-size: var(--fs-micro);
       color: var(--text-muted);
       font-weight: 600;
     }
     .box {
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: var(--bg-elevated);
     }
     .mx {
@@ -115,11 +114,11 @@ export class NsbSandboxOverview extends LitElement {
       border-left: 1px solid var(--border-subtle);
     }
     .k {
-      font-size: 11px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     .v {
-      font-size: 13px;
+      font-size: var(--fs-md);
       font-weight: 600;
       white-space: nowrap;
       color: var(--text);
@@ -128,7 +127,7 @@ export class NsbSandboxOverview extends LitElement {
     }
     .v small {
       font-weight: 400;
-      font-size: 11px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     nsb-sparkline {
@@ -182,7 +181,7 @@ export class NsbSandboxOverview extends LitElement {
       overflow: visible;
     }
     .mono {
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     .cpy {
       display: inline-flex;
@@ -192,7 +191,7 @@ export class NsbSandboxOverview extends LitElement {
       margin-left: -4px;
       padding: 0 4px;
       border: 0;
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       background: transparent;
       color: inherit;
       cursor: pointer;
@@ -239,7 +238,7 @@ export class NsbSandboxOverview extends LitElement {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       gap: 3px 10px;
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
     }
     .labels span:nth-child(odd) {
       color: var(--text-muted);
@@ -254,15 +253,15 @@ export class NsbSandboxOverview extends LitElement {
     }
     .lgh .m {
       margin-left: auto;
-      font: 11px var(--mono);
+      font: var(--fs-xs) var(--mono);
       color: var(--text-muted);
     }
     .logs {
       margin-top: 6px;
-      font: 11px/1.55 var(--mono);
+      font: var(--fs-xs)/1.55 var(--mono);
       background: var(--bg-term);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 8px 10px;
       color: var(--text-subtle);
       white-space: pre;
@@ -273,7 +272,7 @@ export class NsbSandboxOverview extends LitElement {
     }
     .logs.none {
       white-space: normal;
-      font: 12px var(--sans);
+      font: var(--fs-sm) var(--sans);
       color: var(--text-muted);
       display: flex;
       align-items: center;
@@ -399,25 +398,38 @@ export class NsbSandboxOverview extends LitElement {
     </section>`;
   }
 
+  /** The project's name, then the folders it works in, or the one it was cloned from. */
   private renderProject(row: SandboxRow) {
-    const project = row.project;
-    if (!project) return nothing;
-    const short = tilde(project, this.details?.home ?? null);
+    const project = projectOf(row);
+    const folders = row.folders.length > 0 ? row.folders : row.project ? [row.project] : [];
     const workdir = this.details?.workdir ?? null;
-    return html`<dt class="cap">Project</dt>
-      <dd class="proj">
-        <nsb-tooltip class="cpt" text="${project} · Click to copy" wrap>
-          <button class="cpy" aria-label="Copy ${project}" @click=${() => void this.copyPath(project)}>
-            <span class="mono">${short}</span>${barIcon("copy")}
-          </button>
-        </nsb-tooltip>
-        ${row.branch || workdir
-          ? html`<div class="pl2">
-              ${row.branch ? html`<nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip>` : nothing}
-              ${workdir ? html`<span class="m">mounted at</span><span class="mono" title=${workdir}>${workdir}</span>` : nothing}
-            </div>`
-          : nothing}
-      </dd>`;
+    const several = repositoriesOf(row);
+    if (several.length > 0)
+      return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
+        <dt class="cap">Repositories</dt>
+        <dd class="proj">
+          ${several.map((name) => html`<div>${name}</div>`)}
+          ${row.branch ? html`<div class="pl2"><nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip></div>` : nothing}
+        </dd>`;
+    return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
+      ${folders.length > 0
+        ? html`<dt class="cap">${folders.length > 1 ? "Folders" : "Folder"}</dt>
+            <dd class="proj">
+              ${folders.map(
+                (path) => html`<nsb-tooltip class="cpt" text="${path} · Click to copy" wrap>
+                  <button class="cpy" aria-label="Copy ${path}" @click=${() => void this.copyPath(path)}>
+                    <span class="mono">${tilde(path, this.details?.home ?? null)}</span>${barIcon("copy")}
+                  </button>
+                </nsb-tooltip>`
+              )}
+              ${row.branch || workdir
+                ? html`<div class="pl2">
+                    ${row.branch ? html`<nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip>` : nothing}
+                    ${workdir ? html`<span class="m">mounted at</span><span class="mono" title=${workdir}>${workdir}</span>` : nothing}
+                  </div>`
+                : nothing}
+            </dd>`
+        : nothing}`;
   }
 
   private renderDetails(row: SandboxRow) {

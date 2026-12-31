@@ -44,11 +44,11 @@ export const bulkStyles = css`
     padding-right: 8px;
     margin-right: 2px;
     border-right: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-subtle);
   }
   .confirm-status {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
   .selbar .n {

@@ -3,7 +3,7 @@
 // centred like the start-up, and never a blank body between Live and
 // Stopped (or Live again). Sampled every frame.
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, restartFromPanel } from "./support/app";
 
 /** Every frame from now on: the claude pane's headings and steps, and frames where it was neither live nor covered. */
 async function record(page: Page): Promise<() => Promise<{ heads: string[]; steps: string[]; blank: number }>> {
@@ -49,8 +49,7 @@ test("stop_shows_stopping_with_its_steps_and_never_a_blank_pane", async ({ page 
   });
   const { ws, pane } = await openLive(page);
   const rec = await record(page);
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^Stop / }).click();
   await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Stopping claude");
@@ -69,10 +68,9 @@ test("restart_shows_restarting_with_its_steps_and_never_a_blank_pane", async ({ 
   await page.addInitScript(() => {
     window.__NSB_SLOW_RESTART__ = true;
   });
-  const { ws, pane } = await openLive(page);
+  const { pane } = await openLive(page);
   const rec = await record(page);
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Restarting claude");
   await expect(view.locator(".st.now")).toContainText("Checking resources", { timeout: 10_000 });

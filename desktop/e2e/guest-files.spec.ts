@@ -5,14 +5,14 @@ import type { Page } from "@playwright/test";
 /** The Workspace with the claude pane's sandbox having no project: shown under All projects. */
 async function openNoProject(page: Page): Promise<void> {
   await openScreen(page, "ws");
-  const bar = page.locator("nsb-titlebar");
+  const bar = page.locator("nsb-ws-bar");
   await bar.locator(".proj").click();
   await bar.getByRole("menuitem", { name: /All projects/ }).click();
   await page.locator("nsb-ws-tabs").getByText("claude").first().click();
 }
 
 // A sandbox with no project (sketches 3l / 3m): its files are only in the
-// guest; Save to a folder copies a group out, Save again copies later changes.
+// guest; Save copies a group out, Save again copies later changes.
 test("a_sandbox_without_a_project_lists_its_files_and_saves_them", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_NO_PROJECT__ = true));
   await openNoProject(page);
@@ -24,7 +24,7 @@ test("a_sandbox_without_a_project_lists_its_files_and_saves_them", async ({ page
   await expect(drawer.locator(".outs button.outf")).toHaveCount(5);
   await drawer.getByRole("button", { name: "Show more (2)" }).click();
   await expect(drawer.locator(".outs button.outf")).toHaveCount(7);
-  await row.getByRole("button", { name: "Save to a folder" }).click();
+  await row.getByRole("button", { name: "Save" }).click();
   const toaster = page.locator("nsb-app-toaster");
   await expect(toaster).toContainText("Saved todo-app to ~/code/new-project");
   await expect(toaster).toContainText("7 files. node_modules was left out.");
@@ -45,11 +45,11 @@ test("a_folder_with_other_copies_asks_before_replacing", async ({ page }) => {
   });
   await openNoProject(page);
   const drawer = page.locator("nsb-ws-drawer");
-  await drawer.locator(".brow.onlyin").getByRole("button", { name: "Save to a folder" }).click();
+  await drawer.locator(".brow.onlyin").getByRole("button", { name: "Save" }).click();
   const dialog = drawer.locator("nsb-dialog.replace");
   await expect(dialog).toContainText("has other copies of 1 file");
   await expect(dialog).toContainText("src/App.jsx");
-  await dialog.getByRole("button", { name: "Replace the files that differ" }).click();
+  await dialog.getByRole("button", { name: "Replace files" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_SAVES__?.map((s) => s.mode))).toEqual(["ask", "replace"]);
   await expect(page.locator("nsb-app-toaster")).toContainText("Saved todo-app");
 });
@@ -57,7 +57,7 @@ test("a_folder_with_other_copies_asks_before_replacing", async ({ page }) => {
 test("a_file_of_the_sandbox_opens_beside_the_panel", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_NO_PROJECT__ = true));
   await openNoProject(page);
-  await page.locator("nsb-ws-drawer").getByRole("button", { name: /App\.jsx/ }).click();
+  await page.locator("nsb-ws-drawer").getByRole("button", { name: "App.jsx", exact: true }).click();
   await expect(page.locator("nsb-workspace nsb-editor-view")).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("todo-app/src/App.jsx");
 });

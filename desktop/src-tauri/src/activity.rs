@@ -184,7 +184,7 @@ impl Activities {
             .iter()
             .filter(|e| e.in_flight || !e.what.pauses())
             .find_map(|e| match e.what {
-                Activity::Remove if e.in_flight => Some("is being removed"),
+                Activity::Remove if e.in_flight => Some("is being deleted"),
                 // A stop that outlived its grace takes another Kill.
                 Activity::Stop | Activity::Remove if what.stops() && overdue => None,
                 Activity::Stop | Activity::Remove => Some("is stopping"),

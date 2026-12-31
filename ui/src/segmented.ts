@@ -18,7 +18,8 @@ export interface SegmentedOption {
 /**
  * `<nsb-segmented>`: 2–4 exclusive options as a radiogroup, set through
  * `.options`, `--nsb-control-width` wide (280 px) with the segments sharing
- * it equally. A sliding indicator sits under the selected item. ←/→ (and
+ * it equally; with the `fit` attribute as wide as its words; with `pills` each option is a
+ * button-sized pill of its own, on as many lines as it takes. A sliding indicator sits under the selected item. ←/→ (and
  * ↑/↓) move and select, wrapping and skipping disabled items; Home/End;
  * only the selected item is in the tab order. Fires `change` with
  * `{ value }`. `label` names the group. Form-associated (resets to its
@@ -53,14 +54,21 @@ export class NsbSegmented extends FormElement {
       :host([hidden]) {
         display: none;
       }
+      :host([fit]) {
+        width: auto;
+      }
+      :host([fit]) .item {
+        flex: none;
+      }
       .group {
         position: relative;
         flex: 1;
         display: flex;
         min-width: 0;
-        padding: 2px;
+        padding: 3px;
         border: 1px solid var(--_border);
-        border-radius: var(--_r-sm);
+        border-radius: var(--_r-md);
+        background: var(--_bg-app);
         isolation: isolate;
       }
       :host([disabled]) .group,
@@ -71,14 +79,11 @@ export class NsbSegmented extends FormElement {
       .ind {
         position: absolute;
         z-index: -1;
-        top: 2px;
-        bottom: 2px;
+        top: 3px;
+        bottom: 3px;
         left: 0;
-        border-radius: var(--_r-xs);
-        background: var(--_bg-elevated);
-        box-shadow:
-          inset 0 0 0 1px var(--_border),
-          var(--_shadow-1);
+        border-radius: var(--_r-sm);
+        background: var(--_wash);
       }
       .ind.animate {
         transition:
@@ -92,11 +97,12 @@ export class NsbSegmented extends FormElement {
         align-items: center;
         justify-content: center;
         gap: 6px;
-        height: 22px;
-        padding: 0 10px;
-        border-radius: var(--_r-xs);
-        font: 500 12px/1 var(--_sans);
+        height: calc(var(--_h) - 8px);
+        padding: 0 12px;
+        border-radius: var(--_r-sm);
+        font: 500 var(--_fs-sm)/1 var(--_sans);
         color: var(--_text-muted);
+        white-space: nowrap;
         cursor: pointer;
         user-select: none;
         transition: color var(--_fast) var(--_ease);
@@ -115,6 +121,36 @@ export class NsbSegmented extends FormElement {
       .item[aria-disabled="true"] {
         opacity: var(--_disabled);
         cursor: default;
+      }
+      :host([pills]) {
+        display: flex;
+        width: auto;
+      }
+      :host([pills]) .group {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 0;
+        border: 0;
+        background: none;
+      }
+      :host([pills]) .ind {
+        display: none;
+      }
+      :host([pills]) .item {
+        flex: none;
+        height: 44px;
+        padding: 0 16px;
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-md);
+        font: 400 var(--_fs-md)/1 var(--_sans);
+        color: var(--_text);
+      }
+      :host([pills]) .item:hover {
+        border-color: var(--_border-strong);
+      }
+      :host([pills]) .item[aria-checked="true"] {
+        border-color: var(--_accent);
+        background: var(--_wash);
       }
       .item:focus {
         outline: none;

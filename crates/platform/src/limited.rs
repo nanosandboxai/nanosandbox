@@ -73,6 +73,9 @@ const OUTPUT_REST: Duration = Duration::from_secs(5);
 /// How much of stderr is kept.
 const STDERR_MAX: u64 = 1 << 20;
 
+/// How much of its end [`run_told`] keeps.
+const STDERR_END: usize = 64 << 10;
+
 /// Run `cmd` with `input` on its stdin, within `limits`. Whatever it started
 /// is ended with it.
 pub fn run(cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Stopped> {
@@ -82,11 +85,49 @@ pub fn run(cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Stopped
 /// [`run`], until `stop` is set. It does not outlive this process, and then the
 /// folder `scratch`, where it works, goes with it.
 pub fn run_in(
+    cmd: Command,
+    input: Vec<u8>,
+    limits: Limits,
+    scratch: Option<&Path>,
+    stop: &AtomicBool,
+) -> Result<Done, Stopped> {
+    let kept = |err| read(err, STDERR_MAX, None);
+    run_with(cmd, input, limits, scratch, stop, kept)
+}
+
+/// [`run_in`], where `told` gets what it writes to stderr as it comes (its
+/// progress). [`Done::stderr`] has the end of it.
+pub fn run_told(
+    cmd: Command,
+    limits: Limits,
+    scratch: Option<&Path>,
+    stop: &AtomicBool,
+    mut told: impl FnMut(&[u8]) + Send + 'static,
+) -> Result<Done, Stopped> {
+    let tell = move |err: Option<std::process::ChildStderr>| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let Some(mut from) = err else { return kept };
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                told(&buf[..n]);
+                kept.extend_from_slice(&buf[..n]);
+                let over = kept.len().saturating_sub(STDERR_END);
+                kept.drain(..over);
+            }
+            kept
+        })
+    };
+    run_with(cmd, Vec::new(), limits, scratch, stop, tell)
+}
+
+fn run_with(
     mut cmd: Command,
     input: Vec<u8>,
     limits: Limits,
     scratch: Option<&Path>,
     stop: &AtomicBool,
+    read_err: impl FnOnce(Option<std::process::ChildStderr>) -> std::thread::JoinHandle<Vec<u8>>,
 ) -> Result<Done, Stopped> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -104,7 +145,7 @@ pub fn run_in(
         std::thread::spawn(move || to.write_all(&input));
     }
     let out = read(child.stdout.take(), limits.output, Some(too_much.clone()));
-    let err = read(child.stderr.take(), STDERR_MAX, None);
+    let err = read_err(child.stderr.take());
 
     let ended = watch(&mut child, guard.as_ref().ok(), &limits, &too_much, stop);
     end_group(&mut child);
@@ -451,6 +492,35 @@ mod tests {
             ),
             Err(Stopped::Failed(_))
         ));
+    }
+
+    #[test]
+    fn its_stderr_is_told_as_it_comes_and_its_end_kept() {
+        let limits = Limits {
+            time: Duration::from_secs(20),
+            idle: Duration::from_secs(10),
+            memory: 1 << 30,
+            output: 1 << 20,
+            cut_output: false,
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ends = stop.clone();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo 40% >&2; exec sleep 15"]);
+        // Told while it still runs: that is what stops it.
+        let done = run_told(cmd, limits, None, &stop, move |b| {
+            tell.send(b.to_vec()).unwrap();
+            ends.store(true, Ordering::Relaxed);
+        });
+        assert!(matches!(done, Err(Stopped::Asked)), "{done:?}");
+        assert_eq!(told.iter().flatten().collect::<Vec<_>>(), b"40%\n");
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 100000 /dev/zero >&2; echo end >&2"]);
+        let done = run_told(cmd, limits, None, &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(done.stderr.len(), STDERR_END);
+        assert!(done.stderr.ends_with(b"end\n"));
     }
 
     #[test]

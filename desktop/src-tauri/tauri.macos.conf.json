@@ -4,6 +4,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Nanosandbox",
         "width": 1180,
         "height": 720,
@@ -13,11 +14,11 @@
         "center": true,
         "decorations": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 14, "y": 15 },
+        "trafficLightPosition": { "x": 14, "y": 19 },
         "hiddenTitle": true,
         "shadow": true,
         "theme": "Dark",
-        "backgroundColor": "#15121b"
+        "backgroundColor": "#0a0a0a"
       }
     ]
   }

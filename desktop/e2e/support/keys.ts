@@ -4,7 +4,7 @@
 // So keys and their labels come from the page, never from `process.platform`
 // or `ControlOrMeta` (which follow the host).
 import type { Page } from "@playwright/test";
-import { defaultBindings, shortcut, type ActionId } from "../../src/keymap";
+import { defaultBindings, type ActionId } from "../../src/keymap";
 
 /** Whether the app in `page` takes itself for macOS (as `isMac()` decides). */
 export async function appIsMac(page: Page): Promise<boolean> {
@@ -38,17 +38,7 @@ export async function pressAction(page: Page, id: ActionId): Promise<void> {
   await page.keyboard.press(asPress(binding));
 }
 
-/** What a menu shows for a default shortcut on `key`: ⌘N, or Ctrl+Shift+N. */
-export async function hintOf(page: Page, key: string): Promise<string> {
-  return shortcut(key, { mac: await appIsMac(page) });
-}
-
 /** The platform's modifier with `key`: Meta+`key`, or Control+Shift+`key`. */
 export async function withMod(page: Page, key: string): Promise<string> {
   return (await appIsMac(page)) ? `Meta+${key}` : `Control+Shift+${key}`;
-}
-
-/** `text` matched literally inside a RegExp ("Ctrl+Shift+N" has a `+`). */
-export function literally(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

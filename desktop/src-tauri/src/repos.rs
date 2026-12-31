@@ -112,6 +112,8 @@ pub enum Of {
     Clone {
         /// The commit it started from; empty when that was not kept.
         base: String,
+        /// The branch that commit is of, as the clone was made; empty when unknown.
+        started: String,
         /// The user's repository.
         source: UserRepo,
         /// The clone's branch.
@@ -138,6 +140,8 @@ pub struct FilesTarget {
     /// Why there is no Create PR, where one could be expected.
     pub off: Option<String>,
     sandbox: String,
+    /// What its baseline is kept as.
+    record: String,
     desktop: PathBuf,
     /// The baseline is of the whole folder, `skip` too: the panel has that one.
     whole: bool,
@@ -146,7 +150,7 @@ pub struct FilesTarget {
 #[derive(Debug, Clone)]
 pub enum Group {
     Repo(Box<BranchTarget>),
-    Files(FilesTarget),
+    Files(Box<FilesTarget>),
 }
 
 /// A pane's work, as [`Workspace::work_of`] knows it.
@@ -154,6 +158,8 @@ pub struct PaneWork {
     pub sandbox: String,
     /// The user's folder it works in.
     pub folder: Option<PathBuf>,
+    /// The ones beside it ([`crate::sources`]).
+    pub folders: Vec<PathBuf>,
     pub project: Option<PaneProject>,
 }
 
@@ -176,23 +182,64 @@ pub fn key_of(rel: &Path) -> String {
 pub fn groups(ws: &Workspace, desktop: &Path, id: u32) -> Result<Vec<Group>, ApiError> {
     let work = ws.work_of(id)?;
     Ok(match (&work.folder, &work.project) {
-        (Some(folder), _) => of_folder(&work.sandbox, folder, desktop),
+        (Some(folder), _) => {
+            let mut all = of_folder(&work.sandbox, &work.sandbox, folder, desktop);
+            if !work.folders.is_empty() {
+                of_several(&mut all, &work, desktop);
+            }
+            all
+        }
         (None, Some(project)) => of_clones(&work.sandbox, project, desktop),
         (None, None) => Vec::new(),
     })
 }
 
+/// Add the groups of the folders mounted in the sandbox's own one, whose files are the
+/// other ones then. Each is called by its folder's name in the sandbox.
+fn of_several(all: &mut Vec<Group>, work: &PaneWork, desktop: &Path) {
+    let names = crate::sources::names(&work.folders);
+    for g in all.iter_mut() {
+        if let Group::Files(f) = g {
+            (f.repo, f.name) = (OTHER_FILES.into(), OTHER_NAME.into());
+            // What it has at those names is only where they are mounted.
+            f.skip.extend(names.iter().cloned());
+        }
+    }
+    let mut out = Vec::new();
+    for (n, (folder, name)) in work.folders.iter().zip(&names).enumerate() {
+        let record = crate::sources::record_name(&work.sandbox, n);
+        for mut g in of_folder(&work.sandbox, &record, folder, desktop) {
+            let (repo, shown) = match &mut g {
+                Group::Repo(t) => (&mut t.repo, &mut t.name),
+                Group::Files(f) => (&mut f.repo, &mut f.name),
+            };
+            *shown = match repo.as_str() {
+                "" => name.clone(),
+                OTHER_FILES => format!("{name}, other files"),
+                repo => format!("{name}/{repo}"),
+            };
+            *repo = match repo.as_str() {
+                "" => name.clone(),
+                repo => format!("{name}/{repo}"),
+            };
+            out.push(g);
+        }
+    }
+    out.append(all);
+    *all = out;
+}
+
 /// The repositories noted in a folder the sandbox works in, and the files that
-/// are in none.
-fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
-    let record = folder_git::noted(desktop, sandbox, folder);
+/// are in none. `record`: what it was noted as.
+fn of_folder(sandbox: &str, record: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
+    let noted = folder_git::noted(desktop, record, folder);
     let mut out = Vec::new();
     let mut skip = Vec::new();
     let mut off = None;
-    match record {
+    match noted {
         None => {}
-        Some(record) => {
-            for (n, r) in record.repos.into_iter().enumerate() {
+        Some(noted) => {
+            for (n, r) in noted.repos.into_iter().enumerate() {
                 let Some(start) = r.start else {
                     // Its files are among the others.
                     let at = match r.repo.as_str() {
@@ -212,7 +259,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
                     repo: r.repo,
                     name,
                     place: start.place.clone(),
-                    of: Of::Folder(Box::new(FolderRepo::new(desktop, sandbox, n, start))),
+                    of: Of::Folder(Box::new(FolderRepo::new(desktop, record, n, start))),
                 })));
             }
         }
@@ -220,7 +267,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
     let one = skip.iter().any(String::is_empty);
     if !one {
         let alone = out.is_empty();
-        out.push(Group::Files(FilesTarget {
+        out.push(Group::Files(Box::new(FilesTarget {
             repo: if alone { "" } else { OTHER_FILES }.to_string(),
             name: match alone {
                 true => name_of(folder),
@@ -230,9 +277,10 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
             skip,
             off,
             sandbox: sandbox.to_string(),
+            record: record.to_string(),
             desktop: desktop.to_path_buf(),
             whole: true,
-        }));
+        })));
     }
     out
 }
@@ -282,6 +330,12 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
         let Ok(source) = UserRepo::of(&t.source, Some(&t.clone)) else {
             continue;
         };
+        let started = match &mount.layout {
+            ProjectLayout::MultiRepo { repos, .. } => repos.get(n).map(|r| &r.current_branch),
+            ProjectLayout::SingleRepo { current_branch, .. } => Some(current_branch),
+            ProjectLayout::NoGit => None,
+        };
+        let started = started.filter(|b| *b != "HEAD").cloned();
         let (repo, base) = match several.and_then(|r| r.get(n)) {
             Some(r) => {
                 let key = key_of(&r.relative_path);
@@ -302,6 +356,7 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
             place: t.clone.as_path().into(),
             of: Of::Clone {
                 base,
+                started: started.unwrap_or_default(),
                 source,
                 review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
                 branch: t.branch,
@@ -311,7 +366,9 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
         })));
     }
     if let (Some(_), Some(folder), false) = (several, &mount.worktree_base, out.is_empty()) {
-        out.push(Group::Files(other_files(sandbox, folder, keys, desktop)));
+        out.push(Group::Files(Box::new(other_files(
+            sandbox, folder, keys, desktop,
+        ))));
     }
     out
 }
@@ -325,6 +382,7 @@ fn other_files(sandbox: &str, folder: &Path, skip: Vec<String>, desktop: &Path) 
         skip,
         off: None,
         sandbox: sandbox.to_string(),
+        record: sandbox.to_string(),
         desktop: desktop.to_path_buf(),
         whole: false,
     }
@@ -408,9 +466,31 @@ impl BranchTarget {
     /// The branch it started from, as shown.
     pub fn base_name(&self) -> String {
         match &self.of {
+            Of::Clone { started, .. } if !started.is_empty() => started.clone(),
             Of::Clone { source, base, .. } => bc::base_name(source, base),
             Of::Folder(f) => f.start.default_branch.clone(),
         }
+    }
+
+    /// Whether it was started from a branch of the server that is not the one the
+    /// project's repository has checked out.
+    pub fn starts_from_another(&self) -> bool {
+        let Of::Clone {
+            started,
+            source,
+            base,
+            ..
+        } = &self.of
+        else {
+            return false;
+        };
+        let theirs = format!("refs/remotes/origin/{started}");
+        let known = || {
+            let mut git = nanosb_host::gitcmd::At::Own(source).git();
+            let there = git.args(["rev-parse", "--verify", "-q", &theirs]).output();
+            there.is_ok_and(|o| o.status.success())
+        };
+        !started.is_empty() && *started != bc::base_name(source, base) && known()
     }
 
     /// The address its branch is pushed to.
@@ -573,7 +653,7 @@ impl FilesTarget {
     fn baseline(&self) -> fc::Baseline {
         let skip = if self.whole { &[] } else { &self.skip[..] };
         let run = run_of(&self.sandbox);
-        fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
+        fc::baseline(&self.desktop, &self.record, &self.folder, &run, skip)
     }
 
     /// The copy of `path` kept when the sandbox started, if one was.

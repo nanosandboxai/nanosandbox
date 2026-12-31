@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapFixture, setPlatform } from "./fixtures";
 import { takeManualRestart } from "../src/runtime-actions";
 import type { ApiError } from "../src/ipc/bindings/ApiError";
+import type { ProjectEntry } from "../src/ipc/bindings/ProjectEntry";
 import type { AppBootstrap } from "../src/ipc/bindings/AppBootstrap";
 
 const boot = vi.hoisted(() => ({
@@ -20,10 +21,15 @@ const boot = vi.hoisted(() => ({
   info: null as Record<string, unknown> | null,
   /** `runtime_info`'s `fresh` argument, per call. */
   infoFresh: [] as boolean[],
+  /** The known projects. */
+  projects: [] as ProjectEntry[],
   onRuntimeState: null as ((s: unknown) => void) | null,
   /** `runtime_files`: the missing runtime files (none by default). */
   files: { problems: [], fix: "", can_repair: false } as Record<string, unknown>
 }));
+
+/** A project that is one folder. */
+const known = (path: string, last_used_ms: number): ProjectEntry => ({ id: path, name: path.split("/").pop() ?? path, folders: [{ path, exists: true, git: true, address: null, branch: "main" }], repositories: [], last_used_ms });
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => boot.dialog }));
 
@@ -75,13 +81,14 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return 1;
     },
     paneChangedFiles: async () => [],
-    recentProjects: async () => [{ path: "/Users/me/code/app", last_used_ms: Date.now() - 2 * 3_600_000 }],
     agentsCatalog: async () => [],
-    agentAddCommand: async () => "/add claude",
     projectStatus: async () => "git, clean",
     envKeys: async () => [],
     paletteComplete: async () => [],
     projectCurrent: async () => boot.project,
+    projectsList: async () => boot.projects,
+    projectAdd: async (path: string) => (boot.projects = [known(path, 1), ...boot.projects]),
+    projectForget: async (path: string) => (boot.projects = boot.projects.filter((p) => p.id !== path)),
     projectSelect: async (path: string | null) => {
       boot.selected.push(path);
       if (path === "/gone") throw { code: "NotFound", message: "no such directory: /gone" };
@@ -130,6 +137,23 @@ function titlebar(el: InstanceType<typeof NsbShell>): Lit {
   return t;
 }
 
+/** The Workspace's title line (New sandbox, the project button). */
+function wsBar(el: InstanceType<typeof NsbShell>): Lit {
+  const t = el.shadowRoot?.querySelector("nsb-workspace")?.shadowRoot?.querySelector<Lit>("nsb-ws-bar");
+  if (!t) throw new Error("no Workspace title line");
+  return t;
+}
+
+/** The project button's shadow root, once it shows the latest project. */
+async function projectSwitch(el: InstanceType<typeof NsbShell>): Promise<ShadowRoot | null | undefined> {
+  await el.updateComplete;
+  await el.shadowRoot?.querySelector("nsb-workspace")?.updateComplete;
+  await wsBar(el).updateComplete;
+  const sw = wsBar(el).shadowRoot?.querySelector<Lit>("nsb-project-switch");
+  await sw?.updateComplete;
+  return sw?.shadowRoot;
+}
+
 function text(el: HTMLElement): string {
   return (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
 }
@@ -139,6 +163,7 @@ describe("nsb-shell", () => {
     setPlatform("mac");
     // Forget an earlier test's manual Restart / Repair (its toast window).
     takeManualRestart(Number.NEGATIVE_INFINITY);
+    boot.projects = [known("/Users/me/code/app", Date.now() - 2 * 3_600_000)];
     // A runtime that answers: no sandbox, no other client.
     boot.info = { running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null };
   });
@@ -454,10 +479,10 @@ describe("nsb-shell", () => {
     const el = await mount();
     const root = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot;
     const kids = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE");
-    expect(kids.map((c) => c.tagName.toLowerCase() + (c.className ? `.${c.className}` : ""))).toEqual(["nav", "span.sp", "button"]);
+    expect(kids.map((c) => c.className)).toEqual(["scroll", "foot"]);
     // The logo lives in About only (polish 4).
     expect(root?.querySelector("img, .mark, .divider")).toBeNull();
-    expect(root?.querySelector("nav button")?.getAttribute("title")).toBe("Workspace");
+    expect([...(root?.querySelectorAll("nav button") ?? [])].slice(0, 2).map((b) => b.getAttribute("title"))).toEqual(["Search", "Overview"]);
     el.remove();
   });
 
@@ -468,18 +493,17 @@ describe("nsb-shell", () => {
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Skills", "MCP servers", "Settings"]);
-    expect(items[0]?.className).toBe("on");
-    expect(rail?.shadowRoot?.querySelector(".sp")).not.toBeNull();
+    expect(items.map((b) => b.title)).toEqual(["Search", "Overview", "Workspace", "Sandboxes", "Projects", "Skills", "MCP servers", "Secrets", "Environment", "Artifacts", "Images", "Volumes", "Account and settings", "Widen menu"]);
+    expect(items[2]?.className.trim()).toBe("on");
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
     el.sandboxes = [
-      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} },
-      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} }
+      { name: "a", image: "i", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: null, labels: {} },
+      { name: "b", image: "i", agent: null, model: null, state: "starting", overdue: false, saving_bytes: null, ends_with_run: null, exit_code: null, ports: [], project_id: null, folders: [], project: null, branch: null, started_at_ms: null, labels: {} }
     ];
     await el.updateComplete;
     await (rail as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    expect(items[1]?.querySelector(".badge")?.textContent).toBe("1");
+    expect(items[3]?.querySelector(".badge")?.textContent).toBe("1");
     const bar = el.shadowRoot?.querySelector("nsb-statusbar");
     await (bar as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     expect(bar?.shadowRoot?.textContent).toContain("1 running · 1 starting");
@@ -497,19 +521,13 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(el.project?.name).toBe("nanosandbox"));
     await bar.updateComplete;
     const root = bar.shadowRoot;
-    const proj = root?.querySelector<HTMLButtonElement>(".proj");
+    const proj = (await projectSwitch(el))?.querySelector<HTMLButtonElement>(".proj");
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("nanosandbox⎇ main");
     expect(proj?.querySelector(".br")?.textContent).toBe("⎇ main");
-    const search = root?.querySelector<HTMLElement>(".search");
-    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("Search sandboxes, files, /commands…⌘K");
-    const parts = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className || c.tagName.toLowerCase());
-    expect(parts).toEqual(["nsb-window-controls", "sep", "drag", "cmd", "drag", "nsb-notifications"]);
-    // Project │ search │ New sandbox are one joined group.
-    const group = [...(root?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
-    expect(group).toEqual(["pop", "search", "nsb-split-button"]);
-    expect(root?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
-    // The bar draws no logo and no native-control room.
-    expect(root?.querySelector("img, .lights")).toBeNull();
+    // The search and the notifications are in the menu.
+    expect(root?.querySelector(".search, nsb-notifications")).toBeNull();
+    // The project button and New sandbox are in the page's title line; the bar draws no logo.
+    expect(root?.querySelector("nsb-split-button, nsb-project-switch, img, .lights")).toBeNull();
     expect(projectName("/a/b/")).toBe("b");
     boot.project = null;
     el.remove();
@@ -521,24 +539,22 @@ describe("nsb-shell", () => {
     boot.selected = [];
     const el = await mount();
     await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
-    const bar = titlebar(el);
-    await bar.updateComplete;
-    const root = bar.shadowRoot;
+    const root = await projectSwitch(el);
     const proj = root?.querySelector<HTMLButtonElement>(".proj");
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("All projects");
     const open = async () => {
       proj?.click();
-      await bar.updateComplete;
+      await projectSwitch(el);
       const menu = root?.querySelector<Lit>("nsb-project-menu");
       await menu?.updateComplete;
       return [...(menu?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
     };
     const items = await open();
-    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder⌘O"]);
+    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder"]);
     // A recent project: selected, saved, shown with its branch; New sandbox starts there.
     items[1]?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/app"));
-    await bar.updateComplete;
+    await projectSwitch(el);
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("app⎇ main");
     expect(root?.querySelector("nsb-project-menu")).toBeNull();
     expect(el.shadowRoot?.querySelector("nsb-workspace")?.project).toBe("/Users/me/code/app");
@@ -549,7 +565,7 @@ describe("nsb-shell", () => {
     boot.dialog = "/Users/me/code/nogit";
     (await open()).at(-1)?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/nogit"));
-    await bar.updateComplete;
+    await projectSwitch(el);
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("nogit");
     // All projects clears it.
     (await open())[0]?.click();
@@ -566,7 +582,7 @@ describe("nsb-shell", () => {
     boot.next = bootstrapFixture();
     boot.dialog = "/Users/me/code/app/sandbox.yml";
     const el = await mount();
-    titlebar(el).dispatchEvent(new CustomEvent("nsb-import", { bubbles: true, composed: true }));
+    wsBar(el).dispatchEvent(new CustomEvent("nsb-import", { bubbles: true, composed: true }));
     await vi.waitFor(() => expect(el.importPath).toBe("/Users/me/code/app/sandbox.yml"));
     await el.updateComplete;
     expect(el.view).toBe("workspace");
@@ -664,12 +680,12 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("opens_new_sandbox_and_the_palette_from_the_title_bar_and_keys", async () => {
+  it("opens_new_sandbox_and_the_palette_from_the_menu_and_keys", async () => {
     boot.next = bootstrapFixture();
     const el = await mount();
     await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
     const root = el.shadowRoot;
-    titlebar(el).shadowRoot?.querySelector("nsb-split-button")?.shadowRoot?.querySelector<HTMLButtonElement>(".btn.main")?.click();
+    wsBar(el).shadowRoot?.querySelector("nsb-split-button")?.shadowRoot?.querySelector<HTMLButtonElement>(".btn.main")?.click();
     await el.updateComplete;
     // The sheet starts in the most recent project.
     expect(el.sheet).toEqual({ project: "/Users/me/code/app" });
@@ -678,7 +694,7 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(root?.querySelector("nsb-new-agent")).toBeNull();
 
-    titlebar(el).shadowRoot?.querySelector<HTMLButtonElement>(".search")?.click();
+    root?.querySelector("nsb-rail")?.shadowRoot?.querySelector("nsb-menu")?.dispatchEvent(new CustomEvent("select", { detail: { value: "palette" } }));
     await el.updateComplete;
     expect(root?.querySelector(".scrim nsb-palette")).not.toBeNull();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }));
@@ -724,9 +740,35 @@ describe("nsb-shell", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true }));
     await el.updateComplete;
     expect([el.palette, el.sheet !== null]).toEqual([null, true]);
-    const bar = titlebar(el);
-    await bar.updateComplete;
-    expect(bar.shadowRoot?.querySelector(".search .kbd")?.textContent).toBe("Ctrl+Shift+P");
+    const items = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector("nsb-menu")?.items ?? [];
+    expect(items.find((i) => "value" in i && i.value === "palette")).not.toHaveProperty("shortcut");
+    el.remove();
+  });
+
+  it("adds_opens_and_forgets_a_project", async () => {
+    boot.next = bootstrapFixture();
+    boot.project = null;
+    boot.projects = [];
+    const el = await mount();
+    await vi.waitFor(() => expect(el.projects).toEqual([]));
+    const body = el.shadowRoot?.querySelector(".body");
+    const fire = (name: string, detail: unknown) => body?.dispatchEvent(new CustomEvent(name, { detail }));
+    boot.dialog = "/Users/me/code/shop";
+    fire("nsb-open-folder", null);
+    await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/shop"));
+    expect(el.projects?.map((p) => p.name)).toEqual(["shop"]);
+    el.view = "projects";
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-projects")?.projects).toBe(el.projects);
+    // A folder that can't be opened leaves the page as it is.
+    fire("nsb-open-project", "/gone");
+    await vi.waitFor(() => expect(boot.selected.at(-1)).toBe("/gone"));
+    await el.updateComplete;
+    expect(el.view).toBe("projects");
+    fire("nsb-open-project", "/Users/me/code/shop");
+    await vi.waitFor(() => expect(el.view).toBe("workspace"));
+    fire("nsb-forget-project", "/Users/me/code/shop");
+    await vi.waitFor(() => expect(el.projects).toEqual([]));
     el.remove();
   });
 
@@ -780,7 +822,7 @@ describe("nsb-shell", () => {
         overdue: false, saving_bytes: null, ends_with_run: null,
         exit_code: null,
         ports: [],
-        project: "/p/app",
+        project_id: null, folders: [], project: "/p/app",
         branch: "nanosb/a3f9c1",
         started_at_ms: null,
         labels: {}
@@ -793,7 +835,7 @@ describe("nsb-shell", () => {
       ?.dispatchEvent(new CustomEvent("nsb-open-terminal", { detail: { name: "claude-a" }, bubbles: true, composed: true }));
     await vi.waitFor(() => expect(el.view).toBe("workspace"));
     expect(boot.attached).toEqual([
-      { sandbox: "claude-a", agent: "claude", model: "opus-4", project: "/p/app", branch: "nanosb/a3f9c1" }
+      { sandbox: "claude-a", agent: "claude", model: "opus-4", project: "/p/app", branch: "nanosb/a3f9c1", project_id: null, folders: [] }
     ]);
     el.remove();
   });
@@ -815,6 +857,8 @@ describe("nsb-shell", () => {
           display_name: null,
           model: null,
           project: null,
+          project_id: null,
+          folders: [],
           branch: null,
           mode: "Interactive",
           status: { kind: "Connected" }

@@ -6,6 +6,8 @@ use SandboxRowState as S;
 
 fn row(state: S, run: Option<u64>) -> SandboxRow {
     SandboxRow {
+        project_id: None,
+        folders: Vec::new(),
         name: "web".into(),
         image: "img".into(),
         agent: None,

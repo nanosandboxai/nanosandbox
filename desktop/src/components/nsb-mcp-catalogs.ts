@@ -97,18 +97,18 @@ export class NsbMcpCatalogs extends LitElement {
         gap: 2px;
       }
       .nm {
-        font-size: 12.5px;
+        font-size: var(--fs-sm);
         color: var(--text);
       }
       .u {
-        font: 11px var(--mono);
+        font: var(--fs-xs) var(--mono);
         color: var(--text-muted);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       .c {
-        font-size: 11.5px;
+        font-size: var(--fs-xs);
         color: var(--text-muted);
       }
       .c.err {
@@ -117,7 +117,7 @@ export class NsbMcpCatalogs extends LitElement {
       .blank {
         padding: 24px 0;
         text-align: center;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
       }
       .loading {

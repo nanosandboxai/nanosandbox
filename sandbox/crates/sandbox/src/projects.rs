@@ -7,6 +7,7 @@
 //! (start empty).
 
 use chrono::{DateTime, Utc};
+use nanosb_platform::path::simplify;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -114,12 +115,16 @@ impl ProjectRegistry {
 
     /// Remove a project from the registry by path.
     ///
-    /// The path is canonicalized before matching. Returns `true` if an entry
+    /// The path is canonicalized before matching. A folder that is gone can't
+    /// be, so its path also matches without the `\\?\` that Windows'
+    /// `canonicalize` put before the stored one. Returns `true` if an entry
     /// was removed, `false` if no matching entry was found.
     pub fn forget(&mut self, path: &Path) -> bool {
-        let canonical = Self::canonicalize(path);
-        let key = canonical.to_string_lossy().to_string();
-        let removed = self.entries.remove(&key).is_some();
+        let canonical = simplify(&Self::canonicalize(path));
+        let before = self.entries.len();
+        self.entries
+            .retain(|key, _| simplify(Path::new(key)) != canonical);
+        let removed = self.entries.len() != before;
         if removed {
             let _ = self.save();
         }
@@ -207,6 +212,19 @@ mod tests {
         let removed = reg.forget(Path::new("/tmp"));
         assert!(removed, "forget should return true");
         assert!(reg.list().is_empty(), "list should be empty after forget");
+    }
+
+    #[test]
+    fn a_project_whose_folder_is_gone_is_forgotten() {
+        let (mut reg, tmp) = registry_with_temp();
+        let root = simplify(&tmp.path().canonicalize().unwrap());
+        let gone = root.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        reg.register(&gone);
+        reg.register(&root);
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(reg.forget(&gone));
+        assert_eq!(reg.list().len(), 1);
     }
 
     #[test]

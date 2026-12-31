@@ -49,6 +49,7 @@ const ENV: SandboxEnv = {
   picks: { picked: ["e2"], excluded: [] },
   env_file: null,
   env_file_error: null,
+  own: [],
   pending: false,
   managed: true,
   changed_since_start: false,

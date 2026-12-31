@@ -237,8 +237,41 @@ pub fn details(sandboxes_root: &std::path::Path, name: &str) -> Result<SandboxDe
             .filter(|w| !w.is_empty())
             .map(str::to_string),
         ports,
+        volumes: volume_lines(sandboxes_root, &v),
         home,
     })
+}
+
+/// [`SandboxDetails::volumes`] of the saved config `v`: a shared volume and one
+/// of the app's volumes by its name, a folder by its path.
+fn volume_lines(sandboxes_root: &std::path::Path, v: &serde_json::Value) -> Vec<String> {
+    let app = sandboxes_root.parent().unwrap_or(sandboxes_root);
+    let text = |m: &serde_json::Value, key: &str| {
+        m.get(key)
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+    };
+    let workdir = text(v, "workdir");
+    let mounts = v.get("mounts").and_then(|m| m.as_array());
+    mounts
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let guest = text(m, "container_path")?;
+            if let Some(name) = text(m, "volume") {
+                return Some(format!("{name} → {guest}"));
+            }
+            let host = text(m, "host_path")?;
+            let path = std::path::Path::new(&host);
+            if path.starts_with(app.join("volumes")) {
+                let name = path.file_stem()?.to_string_lossy();
+                return Some(format!("{name} → {guest}"));
+            }
+            let own = path.starts_with(app) || workdir.as_deref() == Some(guest.as_str());
+            (!own).then(|| format!("{host} → {guest}"))
+        })
+        .collect()
 }
 
 /// The Sandboxes drawer's details of `name` (limits, workdir, ports) from
@@ -986,6 +1019,7 @@ fn scan_projects(
     let mut projects = ws.known_projects();
     projects.extend(label.map(std::path::PathBuf::from));
     projects.extend(read_recent_projects(&desktop_dir(&home).join(RECENT_FILE)));
+    projects.extend(crate::project_list::cloned_from(&home));
     projects
 }
 
@@ -1089,7 +1123,7 @@ pub fn view_visibility(
     view: String,
     focused: bool,
 ) {
-    watchers.set_visibility(view == "sandboxes", focused);
+    watchers.set_visibility(matches!(&*view, "sandboxes" | "overview"), focused);
     // A health ping on window focus.
     if focused {
         monitor.ping();
@@ -1167,10 +1201,38 @@ mod tests {
         assert_eq!(d.timeout_secs, Some(0));
         assert_eq!(d.workdir.as_deref(), Some("/home/developer/examples"));
         assert_eq!(d.ports, vec!["3000 → 3000", "53 → 53/udp"]);
+        assert_eq!(d.volumes, Vec::<String>::new());
         assert!(!format!("{d:?}").contains("SECRET"));
         let none = details(root.path(), "gone").unwrap();
         assert_eq!((none.cpus, none.workdir, none.ports.len()), (None, None, 0));
         assert!(details(root.path(), "../x").is_err());
+    }
+
+    /// Volumes by name and added folders by path; not the project, nor the
+    /// folders the app mounts for itself.
+    #[test]
+    fn details_name_the_volumes() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("sandboxes");
+        let dir = root.join("claude-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mount = |host: std::path::PathBuf, guest: &str| serde_json::json!({"host_path": host, "container_path": guest});
+        let config = serde_json::json!({"workdir": "/work/web", "mounts": [
+            mount(home.path().join("volumes/pg.img"), "/var/lib/postgresql"),
+            {"volume": "shared", "container_path": "/shared"},
+            mount("/data/sets".into(), "/sets"),
+            mount("/code/web".into(), "/work/web"),
+            mount(dir.join("state"), "/home/developer/.claude"),
+        ]});
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        assert_eq!(
+            details(&root, "claude-a").unwrap().volumes,
+            [
+                "pg → /var/lib/postgresql",
+                "shared → /shared",
+                "/data/sets → /sets"
+            ]
+        );
     }
 
     /// Reveal folder only shows the `nanosb.project` label's existing
@@ -1248,6 +1310,8 @@ mod tests {
 
     fn row(name: &str, state: SandboxRowState) -> SandboxRow {
         SandboxRow {
+            project_id: None,
+            folders: Vec::new(),
             name: name.into(),
             image: "img".into(),
             agent: None,

@@ -41,7 +41,7 @@ function withDefaults(value: Json): Settings {
   const d = defaultSettings();
   const v = isObject(value) ? value : {};
   const section = <K extends keyof Settings>(k: K): Settings[K] => ({ ...(d[k] as object), ...(isObject(v[k]) ? v[k] : {}) }) as Settings[K];
-  return { version: 1, defaults: section("defaults"), keys: section("keys"), env: section("env"), secrets: section("secrets"), skills: section("skills"), mcp: section("mcp"), terminal: section("terminal"), appearance: section("appearance"), updates: section("updates"), shortcuts: {} };
+  return { version: 1, defaults: section("defaults"), keys: section("keys"), env: section("env"), secrets: section("secrets"), skills: section("skills"), artifacts: section("artifacts"), mcp: section("mcp"), terminal: section("terminal"), appearance: section("appearance"), updates: section("updates"), shortcuts: {} };
 }
 
 /** settings_store.rs `valid_binding`: modifiers in order, then one key code. */
@@ -160,13 +160,13 @@ export class SettingsStub {
   private entries: StubEntry[] = storeEntries();
   private nextEntry = 1;
   /** Each sandbox's picks (sandbox_picks_set), and whether they changed since it was created. */
-  private sandboxEnv = new Map<string, { picks: EntryPicks; pending: boolean; envFile?: string | null }>([
+  private sandboxEnv = new Map<string, { picks: EntryPicks; pending: boolean; envFile?: string | null; own?: string[] }>([
     ["claude-a3f9c1", { picks: { picked: [], excluded: [] }, pending: false }]
   ]);
 
   /** A sandbox the stub created starts with the New sandbox sheet's picks and env file. */
-  seedSandboxEnv(name: string, picks: EntryPicks, envFile: string | null = null): void {
-    this.sandboxEnv.set(name, { picks, pending: false, envFile });
+  seedSandboxEnv(name: string, picks: EntryPicks, envFile: string | null = null, own: string[] = []): void {
+    this.sandboxEnv.set(name, { picks, pending: false, envFile, own });
   }
 
   private usedBy(id: string): string[] {
@@ -223,6 +223,7 @@ export class SettingsStub {
       picks: mine.picks,
       env_file: mine.envFile ?? null,
       env_file_error: null,
+      own: mine.own ?? [],
       pending: mine.pending,
       managed: true,
       changed_since_start: false,

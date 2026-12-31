@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ago, countsLine, totalsText } from "../src/components/nsb-branch-changes";
 import { commitFirstLabel, prButton, prLead } from "../src/components/nsb-pr-dialog";
-import { projectName, setupHelp } from "../src/new-agent";
+import { projectName } from "../src/projects";
 import type { PrInfo } from "../src/ipc/bindings/PrInfo";
 
 const info = (over: Partial<PrInfo> = {}): PrInfo => ({
@@ -50,7 +50,7 @@ describe("create pr", () => {
   it("the_button_and_lead_follow_whether_gh_can_open_it", () => {
     expect(prButton(null)).toBe("Create PR");
     expect(prButton(info())).toBe("Create PR");
-    expect(prButton(info({ gh: false }))).toBe("Push and open on GitHub");
+    expect(prButton(info({ gh: false }))).toBe("Push and open");
     expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh. git pushes with your own credentials.");
     expect(prLead(info({ gh_account: "jan" }))).toContain("gh opens it as jan.");
     // A changed address is not named before the ticks show it.
@@ -64,7 +64,6 @@ describe("create pr", () => {
 describe("project setup", () => {
   it("names_the_project_by_its_folder", () => {
     expect(projectName("/Users/me/devdone-labs/nanosandbox/")).toBe("nanosandbox");
-    expect(projectName("~/cloud")).toBe("cloud");
-    expect(setupHelp("cloud")).toBe("Skills, MCP servers, secrets and variables start as in your last sandbox in cloud.");
+    expect(projectName("~/webshop")).toBe("webshop");
   });
 });

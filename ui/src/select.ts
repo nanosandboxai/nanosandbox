@@ -116,13 +116,13 @@ export class NsbSelect extends FormElement {
         display: flex;
         align-items: center;
         gap: 6px;
-        height: 28px;
-        padding: 0 10px;
+        height: var(--_h);
+        padding: 0 14px;
         border: 1px solid var(--_border);
-        border-radius: var(--_r-sm);
+        border-radius: var(--_r-md);
         background: var(--_bg-input);
         color: var(--_text);
-        font: 12px/1 var(--_sans);
+        font: var(--_fs-md)/1.2 var(--_sans);
         cursor: pointer;
         outline: none;
         user-select: none;
@@ -140,7 +140,7 @@ export class NsbSelect extends FormElement {
       .trigger:focus-visible,
       :host([data-state="focus"]) .trigger {
         border-color: var(--_border-focus);
-        box-shadow: 0 0 0 3px rgba(var(--_accent-rgb), 0.14);
+        box-shadow: none;
       }
       :host([error]:not([error=""])) .trigger {
         border-color: rgba(var(--_err-rgb), 0.6);
@@ -151,9 +151,9 @@ export class NsbSelect extends FormElement {
         pointer-events: none;
       }
       :host([size="sm"]) .trigger {
-        height: 22px;
-        padding: 0 8px;
-        font-size: 11.5px;
+        height: var(--_h-sm);
+        padding: 0 10px 0 12px;
+        font-size: var(--_fs-sm);
       }
       ::slotted(svg),
       .chev {
@@ -180,7 +180,7 @@ export class NsbSelect extends FormElement {
         color: var(--_text-muted);
       }
       :host([mono]) .val {
-        font: 11.5px/1 var(--_mono);
+        font: var(--_fs-sm)/1.2 var(--_mono);
       }
       .list {
         min-width: 100%;
@@ -206,7 +206,7 @@ export class NsbSelect extends FormElement {
         padding: 6px 8px 3px;
         margin: 4px -4px 0;
         border-top: 1px solid var(--_border-subtle);
-        font-size: 11px;
+        font-size: var(--_fs-xs);
         color: var(--_text-muted);
       }
     `

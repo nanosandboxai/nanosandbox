@@ -29,6 +29,7 @@ nanosb-commands = { path = "../../crates/commands" }
 # OAuth sign-in for MCP servers and the proxy sandboxes reach them through
 # (`mcp_broker.rs`); no Tauri, no FFI. Its async parts run on Tauri's tokio.
 nanosb-mcp-broker = { path = "../../crates/mcp-broker" }
+nanosb-registry-logins = { path = "../../crates/registry-logins" }
 # Every OS call on Windows (named pipes, process control, file locks and
 # replacement, the home folder) goes through the platform crate.
 nanosb-platform = { path = "../../crates/platform" }
@@ -88,8 +89,8 @@ nanosb-win-setup = { path = "../../windows/crates/nanosb-win-setup" }
 # Already in the tree through tao. The quit check (`quit::watch_terminate`)
 # adds `applicationShouldTerminate:` to the app delegate.
 objc2 = "=0.6.4"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSScreen", "NSMenu", "NSApplication"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSGraphics", "NSResponder", "NSScreen", "NSMenu", "NSApplication"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSGeometry"] }
 
 [dev-dependencies]
 tempfile = "3"

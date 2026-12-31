@@ -755,11 +755,12 @@ mod tests {
         };
         let there = tempfile::tempdir().unwrap();
         let there = there.path();
-        for noted in [None, Some(own(5))] {
+        // (Named: two of them in one millisecond would have the same id.)
+        for (name, noted) in [("a", None), ("b", Some(own(5)))] {
             if let Some(noted) = noted {
                 noted.write(&sb).unwrap();
             }
-            let info = store.create(&sb, "box", None, None).unwrap();
+            let info = store.create(&sb, "box", None, Some(name.into())).unwrap();
             own(9).write(there).unwrap();
             store.materialize(&info.id, "box", there).unwrap();
             assert_eq!(OwnDisk::read(there), noted);
@@ -767,9 +768,9 @@ mod tests {
         // The copy is another file, and it is noted of that one; what is noted of a disk that
         // is no longer there is not.
         let id = nanosb_platform::fs::lasting_id(&sb.join(DISK));
-        for (file, noted) in [(id, Some(own(7))), (Some(([1; 16], None)), None)] {
+        for (name, file, noted) in [("c", id, Some(own(7))), ("d", Some(([1; 16], None)), None)] {
             OwnDisk { file, ..own(7) }.write(&sb).unwrap();
-            let info = store.create(&sb, "box", None, None).unwrap();
+            let info = store.create(&sb, "box", None, Some(name.into())).unwrap();
             store.materialize(&info.id, "box", there).unwrap();
             assert_eq!(OwnDisk::read(there), noted);
         }

@@ -157,7 +157,7 @@ function foundations(): TemplateResult {
     </div>
     <div class="g-cols">
       <div class="g-spec">
-        <header><h3>Type scale</h3><p>Inter for UI, JetBrains Mono for ids, paths and keys.</p></header>
+        <header><h3>Type scale</h3><p>Space Grotesk for UI, JetBrains Mono for ids, paths and keys.</p></header>
         <div class="g-body">
           ${TYPE.map(
             ([name, sample, spec]) => html`<div class="g-type">

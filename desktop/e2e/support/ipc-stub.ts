@@ -3,7 +3,7 @@
 // outside src/, is bundled by e2e/support/global-setup.ts and injected with
 // `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
 // `window.__TAURI_INTERNALS__` before the app boots. Screens:
-// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|skills|mcp|import (plus a
+// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|artifacts|skills|mcp|import (plus a
 // drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
 // fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -33,6 +33,7 @@ import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
 import type { AgentOption } from "../../src/ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
+import type { OwnVar } from "../../src/ipc/bindings/OwnVar";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
@@ -47,6 +48,7 @@ import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { DISK_SAVED, SettingsStub } from "./stub-settings";
 import { McpStub } from "./stub-mcp";
+import { ArtifactsStub } from "./stub-artifacts";
 import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
@@ -100,6 +102,8 @@ declare global {
     __NSB_HOME_ANSWERS__?: (HomeChoice | null)[];
     /** `agent_create` requests, in order (the sheet's picks: ids, never a value). */
     __NSB_CREATE_REQS__?: NewAgentReq[];
+    /** The variables only for the sandbox that came with each of them. */
+    __NSB_CREATE_OWN__?: OwnVar[][];
     /**
      * An interactive agent pane's `pty_open` names its agent (`PtyHandle.agent`)
      * and the agent starts slowly: "Starting background server..." at once,
@@ -154,7 +158,7 @@ declare global {
     __NSB_SB_DRAWER_WIDTHS__?: number[];
     /** `pane_pr_create` requests, in order. */
     __NSB_PR_CREATES__?: PrRequest[];
-    /** `pane_pr_info` says gh is not installed (Create is Push and open on GitHub). */
+    /** `pane_pr_info` says gh is not installed (Create is Push and open). */
     __NSB_NO_GH__?: boolean;
     /** Every byte sent to a terminal (`pty_input`), in order. */
     __NSB_PTY_INPUT__?: number[];
@@ -216,6 +220,7 @@ export type StubScreen =
   | "secrets"
   | "env"
   | "settings"
+  | "artifacts"
   | "skills"
   | "mcp"
   | "import";
@@ -239,6 +244,7 @@ const SCREENS: readonly StubScreen[] = [
   "secrets",
   "env",
   "settings",
+  "artifacts",
   "skills",
   "mcp",
   "import"
@@ -294,17 +300,17 @@ function allSandboxes(now: number): SandboxRow[] {
       agent: "claude",
       model: "opus-4",
       state: "running",
-      project: PROJECT,
+      project_id: null, folders: [], project: PROJECT,
       branch: "nanosb/a3f9c1",
       started_at_ms: ago(14 * 60_000),
       // As the core reads them (the drawer's folded Labels).
       labels: { "nanosb.agent": "claude", "nanosb.model": "opus-4", "nanosb.project": PROJECT, "nanosb.branch": "nanosb/a3f9c1" }
     },
-    { ...base, name: "codex-7be210", image: "ghcr.io/nanosandboxai/codex:latest", agent: "codex", model: "gpt-5", state: "running", project: PROJECT, branch: "nanosb/7be210", started_at_ms: ago(9 * 60_000) },
-    { ...base, name: "goose-c41d08", image: "ghcr.io/nanosandboxai/goose:1.12", agent: "goose", model: "sonnet", state: "starting", project: PROJECT, branch: "nanosb/c41d08", started_at_ms: ago(2_000) },
-    { ...base, name: "opencode-91aa4e", image: "ghcr.io/nanosandboxai/opencode:latest", agent: "opencode", model: null, state: "stopped", exit_code: 0, project: PROJECT, started_at_ms: ago(30 * 60_000) },
-    { ...base, name: "web-preview", image: "node:22-alpine", agent: null, model: null, state: "running", ports: ["3000→3000"], started_at_ms: ago(2 * 3_600_000) },
-    { ...base, name: "pg-test", image: "postgres:17", agent: null, model: null, state: "running", ports: ["5432→5432"], started_at_ms: ago(2 * 3_600_000) }
+    { ...base, name: "codex-7be210", image: "ghcr.io/nanosandboxai/codex:latest", agent: "codex", model: "gpt-5", state: "running", project_id: null, folders: [], project: PROJECT, branch: "nanosb/7be210", started_at_ms: ago(9 * 60_000) },
+    { ...base, name: "goose-c41d08", image: "ghcr.io/nanosandboxai/goose:1.12", agent: "goose", model: "sonnet", state: "starting", project_id: null, folders: [], project: PROJECT, branch: "nanosb/c41d08", started_at_ms: ago(2_000) },
+    { ...base, name: "opencode-91aa4e", image: "ghcr.io/nanosandboxai/opencode:latest", agent: "opencode", model: null, state: "stopped", exit_code: 0, project_id: null, folders: [], project: PROJECT, started_at_ms: ago(30 * 60_000) },
+    { ...base, name: "web-preview", image: "node:22-alpine", agent: null, model: null, state: "running", ports: ["3000→3000"], project_id: null, folders: [], started_at_ms: ago(2 * 3_600_000) },
+    { ...base, name: "pg-test", image: "postgres:17", agent: null, model: null, state: "running", ports: ["5432→5432"], project_id: null, folders: [], started_at_ms: ago(2 * 3_600_000) }
   ];
 }
 
@@ -333,7 +339,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     agent: null,
     display_name: null,
     model: null,
-    project: PROJECT,
+    project_id: null, folders: [], project: PROJECT,
     branch: null,
     folder: false,
     mode: "Interactive",
@@ -814,12 +820,12 @@ function agentWrites(path: string, text: string): void {
 const HOUR = 3_600_000;
 
 /**
- * `project_status`: a folder with no git repository (`…/notes`, the Folder
- * mode test), the home folder, a sandbox's clone and a file refused with
+ * `project_status`: a folder with no git repository (`…/notes` and
+ * `…/docs-site`), the home folder, a sandbox's clone and a file refused with
  * the core's Project messages, else a clean repository.
  */
 function projectStatus(project: string): string {
-  if (project.endsWith("/notes")) return "no git";
+  if (/\/(notes|docs-site)$/.test(project)) return "no git";
   if (project === "/Users/me" || project === "~") throw { code: "Conflict", message: "Choose a project folder inside your home folder, not the home folder itself" } satisfies ApiError;
   if (project.includes("/.nanosandbox/clones/")) throw { code: "Conflict", message: "This folder is a sandbox's working copy — choose the original project" } satisfies ApiError;
   if (project.endsWith("/README.md")) throw { code: "NotFound", message: "No folder at this path" } satisfies ApiError;
@@ -829,8 +835,8 @@ function projectStatus(project: string): string {
 function recentEntries(now: number): RecentProjectEntry[] {
   return [
     { path: PROJECT, last_used_ms: now - 2 * HOUR },
-    { path: "~/devdone-labs/cloud", last_used_ms: now - 26 * HOUR },
-    { path: "~/devdone-labs/nanosandbox-shim", last_used_ms: now - 74 * HOUR }
+    { path: "~/devdone-labs/webshop", last_used_ms: now - 26 * HOUR },
+    { path: "~/devdone-labs/docs-site", last_used_ms: now - 74 * HOUR }
   ];
 }
 
@@ -857,37 +863,6 @@ const CATALOG: AgentOption[] = [
   option("goose", "Goose", "openrouter", ["ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], []),
   option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])
 ].map((a) => (a.name === "goose" || a.name === "opencode" ? { ...a, providers: a.providers.map((p) => ({ ...p, configured: false })) } : a));
-
-/** The stub's home directory, for `~` expansion. */
-const STUB_HOME = "/Users/me";
-
-/** Mirror of `NewAgentReq::to_add_command` (the stub has no Rust): a value with spaces has no line. */
-function addCommand(r: NewAgentReq): string {
-  if (r.project !== null && r.project_mode === "folder") {
-    throw { code: "Conflict", message: "Can't be expressed as a single /add line: /add always works in a git clone of the project" } satisfies ApiError;
-  }
-  const parts = ["/add", r.agent];
-  const flag = (field: string, name: string, v: string | number | null) => {
-    if (v === null) return;
-    if (/\s/.test(String(v))) {
-      throw { code: "Conflict", message: `Can't be expressed as a single /add line: ${field} contains spaces` } satisfies ApiError;
-    }
-    parts.push(name, String(v));
-  };
-  flag("image", "--image", r.image);
-  flag("tag", "--tag", r.tag);
-  flag("model", "--model", r.model);
-  flag("project", "--project", r.project?.startsWith("~/") ? `${STUB_HOME}${r.project.slice(1)}` : r.project);
-  flag("branch", "--branch", r.branch);
-  flag("name", "--name", r.name);
-  flag("timeout", "--timeout", r.timeout_secs);
-  flag("permissions", "--permissions", r.permissions);
-  flag("env file", "--env-file", r.env_file);
-  for (const k of r.use_env) flag("secret", "--use-env", k);
-  if (r.run_as_root) parts.push("--run-as-root");
-  if (r.headless_prompt !== null) parts.push("--headless", "-p", r.headless_prompt);
-  return parts.join(" ");
-}
 
 /** A few `/help` entries, enough for the sketch's `/k`. */
 const HELP: [string, string][] = [
@@ -965,7 +940,7 @@ function stubDrawerWidth(set?: number): number {
 /** Session key standing in for workspace.json's `sandboxes_drawer_width`. */
 const SB_DRAWER_WIDTH_KEY = "nsb-stub.sandboxes_drawer_width";
 
-/** The Sandboxes drawer width the stub has saved (440 by default); with `set`, save it clamped to 420–720 as the core does. */
+/** The Sandboxes drawer width the stub has saved (480 by default); with `set`, save it clamped to 420–720 as the core does. */
 function stubSandboxesDrawerWidth(set?: number): number {
   if (set !== undefined) {
     const width = Math.min(720, Math.max(420, Math.round(set)));
@@ -974,7 +949,7 @@ function stubSandboxesDrawerWidth(set?: number): number {
     return width;
   }
   const saved = Number(window.sessionStorage.getItem(SB_DRAWER_WIDTH_KEY));
-  return saved > 0 ? saved : 440;
+  return saved > 0 ? saved : 480;
 }
 
 class StubBackend {
@@ -986,6 +961,7 @@ class StubBackend {
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
+  private readonly artifacts = new ArtifactsStub();
   private readonly skills = new SkillsStub();
   private readonly mcp = new McpStub();
   private readonly updates = new UpdateStub(BOOTSTRAP.runtime.app_version);
@@ -1030,7 +1006,7 @@ class StubBackend {
     (window.__NSB_CREATE_REQS__ ??= []).push(req);
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
-    this.settings.seedSandboxEnv(name, req.picks, req.env_file);
+    this.settings.seedSandboxEnv(name, req.picks, req.env_file, req.own_env);
     const interactive = req.headless_prompt === null;
     const folder = req.project !== null && req.project_mode === "folder";
     const ids = createStepIds(req.project !== null && !folder, interactive);
@@ -1101,6 +1077,17 @@ class StubBackend {
     const used = req.project !== null ? window.__NSB_HOME__ : undefined;
     const inUse = used?.by != null;
     const answer: CreateCheck = { errors, notes, credentials };
+    // `extra_volumes::problems`, as far as the tests go.
+    for (const v of req.extra_volumes) {
+      const why = /^(\/[^/]+)+$/.test(v.path) ? (v.path === "/etc" ? "The sandbox needs its own /etc. Type another path, such as /data." : "") : "Type a full path such as /data.";
+      if (why) errors.push({ field: "volumes", message: `${v.name}: ${why}` });
+    }
+    if (req.agent === "custom") return answer;
+    if (!used && req.project !== null) {
+      const typed = (req.home_name ?? "").trim();
+      if (typed === "scratch") errors.push({ field: "home", message: "Another volume has this name." });
+      answer.new_home = typed === "" ? "nanosandbox-2" : typed === "scratch" ? "scratch-2" : typed;
+    }
     if (used) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
     return answer;
   }
@@ -1753,18 +1740,17 @@ class StubBackend {
         return stubConfirm(args.action as ConfirmAction);
       case "agents_catalog":
         return CATALOG;
-      case "agent_add_command":
-        return addCommand(args.req as NewAgentReq);
       case "agent_create":
+        (window.__NSB_CREATE_OWN__ ??= []).push(args.own as OwnVar[]);
         return this.create(args.req as NewAgentReq);
       case "recent_projects":
         return recentEntries(Date.now());
       case "project_status":
         return projectStatus(String(args.project));
       case "project_setup_get":
-        // ~/devdone-labs/cloud's last sandbox used sql-conventions and left out the default release-notes.
-        return args.project === "~/devdone-labs/cloud"
-          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, saved_ms: 0 }
+        // Web shop's last sandbox worked in one of its folders, used sql-conventions and left out the default release-notes.
+        return args.project === "web-shop"
+          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
           : null;
       case "agent_check":
         return this.check(args.req as NewAgentReq);
@@ -1789,6 +1775,8 @@ class StubBackend {
         }
         const setting = this.settings.handle(cmd, args);
         if (setting !== undefined) return setting;
+        const artifact = this.artifacts.handle(cmd, args);
+        if (artifact !== undefined) return artifact;
         const skill = this.skills.handle(cmd, args);
         if (skill !== undefined) return skill;
         const mcp = this.mcp.handle(cmd, args);
@@ -1830,17 +1818,19 @@ export function installStub(value: string): StubScreen | null {
 }
 
 /** Put the mounted shell into the sketch screen's state. */
-export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
+export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab | null = null): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
   if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old" || screen === "vol-unshared") shell.view = "volumes";
   if (screen === "img" || screen === "img-pull" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "env") shell.view = "environment";
   if (screen === "settings") shell.view = "settings";
+  if (screen === "artifacts") shell.view = "artifacts";
   if (screen === "skills") shell.view = "skills";
   if (screen === "mcp") shell.view = "mcp";
   await shell.updateComplete;
-  if (screen === "sb") {
+  // The panel lies over the table, so it opens only where a tab is asked for.
+  if (screen === "sb" && tab !== null) {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
     if (table) {
       table.selected = "claude-a3f9c1";

@@ -5,7 +5,7 @@ import { AnchoredPopover } from "./internal/popover";
 import { tokens } from "./internal/styles";
 
 /** Hover delay before a tooltip shows (keyboard focus shows it at once). */
-export const TOOLTIP_DELAY_MS = 400;
+export const TOOLTIP_DELAY_MS = 250;
 
 const FOCUS_VISIBLE = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:focus-visible)");
 
@@ -19,7 +19,7 @@ const TOP_LAYER = typeof HTMLElement !== "undefined" && "showPopover" in HTMLEle
 
 /**
  * `<nsb-tooltip text="New sandbox" kbd="⌘N"><nsb-icon-button …></nsb-tooltip>`:
- * a label (and shortcut) for the slotted element. Shows after 400 ms of
+ * a label (and shortcut) for the slotted element. Shows after 250 ms of
  * hover and at once on keyboard focus (:focus-visible); hides on leave, blur, press, scroll
  * and Esc. Elevated dark in both themes, above the element (below when there
  * is no room), in the top layer. The element gets `aria-describedby`
@@ -95,13 +95,13 @@ export class NsbTooltip extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        padding: 4px 8px;
+        padding: 4px 9px;
         border: 0;
         border-radius: var(--_r-sm);
         background: var(--tooltip-bg, #2a2634);
         color: var(--tooltip-fg, #f0eded);
         box-shadow: var(--_shadow-2);
-        font: 400 11.5px/1.4 var(--_sans);
+        font: 500 var(--_fs-xs)/1.4 var(--_sans);
         white-space: nowrap;
         pointer-events: none;
         opacity: 0;
@@ -133,7 +133,7 @@ export class NsbTooltip extends LitElement {
         padding: 0 5px;
         border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
         border-radius: var(--_r-xs);
-        font: 11px/16px var(--_mono);
+        font: var(--_fs-xs)/16px var(--_mono);
         opacity: 0.7;
       }
     `
@@ -218,7 +218,7 @@ export class NsbTooltip extends LitElement {
   }
 
   /** Point the slotted element's aria-describedby at the hidden text. */
-  private link(): void {
+  protected link(): void {
     const a = this.anchor;
     if (!a) return;
     const ids = (a.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);

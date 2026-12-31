@@ -20,7 +20,7 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/disclosure";
 import { noPending, type SectionPending } from "../panel-changes";
 import "@nanosandbox/ui/dialog";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, kitIcon } from "./icons";
 import "./nsb-mcp-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
 
@@ -128,9 +128,9 @@ export class NsbSandboxMcp extends LitElement {
         align-items: center;
         gap: 6px;
         padding: 6px 6px 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--accent-rgb), 0.08);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-subtle);
       }
       .bar span {
@@ -142,20 +142,18 @@ export class NsbSandboxMcp extends LitElement {
       }
       .note {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--text-muted);
         overflow-wrap: anywhere;
       }
       h4 {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 600;
         color: var(--text-subtle);
       }
       .cap {
-        font-size: 10.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
+        font-size: var(--fs-micro);
         color: var(--text-muted);
         font-weight: 600;
       }
@@ -166,7 +164,7 @@ export class NsbSandboxMcp extends LitElement {
         min-height: 26px;
       }
       .head .n {
-        font: 11px var(--mono);
+        font: var(--fs-xs) var(--mono);
         color: var(--text-muted);
       }
       .ro {
@@ -176,7 +174,7 @@ export class NsbSandboxMcp extends LitElement {
       .ro div {
         padding: 5px 0;
         border-top: 1px solid var(--border-subtle);
-        font: 12px var(--mono);
+        font: var(--fs-sm) var(--mono);
         color: var(--text-subtle);
       }
       .ro div:first-child {
@@ -185,10 +183,10 @@ export class NsbSandboxMcp extends LitElement {
       .error {
         margin-top: 8px;
         padding: 6px 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         background: rgba(var(--err-rgb), 0.1);
         color: var(--err);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         overflow-wrap: anywhere;
       }
     `
@@ -415,7 +413,7 @@ export class NsbSandboxMcp extends LitElement {
   render() {
     if (this.loadError) {
       return this.variant === "panel"
-        ? html`<nsb-disclosure heading="MCP servers" persist="panel.mcp"><p class="note">${this.loadError}</p></nsb-disclosure>`
+        ? html`<nsb-disclosure quiet heading="MCP servers" persist="panel.mcp">${kitIcon("plug", "icon")}<p class="note">${this.loadError}</p></nsb-disclosure>`
         : html`<p class="note">${this.loadError}</p>`;
     }
     const view = this.view;

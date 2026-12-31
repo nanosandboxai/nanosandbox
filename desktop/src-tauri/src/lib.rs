@@ -6,6 +6,7 @@
 pub mod acting;
 pub mod activity;
 pub mod agents;
+pub mod artifact_store;
 pub mod backoff;
 pub mod branch_changes;
 pub mod bundled;
@@ -17,6 +18,8 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod extra_volumes;
+pub mod file_history;
 pub mod file_view;
 pub mod files_watch;
 pub mod folder_changes;
@@ -24,6 +27,7 @@ pub mod folder_first;
 pub mod folder_git;
 pub mod force_stop;
 pub mod fsio;
+pub mod git_project;
 pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
@@ -41,6 +45,7 @@ pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
 pub mod preflight;
+pub mod project_list;
 pub mod project_setup;
 pub mod pty_bridge;
 pub mod pull_request;
@@ -48,13 +53,17 @@ pub mod pushed;
 pub mod quit;
 pub mod recent;
 pub mod reconcile;
+pub mod registry_logins;
 pub mod remove;
+pub mod repo_list;
+pub mod repo_look;
 pub mod repos;
 pub mod restart;
 pub mod resume;
 pub mod review;
 pub mod runtime_mgr;
 pub mod runtime_sup;
+pub mod sandbox_artifacts;
 pub mod sandbox_mcp;
 pub mod sandbox_skills;
 pub mod save_out;
@@ -63,6 +72,7 @@ pub mod sessions;
 pub mod sessions_watch;
 pub mod settings_store;
 pub mod skill_store;
+pub mod sources;
 pub mod start_env;
 pub mod startup;
 pub mod stopped;
@@ -72,6 +82,7 @@ pub mod store;
 mod test_links;
 pub mod timing;
 pub mod tools;
+pub mod uncategorized;
 pub mod updater;
 pub mod validation;
 pub mod vault;
@@ -140,6 +151,7 @@ pub fn run() {
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
+        .manage(commands::project::Copies::default())
         .manage(commands::mcp_auth::McpBroker::default())
         .manage(commands::mcp::McpChecks::default())
         .manage(commands::workflow::Discards::default())
@@ -151,6 +163,9 @@ pub fn run() {
         // `plugins.updater.pubkey` is only there because the plugin needs one.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            // First, as Tauri does with the windows it makes from the config.
+            #[cfg(target_os = "macos")]
+            window_menu::create_window(app.handle())?;
             // The desktop owns the runtime's lifecycle: install the bundled
             // runtime into its version folder, start the helper, supervise
             // it (runtime_sup). An explicit NANOSB_RUNTIME_DIR is used as is.
@@ -254,6 +269,8 @@ pub fn run() {
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_open,
             commands::branch::pane_file_view,
+            commands::branch::pane_file_history,
+            commands::branch::pane_file_commit,
             commands::branch::pane_file_open,
             commands::branch::pane_file_save,
             commands::branch::pane_commit,
@@ -269,7 +286,6 @@ pub fn run() {
             commands::agents::agents_catalog,
             commands::agents::agent_create,
             commands::agents::pane_retry,
-            commands::agents::agent_add_command,
             commands::agents::env_keys,
             commands::agents::recent_projects,
             commands::agents::project_status,
@@ -287,7 +303,6 @@ pub fn run() {
             commands::fs::fs_list,
             commands::fs::fs_read,
             commands::fs::fs_upload,
-            commands::ws_upload::fs_upload_workspace,
             commands::snapshots::snapshot_list,
             commands::snapshots::snapshot_create,
             commands::snapshots::snapshot_restore,
@@ -312,6 +327,9 @@ pub fn run() {
             commands::images::image_pull_cancel,
             commands::images::image_remove,
             commands::images::image_prune,
+            commands::images::registry_logins,
+            commands::images::registry_login_save,
+            commands::images::registry_login_remove,
             commands::settings::settings_snapshot,
             commands::settings::settings_reveal,
             commands::settings::storage_summary,
@@ -326,6 +344,17 @@ pub fn run() {
             commands::skills::skills_list,
             commands::skills::skill_get,
             commands::skills::skill_save,
+            commands::artifacts::artifacts_list,
+            commands::artifacts::artifacts_check,
+            commands::artifacts::artifacts_add,
+            commands::artifacts::artifact_save,
+            commands::artifacts::artifact_delete,
+            commands::artifacts::artifact_export,
+            commands::artifacts::sandbox_artifacts,
+            commands::artifacts::sandbox_artifacts_put,
+            commands::artifacts::sandbox_artifact_update,
+            commands::artifacts::sandbox_artifact_remove,
+            commands::artifacts::sandbox_artifact_keep,
             commands::skills::skill_delete,
             commands::skills::skill_usage,
             commands::skills::skill_set_default,
@@ -385,6 +414,16 @@ pub fn run() {
             commands::project::project_current,
             commands::project::project_select,
             commands::project::project_pills,
+            commands::project::projects_list,
+            commands::project::project_add,
+            commands::project::project_save,
+            commands::project::project_folder_look,
+            commands::project::project_copy,
+            commands::project::project_copy_cancel,
+            commands::project::project_repositories,
+            commands::project::project_repository_look,
+            commands::project::project_forget,
+            commands::project::project_reveal,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

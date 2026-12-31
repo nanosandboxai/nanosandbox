@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { openScreen, restartFromPanel } from "./support/app";
 
 /** The sandbox of the pane whose xterm has the keyboard focus, or null. */
 function focusedPane(page: Page): Promise<string | null> {
@@ -232,9 +232,9 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
   await page.keyboard.press("Home");
   await expect(split).toHaveAttribute("aria-valuenow", "260");
   const bar = ws.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" });
-  for (const name of ["Diff", "Upload", "Env"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
-  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(3);
-  // At 300 px the labels come back and the three buttons still fit the bar.
+  for (const name of ["Diff", "Env"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(2);
+  // At 300 px the labels come back and the buttons still fit the bar.
   await ws.evaluate((el: HTMLElement & { drawerWidth: number }) => (el.drawerWidth = 300));
   await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(0);
   const fits = async () => {
@@ -243,7 +243,7 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
     return (last?.x ?? 0) + (last?.width ?? 0) <= (box?.x ?? 0) + (box?.width ?? 0);
   };
   expect(await fits()).toBe(true);
-  for (const label of ["Diff", "Upload", "Env"]) {
+  for (const label of ["Diff", "Env"]) {
     const b = bar.getByRole("button", { name: label, exact: true });
     expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   }
@@ -362,8 +362,7 @@ test("stop_never_shows_the_pane_as_failed", async ({ page }) => {
     };
     sample();
   });
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^Stop / }).click();
   await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
   await expect(pane.locator(".ph .chip.state")).toHaveText("Stopping");
   await expect(pane.locator(".ph .chip.state.e")).toHaveCount(0);
@@ -405,8 +404,7 @@ test("restart_reattaches_the_terminal_and_never_shows_failed", async ({ page }) 
     };
     sample();
   });
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   await expect(pane.locator(".ph .chip.state")).toHaveText("Restarting");
   const text = () => pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
   await expect.poll(text).toContain("agent ready");
@@ -453,8 +451,7 @@ test("a_failed_restart_shows_the_failure_not_live", async ({ page }) => {
   // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
   await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   const seen = await recordStates(page, "codex");
-  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   await expect(pane.locator(".ph .chip.state").first()).toHaveText("Restarting");
   await expect(pane.locator(".startup .head")).toHaveText("Failed");
   await expect(pane.locator(".foot nsb-button").first()).toHaveText("Start");
@@ -477,15 +474,13 @@ test("a_restarting_sandbox_takes_no_stop_until_it_runs", async ({ page }) => {
   await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   const drawer = ws.locator("nsb-ws-drawer");
   const more = drawer.getByRole("button", { name: /^More actions for / });
-  await more.click();
-  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await restartFromPanel(page);
   await expect(pane.locator(".ph .chip.state").first()).toHaveText("Restarting");
+  for (const name of ["Restart", "Stop", "Delete"]) await expect(drawer.getByRole("button", { name: `${name} claude-a3f9c1`, exact: true })).toBeDisabled();
   await more.click();
-  for (const name of ["Restart", "Stop", "Kill"]) {
-    const item = page.getByRole("menuitem", { name, exact: true });
-    await expect(item).toHaveAttribute("aria-disabled", "true");
-    await expect(item).toHaveAttribute("title", "claude-a3f9c1 is restarting");
-  }
+  const kill = page.getByRole("menuitem", { name: "Kill", exact: true });
+  await expect(kill).toHaveAttribute("aria-disabled", "true");
+  await expect(kill).toHaveAttribute("title", "claude-a3f9c1 is restarting");
   await page.keyboard.press("Escape");
   await pane.getByRole("button", { name: "More", exact: true }).click();
   await expect(pane.getByRole("menuitem", { name: "Kill" })).toBeDisabled();

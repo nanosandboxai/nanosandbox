@@ -54,7 +54,7 @@ pub fn guest_edit_off(running: bool, paused: bool) -> Option<&'static str> {
     }
 }
 /// Why a file of a sandbox the app is removing is read-only.
-pub const BEING_REMOVED: &str = "This sandbox is being removed.";
+pub const BEING_REMOVED: &str = "This sandbox is being deleted.";
 /// Why a file whose line breaks are not all one kind is read-only: the
 /// editor keeps one kind (LF, or CRLF throughout), so a save would change
 /// the others.
@@ -492,7 +492,7 @@ impl BranchTarget {
 
 impl FilesTarget {
     /// `path` is one of this group's, not of a repository beside it.
-    fn has(&self, path: &str) -> Result<(), ApiError> {
+    pub(crate) fn has(&self, path: &str) -> Result<(), ApiError> {
         let top = path.split_once('/').map(|(top, _)| top);
         match top.is_some_and(|top| self.skip.iter().any(|s| s == top)) {
             true => Err(not_here(path, format!("not one of {}", self.name))),

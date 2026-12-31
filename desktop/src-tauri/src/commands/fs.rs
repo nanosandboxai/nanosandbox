@@ -324,7 +324,7 @@ pub fn plan_upload(host_paths: &[PathBuf], dest: &str) -> Result<UploadPlan, Api
 
 /// Open `path` for reading without following a symlink at its last component.
 #[cfg(unix)]
-fn open_nofollow(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_nofollow(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -335,7 +335,7 @@ fn open_nofollow(path: &Path) -> std::io::Result<File> {
 /// Open `path` for reading without following a link (symlink, junction) at
 /// its last component (`nanosb_platform::fs::open_nofollow`).
 #[cfg(windows)]
-fn open_nofollow(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_nofollow(path: &Path) -> std::io::Result<File> {
     nanosb_platform::fs::open_nofollow(path)
 }
 
@@ -469,24 +469,41 @@ pub(crate) fn spawn_upload(
     sandbox: String,
     plan: UploadPlan,
 ) -> Result<UploadHandle, ApiError> {
+    let sb = client.sandbox(sandbox.clone());
+    progress_thread(
+        app,
+        sandbox,
+        plan.total(),
+        plan.skipped.clone(),
+        move |tell| run_upload(&sb, &plan, tell),
+    )
+}
+
+/// Run `copy` on a background thread. What it tells (`(guest file, bytes so
+/// far)`) and its outcome go out as [`UPLOAD_EVENT`]s of the returned id.
+pub(crate) fn progress_thread(
+    app: &AppHandle,
+    sandbox: String,
+    total: u64,
+    skipped: Vec<String>,
+    copy: impl FnOnce(&mut dyn FnMut(&str, u64)) -> Result<u64, ApiError> + Send + 'static,
+) -> Result<UploadHandle, ApiError> {
     let upload_id = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed) + 1;
     let handle = app.clone();
     std::thread::Builder::new()
         .name(format!("upload-{upload_id}"))
         .spawn(move || {
-            let total = plan.total();
             let mut progress = UploadProgress {
                 upload_id,
-                sandbox: sandbox.clone(),
+                sandbox,
                 file: String::new(),
                 sent: 0,
                 total,
                 done: false,
                 error: None,
-                skipped: plan.skipped.clone(),
+                skipped,
             };
-            let sb = client.sandbox(sandbox);
-            let result = run_upload(&sb, &plan, &mut |file, sent| {
+            let result = copy(&mut |file, sent| {
                 progress.file = file.to_string();
                 progress.sent = sent;
                 emit_progress(&handle, &progress);

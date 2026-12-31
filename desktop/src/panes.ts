@@ -4,7 +4,7 @@ import type { Pane } from "./ipc/bindings/Pane";
 import type { PaneStatus } from "./ipc/bindings/PaneStatus";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import type { StartupStep } from "./ipc/bindings/StartupStep";
-import { projectName } from "./new-agent";
+import { projectName } from "./projects";
 
 /**
  * The header chip's short state words: "Starting", "Restarting", "Live", "Exited 3",

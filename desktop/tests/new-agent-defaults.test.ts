@@ -8,15 +8,15 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-new-agent";
 import { NsbNewAgent as NsbNewAgentClass } from "../src/components/nsb-new-agent";
 import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
+import type { NsbSourceList } from "../src/components/nsb-source-list";
+import type { ProjectEntry } from "../src/ipc/bindings/ProjectEntry";
 import { defaultSettings } from "../src/settings";
-import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
-import type { NsbCombobox } from "@nanosandbox/ui/combobox";
+import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import { setHostLimits } from "../src/validation";
 import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
-import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
-import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
+import type { NsbGets } from "../src/components/nsb-gets";
 import type { CreateCheck } from "../src/ipc/bindings/CreateCheck";
 import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
 
@@ -41,13 +41,11 @@ function defaults(over: Partial<SandboxDefaults> = {}): SandboxDefaults {
 }
 
 /** What the faked system folder picker answers (null = cancelled). */
-let picked: string | null = null;
 /** The options the folder picker was opened with. */
-let pickerOptions: Record<string, unknown> | null = null;
 
 /** What `store_list` answers per store (none by default), and the last `agent_create` request. */
 let stores: Record<string, StoreEntry[]> = { secret: [], env: [] };
-const created: { req: Record<string, unknown> | null } = { req: null };
+const created: { req: Record<string, unknown> | null; own?: unknown } = { req: null };
 
 /** What `agent_check` answers (nothing to say by default), and which keys `env_keys` finds. */
 let check: CreateCheck = { errors: [], notes: [] };
@@ -58,27 +56,25 @@ let hang = false;
 /** What `runtime_files` answers (no problem by default). */
 let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
 
-async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean"): Promise<El> {
+async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean", projects: ProjectEntry[] = []): Promise<El> {
   stubIpc({
     runtime_files: () => files,
     agents_catalog: () => CATALOG,
-    agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
     env_keys: (args) => (args.keys as string[]).map((key) => ({ key, configured: foundKeys.includes(key) })),
     agent_check: () => (hang ? new Promise(() => {}) : check),
+    project_repository_look: () => ({ access: "public", branches: ["main"], base: "main", problem: null }),
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
+      created.own = args.own;
       return 7;
-    },
-    "plugin:dialog|open": (args) => {
-      pickerOptions = (args.options ?? null) as Record<string, unknown> | null;
-      return picked;
     }
   });
   const el = document.createElement("nsb-new-agent") as El;
   el.defaults = d;
   el.initial = initial;
+  el.projects = projects;
   document.body.append(el);
   await vi.waitFor(() => expect(el.catalog.length).toBe(2));
   await el.updateComplete;
@@ -96,7 +92,6 @@ describe("new sandbox defaults", () => {
       defaults({ agent: "codex", models: { codex: "gpt-5.4-mini", claude: "claude-sonnet-4-5" }, cpus: 6, memory_mb: 8192, timeout_secs: 900, permissions: "accept-edits" })
     );
     expect(el.req).toMatchObject({ agent: "codex", model: "gpt-5.4-mini", cpus: 6, memory_mb: 8192, timeout_secs: 900, permissions: "accept-edits" });
-    expect(el.memoryGb).toBe("8");
     // Another agent takes its own default model; the global resources stay.
     el.shadowRoot?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="false"]')?.click();
     await el.updateComplete;
@@ -105,39 +100,35 @@ describe("new sandbox defaults", () => {
 
   it("built_in_values_without_defaults", async () => {
     const el = await mount(defaults());
-    expect(el.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2, memory_mb: 2048, timeout_secs: null, permissions: null });
+    expect(el.req).toMatchObject({ agent: "claude", model: null, cpus: 1, memory_mb: 2048, timeout_secs: null, permissions: null });
     const none = await mount(null);
-    expect(none.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2 });
+    expect(none.req).toMatchObject({ agent: "claude", model: null, cpus: 1, memory_mb: 2048 });
   });
 
-  it("a_saved_memory_off_the_step_is_adjusted_visibly_and_the_request_matches_the_field", async () => {
+  it("a_saved_memory_off_the_step_is_adjusted_visibly", async () => {
     setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
     try {
       const el = await mount(defaults({ memory_mb: 3000 }));
-      // What Create sends is what the field shows: 3 GB, not the raw 3000 MiB.
-      expect([el.memoryGb, el.req.memory_mb]).toEqual(["3", 3072]);
-      expect(el.memoryNote).toBe("Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM");
-      const field = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#memory");
-      expect(field?.help).toBe(el.memoryNote);
+      expect(el.req.memory_mb).toBe(3072);
+      expect(el.memoryNote).toBe("The saved memory was adjusted to what this computer can give.");
+      expect(el.shadowRoot?.querySelector(".grp.resources .help.note")?.textContent).toBe(el.memoryNote);
       expect(el.fieldErrors()).toEqual([]);
       // Above this computer's RAM: down to it, said so.
       const big = await mount(defaults({ memory_mb: 64 * 1024 }));
-      expect([big.memoryGb, big.req.memory_mb]).toEqual(["16", 16 * 1024]);
-      expect(big.memoryNote).toContain("was 64 GB");
-      // A request that still differs from the field is caught.
-      big.req = { ...big.req, memory_mb: 3000 };
-      expect(big.fieldErrors()).toEqual(["Memory: Use steps of 0.5"]);
+      expect(big.req.memory_mb).toBe(16 * 1024);
+      expect(big.memoryNote).not.toBe("");
     } finally {
       setHostLimits(null);
     }
   });
 
-  it("an_unknown_model_is_accepted_with_a_note", async () => {
+  it("an_unknown_model_is_another_one_by_its_name", async () => {
     const el = await mount(defaults({ models: { claude: "claude-next-9" } }));
     expect(el.req.model).toBe("claude-next-9");
     expect(el.fieldErrors()).toEqual([]);
-    const model = el.shadowRoot?.querySelector<NsbCombobox>("nsb-combobox#model");
-    expect(model?.help).toBe("Not in this agent's model list. It's passed to the agent as written.");
+    // It is no known one, so it shows as another one, by its name.
+    expect(el.shadowRoot?.querySelector<NsbSelect>("nsb-select#model")?.value).toBe("own");
+    expect(el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#model-name")?.value).toBe("claude-next-9");
   });
 
   it("an_unknown_default_agent_falls_back_to_the_first", async () => {
@@ -154,22 +145,10 @@ describe("new sandbox defaults", () => {
     const d = defaults({ agent: "codex", cpus: 6, models: { codex: "gpt-5" } });
     const snapshot = JSON.stringify(d);
     const el = await mount(d);
-    // The kit fields: type into their inner input, then commit (change / blur).
-    const inner = (sel: string) => {
-      const input = el.shadowRoot?.querySelector(sel)?.shadowRoot?.querySelector("input");
-      if (!input) throw new Error(`no ${sel} field`);
-      return input;
-    };
-    const cpus = inner("#cpus");
-    cpus.value = "1";
-    cpus.dispatchEvent(new Event("input"));
-    cpus.dispatchEvent(new Event("change"));
-    const model = inner("#model");
-    model.value = "gpt-5.4-mini";
-    model.dispatchEvent(new Event("input"));
-    model.dispatchEvent(new Event("blur"));
+    el.shadowRoot?.querySelector("#size")?.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
+    el.shadowRoot?.querySelector("#model")?.dispatchEvent(new CustomEvent("change", { detail: { value: "gpt-5.4-mini" } }));
     await el.updateComplete;
-    expect(el.req).toMatchObject({ cpus: 1, model: "gpt-5.4-mini" });
+    expect(el.req).toMatchObject({ cpus: 4, memory_mb: 8192, model: "gpt-5.4-mini" });
     expect(JSON.stringify(d)).toBe(snapshot);
     expect(ipcCalls).not.toContain("settings_set");
   });
@@ -180,7 +159,7 @@ describe("new sandbox defaults", () => {
     const el = await mount(defaults());
     const root = el.shadowRoot;
     const mode = root?.querySelector<NsbSegmented>("nsb-segmented#mode");
-    expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Headless (-p)"]);
+    expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Non-interactive"]);
     mode?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
     await el.updateComplete;
     expect(el.req.headless_prompt).toBe("");
@@ -254,129 +233,62 @@ describe("missing runtime files", () => {
   });
 });
 
-describe("project as git repo or folder", () => {
-  const STATUS = (p: string) => (p.endsWith("/notes") ? "no git" : "git, clean");
-  const seg = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#project-mode") ?? null;
-  const branch = (el: El) => el.shadowRoot?.querySelector("#branch") ?? null;
-  const help = (el: El) => el.shadowRoot?.querySelector(".form > .help")?.textContent ?? null;
-
-  it("a_git_project_defaults_to_git_repo_with_a_branch", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
+describe("what the sandbox works with", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const seg = (el: El) => q<NsbSegmented>(el, "nsb-segmented#works-with");
+  const branch = (el: El) => q(el, "#branch");
+  const list = (el: El) => q<NsbSourceList>(el, "nsb-source-list")!;
+  const folder = (path: string) => ({ path, exists: true, git: false, address: null, branch: null });
+  const app = { id: "/code/app", name: "app", folders: [folder("/code/app")], repositories: [], last_used_ms: 0 };
+  const shop = { id: "shop", name: "Web shop", folders: [folder("/a/web"), folder("/a/api")], repositories: [{ address: "https://h.io/a/one.git", name: "a/one", copy: "/n/projects/one" }], last_used_ms: 0 };
+  const pick = async (el: El, id: string) => {
+    q(el, "#project")?.dispatchEvent(new CustomEvent("change", { detail: { value: id } }));
     await el.updateComplete;
-    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
-      ["Git repo", false],
-      ["Folder", false]
-    ]);
-    expect(seg(el)?.value).toBe("git");
+  };
+
+  it("a_project_starts_with_its_one_folder_and_repositories_are_switched_to", async () => {
+    const el = await mount(defaults(), { project: "/code/app" }, () => "git, clean", [app, shop]);
+    expect(seg(el)?.options.map((o) => o.label)).toEqual(["Folders", "Git repositories"]);
+    expect([seg(el)?.value, el.req.project, el.req.project_mode]).toEqual(["folders", "/code/app", "folder"]);
+    expect(branch(el)).toBeNull();
+    expect(q(el, ".help.sources")?.textContent).toBe("The agent changes these files directly. Choose one or more, or none to start empty.");
+    await pick(el, "shop");
+    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "repositories" } }));
+    await el.updateComplete;
+    expect(el.req).toMatchObject({ project_mode: "git", sources: { project: "shop", folders: [], repositories: [{ address: "https://h.io/a/one.git", branch: null }] } });
+    expect(branch(el)).not.toBeNull();
+    // Another project starts with its own again.
+    await pick(el, "/code/app");
+    expect(el.req).toMatchObject({ project: "/code/app", project_mode: "folder", branch: null });
+  });
+
+  it("several_folders_and_one_only_for_this_sandbox", async () => {
+    const el = await mount(defaults(), { project: "shop" }, () => "git, clean", [app, shop]);
+    expect(el.req.sources).toEqual({ project: "shop", folders: [], repositories: [] });
+    for (const value of ["/a/web", "/a/api"]) list(el).dispatchEvent(new CustomEvent("nsb-source-tick", { detail: { value, on: true } }));
+    list(el).dispatchEvent(new CustomEvent("nsb-source-add", { detail: { value: "/me/notes", name: "notes", ticked: true, own: true, off: null, copy: null } }));
+    await el.updateComplete;
+    expect(el.req).toMatchObject({ project: null, project_mode: "folder", sources: { project: "shop", folders: ["/a/web", "/a/api", "/me/notes"], repositories: [] } });
+    list(el).dispatchEvent(new CustomEvent("nsb-source-drop", { detail: "/me/notes" }));
+    expect(el.req.sources?.folders).toEqual(["/a/web", "/a/api"]);
+  });
+
+  it("no_project_is_always_a_choice", async () => {
+    const el = await mount(defaults(), { project: "/code/app", branch: "fix" }, () => "git, clean", [app]);
+    // A branch means a clone.
     expect(el.req.project_mode).toBe("git");
-    expect(branch(el)).not.toBeNull();
-    expect(help(el)).toBeNull();
-    // Not wrapped in the "Not a git repository" tooltip.
-    expect(el.shadowRoot?.querySelector("nsb-tooltip")).toBeNull();
-
-    // Folder by hand: the branch field goes, the help says what it means.
-    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
+    await pick(el, "");
+    for (const s of list(el).items) list(el).dispatchEvent(new CustomEvent("nsb-source-drop", { detail: s.value }));
     await el.updateComplete;
-    expect(el.req.project_mode).toBe("folder");
+    expect(el.req).toMatchObject({ project: null, branch: null, sources: { project: null, folders: [], repositories: [] } });
     expect(branch(el)).toBeNull();
-    expect(help(el)).toBe("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
-  });
-
-  it("a_folder_that_is_not_a_git_repository_defaults_to_folder_and_disables_git", async () => {
-    const el = await mount(defaults(), { project: "/home/me/notes" }, STATUS);
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
-    await el.updateComplete;
-    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
-      ["Git repo", true],
-      ["Folder", false]
-    ]);
-    const tip = el.shadowRoot?.querySelector<HTMLElement & { text: string }>("nsb-tooltip");
-    expect(tip?.text).toBe("Not a git repository");
-    expect(tip?.querySelector("nsb-segmented#project-mode")).not.toBeNull();
-    expect(branch(el)).toBeNull();
-
-    // Back to a git project: Git repo again (Folder was not picked by hand).
-    const project = el.shadowRoot?.querySelector("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/app" } }));
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    await el.updateComplete;
-    expect(branch(el)).not.toBeNull();
-  });
-
-  it("a_new_project_picks_project_as_again", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    await el.updateComplete;
-    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
-    await el.updateComplete;
-    // Picked by hand, then a new project: the new project's kind picks again.
-    const project = el.shadowRoot?.querySelector("#project");
-    expect(el.req.project_mode).toBe("folder");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    expect(el.req.project).toBe("/code/other");
-  });
-
-  it("choose_folder_fills_project_and_runs_the_same_checks", async () => {
-    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    await el.updateComplete;
-    const button = el.shadowRoot?.querySelector<HTMLElement>(".pick nsb-button");
-    expect(button?.textContent?.trim()).toBe("Choose folder");
-    // A folder with no git repository: Folder, Git repo off, no branch.
-    picked = "/home/me/notes";
-    button?.click();
-    await vi.waitFor(() => expect(el.req.project).toBe("/home/me/notes"));
-    expect(pickerOptions).toMatchObject({ directory: true, multiple: false, defaultPath: "/code/app" });
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
-    await el.updateComplete;
-    expect(el.projectInfo).toBe("no git");
-    expect(el.shadowRoot?.querySelector<NsbCombobox>("#project")?.value).toBe("/home/me/notes");
-    expect(seg(el)?.options.map((o) => o.disabled ?? false)).toEqual([true, false]);
-    expect(branch(el)).toBeNull();
-    // A git repository: Git repo again.
-    picked = "/code/other";
-    button?.click();
-    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
-    expect(el.req.project).toBe("/code/other");
-    // Cancelled: nothing changes.
-    picked = null;
-    button?.click();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(el.req.project).toBe("/code/other");
-  });
-
-  it("an_unknown_folder_resets_project_as_to_folder", async () => {
-    const status = (p: string) => {
-      if (p === "/gone") throw { code: "NotFound", message: "no such folder" };
-      return "git, clean";
-    };
-    const el = await mount(defaults(), { project: "/code/app" }, status);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    expect(el.req.project_mode).toBe("git");
-    const project = el.shadowRoot?.querySelector("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/gone" } }));
-    await vi.waitFor(() => expect(el.projectInfo).toBe("not found"));
-    expect(el.req.project_mode).toBe("folder");
-  });
-
-  it("no_project_shows_no_project_as_and_keeps_the_branch", async () => {
-    const el = await mount(defaults(), { project: null }, STATUS);
-    expect(seg(el)).toBeNull();
-    expect(branch(el)).not.toBeNull();
-  });
-
-  it("a_prefilled_folder_mode_is_kept", async () => {
-    const el = await mount(defaults(), { project: "/code/app", project_mode: "folder" }, STATUS);
-    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
-    await el.updateComplete;
-    expect(el.req.project_mode).toBe("folder");
-    expect(branch(el)).toBeNull();
+    expect(el.fieldErrors()).toEqual([]);
+    const again = await mount(defaults(), { project: null });
+    expect(q<NsbSelect>(again, "#project")?.value).toBe("");
   });
 });
 
-describe("environment picker", () => {
+describe("what it gets", () => {
   const entry = (id: string, name: string, variable: string, value: string | null, def: boolean): StoreEntry => ({ id, name, variable, value, default: def, changed_ms: 0, missing: false, used_by: [] });
 
   it("the_sheet_picks_store_entries_and_create_sends_picks_and_no_values", async () => {
@@ -387,21 +299,14 @@ describe("environment picker", () => {
     Object.assign(created, { req: null });
     try {
       const el = await mount(defaults());
-      const picker = () => el.shadowRoot?.querySelector<NsbEntryPicker>("nsb-entry-picker") ?? null;
-      await vi.waitFor(() => expect(picker()?.rows.length).toBe(4));
-      await picker()?.updateComplete;
-      // Defaults start ticked; nothing is picked yet.
+      const gets = () => el.shadowRoot?.querySelector("nsb-launch-library")?.shadowRoot?.querySelector<NsbGets>("nsb-gets");
+      const group = () => gets()?.groups.find((g) => g.kind === "variables");
+      await vi.waitFor(() => expect(group()?.entries.length).toBe(4));
+      // Defaults are chosen; nothing is picked yet.
       expect(el.req.picks).toEqual({ picked: [], excluded: [] });
-      const ticked = () => [...(picker()?.shadowRoot?.querySelectorAll<NsbCheckbox>("tr[data-id] nsb-checkbox") ?? [])].filter((b) => b.checked).map((b) => b.closest("tr")?.dataset.id);
-      expect(ticked()).toEqual(["s1", "e1"]);
+      expect(group()?.entries.filter((e) => e.on).map((e) => e.id)).toEqual(["s1", "e1"]);
       // Pick work-openai and leave NODE_ENV out.
-      for (const id of ["s2", "e1"]) {
-        const b = picker()?.shadowRoot?.querySelector<NsbCheckbox>(`tr[data-id="${id}"] nsb-checkbox`);
-        if (!b) throw new Error(`no ${id}`);
-        b.checked = !b.checked;
-        b.dispatchEvent(new CustomEvent("change", { detail: { checked: b.checked }, bubbles: true, composed: true }));
-        await picker()?.updateComplete;
-      }
+      gets()?.dispatchEvent(new CustomEvent("nsb-gets", { detail: { do: "use", kind: "variables", ids: ["s1", "s2"] } }));
       expect(el.req.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
       await vi.waitFor(() => expect(el.checking).toBe(false));
       await el.submit();
@@ -412,6 +317,48 @@ describe("environment picker", () => {
     } finally {
       stores = { secret: [], env: [] };
     }
+  });
+});
+
+describe("only for this sandbox", () => {
+  it("sends_the_names_in_the_request_and_the_values_beside_it", async () => {
+    const el = await mount(defaults());
+    const root = () => el.shadowRoot!;
+    const text = async (i: number, part: "name" | "value", value: string) => {
+      root().querySelectorAll(`.ev-${part}`)[i].dispatchEvent(new CustomEvent("input", { detail: { value } }));
+      await el.updateComplete;
+    };
+    // A row that isn't touched is none.
+    expect(el.fieldErrors()).toEqual([]);
+    await text(0, "name", "DB_PASS");
+    expect(el.fieldErrors()).toEqual(["Only for this sandbox: Type a value"]);
+    await text(0, "value", "s3cret");
+    root().querySelector<HTMLElement>(".another")?.click();
+    await el.updateComplete;
+    await text(1, "name", "DB_PASS");
+    await text(1, "value", "x");
+    expect(el.fieldErrors()).toEqual(["Only for this sandbox: It is there twice"]);
+    await text(1, "name", "LEVEL");
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.submit();
+    expect(created.req?.own_env).toEqual(["DB_PASS", "LEVEL"]);
+    expect(JSON.stringify(created.req)).not.toContain("s3cret");
+    expect(created.own).toEqual([
+      { name: "DB_PASS", value: "s3cret" },
+      { name: "LEVEL", value: "x" }
+    ]);
+  });
+
+  it("lines_of_an_env_file_become_rows", async () => {
+    const el = await mount(defaults());
+    const paste = new Event("paste", { cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => 'export A=1\n# note\nB="two words" \n' } });
+    el.shadowRoot?.querySelector(".ev-name")?.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(el.own).toEqual([
+      { name: "A", value: "1" },
+      { name: "B", value: "two words" }
+    ]);
   });
 });
 
@@ -427,27 +374,13 @@ describe("checks before create", () => {
     stores = { secret: [], env: [] };
   });
 
-  it("the_project_folders_reason_shows_under_project_and_blocks_create", async () => {
-    const home = "Choose a project folder inside your home folder, not the home folder itself";
-    const clone = "This folder is a sandbox's working copy — choose the original project";
-    const status = (p: string) => {
-      if (p === "/Users/me") throw { code: "Conflict", message: home };
-      if (p.includes("/clones/")) throw { code: "Conflict", message: clone };
-      if (p === "/etc/hosts") throw { code: "NotFound", message: "No folder at this path" };
-      return "git, clean";
-    };
-    for (const [project, msg] of [
-      ["/Users/me", home],
-      ["/Users/me/.nanosandbox/clones/abc/claude-1", clone],
-      ["/etc/hosts", "No folder at this path"]
-    ]) {
-      const el = await mount(defaults(), { project }, status);
-      await vi.waitFor(() => expect(el.fieldErrors()).toContain(`Project: ${msg}`));
-      await el.updateComplete;
-      expect(field<NsbCombobox>(el, "nsb-combobox#project")?.error).toBe(msg);
-      expect(create(el)?.disabled).toBe(true);
-      expect(create(el)?.title).toBe(`Project: ${msg}`);
-    }
+  it("a_folder_that_cant_be_used_blocks_create", async () => {
+    check = { errors: [{ field: "sources", message: "No folder at /code/gone" }], notes: [] };
+    const el = await mount(defaults(), { project: "/code/gone" });
+    await vi.waitFor(() => expect(el.blockers()).toEqual(["No folder at /code/gone"]));
+    await el.updateComplete;
+    expect(create(el)?.disabled).toBe(true);
+    expect(create(el)?.title).toBe("No folder at /code/gone");
   });
 
   it("a_branch_in_use_blocks_create_and_an_existing_branch_gets_a_note", async () => {
@@ -506,8 +439,8 @@ describe("checks before create", () => {
       ]
     };
     const el = await mount(defaults());
-    await vi.waitFor(() => expect(field<NsbTextField>(el, "nsb-text-field#cpus")?.help).toContain("leave 2 vCPUs free"));
-    expect(field<NsbTextField>(el, "nsb-text-field#memory")?.help).toContain("leave 1.5 GB free");
+    const shown = () => [...(el.shadowRoot?.querySelectorAll(".grp.resources .help.note") ?? [])].map((n) => n.textContent);
+    await vi.waitFor(() => expect(shown()).toEqual(check.notes.map((n) => n.message)));
     expect(create(el)?.disabled).toBe(false);
   });
 });
@@ -528,29 +461,21 @@ describe("sheet behaviour (phase 1)", () => {
     check = { errors: [], notes: [] };
   });
 
-  it("typed_vcpus_and_memory_survive_an_agent_switch_and_untouched_ones_follow", async () => {
+  it("a_picked_size_survives_an_agent_switch", async () => {
     const el = await mount(defaults());
-    await type(el, "nsb-text-field#cpus", "3");
     await pickAgent(el, "codex");
-    // vCPUs typed here stay; memory was not touched: codex's own 4 GB.
-    expect(el.req).toMatchObject({ agent: "codex", cpus: 3, memory_mb: 4096 });
-    expect(el.cpusText).toBe("3");
-    await type(el, "nsb-text-field#memory", "1.5");
+    // Every agent starts with the same size.
+    expect(el.req).toMatchObject({ agent: "codex", cpus: 1, memory_mb: 2048 });
+    await type(el, "#size", "Standard");
     await pickAgent(el, "claude");
-    expect(el.req).toMatchObject({ agent: "claude", cpus: 3, memory_mb: 1536 });
-    expect(el.memoryGb).toBe("1.5");
-    // A typed value that breaks its rule stays as typed through a switch.
-    await type(el, "nsb-text-field#cpus", "0");
-    await pickAgent(el, "codex");
-    expect(el.cpusText).toBe("0");
-    expect(el.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
+    expect(el.req).toMatchObject({ agent: "claude", cpus: 2, memory_mb: 4096 });
   });
 
   it("an_optional_name_uses_the_name_rule_and_the_duplicate_check", async () => {
     const el = await mount(defaults());
     const name = q<NsbTextField>(el, "nsb-text-field#name");
     expect(name?.label).toBe("Name");
-    expect(name?.placeholder).toBe("automatic (claude-…)");
+    expect(name?.placeholder).toBe("optional, like api-refactor");
     expect(el.req.name).toBeNull();
     await type(el, "nsb-text-field#name", "-bad");
     expect(el.fieldErrors()).toContain("Name: Start with a letter or digit");
@@ -567,115 +492,62 @@ describe("sheet behaviour (phase 1)", () => {
     expect(el.req.name).toBeNull();
   });
 
-  it("timeout_takes_a_unit_and_sends_seconds", async () => {
+  it("lands_after_is_a_choice_or_an_own_time", async () => {
     const el = await mount(defaults({ timeout_secs: 7200 }));
-    // The saved default (seconds) shows in its best unit.
-    expect(el.timeoutText).toBe("2");
-    expect(el.timeoutUnit).toBe("hours");
-    expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No timeout");
-    await type(el, "nsb-text-field#timeout", "45");
-    expect(el.req.timeout_secs).toBe(45 * 3600);
-    // Another unit keeps the same time when it converts exactly.
-    q<NsbSelect>(el, "nsb-select#timeout-unit")?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
-    await el.updateComplete;
-    expect([el.timeoutText, el.req.timeout_secs]).toEqual(["2700", 45 * 3600]);
-    await type(el, "nsb-text-field#timeout", "");
-    expect(el.req.timeout_secs).toBeNull();
-    const odd = await mount(defaults({ timeout_secs: 90 }));
-    expect([odd.timeoutText, odd.timeoutUnit]).toEqual(["90", "seconds"]);
-    // Seconds are always offered; a unit change converts when it is exact…
-    const unit = () => q<NsbSelect>(odd, "nsb-select#timeout-unit");
-    expect(unit()?.options.map((o) => o.value)).toEqual(["seconds", "minutes", "hours"]);
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.timeoutUnit, odd.req.timeout_secs]).toEqual(["1.5", "minutes", 90]);
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "seconds" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["90", 90]);
-    // …and keeps the number when it is not (7 s is no whole number of thousandths of an hour).
-    await type(odd, "nsb-text-field#timeout", "7");
-    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "hours" } }));
-    await odd.updateComplete;
-    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["7", 7 * 3600]);
-    // A decimal is fine when it comes to whole seconds, else the field says why.
-    await type(odd, "nsb-text-field#timeout", "0.5");
-    expect(odd.req.timeout_secs).toBe(1800);
-    await type(odd, "nsb-text-field#timeout", "0.0003");
-    expect(odd.fieldErrors()).toContain("Timeout: Use a value that comes to whole seconds");
+    const lands = () => q<NsbSegmented>(el, "nsb-segmented#lands");
+    const pick = async (value: string) => {
+      lands()?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+      await el.updateComplete;
+    };
+    expect(lands()?.value).toBe("7200");
+    expect(q(el, ".time")).toBeNull();
+    // The own time starts from the one that was chosen.
+    await pick("own");
+    expect(el.req.timeout_secs).toBe(7200);
+    await type(el, ".time .minutes", "30");
+    expect(el.req.timeout_secs).toBe(9000);
+    await type(el, ".time .hours", "");
+    await type(el, ".time .minutes", "");
+    expect(el.fieldErrors()).toContain("Lands after: Type hours, minutes, or both");
+    await pick("never");
+    expect([el.req.timeout_secs, el.fieldErrors()]).toEqual([null, []]);
+    // A saved default that is none of the times shows as an own one.
+    const odd = await mount(defaults({ timeout_secs: 5400 }));
+    expect(q<NsbSegmented>(odd, "nsb-segmented#lands")?.value).toBe("own");
+    expect(q<NsbTextField>(odd, ".time .minutes")?.value).toBe("30");
   });
 
-  it("permissions_show_plain_labels_and_help_and_headless_says_it_allows_everything", async () => {
+  it("permissions_are_asked_only_with_someone_there", async () => {
     const el = await mount(defaults());
-    const perm = () => q<NsbSelect>(el, "nsb-select#permissions");
+    const perm = () => q<NsbSegmented>(el, "nsb-segmented#permissions");
+    const mode = async (value: string) => {
+      q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+      await el.updateComplete;
+    };
     expect(perm()?.options.map((o) => o.label)).toEqual(["Ask first", "Accept edits", "Allow everything"]);
-    expect(perm()?.help).toBe("The agent asks before it edits files or runs commands.");
+    expect(q(el, ".help.permissions")?.textContent).toBe("The agent asks before it edits files or runs commands.");
     perm()?.dispatchEvent(new CustomEvent("change", { detail: { value: "accept-edits" } }));
     await el.updateComplete;
     expect(el.req.permissions).toBe("accept-edits");
-    expect(perm()?.help).toBe("File edits go ahead without asking; commands still ask.");
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
-    await el.updateComplete;
-    expect(perm()?.help).toBe("Headless runs always allow everything: no one is there to answer.");
-    expect(perm()?.disabled).toBe(true);
-    // It shows what applies, and sends nothing (the /add line has no --permissions).
-    expect(perm()?.value).toBe("allow-all");
+    expect(q(el, ".help.permissions")?.textContent).toBe("File edits go ahead without asking; commands still ask.");
+    await mode("headless");
+    expect(perm()).toBeNull();
     expect(el.req.permissions).toBeNull();
+    expect(q(el, ".help.mode")?.textContent).toContain("needs a provider key");
     // Back to Interactive: the choice comes back.
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "interactive" } }));
-    await el.updateComplete;
-    expect(el.req.permissions).toBe("accept-edits");
-    expect(perm()?.value).toBe("accept-edits");
-  });
-
-  it("headless_says_it_needs_a_key_and_shows_a_read_only_log", async () => {
-    const el = await mount(defaults());
-    expect(q(el, ".help.headless")).toBeNull();
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
-    await el.updateComplete;
-    const help = q(el, ".help.headless")?.textContent ?? "";
-    expect(help).toContain("needs a provider key");
-    expect(help).toContain("read-only log");
+    await mode("interactive");
+    expect([el.req.permissions, perm()?.value]).toEqual(["accept-edits", "accept-edits"]);
   });
 
   it("the_branch_placeholder_is_plain_words", async () => {
-    const el = await mount(defaults(), { project: "/code/app" });
-    expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("new branch, named automatically");
+    const el = await mount(defaults(), { project: "/code/app", project_mode: "git" });
+    expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("agent/fix-login");
   });
 
-  it("project_ask_starts_with_no_project_even_with_recent_ones", async () => {
-    stubIpc({ agents_catalog: () => CATALOG, agent_add_command: () => "/add", agent_check: () => check, store_list: () => ({ entries: [], store: "s" }), runtime_files: () => files });
-    const make = (project: "ask" | "last_used") => {
-      const el = document.createElement("nsb-new-agent") as El;
-      el.defaults = defaults({ project });
-      el.recent = [{ path: "/code/recent", last_used_ms: 1 }];
-      document.body.append(el);
-      return el;
-    };
-    const ask = make("ask");
-    const last = make("last_used");
-    try {
-      expect(ask.req.project).toBeNull();
-      expect(last.req.project).toBe("/code/recent");
-    } finally {
-      ask.remove();
-      last.remove();
-    }
-  });
-
-  it("the_add_line_names_what_it_leaves_out_and_copy_still_works", async () => {
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.command).toBe("/add"));
-    await el.updateComplete;
-    expect(q(el, ".cmdline .left-out")).toBeNull();
-    await type(el, "nsb-text-field#cpus", "5");
-    await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): vCPUs"));
-    expect(q<HTMLButtonElement>(el, ".cmdline button")?.disabled).toBe(false);
-  });
 });
 
 describe("credentials and --use-env names (phase 2)", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
   const alerts = (el: El) => [...(el.shadowRoot?.querySelectorAll(".error.blockers p") ?? [])].map((p) => p.textContent);
   const MISSING = "Agent 'claude' is missing credentials: set one of ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.";
 
@@ -695,36 +567,10 @@ describe("credentials and --use-env names (phase 2)", () => {
     await el.updateComplete;
   };
 
-  it("a_found_key_says_where_it_really_comes_from", async () => {
-    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "environment" }, { key: "CLAUDE_CODE_OAUTH_TOKEN", source: null }], sign_in: true }) };
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.checking).toBe(false));
-    await el.updateComplete;
-    expect(q(el, "section.grp.credentials > h4")?.textContent).toBe("Credentials");
-    expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY from this computer's environment");
-    for (const [source, words] of [
-      ["login_shell", "from your login shell"],
-      ["stored", "saved in the app (Settings → Provider keys)"],
-      ["sandbox", "from this sandbox's variables or env file"],
-      ["default", "from a default on the Secrets / Environment page"]
-    ] as const) {
-      await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source }] }) });
-      expect(creds(el)).toBe(`Uses OPENAI_API_KEY ${words}`);
-    }
-  });
-
-  it("no_key_with_sign_in_says_you_sign_in_inside_the_terminal", async () => {
-    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true }) };
-    const el = await mount(defaults());
-    await vi.waitFor(() => expect(creds(el)).toBe("No key set. You sign in, or set a key, inside the terminal."));
-    expect(q(el, ".creds.missing")).toBeNull();
-  });
-
   it("the_refusal_wins_lists_the_models_keys_opens_provider_keys_and_blocks_create", async () => {
     const el = await mount(defaults());
     // A key is found for the agent, but not the one this model needs: the refusal wins.
     await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source: null }], missing: MISSING }) });
-    expect(creds(el)).toContain("Needs one of: OPENAI_API_KEY");
     expect(alerts(el)).toContain(MISSING);
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     const seen: unknown[] = [];
@@ -733,39 +579,24 @@ describe("credentials and --use-env names (phase 2)", () => {
     window.addEventListener("nsb-open-settings", on);
     el.addEventListener("nsb-keep-sheet", (e) => kept.push((e as CustomEvent).detail));
     try {
-      [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".creds nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
+      [...(el.shadowRoot?.querySelectorAll<HTMLElement>("footer nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
       expect(seen).toEqual(["keys"]);
       // The form is kept for the next New sandbox in this session.
-      expect(kept).toEqual([el.req]);
+      expect(kept).toEqual([{ ...el.req, own: [] }]);
     } finally {
       window.removeEventListener("nsb-open-settings", on);
     }
   });
 
-  it("an_oauth_only_model_needs_no_key_and_an_unreadable_store_says_so", async () => {
-    const el = await mount(defaults());
-    await answer(el, { errors: [], notes: [], credentials: status() });
-    expect(creds(el)).toBe("This agent needs no provider key with this model.");
-    await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], missing: MISSING, store_problem: "the key file is missing" }) });
-    // The refusal wins and names the store problem too.
-    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY");
-    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
-    // No key found and none refused: the store problem is the reason.
-    await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true, store_problem: "the key file is missing" }) });
-    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
-  });
-
-  it("an_agent_or_mode_switch_shows_checking_and_create_waits_no_stale_answer", async () => {
+  it("create_waits_for_the_answer_about_another_agent", async () => {
     check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "stored" }] }) };
     const el = await mount(defaults());
-    // On first mount: Checking…, never a guess.
-    expect(creds(el)).toBe("Checking…");
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
-    await vi.waitFor(() => expect(creds(el)).toContain("Uses ANTHROPIC_API_KEY"));
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.updateComplete;
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(false);
     [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.includes("codex"))?.click();
     await el.updateComplete;
-    expect(creds(el)).toBe("Checking…");
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     await vi.waitFor(() => expect(el.checking).toBe(false));
   });
@@ -782,7 +613,6 @@ describe("credentials and --use-env names (phase 2)", () => {
     expect(root?.querySelector(".group.use-env")).toBeNull();
     expect(root?.querySelector("#use-env")).toBeNull();
     expect(root?.textContent).not.toContain("From this computer's environment");
-    expect(root?.querySelector("nsb-entry-picker")?.querySelector("*")).toBeNull();
     await vi.waitFor(() => expect(alerts(el)).toContain("environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY"));
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     // Only found names: Create sends them.
@@ -799,95 +629,75 @@ describe("credentials and --use-env names (phase 2)", () => {
 
 describe("layout in titled groups (phase 3)", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const summary = (el: El) => (q(el, ".rsum span")?.textContent ?? "").trim();
-  const fields = (el: El) => q<HTMLElement>(el, ".res-fields");
 
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
     const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
-    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
-    // Skills and MCP servers have one title each: their picker's, on the Add button's line.
-    for (const [sec, tag, title, add] of [["skills", "nsb-skill-picker", "Skills", "Add skills"], ["mcp", "nsb-mcp-picker", "MCP servers", "Add servers"]] as const) {
-      expect(q(el, `section.grp.${sec} > h4`)).toBeNull();
-      const head = q(el, `section.grp.${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");
-      expect(head?.querySelector("h4")?.firstChild?.textContent?.trim()).toBe(title);
-      expect(head?.querySelector("nsb-button")?.textContent?.trim()).toBe(add);
-    }
-    const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
-    expect(ids("agent")).toEqual(["model"]);
-    expect(ids("project")).toEqual(["project", "project-mode", "branch"]);
-    expect(ids("run")).toEqual(["mode", "name", "permissions"]);
-    expect(q(el, "section.grp.agent .agents")).not.toBeNull();
-    expect(q(el, "section.grp.credentials .creds")).not.toBeNull();
-    expect(q(el, "section.grp.env nsb-entry-picker")).not.toBeNull();
-    expect(q(el, "section.grp.skills nsb-skill-picker")).not.toBeNull();
-    // Each group is named by its title.
-    expect(q(el, "section.grp.run")?.getAttribute("aria-labelledby")).toBe("sec-run");
+    expect(titles).toEqual(["What it gets", "Only for this sandbox"]);
+    // The fields, in the web app's order.
+    const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
+    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+    const boxes = q(el, "nsb-launch-library")?.shadowRoot?.querySelector("nsb-gets")?.shadowRoot?.querySelectorAll("section > header b") ?? [];
+    expect([...boxes].map((b) => b.textContent)).toEqual(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
+    expect(q(el, "section.grp.gets")?.getAttribute("aria-labelledby")).toBe("sec-gets");
+    expect(q(el, ".creds, .cmdline, #home")).toBeNull();
   });
 
-  it("resources_are_a_summary_with_edit_until_opened", async () => {
+  it("resources_are_a_size_and_a_timeout_without_numbers", async () => {
     const el = await mount(defaults());
-    expect(summary(el)).toBe("2 vCPU · 2 GB · no timeout");
-    expect(fields(el)?.hidden).toBe(true);
-    const edit = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".rsum nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Edit");
-    edit?.click();
-    await el.updateComplete;
-    expect(fields(el)?.hidden).toBe(false);
-    expect(q(el, ".rsum")).toBeNull();
-    // Each field has its own visible label.
-    expect([...(el.shadowRoot?.querySelectorAll(".res-fields > label") ?? [])].map((l) => l.textContent?.trim())).toEqual(["vCPUs", "Memory", "Timeout"]);
+    const res = q(el, "section.grp.resources")!;
+    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Lands after"]);
+    expect(q<NsbSegmented>(el, "#size")?.value).toBe("Small");
+    expect(q(el, ".help.size")?.textContent).toBe("Quick fixes and scripts.");
+    expect(res.textContent).not.toMatch(/vCPU|GB/);
   });
 
-  it("resources_open_by_themselves_when_changed_from_the_defaults_or_invalid", async () => {
-    const saved = await mount(defaults({ cpus: 4, timeout_secs: 3600 }));
-    // The saved defaults are the defaults: still one line.
-    expect(summary(saved)).toBe("4 vCPU · 2 GB · 1 hour");
-    expect(fields(saved)?.hidden).toBe(true);
-    const changed = await mount(defaults(), { cpus: 6 });
-    expect(fields(changed)?.hidden).toBe(false);
+  it("a_size_sets_both_numbers", async () => {
+    setHostLimits({ cpu_count: 10, memory_total_bytes: 6 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
+    try {
+      const el = await mount(defaults());
+      const size = q<NsbSegmented>(el, "#size")!;
+      // Large needs more memory than there is.
+      expect(size.options.map((o) => [o.label, o.disabled ?? false])).toEqual([["Small", false], ["Standard", false], ["Large", true]]);
+      size.dispatchEvent(new CustomEvent("change", { detail: { value: "Standard" } }));
+      await el.updateComplete;
+      expect([el.req.cpus, el.req.memory_mb, size.value, q(el, ".help.size")?.textContent]).toEqual([2, 4096, "Standard", "Most projects."]);
+    } finally {
+      setHostLimits(null);
+    }
+  });
+
+  it("other_saved_numbers_are_kept_until_a_size_is_picked", async () => {
+    const custom = await mount(defaults({ cpus: 6, memory_mb: 8192 }));
+    expect(custom.req).toMatchObject({ cpus: 6, memory_mb: 8192 });
+    expect(q(custom, ".help.size")?.textContent).toBe("A custom size, as it was saved. Pick a size to replace it.");
+    // Only one of the two saved: the other is still the agent's own.
+    const half = await mount(defaults({ cpus: 6 }));
+    expect(half.req).toMatchObject({ cpus: 6, memory_mb: 2048 });
+    const former = await mount(defaults({ cpus: 8, memory_mb: 16384 }));
+    expect(q(former, ".help.size")?.textContent).toBe("A custom size, as it was saved. Pick a size to replace it.");
+    q(former, "#size")!.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
+    await former.updateComplete;
+    expect([former.req.cpus, former.req.memory_mb, q(former, ".help.size")?.textContent]).toEqual([4, 8192, "Big builds and test runs."]);
+  });
+
+  it("a_saved_size_this_computer_is_too_small_for_blocks_create_until_another_is_picked", async () => {
     setHostLimits({ cpu_count: 4, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
     try {
-      const invalid = await mount(defaults({ cpus: 8 }));
-      expect(invalid.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
-      expect(fields(invalid)?.hidden).toBe(false);
-    } finally {
-      setHostLimits(null);
-    }
-  });
-});
-
-describe("review fixes", () => {
-  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-
-  it("resources_that_opened_by_themselves_stay_open_while_typing", async () => {
-    setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
-    try {
-      // 64 GB saved on a 16 GB computer: adjusted with a note, so Resources open.
-      const el = await mount(defaults({ memory_mb: 64 * 1024 }));
-      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
-      const mem = q<NsbTextField>(el, "nsb-text-field#memory");
-      mem?.dispatchEvent(new CustomEvent("input", { detail: { value: "16" } }));
+      const el = await mount(defaults({ cpus: 8, memory_mb: 16384 }));
+      expect(el.fieldErrors()).toEqual(["Size: This computer is too small for this size. Pick a smaller one."]);
+      expect(q(el, ".help.size.err")).not.toBeNull();
+      q(el, "#size")!.dispatchEvent(new CustomEvent("change", { detail: { value: "Large" } }));
       await el.updateComplete;
-      // The note is gone and the value is the default again: still open.
-      expect(el.memoryNote).toBe("");
-      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
+      expect(el.fieldErrors()).toEqual([]);
     } finally {
       setHostLimits(null);
     }
-  });
-
-  it("only_the_pickers_own_change_sets_picks", async () => {
-    const el = await mount(defaults());
-    const picker = q<NsbEntryPicker>(el, "nsb-entry-picker");
-    picker?.dispatchEvent(new CustomEvent("change", { detail: { value: "GITHUB_TOKEN" } }));
-    await el.updateComplete;
-    expect(el.req.picks).toEqual({ picked: [], excluded: [] });
   });
 });
 
 describe("review fixes, round 2", () => {
   const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
-  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
 
   it("cmd_enter_waits_while_checking", async () => {
     Object.assign(created, { req: null });
@@ -909,8 +719,6 @@ describe("review fixes, round 2", () => {
       q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
       expect(el.checking).toBe(true);
       await vi.waitFor(() => expect(el.checking).toBe(false), { timeout: 2000 });
-      await el.updateComplete;
-      expect(creds(el)).toBe("Checked again when you create the sandbox.");
     } finally {
       hang = false;
       NsbNewAgentClass.checkTimeoutMs = before;
@@ -933,87 +741,45 @@ describe("review fixes, round 2", () => {
     expect(again.req.permissions).toBe("accept-edits");
   });
 
-  it("a_model_the_catalog_changes_asks_again", async () => {
+  it("the_agents_default_model_stays_its_own_to_choose", async () => {
     const el = await mount(defaults());
-    await vi.waitFor(() => expect(el.checking).toBe(false));
     el.catalog = CATALOG.map((a) => (a.name === "claude" ? { ...a, models: ["claude-next"], default_model: "claude-next" } : a));
     await el.updateComplete;
-    expect(el.req.model).toBe("claude-next");
-    expect(el.checking).toBe(true);
+    expect(el.req.model).toBeNull();
+    expect(q<NsbSelect>(el, "#model")?.options.map((o) => o.label)).toEqual(["The agent's default", "Another model", "claude-next"]);
   });
 });
 
 describe("agent_check timing", () => {
-  it("typing_vcpus_asks_the_core_once_after_a_pause", async () => {
+  it("typing_asks_the_core_once_after_a_pause", async () => {
     const el = await mount(defaults());
     await new Promise((r) => setTimeout(r, 350));
     const before = ipcCalls.filter((c) => c === "agent_check").length;
-    const cpus = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    for (const v of ["1", "2", "3", "4"]) cpus?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
+    const name = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#name");
+    for (const v of ["s", "sh", "sho", "shop"]) name?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before);
     await new Promise((r) => setTimeout(r, 350));
     expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before + 1);
-    expect(el.req.cpus).toBe(4);
+    expect(el.req.name).toBe("shop");
   });
 });
 
-describe("the project's home", () => {
-  const used = { volume: "shop", in_use: true, by: "web", has_pane: true };
-  const home = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#home") ?? null;
-  const open = async (h: CreateCheck["home"]) => {
-    check = { errors: [], notes: [], home: h };
+describe("keep the files", () => {
+  it("is_asked_with_a_project_and_a_copy_is_used_while_they_are_in_use", async () => {
+    const none = await mount(defaults(), { project: null });
+    expect(none.shadowRoot?.querySelector("#keep")).toBeNull();
+    check = { errors: [], notes: [], home: { volume: "shop", in_use: true, by: "web", has_pane: true } };
     const el = await mount(defaults(), { project: "/code/shop" });
     await vi.waitFor(() => expect(el.checking).toBe(false));
     await el.updateComplete;
-    return el;
-  };
-
-  afterEach(() => {
-    check = { errors: [], notes: [] };
-  });
-
-  it("asks_when_another_sandbox_uses_it_with_the_copy_chosen", async () => {
-    const el = await open(used);
-    expect(el.shadowRoot?.querySelector(".home-used")?.textContent).toContain("web is using the home of shop. Only one sandbox can use it at a time.");
-    expect(home(el)?.value).toBe("copy");
-    expect(home(el)?.options.map((o) => o.label)).toEqual(["Start with a copy", "Start with an empty home"]);
+    expect(el.shadowRoot?.querySelector(".body")?.textContent).not.toMatch(/home/i);
     await el.submit();
     expect(created.req).toMatchObject({ home_volume: "copy" });
-    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
-    await el.updateComplete;
-    await el.submit();
+    const clean = await mount(defaults(), { project: "/code/shop" });
+    clean.shadowRoot?.querySelector("#keep")?.dispatchEvent(new CustomEvent("change", { detail: { value: "no" } }));
+    await vi.waitFor(() => expect(clean.checking).toBe(false));
+    await clean.submit();
     expect(created.req).toMatchObject({ home_volume: "off" });
-  });
-
-  it("another_project_is_asked_about_again", async () => {
-    const el = await open(used);
-    home(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "off" } }));
     check = { errors: [], notes: [] };
-    const project = el.shadowRoot?.querySelector<NsbCombobox>("#project");
-    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
-    expect(el.checking, "Create waits for the new project's answer").toBe(true);
-    await vi.waitFor(() => expect(el.checking).toBe(false));
-    expect([el.req.home_volume, el.homeAnswer]).toEqual(["auto", "copy"]);
-    await el.updateComplete;
-    expect(home(el)).toBeNull();
-  });
-
-  it("opens_the_sandbox_that_uses_it_instead", async () => {
-    const el = await open(used);
-    const asked: string[] = [];
-    el.addEventListener("nsb-open-pane", (e) => asked.push((e as CustomEvent<string>).detail));
-    el.shadowRoot?.querySelector<HTMLElement>(".home-used nsb-button")?.click();
-    expect(asked).toEqual(["web"]);
-    const none = await open({ ...used, has_pane: false });
-    expect(none.shadowRoot?.querySelector(".home-used nsb-button")).toBeNull();
-  });
-
-  it("asks_nothing_when_it_is_free", async () => {
-    const el = await open({ volume: "shop", in_use: false, by: null, has_pane: false });
-    expect(home(el)).toBeNull();
-    expect(el.shadowRoot?.querySelector(".help.home")?.textContent).toBe("Its home still has the files and tools of your last sandbox there.");
-    expect(el.req.home_volume).toBe("auto");
-    const first = await open(undefined);
-    expect(first.shadowRoot?.querySelector(".help.home")).toBeNull();
   });
 });

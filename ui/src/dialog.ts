@@ -31,7 +31,7 @@ export class NsbDialog extends OverlayElement {
         place-items: center;
       }
       .panel {
-        width: var(--dialog-width, 400px);
+        width: var(--dialog-width, 460px);
         max-width: calc(100% - 32px);
         max-height: calc(100dvh - 32px);
         display: flex;
@@ -53,7 +53,7 @@ export class NsbDialog extends OverlayElement {
         display: flex;
         gap: 12px;
         align-items: flex-start;
-        padding: 18px 18px 0;
+        padding: 22px 24px 0;
       }
       .glyph {
         width: 32px;
@@ -76,26 +76,27 @@ export class NsbDialog extends OverlayElement {
       p {
         margin: 4px 0 0;
         color: var(--_text-subtle);
-        font-size: 12.5px;
+        font-size: var(--_fs-md);
       }
       header,
       footer {
         flex: none;
       }
       .body {
-        padding: 14px 18px 0;
+        padding: 14px 24px 0;
         min-height: 0;
         overflow: auto;
       }
       .body.indent {
-        padding-left: 62px;
+        padding-left: 68px;
       }
       footer {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: 8px;
-        margin-top: 16px;
-        padding: 16px 18px;
+        margin-top: 18px;
+        padding: 14px 24px;
         border-top: 1px solid var(--_border-subtle);
       }
     `

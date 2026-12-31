@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { ProjectNames, projectName, projectOf } from "../projects";
 import { notify, notifyText, type NotifyOptions } from "../notices";
 import { notifyError } from "../errors";
 import { REMOVING_EVENT, type RemovingDetail } from "../quit-guard";
@@ -10,6 +11,8 @@ import type { Pane } from "../ipc/bindings/Pane";
 import type { PaneKilled } from "../ipc/bindings/PaneKilled";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
+import type { ProjectPill } from "../ipc/bindings/ProjectPill";
+import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -61,6 +64,7 @@ import "./nsb-pane";
 import "./nsb-ws-tabs";
 import "./nsb-first-run";
 import "./nsb-ws-bar";
+import type { TypePathsDetail } from "./nsb-sandbox-artifacts";
 import "./nsb-ws-drawer";
 import "./nsb-editor-view";
 import { FILE_VIEW_MIN, fileName, savedWidth, type FileTarget } from "./nsb-editor-view";
@@ -82,6 +86,9 @@ export interface OpenLogsDetail {
   sandbox: string;
   tail: number;
 }
+
+/** Before the runtime answered (one array, so nothing draws again for it). */
+const NO_CAPABILITIES: string[] = [];
 
 /**
  * The bell card for a kill: "Killed" with the sandbox as its chip and what
@@ -163,7 +170,7 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
  * `nsb-projects-changed` (`/projects forget`, `/project <n|path>`); the
  * empty state's `nsb-new-agent` bubbles through.
  *
- * With a project selected in the title bar (`project`), the grid, toolbar,
+ * With a project selected in the title line (`project`), the grid, toolbar,
  * drawer and shortcuts show only that project's panes; the others stay
  * mounted (and running), just not placed.
  *
@@ -173,6 +180,9 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
  * tabs never closes or reopens a session. Only a kill removes one.
  */
 export class NsbWorkspace extends LitElement {
+  /** Draws again when a project is renamed. */
+  protected readonly names = new ProjectNames(this);
+
   static properties = {
     snapshot: { attribute: false },
     active: { type: Boolean },
@@ -181,6 +191,8 @@ export class NsbWorkspace extends LitElement {
     sandboxes: { attribute: false },
     metrics: { attribute: false },
     project: { attribute: false },
+    pill: { attribute: false },
+    recentEntries: { attribute: false },
     drawer: { state: true },
     drawerWidth: { state: true },
     dragWidth: { state: true },
@@ -233,8 +245,11 @@ export class NsbWorkspace extends LitElement {
   sandboxes: SandboxRow[] = [];
   /** Latest live metrics by sandbox name (from the shell), for the panel's meters. */
   metrics: Record<string, MetricsEvent> = {};
-  /** The title bar's selected project path; null = all projects. */
+  /** The title line's selected project path; null = all projects. */
   project: string | null = null;
+  /** The selected project as the title line shows it, and `recent.json` for its menu. */
+  pill: ProjectPill | null = null;
+  recentEntries: RecentProjectEntry[] = [];
 
   /** Sandboxes the app is removing now (`quit-guard.ts` `whileRemoving`), before their rows say so. */
   removingNow: ReadonlySet<string> = new Set();
@@ -324,7 +339,8 @@ export class NsbWorkspace extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     this.flushFocus();
     if (!changed.has("snapshot") && !changed.has("project") && !changed.has("drawer")) return;
-    const project = this.focusedPane()?.project ?? null;
+    const pane = this.focusedPane();
+    const project = pane ? projectOf({ ...pane, name: pane.sandbox }) : null;
     if (project !== this.reportedProject) {
       this.reportedProject = project;
       this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
@@ -754,6 +770,7 @@ export class NsbWorkspace extends LitElement {
 
   private onPanelAction(d: PanelActionDetail): void {
     if (d.action === "kill") void this.askKill(d.id);
+    else void this.pane(d.id)?.start();
   }
 
   private renderDrawer(width: number) {
@@ -771,6 +788,7 @@ export class NsbWorkspace extends LitElement {
       @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.panelConversation(e.detail)}
       @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}
       @nsb-open-file=${(e: CustomEvent<OpenFileDetail>) => void this.openFile(e.detail)}
+      @nsb-type-paths=${(e: CustomEvent<TypePathsDetail>) => (e.detail.typed = pane !== null && (this.pane(pane.id)?.typePaths(e.detail.paths) ?? false))}
       .openFile=${this.file && this.file.paneId === pane?.id ? this.file : null}
     ></nsb-ws-drawer>`;
   }
@@ -888,6 +906,7 @@ export class NsbWorkspace extends LitElement {
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
+            .capabilities=${this.runtime?.capabilities ?? NO_CAPABILITIES}
             .row=${this.sandboxes.find((r) => r.name === p.sandbox) ?? null}
             ?homePane=${snap.panes.some((o) => o.sandbox === asksHome(p)?.by)}
             ?focused=${p.id === current}
@@ -899,7 +918,7 @@ export class NsbWorkspace extends LitElement {
         }
       )}
       ${view.panes.length === 0
-        ? html`<p class="none">No panes in ${this.project?.split("/").pop()}. Choose All projects in the title bar to see all ${snap.panes.length}.</p>`
+        ? html`<p class="none">No panes in ${projectName(this.project ?? "")}. Choose All projects in the title line to see all ${snap.panes.length}.</p>`
         : nothing}
     </div>`;
   }
@@ -916,7 +935,7 @@ export class NsbWorkspace extends LitElement {
           title: `Close ${c.label} without saving its work?`,
           body: c.unsaved,
           ends: endsWith(this.rowOf(c.id)),
-          label: "Close pane, keep the clone",
+          label: "Close pane",
           run: () => this.kill(c.id, c.label, true)
         }
       : c
@@ -950,10 +969,23 @@ export class NsbWorkspace extends LitElement {
     ></nsb-cmd-confirm>`;
   }
 
+  private renderBar() {
+    return html`<nsb-ws-bar
+      .snapshot=${this.view()}
+      .drawer=${this.drawer}
+      ?empty=${this.snapshot.panes.length === 0}
+      .pill=${this.pill}
+      .recent=${this.recentEntries}
+      .sandboxes=${this.sandboxes}
+      @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
+    ></nsb-ws-bar>`;
+  }
+
   render() {
     if (this.snapshot.panes.length === 0) {
-      // Sketch screen 6: the empty state fills the view (no toolbar or drawer).
-      return html`<nsb-first-run .recent=${this.recentProjects}></nsb-first-run>
+      // The empty state fills the view under the title line (no layouts or panel).
+      return html`${this.renderBar()}
+        <nsb-first-run .recent=${this.recentProjects}></nsb-first-run>
         ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
     // Until the saved width is known nothing is laid out (one IPC round trip),
@@ -961,13 +993,9 @@ export class NsbWorkspace extends LitElement {
     if (!this.drawerReady) return nothing;
     const drawerW = clampDrawer(this.dragWidth ?? this.drawerWidth, this.wsWidth);
     return html`
-      <nsb-ws-bar
-        .snapshot=${this.view()}
-        .drawer=${this.drawer}
-        @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
-      ></nsb-ws-bar>
+      ${this.renderBar()}
       <div class="ws ${this.drawer ? "" : "nodrawer"}" style=${`--drawer-w: ${drawerW}px`}>
-        <div class="col">
+        <div class="col ${this.view().layout === "tabs" ? "tabbed" : ""}">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>
         ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer(drawerW)} ${this.renderFile(drawerW)}

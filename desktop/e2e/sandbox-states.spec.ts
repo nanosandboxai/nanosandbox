@@ -61,6 +61,7 @@ test("kill_from_the_row_shows_stopping_until_it_stopped", async ({ page }) => {
   await expect(row.locator(".rowact button")).toHaveCount(0);
   // The drawer shows the same, every action off with the reason.
   const drawer = view.locator("nsb-sandbox-drawer");
+  await row.click();
   await expect(drawer.locator(".stl")).toHaveText("Stopping");
   await expect(drawer.getByRole("button", { name: "Open terminal" })).toBeDisabled();
   await expect(drawer.locator(".acts nsb-button.primary")).toHaveAttribute("title", `${NAME} is stopping`);
@@ -90,7 +91,7 @@ test("the_row_has_the_focus_after_a_kill_also_when_the_dialog_goes_late", async 
 
 test("stop_from_the_drawer_shows_stopping_until_it_stopped", async ({ page }) => {
   await slowStop(page);
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   const view = page.locator("nsb-sandboxes");
   const drawer = view.locator("nsb-sandbox-drawer");
   const seen = await record(page);
@@ -123,14 +124,14 @@ test("kill_from_a_pane_shows_in_the_table_too", async ({ page }) => {
   await expect(row.locator(".st")).toHaveText("Stopping");
   await expect(row.locator(".rowact button")).toHaveCount(0);
   await expect(row.locator(".st")).toHaveText("exited 137", { timeout: 10_000 });
-  await expect(row.getByRole("button", { name: `Remove ${NAME}` })).toBeEnabled();
+  await expect(row.getByRole("button", { name: `Delete ${NAME}` })).toBeEnabled();
 });
 
 test("a_stop_that_takes_too_long_offers_kill_again", async ({ page }) => {
   await page.addInitScript(() => {
     window.__NSB_OVERDUE__ = 400;
   });
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   const view = page.locator("nsb-sandboxes");
   const row = view.locator(`tr[data-name="${NAME}"]`);
   const drawer = view.locator("nsb-sandbox-drawer");
@@ -139,6 +140,8 @@ test("a_stop_that_takes_too_long_offers_kill_again", async ({ page }) => {
   await expect(drawer.locator(".stl")).toHaveText("Stopping·taking longer than usual");
   await expect(row.locator(".st")).toHaveText("Stopping");
   await expect(row.locator(".rowact button")).toHaveCount(1);
+  // The panel lies over the page: close it to go on there.
+  await drawer.getByRole("button", { name: "Close" }).click();
   await row.getByRole("button", { name: `Kill ${NAME}` }).click();
   await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Kill" }).click();
   await expect(row.locator(".rowact button")).toHaveCount(0);
@@ -170,6 +173,8 @@ test("pause_then_resume_from_the_row_and_the_pane", async ({ page }) => {
   await expect(drawer.getByRole("button", { name: "Resume" })).toBeEnabled();
   await drawer.getByRole("tab", { name: "Files" }).click();
   await expect(drawer.locator("nsb-drawer-files .blocked")).toHaveText(`${NAME} is paused. Resume it first.`);
+  // The panel lies over the page: close it to go on there.
+  await drawer.getByRole("button", { name: "Close" }).click();
   await page.locator("nsb-rail").getByRole("button", { name: "Workspace" }).click();
   await expect(pane.locator(".ph .chip.state")).toHaveText("Paused");
   await expect(pane.locator(".paused .head")).toBeVisible();
@@ -182,11 +187,13 @@ test("pause_then_resume_from_the_row_and_the_pane", async ({ page }) => {
 
 test("a_stopping_row_cannot_be_ticked_for_delete", async ({ page }) => {
   await slowStop(page);
-  await openScreen(page, "sb");
+  await openScreen(page, "sb", "overview");
   const view = page.locator("nsb-sandboxes");
   await view.locator("nsb-sandbox-drawer").getByRole("button", { name: `Stop ${NAME}` }).click();
   await expect(view.locator(`tr[data-name="${NAME}"] .st`)).toHaveText("Stopping");
   await expect(view.locator(`tr[data-name="${NAME}"] nsb-checkbox`)).toHaveAttribute("title", `${NAME} is stopping`);
+  // The panel lies over the page: close it to go on there.
+  await view.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   // Neither by its box, nor by Space on the row, nor by selecting all.
   await view.locator(`tr[data-name="${NAME}"]`).press(" ");
   await view.locator("thead nsb-checkbox").click();
@@ -231,14 +238,14 @@ test("a_relaunch_during_a_stop_goes_on_showing_it", async ({ page }) => {
   expect((await seen()).filter((s) => s.startsWith("running"))).toEqual([]);
 });
 
-// A Remove: Stopping, Removing, gone. The row after it takes the focus.
+// A Remove: Stopping, Deleting, gone. The row after it takes the focus.
 test("remove_ends_with_the_row_gone_and_focus_on_the_next", async ({ page }) => {
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
   await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => (el.selected = null));
   const seen = await record(page);
-  await view.getByRole("button", { name: "Remove opencode-91aa4e" }).click();
-  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove" }).click();
+  await view.getByRole("button", { name: "Delete opencode-91aa4e" }).click();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
   await expect(view.locator('tr[data-name="opencode-91aa4e"]')).toHaveCount(0);
   await expect(view.locator('tr[data-name="pg-test"]')).toBeFocused();
   const states = await page.evaluate(() => window.__NSB_ROW_STATES__ ?? []);

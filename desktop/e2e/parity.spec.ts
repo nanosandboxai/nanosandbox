@@ -69,6 +69,14 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
   await page.locator("nsb-workspace .ws").screenshot({ path: `design/parity/${file}` });
 }
 
+/** The light theme, as Settings sets it: the terminals repaint too. */
+async function lightTheme(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+    window.dispatchEvent(new CustomEvent("nsb-theme", { detail: "light" }));
+  });
+}
+
 test.describe("parity", () => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
 
@@ -108,7 +116,7 @@ test.describe("parity", () => {
     await openScreen(page, "settings");
     const card = page.locator("nsb-settings-about").getByRole("region", { name: "Updates" });
     await expect(card.locator(".cmd")).toBeVisible();
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await lightTheme(page);
     // The sketch draws no toast here: dismiss it.
     await page.locator("nsb-app-toaster nsb-toast").first().evaluate((t) => t.remove());
     await page.waitForTimeout(600);
@@ -137,7 +145,7 @@ test.describe("parity", () => {
     await openScreen(page, "first");
     const start = page.locator('nsb-shell nsb-startup nsb-step[data-step="start"]');
     await expect(start).toHaveAttribute("status", "running");
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await lightTheme(page);
     await page.waitForTimeout(600);
     await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-update-app.png" });
   });
@@ -188,6 +196,8 @@ test.describe("parity", () => {
     await sheet.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
     await sheet.locator("nsb-button.add").click();
     await sheet.getByRole("dialog").waitFor({ state: "hidden" });
+    // The pointer over a notification holds it.
+    await section.page().mouse.move(300, 400);
     // Its "Picked …" notification would cover the changes bar: wait until it hides.
     await expect(section.page().locator("nsb-app-toaster nsb-toast")).toHaveCount(0, { timeout: 8000 });
   }
@@ -266,7 +276,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 330 });
     await openScreen(page, "ws");
     await page.waitForTimeout(1200);
-    await page.locator("nsb-titlebar .proj").click();
+    await page.locator("nsb-ws-bar .proj").click();
     await page.locator("nsb-window-controls").hover();
     await page.waitForTimeout(300);
     await page.screenshot({ path: "design/parity/toolbar-menu-app.png" });
@@ -379,8 +389,7 @@ test.describe("parity", () => {
     const ws = page.locator("nsb-workspace");
     const pane = ws.locator('nsb-pane[aria-label^="claude"]');
     await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
-    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
-    await page.getByRole("menuitem", { name: "Stop" }).click();
+    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^Stop / }).click();
     await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
     await pane.locator(".loading .head").waitFor();
     await page.waitForTimeout(1200);
@@ -540,8 +549,8 @@ test.describe("parity", () => {
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
     await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => el.requestAction("opencode-91aa4e", "remove"));
-    await page.getByRole("alertdialog", { name: "Remove opencode-91aa4e?" }).waitFor();
-    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("alertdialog", { name: "Delete opencode-91aa4e?" }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
     const dialog = page.getByRole("alertdialog", { name: "opencode-91aa4e's work is only on its disk" });
     await dialog.waitFor();
     await page.waitForTimeout(800);
@@ -569,9 +578,9 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/recreate-own-disk-app.png" });
     await page.getByRole("button", { name: "Cancel" }).click();
     await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"], n) => el.requestAction(n, "remove"), name);
-    await page.getByRole("alertdialog", { name: `Remove ${name}?` }).waitFor();
-    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
-    await page.getByRole("alertdialog", { name: `Remove ${name} and its disk?` }).waitFor();
+    await page.getByRole("alertdialog", { name: `Delete ${name}?` }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("alertdialog", { name: `Delete ${name} and its disk?` }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/saved-work-app.png" });
   });
@@ -593,37 +602,48 @@ test.describe("parity", () => {
   test("parity_new_model_open_app", async ({ page }) => {
     await openScreen(page, "new");
     await page.waitForTimeout(1200);
-    await page.getByRole("dialog", { name: "New sandbox" }).getByRole("combobox", { name: "Model" }).click();
+    await page.getByRole("dialog", { name: "Launch an agent" }).getByRole("combobox", { name: "Model" }).click();
     await page.waitForTimeout(400);
     await page.screenshot({ path: "design/parity/new-model-open-app.png" });
   });
 
-  // Sketch 3e: Resources opened (vCPUs out of range, a 2 hour timeout), a
-  // headless Goose with no key (Credentials: Needs one of, Create off).
+  // Sketch 3e: Resources (Standard, a 2 hour timeout), a
+  // Goose alone with no key (Open Provider keys, Launch off).
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).click();
-    const sheet = page.getByRole("dialog", { name: "New sandbox" });
+    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+    const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
-    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
-    await sheet.getByRole("textbox", { name: "Prompt" }).fill("bump deps and run the tests");
-    await sheet.getByRole("textbox", { name: "Name" }).fill("deps-bump");
-    await sheet.getByRole("button", { name: "Edit resources" }).click();
-    await sheet.getByRole("spinbutton", { name: "vCPUs" }).fill("12");
-    await sheet.getByRole("spinbutton", { name: "Memory (GB)" }).fill("4");
-    await sheet.getByRole("spinbutton", { name: "Timeout", exact: true }).fill("2");
-    await sheet.getByRole("combobox", { name: "Timeout unit" }).click();
-    await page.getByRole("option", { name: "hours" }).click();
-    await sheet.getByRole("spinbutton", { name: "vCPUs" }).focus();
-    await page.keyboard.press("Tab");
+    await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
+    await sheet.getByRole("textbox", { name: "Task" }).fill("bump deps and run the tests");
+    await sheet.getByRole("textbox", { name: "Name", exact: true }).fill("deps-bump");
+    await sheet.getByRole("radio", { name: "Standard", exact: true }).click();
+    await sheet.getByRole("radio", { name: "2 h", exact: true }).click();
     await page.locator("nsb-new-agent").evaluate((el) => {
-      const run = el.shadowRoot?.querySelector<HTMLElement>("section.grp.run");
+      const resources = el.shadowRoot?.querySelector<HTMLElement>("section.grp.resources");
       const body = el.shadowRoot?.querySelector<HTMLElement>(".body");
-      if (run && body) body.scrollTop = run.offsetTop - body.offsetTop;
+      if (resources && body) body.scrollTop = resources.offsetTop - body.offsetTop;
     });
     await page.waitForTimeout(600);
     await page.screenshot({ path: "design/parity/new-res-app.png" });
+  });
+
+  // The volumes of the form, and an image of the user's own.
+  test("parity_new_volumes_and_custom_image_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 900 });
+    await openScreen(page, "ws-grid");
+    await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+    const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+    await sheet.getByRole("combobox", { name: "Extra volume" }).click();
+    await sheet.getByRole("option", { name: "scratch", exact: true }).click();
+    await sheet.getByRole("radiogroup", { name: "Keep the files?" }).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: "design/parity/new-volumes-app.png" });
+    await sheet.getByRole("radio", { name: "Custom image" }).click();
+    await sheet.getByRole("textbox", { name: "Image", exact: true }).fill("ghcr.io/myorg/my-agent:latest");
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: "design/parity/new-custom-app.png" });
   });
 
   // The versions of a shared volume in use (5b′).
@@ -635,20 +655,15 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/vol-versions-app.png" });
   });
 
-  // The project's home is in use (3e′): the sheet, and the pane of a create that only then finds out.
-  test("parity_new_home_app", async ({ page }) => {
+  // The project's home is in use (3e′): the pane of a start that wants an answer.
+  test("parity_pane_home_app", async ({ page }) => {
     await openScreen(page, "ws-grid");
-    const used = (by: string | null) => page.evaluate((b) => { window.__NSB_HOME__ = { by: b }; }, by);
-    await used("claude-a3f9c1");
-    await page.getByRole("button", { name: "New sandbox" }).first().click();
+    await page.locator("nsb-rail").evaluate((el) =>
+      el.dispatchEvent(new CustomEvent("nsb-new-agent", { detail: { project: "~/devdone-labs/nanosandbox", home_volume: "auto" }, bubbles: true, composed: true }))
+    );
     await page.waitForTimeout(800);
-    await page.screenshot({ path: "design/parity/new-home-app.png" });
-    await page.keyboard.press("Escape");
-    await used(null);
-    await page.getByRole("button", { name: "New sandbox" }).first().click();
-    await page.waitForTimeout(800);
-    await used("claude-a3f9c1");
-    await page.getByRole("button", { name: /Create & open terminal/ }).click();
+    await page.evaluate(() => { window.__NSB_HOME__ = { by: "claude-a3f9c1" }; });
+    await page.getByRole("button", { name: "Launch", exact: true }).click();
     await page.waitForTimeout(1200);
     await page.screenshot({ path: "design/parity/pane-home-app.png" });
   });
@@ -704,11 +719,38 @@ test.describe("parity", () => {
   ];
   for (const [screen, file] of APPS) {
     test(`parity_app_${file}`, async ({ page }) => {
-      await openScreen(page, screen);
+      await openScreen(page, screen, screen === "sb" ? "overview" : null);
       await page.waitForTimeout(1200);
       await page.screenshot({ path: `design/parity/${file}` });
     });
   }
+
+  // The palette (sketch 4) with a command typed.
+  test("parity_pal_app", async ({ page }) => {
+    await openScreen(page, "pal");
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: "design/parity/pal-app.png" });
+  });
+
+  // Artifacts: the page (dark and light), Upload, and the panel's section.
+  test("parity_artifacts_app", async ({ page }) => {
+    await openScreen(page, "artifacts");
+    await page.locator("nsb-artifacts").getByRole("row").nth(1).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/artifacts-app.png" });
+    await lightTheme(page);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: "design/parity/artifacts-light-app.png" });
+  });
+
+  test("parity_panel_artifacts_app", async ({ page }) => {
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    await drawer.locator("nsb-sandbox-artifacts").getByRole("button", { name: "Choose artifacts" }).waitFor();
+    for (const name of [/^Sessions/, /^Skills/]) await drawer.getByRole("button", { name }).first().click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/panel-artifacts-app.png" });
+  });
 
   // Secrets store (sketch 5f), Add secret (5g) and the delete-in-use confirm (5h).
   test("parity_secrets_sketch", async ({ page }) => {
@@ -917,7 +959,7 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/panel-pr-folder-app.png" });
   });
 
-  // A sandbox with no project (3l) and after Save to a folder (3m).
+  // A sandbox with no project (3l) and after Save (3m).
   for (const [file, saved] of [
     ["panel-nofolder-app.png", false],
     ["panel-nofolder-saved-app.png", true]
@@ -929,14 +971,14 @@ test.describe("parity", () => {
       });
       await page.setViewportSize({ width: 1180, height: 720 });
       await openScreen(page, "ws");
-      const bar = page.locator("nsb-titlebar");
+      const bar = page.locator("nsb-ws-bar");
       await bar.locator(".proj").click();
       await bar.getByRole("menuitem", { name: /All projects/ }).click();
       await page.locator("nsb-ws-tabs").getByText("claude").first().click();
       const row = page.locator("nsb-ws-drawer .brow.onlyin");
       await row.waitFor();
       if (saved) {
-        await row.getByRole("button", { name: "Save to a folder" }).click();
+        await row.getByRole("button", { name: "Save" }).click();
         await page.locator("nsb-app-toaster").getByText("Saved todo-app").waitFor();
       }
       await page.mouse.move(0, 0);
@@ -965,7 +1007,7 @@ test.describe("parity", () => {
         await split.focus();
         await page.keyboard.press("Home");
       }
-      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+      if (file.includes("light")) await lightTheme(page);
       await page.mouse.move(0, 0);
       await page.waitForTimeout(800);
       await page.screenshot({ path: `design/parity/${file}` });
@@ -983,7 +1025,7 @@ test.describe("parity", () => {
       await drawer.locator(".brow .bmain").click();
       await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
       await page.locator("nsb-workspace nsb-editor-view .cm-content").first().waitFor();
-      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+      if (file.includes("light")) await lightTheme(page);
       await page.waitForTimeout(800);
       await page.screenshot({ path: `design/parity/${file}` });
     });
@@ -1106,7 +1148,7 @@ test.describe("parity", () => {
     await openScreen(page, "sb");
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /pg-test/ }).waitFor();
-    if (name !== "claude-a3f9c1") await view.getByRole("row", { name: new RegExp(name) }).click();
+    await view.getByRole("row", { name: new RegExp(name) }).click();
     await page.locator("nsb-sandbox-drawer h3", { hasText: name }).waitFor();
   }
 
@@ -1269,7 +1311,7 @@ test.describe("parity", () => {
       const file = theme === "dark" ? `${id}-app.png` : `${id}-light-app.png`;
       test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
         await editorScene(page, id, theme);
-        if (theme === "light") await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+        if (theme === "light") await lightTheme(page);
         await page.mouse.move(0, 0);
         await page.waitForTimeout(800);
         await page.screenshot({ path: `design/parity/${file}` });

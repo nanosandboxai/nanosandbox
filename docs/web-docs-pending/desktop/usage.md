@@ -87,7 +87,7 @@ recreate, a remove and the launch clean-up show it as a notification). So is
 the work of a branch the agent renamed or deleted, and other branches and
 stashes with commits of their own. If the work can't be saved (the project was
 moved, the disk is full) the pane and its clone stay, and the app asks whether
-to **Close pane, keep the clone**, which shows where the clone is; **Remove**
+to **Close pane**, which shows where the clone is; **Delete**
 asks the same. Such a clone stays until you run
 `nanosb cleanup --clone <path>` in the project folder, which saves it first
 (with `--no-limits` also if it is very large). Files in Git LFS are saved with
@@ -155,6 +155,23 @@ arrow keys and Enter, or Esc to close it. With a project selected, the
 Workspace shows only that project's panes (the others keep running) and
 New sandbox starts in it. The choice is remembered.
 
+### Projects
+
+A project keeps the sandboxes of one piece of work together. It has a name and, if you want, a list of folders on this
+computer and a list of Git repositories. Only the name is needed: the lists are what the launch form offers you, and
+you choose from them for each sandbox.
+
+- **New project** is on the Projects page, the plus next to Projects in the menu, and in the launch form.
+- Click a project on the page to see its folders, repositories and sandboxes, to **edit** or **delete** it, or to
+  launch an agent in it. Changes apply to new sandboxes only.
+- Deleting a project never touches your folders or repositories. Delete its sandboxes first.
+- **Uncategorized** is the sandboxes without a project.
+
+To add a Git repository, paste its https or ssh address, or choose from the list: your repositories on GitHub (when
+GitHub's `gh` is signed in on this computer) and the ones on this computer. A chip next to the name says **Public**, **Private** or
+**On this Mac**. The app uses the Git sign-in you already have: if `git clone` works in a terminal, it works here. The first
+sandbox with a repository copies it to this computer, and each later one starts from its newest state.
+
 ### Toolbar
 
 The project, the search field (opens the command palette, ⌘K) and
@@ -172,20 +189,35 @@ plain words what went wrong and, when there is an obvious next step, offer
 it (a full disk offers **Open storage**). The chevron beside the +
 offers *New sandbox* and *Import sandbox.yml*.
 
+### Agent, Shell, Files and Logs
+
+The bar of each panel switches what it shows of its sandbox:
+
+- **Agent** — the agent's terminal (a headless agent's output).
+- **Shell** — a command line in the project's folder, beside the agent. It
+  stays open while you look at another view; `exit` closes it.
+- **Files** — the sandbox's files: open a folder or a file, and upload or
+  drop files into the folder that shows.
+- **Logs** — the sandbox's log as it grows, also of a stopped one.
+
+A narrow panel shows them as icons; point at one for its name.
+
 ### Sandbox panel
 
 The panel next to the panes follows the focused pane (in Tabs, the active
 tab):
 
-- **Summary** — the sandbox's status, name, model and uptime; its project and
-  branch; CPU and RAM meters (when the runtime reports metrics).
-  **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
-  first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Five sections, top to bottom. Click a section's title to fold it or open
+- **Summary** — the sandbox's status and name; its project, branch and
+  model; CPU and RAM meters (when the runtime reports metrics). The icons
+  beside the name pause, restart, stop and delete the sandbox (all but Pause
+  ask first); a stopped one has Start and Delete. Point at an icon for its
+  name, or for why it is off.
+  **More** (the ⋯ button) offers *Kill* (asks first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
+- Seven sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
-  first, with *Current* on the one the agent has open (the newest 10, then
+  first, with a + for a new one and *Current* on the one the agent has open (the newest 10, then
   *Show all*). The list follows the agent by itself: a conversation shows a
   moment after your first message, and *Current* moves when you use
   `/clear` or `/resume` in the agent and send a message. Until that first
@@ -229,7 +261,7 @@ tab):
     branch …) it is shown old beside new, and you tick each before you can
     go on. On the default branch of a folder it asks for a new branch name.
   - Its menu: *Create draft PR*, *Push branch only* (any remote, also
-    GitLab and others), *Open branch on GitHub*, *Copy branch name*; once a
+    GitLab and others), *Open on GitHub*, *Copy branch name*; once a
     pull request is open the button is **Open PR #n** and the menu has
     *Push new changes*.
   When a pull request or a push isn't possible (no `origin`, a remote not
@@ -255,7 +287,7 @@ tab):
   branch, a Git LFS file, a very large file or a file that mixes line
   endings opens read-only and says why; so does the file of a sandbox
   with no project while it is not running or paused, and every file of a
-  sandbox while it is being removed. A file can be edited up to 1 MiB and 20,000 lines; a larger one
+  sandbox while it is being deleted. A file can be edited up to 1 MiB and 20,000 lines; a larger one
   is shown read-only. Pictures (PNG, JPEG, GIF, WebP) are shown as
   pictures. Esc in the
   editor (with nothing unsaved), *Close* or a second click on the file
@@ -286,11 +318,13 @@ tab):
   asks it what is new in its home folder (hidden files and generated
   folders left out) and lists it under Outputs, with a row for each top
   folder and the line "These files are
-  only in this sandbox". **Save to a folder** copies a group to a folder on
+  only in this sandbox". **Save** copies a group to a folder on
   your computer (a new folder, or the one it made the last time; a folder
   of that name of yours gets `<name> 2`; nothing there is ever deleted);
   then the button is **Save again**. Removing such a sandbox asks first,
   with **Save and remove**.
+- **Details** — the project, agent, size, start time, published ports,
+  volumes, image and ID of the sandbox.
 - **Changes bar** — when you add or remove skills or MCP servers, one bar
   above the actions says how many changes are not applied and what they are
   ("2 skills, 1 MCP server"), with *Discard* and *Apply* for both.
@@ -322,11 +356,10 @@ restarts.
 
 ## New sandbox
 
-The sheet covers everything `/add` does: agent, model (from the provider
-catalog), project and branch, CPUs/memory, timeout, permissions, environment
+The form, **Launch an agent**, covers everything `/add` does: agent, model (from the provider
+catalog), project and branch, size, timeout, permissions, environment
 (key names the app resolves — environment, login shell or secret store — or an env file) and a custom
-image. It shows the equivalent `/add` command line, so you can copy it into the
-TUI. Missing provider credentials are reported before anything is created:
+image. Missing provider credentials are reported before anything is created:
 an agent that can sign in or set up keys inside the agent (Claude Code, Codex,
 Cursor, Goose, OpenCode, Crush, Aider and Oh My OpenAgent, which takes a
 provider key in its own UI) starts without one in a terminal pane; a
@@ -335,63 +368,62 @@ one — Google ended its sign-in for personal Google accounts on 2026-06-18 —
 `GEMINI_API_KEY` (Gemini API), or `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT`
 or `GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI); with either, Gemini starts
 without its auth menu.
-When you pick a project, the Skills, MCP servers and Secrets & variables
-groups start ticked as the last sandbox of that project had them (the line
-under Project says so); this setup is kept after you kill or remove a sandbox.
+When you pick a project, **What it gets**
+and the folders or repositories start as the last sandbox of that project had them; this setup is kept after you kill or remove a sandbox.
 
-A new sandbox starts with the home of the project: the files, tools and conversations that the last sandbox left there. Only one sandbox can use
-the home at a time. If another one uses it, the sheet says which, and asks whether to **Start with a copy** or **Start with an
-empty home**. You can also open the other sandbox instead. If the home is taken only after you press Create, the pane asks the same.
+**Keep the files?** decides about tools and conversations. *Yes, for the next sandbox* starts with the ones that the last sandbox of the project left,
+and keeps them for the next; while another sandbox uses them, the new one gets a copy. *No* starts clean, and they are deleted with the sandbox.
 
 Every field checks what you type: a number field takes only digits, a value
-out of range (vCPUs above this computer's CPUs, memory above its RAM or not
-in 0.5 GB steps) shows the reason under the field, and **Create** stays
+out of range (a timeout of 0) shows the reason under the field, and **Launch** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
-The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
-**Resources**, **Credentials**, **Secrets & variables** and **Skills**. Resources show
-as one line ("2 vCPU · 2 GB · no timeout") with **Edit**; they open by
-themselves when a value is wrong or differs from your defaults.
+The form has the same fields as the web app, in the same order, and what only your computer has. Pick a **Size**:
+
+| Size | vCPUs | Memory | For |
+|---|---|---|---|
+| **Small** | 1 | 2 GB | Quick fixes and scripts (picked when the form opens) |
+| **Standard** | 2 | 4 GB | Most projects |
+| **Large** | 4 | 8 GB | Big builds and test runs |
+
+The form shows the names only. A size bigger than your computer can't be
+picked. Settings → Sandboxes holds the size the form starts with. If you saved
+other numbers there before, they are kept until you pick one of the three.
 
 **Name** is optional: leave it blank and the sandbox is named after the
-agent with a short id. vCPUs and memory you type stay when you switch to
-another agent (untouched ones follow the agent). **Timeout** takes seconds, minutes or
-hours (blank: no timeout). **Permissions** are *Ask first*, *Accept edits*
-and *Allow everything*, each with a line saying what it does; a **Headless**
-run always allows everything (no one is there to answer), needs a provider
-key, and shows its output in the pane as a read-only log. When the form holds
-something the `/add` line can't say (vCPUs, memory, picked secrets and
-variables), a line under it names what is left out; the line can still be
-copied.
+agent with a short id. The size you pick stays when you switch to
+another agent. **Lands after** ends the sandbox after a time: pick one, *Own time* for hours and minutes, or *No limit*. **Mode** is *Interactive* (you talk with the agent in its terminal) or *Non-interactive* (it does one **Task**
+by itself, may do everything because no one is there to answer, needs a provider key, and shows its output in the pane as a
+read-only log). **Permissions**, for *Interactive*, are *Ask first*, *Accept edits* and *Allow everything*. **Model** is the agent's own default until you pick another one or type its name.
 
-Type a project path, pick a recent project from the field's suggestions, or
-click **Choose folder** to pick one with your system's folder picker; a picked
-folder is checked like a typed one. The home folder itself, a sandbox's own
-working copy (under `~/.nanosandbox/clones`), a folder the app can't read and
-a path that is no folder each say why under **Project**, and Create waits.
+Pick a **Project** by its name, make a **New project**, or take **No project**: the sandbox is then listed under
+**Uncategorized**. Under **Works with**, choose **Folders** or **Git repositories** and tick what this sandbox starts with. **Add
+folder** and **Add repository** add one only for this sandbox; the project stays as it is. Tick none to start empty: the agent then works
+in a new folder, `~/.nanosandbox/uncategorized/<sandbox name>`, which stays when you delete the sandbox. The home folder itself, a
+sandbox's own working copy (under `~/.nanosandbox/clones`) and a folder the app can't read each say why and aren't added.
 
-Before **Create**, the sheet also tells you what the app would refuse, in the
+Before **Launch**, the form also tells you what the app would refuse, in the
 same words: a sandbox name already in use (also from `/add --name`), a branch
 another sandbox is working on ("Branch feat/x is used by sandbox claude-1"),
 provider keys the app can't find, an env file it can't read, and a picked
 secret whose value is missing. A branch that already exists gets a note
-("Exists — the sandbox will use feat/x-2"), and vCPUs or memory above what
-the running sandboxes leave free gets a note too; neither stops Create.
+("Exists — the sandbox will use feat/x-2"), and a size above what
+the running sandboxes leave free gets a note too; neither stops Launch.
 `/add` in the ⌘K palette on a folder that is not a git repository works in
 the folder directly, as in the TUI, and a notification says so.
 
-With a project chosen, **Project as** says how the agent works on it:
-
-- **Git repo** — the agent works in an isolated copy (a git clone) on its own
-  `nanosb/<id>` branch, which you review, sync and apply: your folder changes
-  only through `/sync` or `/apply`. Only for git
-  repositories (otherwise it is disabled: "Not a git repository").
+- **Folders** — the agent edits the files in your folders directly, one or more: nothing is
+  copied and there is no branch to review. Two sandboxes that use the same folder change the same files; the form says so when one already
+  works there. With several folders, the agent starts where it finds each of them by name. Killing or recreating the sandbox
+  never touches a folder; `/sync`, `/apply` and `/discard` don't apply.
+- **Git repositories** — tick one or more. Each shows whether it is **Public**, **Private** or has **No access** from this
+  computer; one without access has to be fixed or unticked before you can launch (*Check again* asks once more).
+  **From main** beside a repository is the branch the agent's work starts from. With several, *Changes* has a row for each, with its own pull request.
+  The agent works in its own copy (a git clone) of each on its own
+  `nanosb/<id>` branch, which you review, sync and apply: your repository changes
+  only through `/sync` or `/apply`. Pick this to run several agents on one project.
   The files in the copy have the line ends they have in git (LF, unless
   `.gitattributes` says otherwise), so `git status` in the sandbox starts empty.
-- **Folder** — the agent edits the files in your folder directly: nothing is
-  copied and there is no branch to review. Killing or recreating the sandbox
-  never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
-  `/add` has no option for this, so the sheet shows no `/add` line.
 
 On **Windows** both work as on macOS and Linux, and the project's files stay on
 your Windows drive. Expect projects with many small files (`node_modules`) to be slower
@@ -402,7 +434,7 @@ saved as such.
 A sandbox made on Windows with 0.4.0-rc1 to rc5 works on its own disk, so its
 changes don't show in the app. It says so when it starts. Stop it: its work goes to
 `refs/nanosb/<id>` in your repository, and the app names it. Then recreate the
-sandbox. While work is not saved, Kill, Recreate and Remove say so and delete
+sandbox. While work is not saved, Kill, Recreate and Delete say so and delete
 nothing.
 
 Inside the sandbox the project is in a folder of its own,
@@ -411,8 +443,7 @@ whether you trust a folder (Claude Code, Codex) don't ask: the sandbox is
 created with that folder trusted. Sandboxes created with an earlier version
 keep the project at `/home/developer` until you recreate them.
 
-It starts as Git repo for a git repository and Folder for any other folder;
-a folder that is not a git repository is always used as a folder (also from
+A folder that is not a git repository is always used as a folder (also from
 `/add`), so nothing the agent does there is lost. For a folder holding several
 git repositories, each repository is cloned and the top-level files are
 copied: changes to files outside the repositories (top-level files) are not
@@ -421,29 +452,23 @@ one past 200 MB of top-level files in all is left out, and a notification
 names each with the reason. If a stopped sandbox's clone was removed, *Restart* says "This
 sandbox's project clone was removed; recreate the sandbox." 
 
-Its **Secrets & variables** section chooses which entries of the Secrets and
-Environment pages this sandbox uses (two lists, **Secrets** and
-**Environment**, with Name, Variable and Value columns): defaults come ticked, any other entry
-can be ticked, and ticking one unticks any other entry for the same variable
-("Replaces … for this sandbox"). *New secret* / *New variable* add an entry
-to its page and tick it; *Load .env file*, in the **Env file** row under
-the lists, sets an env file (it stays where it is and is read when the
-sandbox starts). The choices are not part of the
-`/add` line. To pass a variable the app already has by name, use the
+**What it gets** has a box for Skills, MCP servers, Secrets & variables and Artifacts, with the chosen ones; the cross leaves one out. **Choose** opens a list of
+all of them: tick what this sandbox gets, then press **Use these**. Ticking an entry replaces another one for the same variable. **New** makes an entry in your
+library and gives it to this sandbox. **Upload** gives files only to this sandbox. They are in `~/.uploads`.
+
+**Only for this sandbox** takes variables that you don't want in your library: a name and a value in each row, or paste the lines of a `.env` file at once.
+The values are kept encrypted until you delete the sandbox. **Load .env file** remembers a file instead, which stays where it is and is read each time the
+sandbox starts.
+
+To pass a variable the app already has by name, use the
 palette's `/add … --use-env NAME`: it creates the sandbox directly, and a
 name the app can't find refuses it. If such a create fails and you choose
 *Retry*, it sends the same names again, so it fails the same way until the
 app finds the key (set it in Settings → Provider keys); otherwise close the
 pane and create the sandbox again without that name.
 
-**Credentials** says whether the agent has a provider key for the model you
-chose: the key it uses and where it comes from (this computer's environment,
-your login shell, saved in the app, or this sandbox's variables), that you
-sign in inside the terminal, that the model needs no key, or, for a headless
-run or an agent with no sign-in, "Needs one of: …" with a button that opens
-Settings → Provider keys (the next New sandbox starts with what you typed);
-Create waits until a key is set. Right after you change the agent, model or
-mode it says "Checking…".
+Provider keys are set in **Settings → Provider keys**. The form says something about them only when the agent can't start without one, with
+a button that opens that page (the next New sandbox starts with what you typed).
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
 palette, which adds a secret named `KEY` for this sandbox and never changes a
@@ -455,7 +480,7 @@ branch and committed work are kept (uncommitted changes are committed first),
 and the new sandbox continues from them. A headless sandbox runs its saved
 prompt again on that branch. If the old sandbox takes long to stop, the app
 says so: try again in a moment. A sandbox that stopped answering (Recreate,
-Stop, Kill or Remove get no reply from it) is stopped by force — only its own
+Stop, Kill or Delete get no reply from it) is stopped by force — only its own
 processes, checked first — and the app says "<sandbox> stopped answering, so
 it was stopped by force."; the recreate or remove then goes on as usual. *Apply and recreate* is unavailable (its
 tooltip says why) when a Git repo sandbox's project folder isn't a git
@@ -535,7 +560,7 @@ pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and
 lists what the stop is doing, each with its time: *Stopping the VM*,
 *Cleaning up*, and *Saving project work* when your project's git clone is
-saved (the pane's *Kill* or `/kill`, *Remove*, *Recreate*; not a *Kill*
+saved (the pane's *Kill* or `/kill`, *Delete*, *Recreate*; not a *Kill*
 from the Sandboxes page, nor a folder-mode pane); then *Stopped*. The stop is never shown as
 a failure, and *Show log* opens the sandbox's log. When you restart a
 sandbox, its pane says *Restarting <agent>* with the stop's steps and then
@@ -559,7 +584,7 @@ row opens the drawer beside the table. Its header holds every action:
   paused. Kill stays on the
   table row and in the ⌘K palette.
 - The buttons follow what the sandbox is really doing. After Stop, Kill or
-  Remove it reads *Stopping* until it has stopped, and nothing else can be
+  Delete it reads *Stopping* until it has stopped, and nothing else can be
   asked of it meanwhile, here, in its pane or in the palette; if that takes
   more than 30 seconds, Kill is offered again. A restart reads *Restarting*
   until the sandbox runs again. A button that is off says why when you point
@@ -582,7 +607,7 @@ row opens the drawer beside the table. Its header holds every action:
   *Copy command* copies the command that saves them (run it in a terminal while
   the sandbox runs). From its next start on it has a disk that stays.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
-  Copy name, Reveal folder (with a project) and Remove. Remove asks first;
+  Copy name, Reveal folder (with a project) and Delete. Delete asks first;
   a running sandbox is stopped first and its project work is saved to its
   branch before it goes.
 - **×** (Esc) closes the drawer.
@@ -653,7 +678,7 @@ pulls with per-layer progress (cancellable), removes and prunes. **Pull image**
 opens a dialog: type an image reference such as `ghcr.io/org/image:tag`
 (Docker Hub names like `alpine:3.20` work too) and press **Pull**. The dialog
 shows the layers, bytes and a progress bar; you can close it and the pull keeps
-running, with its progress and result shown on the page. Remove and **Prune
+running, with its progress and result shown on the page. Delete and **Prune
 unused** ask first. Removal is refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
@@ -976,10 +1001,10 @@ matching setting and highlights it. Everything you change is saved at once in
 `~/.nanosandbox/desktop/settings.json` (by the app, never with a secret in it).
 
 - **Sandboxes** — the defaults *New sandbox* starts with: the agent, a default
-  model for each agent, vCPUs, memory, timeout, permissions, and whether it
+  model for each agent, size, timeout, permissions, and whether it
   starts in the last used project or asks. Leave a resource blank to use the
   agent's own default. You can still change everything in the sheet for one
-  sandbox without touching these defaults; *Reset to built-in defaults* clears
+  sandbox without touching these defaults; *Reset defaults* clears
   them. If a saved value is no longer valid, the app uses the built-in one and
   tells you.
 - **Provider keys** — the provider API keys agents use, with the agents that

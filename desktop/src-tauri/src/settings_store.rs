@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
+use crate::artifact_store::ArtifactEntry;
 use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::mcp_store::McpEntry;
@@ -206,6 +207,20 @@ pub struct SkillSettings {
     pub extra: Map<String, Value>,
 }
 
+/// The Artifacts library ([`crate::artifact_store`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ArtifactSettings {
+    /// The files, in the order they were added (never their content).
+    pub entries: Vec<ArtifactEntry>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
 /// The MCP store ([`crate::mcp_store`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -308,6 +323,20 @@ fn tolerant_secrets(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<
     let mut secrets = saved?.clone();
     tolerant_entries("secrets", &mut secrets, notices);
     Some(secrets)
+}
+
+/// `artifacts` with only the `entries` items that read as an
+/// [`ArtifactEntry`], one notice each.
+fn tolerant_artifacts(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut artifacts = saved?.clone();
+    if let Some(Value::Array(items)) = artifacts.get_mut("entries") {
+        let before = items.len();
+        items.retain(|i| serde_json::from_value::<ArtifactEntry>(i.clone()).is_ok());
+        for _ in items.len()..before {
+            notices.push("artifacts.entries: an item is not a file; it is ignored".into());
+        }
+    }
+    Some(artifacts)
 }
 
 /// `skills` with only the `entries` items that read as a [`SkillEntry`] (a
@@ -465,6 +494,9 @@ pub struct Settings {
     /// The Skills store's entries ([`crate::skill_store`]; their content is
     /// in `desktop/skills/<id>/SKILL.md`).
     pub skills: SkillSettings,
+    /// The Artifacts library's files ([`crate::artifact_store`]; their
+    /// content is in `desktop/artifacts/<id>/content`).
+    pub artifacts: ArtifactSettings,
     /// The MCP store's servers and catalogs ([`crate::mcp_store`]; secret
     /// values are in the secret store).
     pub mcp: McpSettings,
@@ -494,6 +526,7 @@ impl Default for Settings {
             env: EnvSettings::default(),
             secrets: SecretSettings::default(),
             skills: SkillSettings::default(),
+            artifacts: ArtifactSettings::default(),
             mcp: McpSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
@@ -768,6 +801,7 @@ impl Settings {
         out.extend(crate::skill_store::sanitize_catalogs(
             &mut self.skills.catalogs,
         ));
+        out.extend(crate::artifact_store::sanitize(&mut self.artifacts.entries));
         out.extend(crate::mcp_store::sanitize(&mut self.mcp.entries));
         out.extend(crate::mcp_store::sanitize_catalogs(&mut self.mcp.catalogs));
 
@@ -840,6 +874,7 @@ const SECTION_KEYS: &[&str] = &[
     "env",
     "secrets",
     "skills",
+    "artifacts",
     "mcp",
     "terminal",
     "appearance",
@@ -868,6 +903,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         skills: {
             let skills = tolerant_skills(value.get("skills"), &mut notices);
             lenient("skills", skills.as_ref(), &mut notices)
+        },
+        artifacts: {
+            let artifacts = tolerant_artifacts(value.get("artifacts"), &mut notices);
+            lenient("artifacts", artifacts.as_ref(), &mut notices)
         },
         mcp: {
             let mcp = tolerant_mcp(value.get("mcp"), &mut notices);
@@ -1082,6 +1121,12 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "skills change through the Skills page, not settings_set",
+        ));
+    }
+    if next.artifacts.entries != current.artifacts.entries {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "files change through the Artifacts page, not settings_set",
         ));
     }
     if next.mcp != current.mcp {

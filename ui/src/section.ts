@@ -31,7 +31,7 @@ export class NsbSection extends LitElement {
       }
       header {
         display: flex;
-        align-items: flex-end;
+        align-items: center;
         gap: 12px;
       }
       header > div {
@@ -40,18 +40,16 @@ export class NsbSection extends LitElement {
       .overline {
         display: block;
         margin-bottom: 4px;
-        font: 600 10.5px/1.4 var(--_sans);
-        text-transform: uppercase;
-        letter-spacing: 0.07em;
+        font: 600 var(--_fs-micro)/1.4 var(--_sans);
         color: var(--_text-muted);
       }
       h2 {
         margin: 0;
-        font: 600 16px/1.3 var(--_sans);
+        font: 600 var(--_fs-xl)/1.3 var(--_sans);
       }
       .sub {
         margin-top: 2px;
-        font: 400 12px/1.45 var(--_sans);
+        font: 400 var(--_fs-sm)/1.45 var(--_sans);
         color: var(--_text-muted);
       }
       .actions {

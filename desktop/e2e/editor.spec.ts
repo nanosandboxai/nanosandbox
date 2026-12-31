@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { capture, openScreen } from "./support/app";
 import { pressAction } from "./support/keys";
 
 // The editor drawer (sketch 3s / 3t / 3u): CodeMirror in the app's colours,
@@ -135,7 +135,7 @@ test("closing_with_unsaved_edits_asks_and_esc_closes_when_clean", async ({ page 
   await expect(view).toHaveCount(1);
   await expect(view.locator(".cm-content")).toContainText("Draft.");
   // Opening another file asks too; Discard drops the edits and opens it.
-  await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /summary\.csv/ }).click();
+  await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: "summary.csv", exact: true }).click();
   await ask.getByRole("button", { name: "Discard" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_OPENS__?.at(-1)?.path)).toBe("out/summary.csv");
   await expect(view.locator(".where")).toContainText("summary.csv");
@@ -206,7 +206,7 @@ test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => 
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   const remove = async () => {
     await drawer.getByRole("button", { name: /^More actions/ }).click();
-    await page.getByRole("menuitem", { name: "Remove" }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
   };
   // Asked where the remove was asked for; Cancel: no remove, the edits stay.
   await remove();
@@ -214,12 +214,12 @@ test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => 
   for (const name of ["Cancel", "Discard", "Save"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(heading).toHaveCount(0);
-  await expect(confirm.getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  await expect(confirm.getByRole("button", { name: "Stop and delete" })).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
   // Discard: the remove's own confirm, then the remove, and no "discarded" warning after.
   await remove();
   await page.getByRole("button", { name: "Discard" }).click();
-  await confirm.getByRole("button", { name: "Stop and remove" }).click();
+  await confirm.getByRole("button", { name: "Stop and delete" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_REMOVED__)).toEqual(["claude-a3f9c1"]);
   expect(await page.evaluate(() => window.__NSB_FILE_SAVES__ ?? [])).toEqual([]);
   await expect(page.locator("nsb-app-toaster")).not.toContainText("were discarded");
@@ -238,13 +238,13 @@ test("a_save_that_stops_a_remove_shows_why_where_the_file_is", async ({ page }) 
   await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   // The remove stops; the Workspace shows the drawer's own Reload / Overwrite.
   const dialog = view.locator("nsb-dialog.conflict");
   await expect(dialog.getByRole("heading", { name: "report.md changed since you opened it" })).toBeVisible();
   await expect(view).toBeVisible();
-  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" })).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
   await expect(view.locator(".cm-content")).toContainText("Draft.");
 });
@@ -278,12 +278,12 @@ test("the_drawer_is_read_only_while_the_app_removes_its_sandbox", async ({ page 
   await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
   await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
   await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
-  await page.getByRole("menuitem", { name: "Remove" }).click();
-  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" }).click();
-  await expect(sandboxes.locator('tr[data-name="claude-a3f9c1"] .st')).toHaveText("Removing");
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and delete" }).click();
+  await expect(sandboxes.locator('tr[data-name="claude-a3f9c1"] .st')).toHaveText("Deleting");
   // (The Workspace is behind the remove's busy dialog: its drawer is read
   // as it is.)
-  await expect(view.locator(".why")).toHaveText("This sandbox is being removed.");
+  await expect(view.locator(".why")).toHaveText("This sandbox is being deleted.");
   await expect(view.locator(".head nsb-button", { hasText: "Save" })).toHaveCount(0);
   await expect(view.locator(".cm-content")).toHaveAttribute("aria-readonly", "true");
 });
@@ -427,4 +427,27 @@ test("a_folder_repository_shows_no_commit_bar", async ({ page }) => {
   await expect(view.locator(".cm-content")).toContainText("retry(3");
   await expect.poll(() => page.evaluate(() => window.__NSB_REPOS_READS__ ?? 0)).toBeGreaterThan(1);
   await expect(view.locator("nsb-commit-bar")).toHaveCount(0);
+});
+
+test("a_repository_file_shows_its_commits_and_what_one_did", async ({ page }) => {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  await drawer.locator(".brow .bmain").click();
+  await drawer.locator("nsb-branch-changes button.file", { hasText: "client.rs" }).click();
+  const view = page.locator("nsb-workspace nsb-editor-view");
+  await view.getByRole("button", { name: "History" }).click();
+  const sheet = view.locator("nsb-file-history");
+  await expect(sheet.getByRole("dialog", { name: "History of client.rs" })).toBeVisible();
+  await expect(sheet.locator("button.commit")).toHaveCount(2);
+  await capture(page, "file-history-app");
+  await sheet.locator("button.commit").first().click();
+  await expect(sheet.locator(".line.add")).toContainText("return open(url).catch");
+  await capture(page, "file-history-commit-app");
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("dialog")).toHaveCount(0);
+});
+
+test("an_output_has_no_commits", async ({ page }) => {
+  const view = await openReportPreview(page);
+  await expect(view.getByRole("button", { name: "History" })).toHaveCount(0);
 });

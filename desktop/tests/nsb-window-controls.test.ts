@@ -97,8 +97,8 @@ describe("nsb-window-controls", () => {
     await bar.updateComplete;
     expect(bar.hasAttribute("data-tauri-drag-region")).toBe(true);
     const root = bar.shadowRoot;
-    const sep = root?.querySelector<HTMLElement>(".sep");
-    expect(sep?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    const space = root?.querySelector<HTMLElement>(".drag");
+    expect(space?.hasAttribute("data-tauri-drag-region")).toBe(true);
     const press = (target: Element | null | undefined, detail: number) => {
       const down = new MouseEvent("mousedown", { detail, button: 0, bubbles: true, composed: true, cancelable: true });
       target?.dispatchEvent(down);
@@ -109,10 +109,10 @@ describe("nsb-window-controls", () => {
     const reachedDocument: number[] = [];
     const spy = (e: MouseEvent) => reachedDocument.push(e.detail);
     document.addEventListener("mousedown", spy);
-    press(sep, 1);
-    const twice = press(sep, 2);
+    press(space, 1);
+    const twice = press(space, 2);
     // Controls never maximise (nor drag).
-    press(root?.querySelector("button"), 2);
+    press(root?.querySelector("nsb-window-controls"), 2);
     await settle();
     document.removeEventListener("mousedown", spy);
     expect(windowCalls).toEqual(["zoom:bar"]);

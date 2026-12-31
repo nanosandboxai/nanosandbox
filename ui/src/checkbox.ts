@@ -50,8 +50,8 @@ export class NsbCheckbox extends FormElement {
       .wrap {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        font: 12.5px/1.45 var(--_sans);
+        gap: 10px;
+        font: var(--_fs-md)/1.45 var(--_sans);
         color: var(--_text-subtle);
         cursor: pointer;
       }
@@ -62,8 +62,8 @@ export class NsbCheckbox extends FormElement {
         pointer-events: none;
       }
       .box {
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
         flex: none;
         display: grid;
         place-items: center;

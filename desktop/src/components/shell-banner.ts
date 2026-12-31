@@ -65,17 +65,21 @@ export const bannerStyles = css`
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 12px;
-    padding: 8px 14px;
-    font-size: 12.5px;
-    border-bottom: 1px solid var(--border-subtle);
+    margin: 0 14px 12px;
+    padding: 9px 10px 9px 16px;
+    font-size: var(--fs-sm);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
   }
   .banner.warn {
-    background: rgba(252, 211, 77, 0.1);
-    color: var(--warn);
+    border-color: rgba(var(--warn-rgb), 0.45);
+    background: rgba(var(--warn-rgb), 0.12);
+    color: var(--text);
   }
   .banner.err {
-    background: rgba(241, 76, 76, 0.1);
-    color: var(--err);
+    border-color: rgba(var(--err-rgb), 0.5);
+    background: rgba(var(--err-rgb), 0.12);
+    color: var(--text);
   }
   .banner .msg {
     min-width: 0;
@@ -93,7 +97,7 @@ export const bannerStyles = css`
   }
   .banner details summary {
     cursor: pointer;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .banner details[open] {
     order: 1;
@@ -102,9 +106,9 @@ export const bannerStyles = css`
   .banner pre {
     margin: 6px 0 0;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--bg-input);
-    font: 11.5px/1.5 var(--mono);
+    font: var(--fs-xs)/1.5 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;

@@ -31,7 +31,7 @@ export function shareControl(r: RepoChanges, a: ShareActions) {
   return html`<span class="share">
     ${main}
     <nsb-menu label="More ways to share ${r.branch}" align="end" .items=${prMenu(r)} @select=${(e: CustomEvent<{ value: string }>) => a.menu(e.detail.value)}>
-      <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to share this branch" title="More ways to share this branch">${barIcon("chev")}</nsb-icon-button>
+      <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to share this branch" tip="More" title="More ways to share this branch">${barIcon("chev")}</nsb-icon-button>
     </nsb-menu>
   </span>`;
 }
@@ -51,6 +51,6 @@ export const shareStyles = css`
   .share nsb-icon-button.join::part(control) {
     border: 1px solid var(--border);
     border-left: 0;
-    border-radius: 0 6px 6px 0;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   }
 `;

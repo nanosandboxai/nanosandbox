@@ -136,9 +136,12 @@ pub fn start_env(
     let lookup = keys.lookup();
     let host = |k: &str| lookup.value(k);
     let mut saved = store.load(sandbox)?;
+    // Whose file it is: a fork has the variables of its source.
+    let mut of = sandbox.to_string();
     if saved.request.is_none() {
         if let Some(source) = nanosb_host::boot_env::origin(&dir).forked_from {
             saved = store.load(&source)?;
+            of = source;
         }
     }
     let Some(mut req) = saved.request else {
@@ -148,7 +151,8 @@ pub fn start_env(
     };
     store.refuse_unmoved(sandbox)?;
     req.env_file = saved.env_file;
-    let layers = env_layers(app, &saved.picks)?;
+    let own = env_vars::own_vars(keys.secrets(), &of, &req.own_env)?;
+    let layers = env_layers(app, &saved.picks)?.with_own(own);
     crate::start_env::of_request(sandbox, &dir, &req, &host, &keys.custom(), &layers)
 }
 
@@ -178,6 +182,14 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
         );
     }
     if let Err(e) =
+        crate::sandbox_artifacts::forget(&nanosb_host::supervisor::nanosb_home(), sandbox)
+    {
+        eprintln!(
+            "nanosb-desktop: could not delete the list of files given to {sandbox}: {}",
+            e.message
+        );
+    }
+    if let Err(e) =
         crate::sandbox_mcp::forget(&nanosb_host::supervisor::nanosb_home(), sandbox, None)
     {
         eprintln!(
@@ -200,6 +212,11 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
     let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
     crate::folder_changes::forget(&desktop, sandbox);
     crate::folder_git::forget(&desktop, sandbox);
+    for n in 0..crate::project_list::MOST {
+        let record = crate::sources::record_name(sandbox, n);
+        crate::folder_changes::forget(&desktop, &record);
+        crate::folder_git::forget(&desktop, &record);
+    }
     crate::pushed::forget(&desktop, sandbox);
     // What its files were saved as, and its last listing.
     crate::save_out::forget(&desktop, sandbox);
@@ -613,9 +630,23 @@ fn recreate(
         clone,
         repos.as_deref(),
     )?;
-    // (Its request holds the choice for the home it was made with.)
+    // (Its request holds the choice for the home it was made with.) One without a
+    // project has a home that ends with it.
+    let nanosb_home = nanosb_host::supervisor::nanosb_home();
+    let alone = match &req.sources {
+        Some(sources) => sources.project.is_none(),
+        None => {
+            let project = req.project.as_deref();
+            project.is_some_and(|p| crate::uncategorized::is_in(&nanosb_home, p))
+        }
+    };
+    let own = if alone {
+        HomeChoice::Off
+    } else {
+        HomeChoice::Auto
+    };
     let req = NewAgentReq {
-        home_volume: home_choice.unwrap_or_default(),
+        home_volume: home_choice.unwrap_or(own),
         ..req
     };
     let retry = RecreateRetry {
@@ -626,7 +657,8 @@ fn recreate(
     let its_dir = nanosb_host::supervisor::sandbox_dir(sandbox);
     may_ask(&its_dir)?;
     disk_given_up(&its_dir, discard)?;
-    let layers = env_layers(app, &saved.picks)?;
+    let its_own = env_vars::own_vars(keys.secrets(), sandbox, &req.own_env)?;
+    let layers = env_layers(app, &saved.picks)?.with_own(its_own);
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
     // their current store content.

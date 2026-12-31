@@ -2,15 +2,15 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
-import { FS_PREVIEW_BYTES, fsList, fsRead, fsUpload, inTauri, onUpload } from "../ipc/client";
+import { FS_PREVIEW_BYTES, fsList, fsRead, fsUpload, onUpload } from "../ipc/client";
 import type { FsEntryDto } from "../ipc/bindings/FsEntryDto";
 import type { FsPreview } from "../ipc/bindings/FsPreview";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
 import { crumbs, fileSize, parentPath, percent , uploadBlocked } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
+import { FileDrop } from "../file-drop";
 import { barIcon } from "./icons";
 
 /** Where the Files tab starts. */
@@ -30,8 +30,7 @@ export class NsbDrawerFiles extends LitElement {
     entries: { state: true },
     preview: { state: true },
     error: { state: true },
-    upload: { state: true },
-    dragging: { state: true }
+    upload: { state: true }
   };
 
   sandbox = "";
@@ -45,7 +44,11 @@ export class NsbDrawerFiles extends LitElement {
   error: string | null = null;
   /** The latest progress of this sandbox's running/last upload. */
   upload: UploadProgress | null = null;
-  dragging = false;
+  /** Files dropped on it arrive as host paths. */
+  private readonly drop: FileDrop = new FileDrop(this, {
+    target: (): Element | null => (this.blocked ? null : this),
+    onFiles: (paths) => void this.uploadPaths(paths)
+  });
 
   private unlisten: UnlistenFn[] = [];
   private loadGen = 0;
@@ -65,7 +68,7 @@ export class NsbDrawerFiles extends LitElement {
       display: flex;
       flex-wrap: wrap;
       gap: 2px;
-      font: 11.5px var(--mono);
+      font: var(--fs-xs) var(--mono);
       min-width: 0;
     }
     .crumbs button {
@@ -91,7 +94,7 @@ export class NsbDrawerFiles extends LitElement {
       cursor: pointer;
     }
     tbody tr:hover td {
-      background: rgba(255, 255, 255, 0.02);
+      background: rgba(var(--text-rgb), 0.02);
     }
     td.size {
       text-align: right;
@@ -106,12 +109,12 @@ export class NsbDrawerFiles extends LitElement {
       position: absolute;
       inset: 0;
       border: 1px dashed var(--border-focus);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       background: rgba(var(--accent-rgb), 0.06);
       display: grid;
       place-items: center;
       color: var(--text);
-      font-size: 12.5px;
+      font-size: var(--fs-sm);
       pointer-events: none;
     }
     .meter {
@@ -158,24 +161,9 @@ export class NsbDrawerFiles extends LitElement {
 
   private async listen(): Promise<void> {
     try {
-      const subs: Promise<UnlistenFn>[] = [onUpload((p) => this.onProgress(p))];
-      // Files dropped on the window arrive as host paths (Tauri drag-drop).
-      if (inTauri()) {
-        subs.push(
-          getCurrentWebview().onDragDropEvent((e) => {
-            const ev = e.payload;
-            if (ev.type === "enter") this.dragging = true;
-            else if (ev.type === "leave") this.dragging = false;
-            else if (ev.type === "drop") {
-              this.dragging = false;
-              void this.uploadPaths(ev.paths);
-            }
-          })
-        );
-      }
-      const fns = await Promise.all(subs);
-      if (this.isConnected) this.unlisten.push(...fns);
-      else for (const f of fns) f();
+      const un = await onUpload((p) => this.onProgress(p));
+      if (this.isConnected) this.unlisten.push(un);
+      else un();
     } catch (err) {
       this.error = `Upload events unavailable: ${errorText(err)}`;
     }
@@ -313,7 +301,7 @@ export class NsbDrawerFiles extends LitElement {
           ? html`<div class="notice" role="alert">${this.error}</div>`
           : nothing}
       ${this.renderUpload()} ${this.blocked && this.entries.length === 0 ? nothing : this.renderBody()}
-      ${this.dragging ? html`<div class="drop">Drop to upload into ${this.path}</div>` : nothing}
+      ${this.drop.over ? html`<div class="drop">Drop to upload into ${this.path}</div>` : nothing}
     `;
   }
 }

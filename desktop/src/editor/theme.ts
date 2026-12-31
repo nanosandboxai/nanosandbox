@@ -1,5 +1,5 @@
 // The editor drawer's look (sketch 3s / 3t): a CodeMirror theme and highlight
-// style written only from the app's tokens (desktop/src/styles/tokens.css),
+// style written only from the app's tokens (ui/src/tokens.css),
 // so dark and light follow `data-theme` through the CSS variables. The
 // `dark` flag (CodeMirror's own `&dark` / `&light` rules) and the font size
 // (the terminal's, Settings → Terminal) are read when it is built: the view
@@ -67,7 +67,7 @@ export function editorTheme(): Extension {
       // A block's Undo (sketch 3t `.undo`): the app's small button.
       ".cm-deletedChunk .cm-chunkButtons": { insetInlineEnd: "14px", zIndex: "1" },
       ".cm-deletedChunk button.cm-undo, .cm-deletedChunk button.cm-undo[name=reject]": {
-        font: "500 11px var(--sans)",
+        font: "500 var(--fs-xs) var(--sans)",
         color: "var(--text)",
         background: "var(--bg-elevated)",
         border: "1px solid var(--border)",

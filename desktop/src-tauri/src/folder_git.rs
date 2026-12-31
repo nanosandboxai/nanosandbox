@@ -81,7 +81,8 @@ pub fn repositories(folder: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Note what `folder` is before `sandbox` has it. Not for a sandbox that is
+/// Note what `folder` is before `sandbox` has it (each of several folders has a name of
+/// its own here, [`crate::sources::record_name`]). Not for a sandbox that is
 /// there already (`sandboxes`: where they are), or is created `again` (a recreate,
 /// a retry, which may have removed what was left of it): its agent had the
 /// folder, so what was noted then stands, and nothing is noted later.

@@ -24,19 +24,35 @@ pub fn setup_project_mount_with(
     resume: bool,
     on_clone: &dyn Fn(&std::path::Path),
 ) -> anyhow::Result<Option<sandbox::ProjectMount>> {
+    mount_from(config, resume, &[], on_clone)
+}
+
+/// [`setup_project_mount_with`]; the repositories of `starts` (`(absolute repo path,
+/// ref in it)`) start from that ref (`sandbox::BranchStrategy::From`).
+fn mount_from(
+    config: &runtime_config::SandboxConfig,
+    resume: bool,
+    starts: &[(std::path::PathBuf, String)],
+    on_clone: &dyn Fn(&std::path::Path),
+) -> anyhow::Result<Option<sandbox::ProjectMount>> {
     if config.project.is_none() {
         return Ok(None);
     }
     let mut rc_for_mount = config.clone();
-    sandbox::project::setup_project_mount_with(&mut rc_for_mount, None, resume, on_clone).map_err(
-        |e| {
-            let msg = match e {
-                sandbox::Error::ProjectMount(msg) => msg,
-                other => other.to_string(),
-            };
-            anyhow::anyhow!("Failed to create sandbox: {}", msg)
-        },
-    )
+    let made = sandbox::project::setup_project_mount_from(
+        &mut rc_for_mount,
+        None,
+        resume,
+        starts,
+        on_clone,
+    );
+    made.map_err(|e| {
+        let msg = match e {
+            sandbox::Error::ProjectMount(msg) => msg,
+            other => other.to_string(),
+        };
+        anyhow::anyhow!("Failed to create sandbox: {}", msg)
+    })
 }
 
 /// Whether `path` is a folder with no git repository in it (or under it):
@@ -72,29 +88,45 @@ pub fn create_project_mount(
     resume: bool,
     starting: &StartClaim,
 ) -> anyhow::Result<Option<sandbox::ProjectMount>> {
+    create_project_mount_from(config, resume, &[], starting)
+}
+
+/// [`create_project_mount`], in which the repositories of `starts` (`(absolute repo
+/// path, ref in it)`) start from that ref instead of their checked-out branch.
+pub fn create_project_mount_from(
+    config: &runtime_config::SandboxConfig,
+    resume: bool,
+    starts: &[(std::path::PathBuf, String)],
+    starting: &StartClaim,
+) -> anyhow::Result<Option<sandbox::ProjectMount>> {
     if works_in_folder(config) {
         return Ok(None);
     }
-    setup_project_mount_with(config, resume, &|clone| starting.works_in(clone))
+    mount_from(config, resume, starts, &|clone| starting.works_in(clone))
 }
 
 /// [`create_project_mount`] for a multi-repo project whose sub-repos resume
 /// their own recorded branches (`(absolute repo path, branch)`,
 /// `sandbox::BranchStrategy::ResumeEach`): a desktop recreate. A sub-repo
 /// with no recorded branch, or a project that is not multi-repo, fails the
-/// setup (nothing is guessed).
+/// setup (nothing is guessed). `starts` as in [`create_project_mount_from`].
 pub fn create_project_mount_resuming_each(
     config: &runtime_config::SandboxConfig,
     repos: &[(std::path::PathBuf, String)],
+    starts: &[(std::path::PathBuf, String)],
     starting: &StartClaim,
 ) -> anyhow::Result<Option<sandbox::ProjectMount>> {
     if works_in_folder(config) || config.project.is_none() {
         return Ok(None);
     }
     let mut rc_for_mount = config.clone();
-    sandbox::project::setup_project_mount_resuming_each(&mut rc_for_mount, None, repos, &|clone| {
-        starting.works_in(clone)
-    })
+    sandbox::project::setup_project_mount_resuming_each(
+        &mut rc_for_mount,
+        None,
+        repos,
+        starts,
+        &|clone| starting.works_in(clone),
+    )
     .map_err(|e| {
         let msg = match e {
             sandbox::Error::ProjectMount(msg) => msg,
@@ -986,6 +1018,7 @@ mod tests {
         let Err(err) = create_project_mount_resuming_each(
             &agent_config(src.path()).sandbox,
             &recorded,
+            &[],
             &claimed().1,
         ) else {
             panic!("a single repository is refused");
@@ -996,6 +1029,7 @@ mod tests {
         assert!(create_project_mount_resuming_each(
             &agent_config(plain.path()).sandbox,
             &recorded,
+            &[],
             &claimed().1
         )
         .unwrap()

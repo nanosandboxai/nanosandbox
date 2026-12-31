@@ -38,11 +38,11 @@ export class NsbBanner extends LitElement {
         flex-wrap: wrap;
         align-items: center;
         gap: 6px 12px;
-        padding: 8px 14px;
+        padding: 10px 16px;
         background: rgba(var(--_rgb), 0.1);
         border-bottom: 1px solid var(--_border-subtle);
         color: var(--_c);
-        font: 12.5px/1.45 var(--_sans);
+        font: var(--_fs-sm)/1.45 var(--_sans);
       }
       :host([hidden]) {
         display: none;
@@ -79,7 +79,7 @@ export class NsbBanner extends LitElement {
         border-radius: var(--_r-xs);
         background: none;
         color: var(--_text-subtle);
-        font: 12px/1.45 var(--_sans);
+        font: var(--_fs-sm)/1.45 var(--_sans);
         cursor: pointer;
       }
       .sum svg {
@@ -99,7 +99,7 @@ export class NsbBanner extends LitElement {
         background: var(--_bg-input);
         border: 1px solid var(--_border-subtle);
         color: var(--_text-subtle);
-        font: 11.5px/1.5 var(--_mono);
+        font: var(--_fs-xs)/1.5 var(--_mono);
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }

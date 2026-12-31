@@ -20,14 +20,14 @@ export const settingsStyles = css`
   }
   .hint {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0 0 12px;
   }
   /* Find a setting: the matched row gets a tint, the matched text a mark
      (a card's heading too, through the kit card's heading slot). */
   nsb-row.hit::part(row) {
     background: rgba(var(--accent-rgb), 0.05);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
   mark {
     background: rgba(var(--accent-rgb), 0.25);
@@ -36,7 +36,7 @@ export const settingsStyles = css`
     padding: 0 1px;
   }
   .mono {
-    font: 11.5px var(--mono);
+    font: var(--fs-xs) var(--mono);
     color: var(--text-subtle);
   }
   .muted {
@@ -44,23 +44,23 @@ export const settingsStyles = css`
   }
   .notice {
     padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     background: rgba(var(--err-rgb), 0.1);
     color: var(--err);
     overflow-wrap: anywhere;
   }
   .note {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-subtle);
     overflow-wrap: anywhere;
   }
   .warnbox {
     border: 1px solid rgba(var(--warn-rgb), 0.3);
     background: rgba(var(--warn-rgb), 0.06);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     padding: 8px 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--warn);
   }
   .warnbox.with-action {
@@ -81,13 +81,13 @@ export const settingsStyles = css`
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   th {
     text-align: left;
     font-weight: 500;
     color: var(--text-muted);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
   }

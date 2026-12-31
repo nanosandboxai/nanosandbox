@@ -51,11 +51,11 @@ export class NsbNavItem extends LitElement {
         position: relative;
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 11px;
         width: 100%;
-        padding: 7px 10px;
-        border-radius: 7px;
-        font: 12.5px/1.45 var(--_sans);
+        padding: 8px 11px;
+        border-radius: var(--_r-md);
+        font: 500 var(--_fs-md)/1.5 var(--_sans);
         color: var(--_text-subtle);
         cursor: pointer;
         transition:
@@ -80,7 +80,7 @@ export class NsbNavItem extends LitElement {
         transition: color var(--_fast) var(--_ease);
       }
       :host([current]) .item {
-        background: rgba(var(--_accent-rgb), 0.12);
+        background: var(--_wash);
         color: var(--_text);
       }
       :host([current]) ::slotted([slot="icon"]) {
@@ -89,21 +89,18 @@ export class NsbNavItem extends LitElement {
       :host([current]) .item::before {
         content: "";
         position: absolute;
-        left: -8px;
-        top: 8px;
-        bottom: 8px;
-        width: 2px;
-        border-radius: 2px;
-        background: var(--_accent);
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: inset 3px 0 0 var(--_accent);
       }
       .count {
         margin-left: auto;
-        font: 10.5px var(--_mono);
+        font: var(--_fs-micro) var(--_mono);
         color: var(--_text-muted);
       }
       :host([variant="rail"]) .item {
-        width: 36px;
-        height: 36px;
+        width: 44px;
+        height: 40px;
         padding: 0;
         justify-content: center;
         border-radius: var(--_r-md);
@@ -119,15 +116,14 @@ export class NsbNavItem extends LitElement {
         outline-offset: 0;
       }
       :host([variant="rail"][current]) .item {
-        background: rgba(var(--_accent-rgb), 0.12);
+        background: var(--_wash);
         color: var(--_text);
       }
       :host([variant="rail"]) ::slotted([slot="icon"]) {
         color: inherit;
       }
       :host([variant="rail"]) .item::before {
-        top: 9px;
-        bottom: 9px;
+        inset: 0;
       }
       :host([variant="rail"]) .text {
         display: none;
@@ -182,8 +178,8 @@ export class NsbNavList extends LitElement {
         background: var(--_bg-surface);
       }
       :host([variant="rail"]) {
-        width: 52px;
-        background: var(--bg-header, #15121b);
+        width: 64px;
+        background: var(--_bg-surface);
       }
       :host([hidden]) {
         display: none;
@@ -198,13 +194,11 @@ export class NsbNavList extends LitElement {
       :host([variant="rail"]) nav {
         align-items: center;
         gap: 4px;
-        padding: 10px 0;
+        padding: 14px 0;
       }
       ::slotted([data-group]) {
         padding: 12px 10px 4px;
-        font: 600 10.5px/1.4 var(--_sans);
-        text-transform: uppercase;
-        letter-spacing: 0.07em;
+        font: 600 var(--_fs-micro)/1.4 var(--_sans);
         color: var(--_text-muted);
       }
     `

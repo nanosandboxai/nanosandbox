@@ -10,7 +10,6 @@ import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, lastRestartText, pathRows, runtimeFolderText, sourceLabel } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../src/settings-search";
-import { ICONS } from "../src/components/icons";
 import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -150,7 +149,8 @@ const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<NsbCar
 const rowText = (r: NsbRow) => [r.label, ...[...r.children].filter((c) => c.slot === "").map((c) => text(c))].join(" ").trim();
 /** A card's rows as "label value" strings. */
 const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll<NsbRow>("nsb-row") ?? [])].map(rowText);
-const navItems = (el: El) => [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].map((b) => text(b));
+const sections = (el: El) => el.shadowRoot?.querySelector("nsb-nav-list") ?? null;
+const navItems = (el: El) => [...(sections(el)?.querySelectorAll("nsb-nav-item") ?? [])].map(text);
 /** The page head (`nsb-section`) title. */
 const heading = (el: El) => page(el).shadowRoot?.querySelector("nsb-section")?.heading;
 /** Fire a kit control's typed `change`, as the control does when the user settles a value. */
@@ -178,42 +178,15 @@ describe("settings search", () => {
 });
 
 describe("nsb-settings", () => {
-  it("shows_the_variant_a_sub_navigation", async () => {
+  it("lists_the_sections_beside_the_chosen_one", async () => {
     backend();
     const el = await mount();
-    const list = el.shadowRoot?.querySelector("nsb-nav-list");
-    expect(list?.label).toBe("Settings sections");
-    expect(list?.variant).toBe("sidebar");
-    const groups = [...(list?.querySelectorAll("[data-group]") ?? [])].map((g) => text(g));
-    expect(groups).toEqual([...new Set(SECTIONS.map((s) => s.group))]);
-    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
-    const current = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].filter((i) => i.current);
-    expect(current.map((i) => i.value)).toEqual(["defaults"]);
-    await current[0]?.updateComplete;
-    expect(current[0]?.shadowRoot?.querySelector("button")?.getAttribute("aria-current")).toBe("page");
+    expect(text(el.shadowRoot?.querySelector(".pagehead h2"))).toBe("Settings");
+    const list = sections(el);
+    expect([list?.label, list?.value]).toEqual(["Settings sections", "defaults"]);
+    expect([...(list?.querySelectorAll("nsb-nav-item") ?? [])].filter((i) => i.current).map(text)).toEqual(["Sandboxes"]);
+    expect(navItems(el)).toEqual(["Sandboxes", "Provider keys", "Runtime & storage", "Terminal & appearance", "Keyboard shortcuts", "About"]);
     expect(heading(el)).toBe("Sandboxes");
-  });
-
-  it("nav_uses_rail_style_icons_not_coloured_tiles", async () => {
-    backend();
-    const el = await mount();
-    const items = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])];
-    expect(items).toHaveLength(SECTIONS.length);
-    expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
-    const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
-    expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "keyboard", "info"]);
-    // The same stroke geometry as the rail's (shared ICONS).
-    const probe = document.createElement("div");
-    probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
-    expect(icons[1]?.innerHTML.replace(/<!--[^]*?-->/g, "")).toBe(probe.querySelector("svg")?.innerHTML);
-    // 18 px, stroke 1.6; the kit item mutes it when idle and gives the current one the accent and the indicator.
-    const css = (el.constructor as unknown as { styles: { cssText: string } }).styles.cssText;
-    expect(css).toMatch(/svg\.icon \{[^}]*width: 18px;[^}]*stroke-width: 1\.6;/);
-    const item = customElements.get("nsb-nav-item") as unknown as { styles: { cssText: string }[] };
-    const kit = item.styles.map((x) => x.cssText).join("");
-    expect(kit).toMatch(/::slotted\(\[slot="icon"\]\) \{[^}]*color: var\(--_text-muted\);/);
-    expect(kit).toMatch(/:host\(\[current\]\) ::slotted\(\[slot="icon"\]\) \{\s*color: var\(--_accent\);/);
   });
 
   it("environment_is_a_page_not_a_section", async () => {
@@ -268,7 +241,7 @@ describe("nsb-settings", () => {
   it("remembers_the_selected_section", async () => {
     backend();
     const el = await mount();
-    [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].find((b) => text(b).endsWith("About"))?.click();
+    change(sections(el), { value: "about" });
     await settle(el);
     expect(heading(el)).toBe("About");
     el.remove();
@@ -308,7 +281,7 @@ describe("nsb-settings", () => {
     expect(text(heading?.querySelector("mark"))).toBe("Clean");
     type("nothing-matches");
     await settle(el);
-    expect(text(el.shadowRoot?.querySelector('nsb-nav-list [role="status"]'))).toContain("No setting matches");
+    expect(text(el.shadowRoot?.querySelector('.places [role="status"]'))).toContain("No setting matches");
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
     await settle(el);
     expect(el.query).toBe("");
@@ -594,35 +567,35 @@ describe("sandbox defaults section", () => {
     change(root?.querySelector("nsb-select#model-claude"), { value: "claude-sonnet-4-5" });
     await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { models: { claude: "claude-sonnet-4-5" } } }));
 
-    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    expect([cpus.type, cpus.placeholder]).toEqual(["number", "Agent default"]);
     // Placeholder and unit are separate: the unit is the field's muted suffix.
-    const unitOf = (id: string) => root?.querySelector(`nsb-text-field#${id} [slot="suffix"]`)?.textContent;
-    expect([unitOf("cpus"), unitOf("memory"), unitOf("timeout")]).toEqual(["vCPU", "GB", "seconds"]);
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.placeholder).toBe("Agent default");
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#timeout")?.placeholder).toBe("No timeout");
-    change(cpus, { value: "4" });
-    await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 4 } }));
-    change(root?.querySelector("nsb-text-field#memory"), { value: "4" });
-    await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { memory_mb: 4096 } }));
+    const timeout = root?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    expect([timeout.type, timeout.placeholder, timeout.querySelector('[slot="suffix"]')?.textContent]).toEqual(["number", "No timeout", "seconds"]);
+    // Size saves both of its numbers at once; none saved: Small.
+    const size = root?.querySelector<HTMLElement & { value: string }>("nsb-segmented#size");
+    expect(size?.value).toBe("Small");
+    change(size, { value: "Standard" });
+    await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 2, memory_mb: 4096 } }));
     await vi.waitFor(() => expect(settings().defaults.memory_mb).toBe(4096));
     await settle(page(el));
-    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.value).toBe("4");
+    expect(size?.value).toBe("Standard");
+    change(timeout, { value: "60" });
+    await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { timeout_secs: 60 } }));
+    await vi.waitFor(() => expect(settings().defaults.timeout_secs).toBe(60));
     // Out of range: the field says why and nothing is saved (never a silent default).
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     await settle(page(el));
-    expect([cpus.kind, cpus.validationMessage]).toEqual(["integer", "Use at least 1"]);
+    expect([timeout.kind, timeout.validationMessage]).toEqual(["integer", "Use a value from 1 to 4,294,967,295"]);
     expect(b.patches).toHaveLength(4);
-    cpus.value = "";
+    timeout.value = "";
 
     // The kit's segmented control: a click on its "Ask" radio.
     const project = root?.querySelector('nsb-row[data-setting="Project"] nsb-segmented');
     [...(project?.shadowRoot?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((x) => text(x) === "Ask")?.click();
     await vi.waitFor(() => expect(b.patches[4]).toEqual({ defaults: { project: "ask" } }));
 
-    [...(root?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((x) => text(x) === "Reset to built-in defaults")?.click();
+    [...(root?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((x) => text(x) === "Reset defaults")?.click();
     await vi.waitFor(() => expect(b.patches[5]).toEqual({ defaults: null }));
     await vi.waitFor(() => expect(settings().defaults).toEqual(defaultSettings().defaults));
     expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);
@@ -633,27 +606,27 @@ describe("sandbox defaults section", () => {
     await loadSettings();
     const el = await mount("defaults");
     const root = page(el).shadowRoot;
-    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    await cpus.updateComplete;
-    const input = cpus.shadowRoot?.querySelector("input");
+    const timeout = root?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    await timeout.updateComplete;
+    const input = timeout.shadowRoot?.querySelector("input");
     if (!input) throw new Error("no input");
     // ↓ from blank would be -1: the field stops at 1.
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
-    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 1 } }]));
-    expect(cpus.value).toBe("1");
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { timeout_secs: 1 } }]));
+    expect(timeout.value).toBe("1");
     // The stepper's − from 1 stays at 1: nothing changes, nothing is saved.
-    cpus.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
+    timeout.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
     await settle(page(el));
-    expect(cpus.value).toBe("1");
+    expect(timeout.value).toBe("1");
     expect(b.patches).toHaveLength(1);
     // A typed value is not clamped: the field's own message shows once left.
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     input.dispatchEvent(new Event("blur"));
     await settle(page(el));
-    await cpus.updateComplete;
-    expect(cpus.shadowRoot?.querySelector(".help.err")?.textContent?.trim()).toBe("Use at least 1");
+    await timeout.updateComplete;
+    expect(timeout.shadowRoot?.querySelector(".help.err")?.textContent?.trim()).toBe("Use a value from 1 to 4,294,967,295");
     expect(b.patches).toHaveLength(1);
   });
 
@@ -661,18 +634,18 @@ describe("sandbox defaults section", () => {
     const b = backend({ setError: { code: "Conflict", message: "settings.json is read-only" } });
     await loadSettings();
     const el = await mount("defaults");
-    const cpus = page(el).shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
-    if (!cpus) throw new Error("no cpus");
-    cpus.value = "4";
-    change(cpus, { value: "4" });
-    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 4 } }]));
-    await vi.waitFor(() => expect(cpus.value).toBe(""));
-    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save vCPUs", detail: "settings.json is read-only." });
-    cpus.value = "0";
-    change(cpus, { value: "0" });
+    const timeout = page(el).shadowRoot?.querySelector<NsbTextField>("nsb-text-field#timeout");
+    if (!timeout) throw new Error("no timeout");
+    timeout.value = "4";
+    change(timeout, { value: "4" });
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { timeout_secs: 4 } }]));
+    await vi.waitFor(() => expect(timeout.value).toBe(""));
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save timeout", detail: "settings.json is read-only." });
+    timeout.value = "0";
+    change(timeout, { value: "0" });
     await settle(page(el));
-    expect(cpus.validationMessage).toBe("Use at least 1");
-    expect(cpus.value).toBe("0");
+    expect(timeout.validationMessage).toBe("Use a value from 1 to 4,294,967,295");
+    expect(timeout.value).toBe("0");
     expect(b.patches).toHaveLength(1);
   });
 

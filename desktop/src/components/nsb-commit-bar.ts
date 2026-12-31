@@ -88,7 +88,7 @@ export class NsbCommitBar extends LitElement {
       gap: 2px;
       max-height: 132px;
       overflow: auto;
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
     }
     .it {
       display: flex;
@@ -99,7 +99,7 @@ export class NsbCommitBar extends LitElement {
     }
     .it nsb-checkbox {
       min-width: 0;
-      font: 12px var(--mono);
+      font: var(--fs-sm) var(--mono);
     }
     .it .p {
       overflow: hidden;
@@ -109,7 +109,7 @@ export class NsbCommitBar extends LitElement {
     .none,
     .why {
       margin: 0;
-      font-size: 11.5px;
+      font-size: var(--fs-xs);
       color: var(--text-muted);
     }
     nsb-text-field {

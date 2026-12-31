@@ -40,6 +40,7 @@ const SANDBOX_ENV: SandboxEnv = {
   picks: { picked: ["s1"], excluded: ["e2"] },
   env_file: "/p/.env",
   env_file_error: null,
+  own: [],
   pending: true,
   managed: true,
   changed_since_start: false,
@@ -190,7 +191,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     overdue: false, saving_bytes: null, ends_with_run: null,
     exit_code: null,
     ports: [],
-    project: null,
+    project_id: null, folders: [], project: null,
     branch: "nanosb/a3f9c1",
     started_at_ms: NOW - 14 * 60_000,
     labels: {},
@@ -508,6 +509,14 @@ describe("a stop that saves its work", () => {
 });
 
 describe("drawer helpers", () => {
+  it("names_the_size_and_shows_other_numbers_as_custom", async () => {
+    const { resourcesText } = await import("../src/sandbox-drawer");
+    const line = (cpus: number | null, memory_mb: number | null) => resourcesText({ cpus, memory_mb, timeout_secs: 0 } as SandboxDetails);
+    expect(line(2, 4096)).toBe("Standard · 2 vCPU · 4 GB · no timeout");
+    expect(line(8, 16384)).toBe("Custom (8 vCPU, 16 GB) · no timeout");
+    expect(line(8, null)).toBe("8 vCPU · no timeout");
+  });
+
   it("formats_paths_sizes_and_lines", () => {
     expect(drawerLib.parentPath("/a/b/")).toBe("/a");
     expect(drawerLib.parentPath("/a")).toBe("/");
@@ -697,7 +706,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   it("stopped_shows_last_run_and_file_logs", async () => {
     const stopped = at(10, 30, 0);
     ipc.lastRun = { started_ms: stopped - 72 * 60_000, stopped_ms: stopped, exit_code: 0, failed: false, reason: null };
-    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], home: "/Users/me" };
+    ipc.details = { cpus: 2, memory_mb: 4096, timeout_secs: 0, workdir: "/home/developer/examples", ports: [], volumes: [], home: "/Users/me" };
     ipc.recent = () => ({
       source: "file",
       lines: [
@@ -721,10 +730,11 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
         ["Stopped", "Today 10:30"],
         ["Exit code", "0"]
       ]);
-      expect(t).toContain("Project ~/devdone-labs/nanosandbox/examples");
+      expect(t).toMatch(/Project ?examples/);
+      expect(t).toContain("Folder ~/devdone-labs/nanosandbox/examples");
       expect(overview.shadowRoot?.querySelector(".pl2")?.textContent?.replace(/\s+/g, " ").trim()).toBe("⎇ nanosb/e4b7a2 mounted at/home/developer/examples");
       expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/me/devdone-labs/nanosandbox/examples · Click to copy");
-      expect(t).toContain("Resources 2 vCPU · 4 GB · no timeout");
+      expect(t).toContain("Resources Standard · 2 vCPU · 4 GB · no timeout");
       expect(t).toContain("Ports None published");
       // Labels fold by default, with their count.
       const labels = sub<Lit & { open: boolean; count: number }>(overview, "nsb-disclosure");
@@ -842,7 +852,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   });
 
   it("running_overview_has_usage_sparklines", async () => {
-    ipc.details = { cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: ["3000 → 3000"], home: null };
+    ipc.details = { cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: ["3000 → 3000"], volumes: [], home: null };
     try {
       const el = await mountDrawer();
       el.metrics = { name: "claude-a", cpu_pct: 12.4, cpus: 2, host_mem_bytes: 0, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 2 * 1024 ** 3, disk_bytes: 1.9 * 1024 ** 3 };
@@ -870,9 +880,9 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     try {
       const el = await mountDrawer(ALL, { project: "/Users/me/p" });
       await settle(el);
-      expect(menuLabels(el)).toEqual(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "—", "Remove"]);
+      expect(menuLabels(el)).toEqual(["Snapshot", "Fork", "Recreate", "Copy name", "Reveal folder", "—", "Delete"]);
       const items = el.shadowRoot?.querySelector<NsbMenu>("nsb-menu.more")?.items ?? [];
-      expect(items.find((e) => "label" in e && e.label === "Remove")).toMatchObject({ danger: true });
+      expect(items.find((e) => "label" in e && e.label === "Delete")).toMatchObject({ danger: true });
       // Each item works: copy notifies, reveal asks the core, recreate is confirmed, remove goes to the page's safe flow.
       noticeStore.reset();
       const written: string[] = [];
@@ -914,7 +924,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       ipc.skills = { ...SKILLS, can_recreate: false };
       const bare = await mountDrawer(["lifecycle"], { project: null });
       await settle(bare);
-      expect(menuLabels(bare)).toEqual(["Copy name", "—", "Remove"]);
+      expect(menuLabels(bare)).toEqual(["Copy name", "—", "Delete"]);
       bare.remove();
     } finally {
       ipc.skills = null;

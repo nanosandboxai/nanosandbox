@@ -375,7 +375,8 @@ fn created_sandbox_records_its_picks_and_is_forgotten_with_it() {
         ..NewAgentReq::default()
     };
     // Saved before this create started: an earlier sandbox's.
-    sb.record_created(&store, "box", &req, u64::MAX).unwrap();
+    sb.record_created(&store, "box", &req, &[], u64::MAX)
+        .unwrap();
     let file = sb.load("box").unwrap();
     assert!(!file.pending);
     assert_eq!(file.picks, picking(&["0000000000000002"]));
@@ -454,6 +455,7 @@ fn precedence_is_app_then_keys_then_env_file_then_sandbox_then_use_env() {
             ("SHARED".into(), "sandbox".into()),
             ("PICKED".into(), "sandbox".into()),
         ],
+        own: vec![],
     };
     let env = agent_env(&req, &host, &[], &layers).unwrap();
     let get = |k: &str| env.get(k).map(String::as_str);
@@ -492,17 +494,20 @@ fn prepare_puts_every_layer_into_the_config() {
     let layers = EnvLayers {
         app: vec![("APP".into(), "a".into())],
         sandbox: vec![("OWN".into(), "o".into())],
+        own: vec![("OWN".into(), "only here".into())],
     };
     let p = crate::new_agent::prepare(&req, &|_| None, &[], false, &layers).unwrap();
     let env = &p.config.sandbox.env;
     assert_eq!(env.get("APP").map(String::as_str), Some("a"));
-    assert_eq!(env.get("OWN").map(String::as_str), Some("o"));
+    assert_eq!(env.get("OWN").map(String::as_str), Some("only here"));
 }
 
 // ── Recreate ──────────────────────────────────────────────────────────────
 
 fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
     crate::store::Pane {
+        project_id: None,
+        folders: Vec::new(),
         id: 3,
         sandbox: "claude-1".into(),
         agent: Some("claude".into()),
@@ -831,7 +836,8 @@ fn record_created_keeps_picks_saved_while_the_sandbox_started() {
     // The create starts; the user changes the picks in the Loading pane's panel.
     let started = 1;
     sb.set_picks("box", picking(&["0000000000000002"])).unwrap();
-    sb.record_created(&store, "box", &req, started).unwrap();
+    sb.record_created(&store, "box", &req, &[], started)
+        .unwrap();
     let file = sb.load("box").unwrap();
     assert_eq!(
         file.picks,
@@ -1235,10 +1241,12 @@ fn a_project_changed_while_stopping_is_caught_before_the_create() {
         pane: crate::store::NewPane::default(),
         resume_branch: true,
         starting: None,
+        artifacts: Default::default(),
         resume_repo_branches: vec![
             (canon.join("api"), "feature/x".to_string()),
             (canon.join("web"), "feature/x-2".to_string()),
         ],
+        start_from: Vec::new(),
     };
     assert!(recheck_after_stop(&req, &prepared).is_ok());
     // A third repository appeared while the old sandbox stopped.
@@ -1450,7 +1458,7 @@ fn recreate_reads_saved_picks() {
         SECRET,
         false,
     );
-    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), 1)
+    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), &[], 1)
         .unwrap();
     let file = sb.load("box").unwrap();
     assert_eq!(file.picks, picking(&[&a.id]));
@@ -1511,9 +1519,9 @@ fn delete_marks_users_pending() {
     let store = MemoryStore::default();
     let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
     let a = add_entry(&settings, &store, StoreKind::Secret, "a", "A", "1", false);
-    sb.record_created(&store, "one", &created_req(picking(&[&a.id])), 1)
+    sb.record_created(&store, "one", &created_req(picking(&[&a.id])), &[], 1)
         .unwrap();
-    sb.record_created(&store, "two", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "two", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
     let two_before = std::fs::read(sb.path("two").unwrap()).unwrap();
     assert_eq!(sb.users_of(&settings, &a.id), vec!["one".to_string()]);
@@ -1543,7 +1551,7 @@ fn edit_marks_users_changed_since_start() {
     let a = add_entry(&settings, &store, StoreKind::Env, "a", "A", "1", false);
     let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
     let started = a.changed_ms.max(d.changed_ms);
-    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), started)
+    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), &[], started)
         .unwrap();
     assert!(
         !sb.view(&settings, &store, "box")
@@ -1631,7 +1639,7 @@ fn v1_file_loads_with_empty_picks() {
     // So does a leftover replaced by a new sandbox of the same name.
     std::fs::write(&path, &bytes).unwrap();
     store.set("sandbox:box:TOKEN", SECRET).unwrap();
-    sb.record_created(&store, "box", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "box", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
     assert_eq!(store.get("sandbox:box:TOKEN").unwrap(), None);
     assert_eq!(sb.load("box").unwrap().version, 2);
@@ -1661,7 +1669,7 @@ fn writes_before_the_move_keep_a_v1_files_own_variables() {
     let refusals = [
         sb.set_picks("a", picking(&[&e.id])).unwrap_err(),
         sb.mark_applied("a", 1).unwrap_err(),
-        sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+        sb.record_created(&store, "a", &created_req(EntryPicks::default()), &[], 1)
             .unwrap_err(),
         sb.set_env_file("a", Some(env_file)).unwrap_err(),
         sb.set_own_secret(&settings, &store, "a", "TOKEN", "t")
@@ -1803,7 +1811,7 @@ fn record_created_keeps_request_picks_when_only_the_env_file_changed() {
     let req = created_req(picking(&["0000000000000001"]));
     // The create starts; the user sets an env file in the Loading pane's panel.
     sb.set_env_file("box", Some(env_file.clone())).unwrap();
-    sb.record_created(&store, "box", &req, 1).unwrap();
+    sb.record_created(&store, "box", &req, &[], 1).unwrap();
     let file = sb.load("box").unwrap();
     assert_eq!(
         file.picks,
@@ -1837,9 +1845,9 @@ fn env_set_creates_a_sandbox_entry_and_picks_it() {
         "d",
         true,
     );
-    sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "a", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
-    sb.record_created(&store, "b", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "b", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
 
     let made = sb
@@ -1941,9 +1949,9 @@ fn env_set_never_edits_a_shared_entry() {
         "s",
         false,
     );
-    sb.record_created(&store, "a", &created_req(picking(&[&shared.id])), 1)
+    sb.record_created(&store, "a", &created_req(picking(&[&shared.id])), &[], 1)
         .unwrap();
-    sb.record_created(&store, "b", &created_req(picking(&[&shared.id])), 1)
+    sb.record_created(&store, "b", &created_req(picking(&[&shared.id])), &[], 1)
         .unwrap();
     let b_before = std::fs::read(sb.path("b").unwrap()).unwrap();
 
@@ -1984,7 +1992,7 @@ fn saving_an_entry_marks_sandboxes_that_start_or_stop_using_it() {
     let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
     let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
     let other = add_entry(&settings, &store, StoreKind::Env, "o", "O", "1", false);
-    sb.record_created(&store, "uses", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "uses", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
     sb.record_created(
         &store,
@@ -1993,6 +2001,7 @@ fn saving_an_entry_marks_sandboxes_that_start_or_stop_using_it() {
             picked: Vec::new(),
             excluded: vec![d.id.clone()],
         }),
+        &[],
         1,
     )
     .unwrap();
@@ -2084,7 +2093,7 @@ fn no_secret_value_in_any_dto() {
         "eu",
         false,
     );
-    sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "a", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
     sb.set_own_secret(&settings, &store, "a", "TOKEN", sk)
         .unwrap();
@@ -2182,10 +2191,62 @@ fn a_sandbox_without_a_file_is_not_managed() {
     let v = sb.view_managed(&settings, &store, "tui-box", true).unwrap();
     assert!(v.managed);
     assert_eq!(v.entries.len(), 1);
-    sb.record_created(&store, "box", &created_req(EntryPicks::default()), 1)
+    sb.record_created(&store, "box", &created_req(EntryPicks::default()), &[], 1)
         .unwrap();
     let v = sb.view_managed(&settings, &store, "box", false).unwrap();
     assert!(v.managed);
     assert!(v.entries[0].ticked);
     assert!(sb.view_managed(&settings, &store, "../x", false).is_err());
+}
+
+/// The values of a sandbox's own variables are in the secret store alone, come back for its
+/// recreate, and go with the sandbox.
+#[test]
+fn own_variables_are_kept_until_the_sandbox_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().to_path_buf());
+    let store = MemoryStore::default();
+    let own = |name: &str, value: &str| OwnVar {
+        name: name.into(),
+        value: value.into(),
+    };
+    let req = |names: &[&str]| NewAgentReq {
+        own_env: names.iter().map(|n| n.to_string()).collect(),
+        ..created_req(EntryPicks::default())
+    };
+    let vars = [own("DB_PASS", SECRET), own("LEVEL", "debug")];
+    sb.record_created(&store, "box", &req(&["DB_PASS", "LEVEL"]), &vars, 1)
+        .unwrap();
+    let text = std::fs::read_to_string(sb.path("box").unwrap()).unwrap();
+    assert!(text.contains("DB_PASS") && !text.contains(SECRET), "{text}");
+    let names = sb.load("box").unwrap().request.unwrap().own_env;
+    assert_eq!(own_vars(&store, "box", &names).unwrap(), vars);
+    assert!(!format!("{vars:?}").contains(SECRET));
+
+    // Another sandbox of the name has only its own.
+    sb.record_created(&store, "box", &req(&["LEVEL"]), &vars[1..], 2)
+        .unwrap();
+    assert_eq!(store.get("sandbox:box:DB_PASS").unwrap(), None);
+    let e = own_vars(&store, "box", &names).unwrap_err();
+    assert!(e.message.contains("DB_PASS of box has no value"), "{e:?}");
+
+    sb.forget(&store, "box").unwrap();
+    assert_eq!(store.get("sandbox:box:LEVEL").unwrap(), None);
+}
+
+#[test]
+fn own_variables_that_cannot_be_used_are_refused() {
+    let own = |name: &str, value: &str| OwnVar {
+        name: name.into(),
+        value: value.into(),
+    };
+    assert!(check_own(&[own("A", "1"), own("B", "2")]).is_ok());
+    for bad in [
+        vec![own("1A", "x")],
+        vec![own("A", "")],
+        vec![own("A", "x"), own("A", "y")],
+        vec![own("A", "x\0")],
+    ] {
+        assert!(check_own(&bad).is_err(), "{bad:?}");
+    }
 }
