@@ -382,9 +382,14 @@ impl UserOnlySecurity {
 /// Runs one overlapped operation on `h` and waits for it, at most `timeout_ms`
 /// (`INFINITE` for no limit). On timeout the operation is cancelled and
 /// `TimedOut` is returned. Returns the number of bytes transferred.
+///
+/// `shut` is the mark that [`LocalStream::shutdown`] sets before it cancels what is
+/// pending. One that came before this operation was pending found nothing to cancel, so
+/// the mark is looked at again once it is.
 fn overlapped(
     h: HANDLE,
     timeout_ms: u32,
+    shut: Option<&AtomicBool>,
     start: impl FnOnce(*mut OVERLAPPED) -> i32,
 ) -> io::Result<u32> {
     unsafe {
@@ -396,6 +401,9 @@ fn overlapped(
             let err = last_error();
             if err != ERROR_IO_PENDING {
                 return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            if shut.is_some_and(|s| s.load(Ordering::SeqCst)) {
+                CancelIoEx(h, &ov);
             }
             match WaitForSingleObject(handle_of(&event), timeout_ms) {
                 WAIT_OBJECT_0 => {}
@@ -497,7 +505,7 @@ impl LocalListener {
             None => create_instance(&self.name, &self.security, false)?,
         };
         let h = handle_of(&pipe);
-        let connected = overlapped(h, INFINITE, |ov| unsafe { ConnectNamedPipe(h, ov) });
+        let connected = overlapped(h, INFINITE, None, |ov| unsafe { ConnectNamedPipe(h, ov) });
         match connected {
             Ok(_) => {}
             // Client connected between CreateNamedPipe and ConnectNamedPipe,
@@ -716,7 +724,7 @@ impl LocalStream {
         let h = handle_of(&self.handle);
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ptr = buf.as_mut_ptr();
-        match overlapped(h, timeout, |ov| unsafe {
+        match overlapped(h, timeout, Some(&self.shared.shut), |ov| unsafe {
             ReadFile(h, ptr, len, null_mut(), ov)
         }) {
             Ok(n) => Ok(n as usize),
@@ -863,7 +871,7 @@ impl LocalStream {
         let h = handle_of(&self.handle);
         let len = buf.len().min(u32::MAX as usize) as u32;
         let timeout = self.shared.write_ms.load(Ordering::SeqCst);
-        overlapped(h, timeout, |ov| unsafe {
+        overlapped(h, timeout, Some(&self.shared.shut), |ov| unsafe {
             WriteFile(h, buf.as_ptr(), len, null_mut(), ov)
         })
         .map(|n| n as usize)
@@ -934,5 +942,32 @@ impl Write for &LocalStream {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream is closed right after its reader looked whether it is, and before the
+    /// read starts: `shutdown` then finds nothing to cancel, and the read must not wait.
+    #[test]
+    fn a_read_that_starts_after_the_shutdown_does_not_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let client = LocalStream::connect(&path).unwrap();
+        // It stays open and silent, so that only the shutdown can end the read.
+        let _server = listener.accept().unwrap();
+        client.shutdown(Shutdown::Both).unwrap();
+        let read = std::thread::spawn(move || {
+            // `read_raw` without its look at `shut`.
+            let _ = client.read_pipe(&mut [0u8; 16], INFINITE);
+        });
+        let t = Instant::now();
+        while !read.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(read.is_finished(), "the read waits for ever");
     }
 }
