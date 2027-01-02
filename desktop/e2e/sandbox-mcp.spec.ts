@@ -27,7 +27,7 @@ const rm = (section: Loc, name: string) => section.getByRole("button", { name: `
 const listed = (section: Loc) => section.locator("nsb-mcp-picker .it[data-id] .nm");
 /** Add servers → the sheet (on Installed) → tick `names` → Add. */
 async function addServers(section: Loc, ...names: string[]): Promise<void> {
-  await section.getByRole("button", { name: "Add servers" }).click();
+  await section.getByRole("button", { name: "Choose servers" }).click();
   const sheet = section.locator("nsb-mcp-add-sheet");
   await expect(sheet.getByRole("heading", { name: "Add MCP servers" })).toBeVisible();
   for (const name of names) await sheet.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
@@ -86,7 +86,7 @@ test("an_agent_without_mcp_says_so", async ({ page }) => {
   const section = await panelMcp(page, { __NSB_MCP_AGENT__: "aider" });
   await expect(section).toContainText("This agent can't use MCP servers.");
   await expect(rm(section, "github")).toBeDisabled();
-  await expect(section.getByRole("button", { name: "Add servers" })).toBeDisabled();
+  await expect(section.getByRole("button", { name: "Choose servers" })).toBeDisabled();
 });
 
 test("codex_rows_for_sse_servers_say_they_are_left_out", async ({ page }) => {
@@ -149,7 +149,7 @@ test("ignore_hides_the_rows_action", async ({ page }) => {
 test("slow_check_never_delays_apply", async ({ page }) => {
   // linear's check takes 6 s; Apply runs at once and its row says Checking meanwhile.
   const section = await panelMcp(page, { __NSB_MCP_CHECK_DELAY_MS__: 6000 });
-  await section.getByRole("button", { name: "Add servers" }).click();
+  await section.getByRole("button", { name: "Choose servers" }).click();
   const sheet = section.locator("nsb-mcp-add-sheet");
   await sheet.getByRole("tab", { name: /Catalog/ }).click();
   await sheet.locator('.item[data-key="catalog:official/com.linear/linear"] nsb-checkbox').click();

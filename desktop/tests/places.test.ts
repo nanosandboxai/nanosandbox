@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { AddOnPlace } from "../src/ipc/bindings/AddOnPlace";
 import type { AddOnSandbox } from "../src/ipc/bindings/AddOnSandbox";
-import { filterPlaceRows, placeLine, placeRows, placeState, placesRunning, rowActs, viewOf } from "../src/places";
+import { filterPlaceRows, placeEnds, placeLine, placeRows, placeState, placesRunning, rowActs, viewOf } from "../src/places";
 
 const box = (id: string, state: AddOnSandbox["state"], part: Partial<AddOnSandbox> = {}): AddOnSandbox => ({
   id, name: `box-${id}`, agent: null, state, project: null, branch: null, started_ms: null, ends_ms: null, note: null, paused: false, steps: [], problem: null, facts: [], can: [], ...part
@@ -23,11 +23,14 @@ describe("places", () => {
     expect(placesRunning(rows)).toBe(1);
   });
 
-  it("says_when_one_ends", () => {
-    const line = (state: AddOnSandbox["state"], part: Partial<AddOnSandbox>) => placeLine(placeRows([place(box("a", state, part))])[0], 1_000);
-    expect(line("running", { ends_ms: 61_000, note: "Shared" })).toBe("Ends in 1m · Shared");
-    expect(line("running", { ends_ms: 500 })).toBe("Ending");
-    expect(line("stopped", { ends_ms: 61_000 })).toBe("");
+  it("says_when_one_ends_and_under_its_agent_only_what_the_person_should_know", () => {
+    const row = (state: AddOnSandbox["state"], part: Partial<AddOnSandbox>) => placeRows([place(box("a", state, part))])[0];
+    expect(placeEnds(row("running", { ends_ms: 61_000 }), 1_000)).toBe("Ends in 1m");
+    expect(placeEnds(row("running", { ends_ms: 500 }), 1_000)).toBe("Ending");
+    expect(placeEnds(row("stopped", { ends_ms: 61_000 }), 1_000)).toBeNull();
+    expect(placeLine(row("running", { ends_ms: 61_000 }))).toBeNull();
+    expect(placeLine(row("running", { paused: true, note: "Paused" }))).toBeNull();
+    expect(placeLine(row("stopped", { note: "Uses another key" }))).toBe("Uses another key");
   });
 
   it("has_one_button_that_opens_it", () => {

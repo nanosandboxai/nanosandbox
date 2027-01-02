@@ -21,7 +21,7 @@ export const DISCLOSURE_STORAGE_PREFIX = "nsb-disclosure:";
  * connects, so every section with that key opens as it was left.
  *
  * `quiet` is the look of a panel full of sections: the `icon` slot takes
- * the chevron's place, and an open section has a wash of its own.
+ * the chevron's place, and every section has a wash of its own, open or not.
  */
 export class NsbDisclosure extends LitElement {
   static properties = {
@@ -42,7 +42,7 @@ export class NsbDisclosure extends LitElement {
   dotLabel = "Changes not applied";
   /** Key for the remembered open state ("" = not remembered). */
   persist = "";
-  /** The look of a panel full of sections: an icon (slot `icon`) for the chevron, washed while open. */
+  /** The look of a panel full of sections: an icon (slot `icon`) for the chevron, and a wash. */
   quiet = false;
 
   static styles = [
@@ -128,8 +128,6 @@ export class NsbDisclosure extends LitElement {
       }
       :host([quiet]) {
         border-radius: var(--_r-md);
-      }
-      :host([quiet][open]) {
         background: rgba(var(--_text-rgb), 0.04);
       }
       :host([quiet]) .head {

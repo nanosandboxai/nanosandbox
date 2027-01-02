@@ -8,9 +8,8 @@ import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
 import { projectName, projectOf, repositoriesOf, thisComputer } from "../projects";
 import { boxSizing } from "../styles/shared";
-import { barIconStyles, kitIcon, whereIconStyles, whereMark } from "./icons";
-import { factLine as line, factStyles, idLine } from "./panel-parts";
-import "@nanosandbox/ui/disclosure";
+import { barIconStyles, whereIconStyles, whereMark } from "./icons";
+import { factLine as line, factStyles, idLine, panelSection } from "./panel-parts";
 
 /**
  * The sandbox panel's Details section: what the sandbox was made from and
@@ -80,8 +79,7 @@ export class NsbPanelDetails extends LitElement {
     const project = row ? projectOf(row) : null;
     const list = (name: string, values: readonly string[]) => line(name, values.length > 0 ? values.map((v) => html`<div class="mono">${tilde(v, home)}</div>`) : null);
     const ports = d && d.ports.length > 0 ? d.ports : (row?.ports ?? []);
-    return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
-      <dl aria-label="Details">
+    const rows = html`<dl aria-label="Details">
         ${line("Runs in", whereMark("laptop", thisComputer()))}
         ${line("Project", project ? projectName(project) : null)}
         ${row ? line("Repositories", repositoriesOf(row).join(", ")) : nothing}
@@ -93,8 +91,8 @@ export class NsbPanelDetails extends LitElement {
         ${list("Volumes", d?.volumes ?? [])}
         ${line("Image", row?.image ? html`<span class="mono">${row.image}</span>` : null)}
         ${idLine(this.sandbox, () => void this.copy())}
-      </dl>
-    </nsb-disclosure>`;
+      </dl>`;
+    return panelSection("details", { open: false, rows });
   }
 }
 

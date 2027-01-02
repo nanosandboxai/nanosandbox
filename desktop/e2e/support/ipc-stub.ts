@@ -1654,8 +1654,6 @@ class StubBackend {
         return null;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
-      case "pane_diff":
-        return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_branch_changes":
         return BRANCH_CHANGES;
       case "pane_earlier_files":

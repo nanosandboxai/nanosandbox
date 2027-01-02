@@ -560,7 +560,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
     const el = await mount("claude-a3f9c1", "panel");
     expect(rows(el)).toEqual([]);
     expect(text(q(picker(el), ".empty"))).toBe("No skills in this sandbox.");
-    expect(button(picker(el).shadowRoot, "Add skills")).not.toBeNull();
+    expect(button(picker(el).shadowRoot, "Choose")).not.toBeNull();
   });
 
   it("removed_item_can_be_added_back_from_the_add_sheet", async () => {
@@ -576,7 +576,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
     await remove(el, "a");
     expect(rows(el)).toEqual(["b"]);
     const p = picker(el);
-    button(p.shadowRoot, "Add skills")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     const sheet = q<HTMLElement & { tab: string; updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")!;
     await settle(sheet);
@@ -642,7 +642,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
     const el = await mount("claude-a3f9c1", "panel");
     const focused = () => {
       const a = picker(el).shadowRoot!.activeElement as HTMLElement | null;
-      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("add") ? "add" : null;
+      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("choose") ? "choose" : null;
     };
     // a, b, c: removing a moves to b; removing c (the last) to b; removing b to Add.
     await remove(el, "a", true);
@@ -650,7 +650,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
     await remove(el, "c", true);
     expect(focused()).toBe("b");
     await remove(el, "b", true);
-    expect(focused()).toBe("add");
+    expect(focused()).toBe("choose");
   });
 
   it("a_skill_named_like_its_own_file_is_not_counted_or_marked_in_this_sandbox", async () => {

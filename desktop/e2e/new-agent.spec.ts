@@ -335,7 +335,7 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   expect(JSON.stringify(reqs[0])).not.toContain("development");
   // The Workspace panel's Env sheet: the new sandbox's choices.
   await expect(page.locator('nsb-pane[aria-label^="claude"]')).toHaveCount(1);
-  await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Variables", exact: true }).click();
+  await page.locator("nsb-ws-drawer").getByRole("button", { name: "Choose variables" }).click();
   await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
   const panel = page.locator("nsb-ws-drawer nsb-entry-picker");
   await expect(panel.getByRole("checkbox", { name: /^Use work-openai / })).toBeChecked();
@@ -371,7 +371,7 @@ test("variables_only_for_one_sandbox_are_sent_beside_the_request", async ({ page
   expect(req?.own_env).toEqual(["LEVEL", "DB_PASS"]);
   expect(JSON.stringify(req)).not.toContain("hunter");
   // The sandbox's own list names them, without a value.
-  await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Variables", exact: true }).click();
+  await page.locator("nsb-ws-drawer").getByRole("button", { name: "Choose variables" }).click();
   const env = page.locator("nsb-ws-drawer nsb-panel-env");
   await expect(env).toContainText("Only for this sandbox: LEVEL, DB_PASS");
   await expect(env).not.toContainText("hunter");

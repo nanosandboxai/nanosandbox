@@ -39,10 +39,16 @@ export function placesRunning(rows: readonly PlaceRow[]): number {
   return rows.filter((r) => r.box.state === "running").length;
 }
 
-/** The line under a row's agent: when it ends by itself, and the add-on's note. */
-export function placeLine({ box }: PlaceRow, now: number): string {
-  const ends = box.ends_ms !== null && box.state !== "stopped" && box.state !== "error" ? (box.ends_ms > now ? `Ends in ${duration(box.ends_ms - now)}` : "Ending") : null;
-  return [ends, box.note].filter(Boolean).join(" · ");
+/** When it ends by itself. */
+export function placeEnds({ box }: PlaceRow, now: number): string | null {
+  if (box.ends_ms === null || box.state === "stopped" || box.state === "error") return null;
+  return box.ends_ms > now ? `Ends in ${duration(box.ends_ms - now)}` : "Ending";
+}
+
+/** The line under a row's agent: only what the person should know or do. None for a sandbox that is well. */
+export function placeLine(row: PlaceRow): string | null {
+  const { note } = row.box;
+  return note && note.toLowerCase() !== placeState(row).text ? note : null;
 }
 
 type PlaceIcon = "lock" | "play" | "stop" | "x" | "term" | "pause" | "plus" | "lines" | "folder" | "diff" | "open" | "reset" | "chat" | "file";

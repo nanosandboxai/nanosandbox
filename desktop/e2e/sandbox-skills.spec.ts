@@ -26,7 +26,7 @@ const rm = (section: Loc, name: string) => section.getByRole("button", { name: `
 const listed = (section: Loc) => section.locator("nsb-skill-picker .it[data-id] .nm");
 /** Add skills → the sheet (on Installed) → tick `names` → Add. */
 async function addSkills(section: Loc, ...names: string[]): Promise<void> {
-  await section.getByRole("button", { name: "Add skills" }).click();
+  await section.getByRole("button", { name: "Choose skills" }).click();
   const sheet = section.locator("nsb-skill-add-sheet");
   await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeVisible();
   for (const name of names) await sheet.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
@@ -120,7 +120,7 @@ test("an_agent_without_skill_files_says_so", async ({ page }) => {
   const section = await panelSkills(page, { __NSB_SKILLS_UNSUPPORTED__: true });
   await expect(section).toContainText("This agent can't use skills yet");
   await expect(rm(section, "code-review")).toBeDisabled();
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeDisabled();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeDisabled();
 });
 
 test("the_sandboxes_drawer_has_a_skills_tab", async ({ page }) => {
@@ -161,11 +161,11 @@ test("the_skills_section_is_aligned", async ({ page }) => {
   expect(discard && apply).toBeTruthy();
   expect(Math.abs(discard!.height - apply!.height)).toBeLessThan(1);
   expect(Math.abs(discard!.y - apply!.y)).toBeLessThan(1);
-  const add = await section.getByRole("button", { name: "Add skills" }).boundingBox();
+  const add = await section.getByRole("button", { name: "Choose skills" }).boundingBox();
   const row = await section.locator("nsb-skill-picker .it").first().boundingBox();
   expect(Math.abs(add!.x + add!.width - (row!.x + row!.width))).toBeLessThan(1);
   // The rows start 10px inside the section, under its title.
-  const files = await page.locator("nsb-ws-drawer section.files").first().boundingBox();
+  const files = await page.locator("nsb-ws-drawer [data-section=secrets]").first().boundingBox();
   expect(Math.abs(row!.x - (files!.x + 10))).toBeLessThan(1);
 });
 
@@ -218,7 +218,7 @@ test("removed_item_can_be_added_back_from_the_add_sheet", async ({ page }) => {
   await rm(section, "release-notes").click();
   await expect(listed(section)).toHaveText(names("code-review"));
   await expect(changes(page)).toContainText("1 change not applied");
-  await section.getByRole("button", { name: "Add skills" }).click();
+  await section.getByRole("button", { name: "Choose skills" }).click();
   const sheet = section.locator("nsb-skill-add-sheet");
   // Installed: the skill it has says so; the removed one can be ticked.
   await expect(sheet.locator('.item[data-key="installed:0000000000000c01"]')).toContainText("In this sandbox");
@@ -234,7 +234,7 @@ test("an_empty_section_says_so", async ({ page }) => {
   await rm(section, "code-review").click();
   await rm(section, "release-notes").click();
   await expect(section.locator("nsb-skill-picker .empty")).toHaveText("No skills in this sandbox.");
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeVisible();
   // Discard brings them back.
   await changes(page).getByRole("button", { name: "Discard" }).click();
   await expect(listed(section)).toHaveText(names("code-review", "release-notes"));
@@ -245,5 +245,5 @@ test("remove_moves_focus_to_the_next_row_then_add", async ({ page }) => {
   await rm(section, "code-review").click();
   await expect(rm(section, "release-notes")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeFocused();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeFocused();
 });

@@ -18,10 +18,10 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import {
   onPaneFiles,
   paneChangedFiles,
-  paneDiff,
   sandboxAction,
   toApiError
 } from "../ipc/client";
+import { NOT_CREATED_IN_APP } from "../env-vars";
 import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, cpuTitle, memTitle } from "../format";
 import { uploadBlocked } from "../drawer";
@@ -68,15 +68,10 @@ import { changesBar, changesRestartTitle, savedTitle, type Applied, type Section
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { shareControl } from "./share-control";
-import { NARROW_PANEL, failedNote, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, type PanelAction } from "./panel-parts";
+import { NARROW_PANEL, chooseButton, entryRow, failedNote, outputRow, panelHead, panelMeters, panelSection, repositoryRow, reviewButton, rowStyles, type PanelAction } from "./panel-parts";
+import { inOrder } from "../panel-sections";
 
 export { NARROW_PANEL } from "./panel-parts";
-
-/** Detail of `nsb-show`: text for the workspace's output area. */
-export interface ShowDetail {
-  text: string;
-  error: boolean;
-}
 
 /** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there, Start is the pane's). */
 export interface PanelActionDetail {
@@ -87,7 +82,7 @@ export interface PanelActionDetail {
 /** A Folder pane's Changed files with nothing changed since its sandbox started. */
 export const FOLDER_NO_CHANGES = "No changes since the sandbox started.";
 
-/** Which sheet is open: Env (the actions bar) or Snapshots (the More menu). */
+/** Which sheet is open: what it uses of Secrets and Variables, or Snapshots (the More menu). */
 export type PanelSheet = "env" | "snapshots";
 
 /** How often the files of a sandbox with no project are asked for while the panel shows them. */
@@ -150,9 +145,8 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *   `snapshots` capability), Open in Sandboxes, Copy name); project and
  *   branch; CPU and RAM meters from the `metrics` feed (only with the
  *   runtime's `metrics` capability).
- * - Sections that fold (the kit `nsb-disclosure`, each remembered:
- *   `panel.sessions`, `panel.skills`, `panel.mcp`, `panel.outputs`,
- *   `panel.changes`), sketch 3f–3h, 3k, 3r:
+ * - Sections that fold, in the order of `panel-sections.json`, the one list
+ *   for every sandbox panel (`panelSection`, each remembered):
  *   - **Sessions:** `nsb-sandbox-sessions`, the pane's saved conversations
  *     (Attach switches the pane to one, Delete removes one after a
  *     confirm); not for a shell, a headless pane or a create that failed.
@@ -169,8 +163,12 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *   - **Changes:** one row for each Git repository (`pane_repos`, sketches
  *     3o / 3p / 3r): name, +/−, Create PR or Open PR #n with a menu: draft,
  *     Push branch only, Open on GitHub, Copy branch name; no file list: a
- *     click opens its Changes screen.
- * - **Changes bar** (above the actions, only when there is something to
+ *     click opens its Changes screen, as Review on the section's line does
+ *     for the only one.
+ *   - **Secrets**, **Variables:** the names of what it uses, never a
+ *     secret's value. Choose opens the sheet with the sandbox picker
+ *     (`nsb-panel-env`).
+ * - **Changes bar** (above the sections, where no notification covers it; only when there is something to
  *   say): Skills and MCP servers stage their ticks (`shared-bar`, each
  *   reports `nsb-pending`); the bar reads "N changes not applied" with
  *   what they are ("2 skills, 1 MCP server"), Discard (both sections back
@@ -182,13 +180,10 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
  *   with Restart.
  * - **Artifacts:** `nsb-sandbox-artifacts`, the files the sandbox was given
  *   (from the library or only here); an output has Keep in library.
- * - **Actions bar:** Diff (the workspace output), Env (the Env sheet: `nsb-panel-env`, the sandbox picker on what
- *   it uses from the Secrets and Environment stores). Under
- *   [`NARROW_PANEL`] px: icons only, with tooltips.
  *
- * Fires `nsb-show` (ShowDetail), `nsb-panel-action` (PanelActionDetail),
+ * Fires `nsb-panel-action` (PanelActionDetail),
  * `nsb-panel-conversation` (from Sessions: PanelConversationDetail),
- * `nsb-open-sandbox` (detail: the sandbox name) and, from the Env sheet,
+ * `nsb-open-sandbox` (detail: the sandbox name) and, from that sheet,
  * `nsb-recreated`; every outcome is a notification (`notify`).
  */
 export class NsbWsDrawer extends LitElement {
@@ -209,6 +204,7 @@ export class NsbWsDrawer extends LitElement {
     allOutputs: { state: true },
     openFile: { attribute: false },
     env: { state: true },
+    envError: { state: true },
     store: { state: true },
     pendings: { state: true },
     applying: { state: true },
@@ -249,6 +245,8 @@ export class NsbWsDrawer extends LitElement {
   openFile: FileTarget | null = null;
   /** The sandbox's environment (null until read, or when it cannot be). */
   env: SandboxEnv | null = null;
+  /** Why its secrets and variables could not be read. */
+  envError: string | null = null;
   store = "encrypted secret store";
   /** What Skills and MCP servers hold and have not applied (their `nsb-pending`). */
   pendings: SectionPending[] = [];
@@ -287,7 +285,7 @@ export class NsbWsDrawer extends LitElement {
   private filesGen = 0;
   private unlistenFiles: UnlistenFn | null = null;
 
-  static styles = wsDrawerStyles;
+  static styles = [wsDrawerStyles, rowStyles];
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -403,6 +401,7 @@ export class NsbWsDrawer extends LitElement {
   async load(): Promise<void> {
     const pane = this.pane;
     this.env = null;
+    this.envError = null;
     if (!pane) {
       this.files = [];
       this.filesError = null;
@@ -447,9 +446,10 @@ export class NsbWsDrawer extends LitElement {
       const [env, secrets] = await Promise.all([sandboxEnvGet(pane.sandbox), storeList("secret").catch(() => null)]);
       if (!this.still(pane.id)) return;
       this.env = env;
+      this.envError = null;
       if (secrets) this.store = secrets.store;
     } catch (err) {
-      // The Env sheet says why.
+      if (this.still(pane.id)) this.envError = errorText(err);
       console.info(`nanosb: no environment for ${pane.sandbox}: ${toApiError(err).message}`);
     }
   }
@@ -557,21 +557,8 @@ export class NsbWsDrawer extends LitElement {
 
   // ── actions ─────────────────────────────────────────────────────────────
 
-  /** Content for the Workspace's output area (the diff); outcomes are notifications. */
-  private show(text: string): void {
-    this.dispatchEvent(new CustomEvent<ShowDetail>("nsb-show", { detail: { text, error: false }, bubbles: true, composed: true }));
-  }
-
   private emit(action: PanelActionDetail["action"], id: number): void {
     this.dispatchEvent(new CustomEvent<PanelActionDetail>("nsb-panel-action", { detail: { action, id }, bubbles: true, composed: true }));
-  }
-
-  private async viewDiff(id: number): Promise<void> {
-    try {
-      this.show(await paneDiff(id));
-    } catch (err) {
-      notifyError("Could not show the diff", err, { source: "workspace-drawer" });
-    }
   }
 
   /** A title icon or a More menu item. */
@@ -1019,68 +1006,69 @@ export class NsbWsDrawer extends LitElement {
       ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}`;
   }
 
-  /** The panel's Outputs and Changes sections (sketch 3r); no groups yet: the plain list. */
-  private renderFiles() {
-    if (this.filesError) {
-      return html`<section class="files chgs" aria-label="Changes">
-        <nsb-disclosure quiet heading="Changes" .count=${0} persist="panel.changes">${kitIcon("pr", "icon")}
-          ${failedNote(this.filesError, () => void this.loadFiles(true))}
-        </nsb-disclosure>
-      </section>`;
+  /** What it uses of Secrets or of Variables, by name. */
+  private renderEntries(kind: "secret" | "env") {
+    const env = this.env;
+    const secret = kind === "secret";
+    const used = (env?.entries ?? [])
+      .filter((e) => e.kind === kind && e.ticked)
+      .map((e) => ({ id: e.id, name: e.variable, about: e.name, state: e.missing ? "Value missing" : null }));
+    const rows = [
+      ...used,
+      ...(secret ? [] : (env?.own ?? []).map((name) => ({ id: `own-${name}`, name, about: "Only for this sandbox", state: null }))),
+      ...(!secret && env?.env_file ? [{ id: "env-file", name: env.env_file.slice(Math.max(env.env_file.lastIndexOf("/"), env.env_file.lastIndexOf("\\")) + 1), about: env.env_file, state: env.env_file_error }] : [])
+    ];
+    const note = this.envError ? failedNote(this.envError, () => this.pane && void this.loadEnv(this.pane)) : !env ? html`<p class="note" role="status">Loading…</p>` : env.managed ? null : html`<p class="note">${NOT_CREATED_IN_APP}</p>`;
+    return panelSection(secret ? "secrets" : "variables", {
+      count: env?.managed ? rows.length : "",
+      dot: env?.pending ?? false,
+      actions: env?.managed ? chooseButton(secret ? "secrets" : "variables", null, () => (this.sheet = "env")) : nothing,
+      note,
+      rows: rows.length > 0 ? html`<div class="rows">${rows.map(entryRow)}</div>` : null
+    });
+  }
+
+  /** The files outside Git, newest first. */
+  private renderOutputsSection() {
+    if (this.filesError) return panelSection("outputs", { note: failedNote(this.filesError, () => void this.loadFiles(true)) });
+    const groups = this.groups ?? [];
+    const { outputs } = panelSections(groups);
+    const guests = groups.filter((g) => g.kind === "Guest");
+    const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
+    const cut = outputsNote(groups, outputs.length);
+    const body = [
+      ...guests.map((g) => this.renderGuest(g)),
+      ...(outputs.length > 0 ? [this.renderOutputs(outputs)] : lone ? [html`<p class="note">${FOLDER_NO_CHANGES}</p>`] : []),
+      ...(cut ? [html`<p class="note why">${cut}</p>`] : []),
+      ...(lone?.pr_off ? [html`<p class="note">${lone.pr_off}</p>`] : [])
+    ];
+    return panelSection("outputs", { count: outputs.length, rows: body.length > 0 ? body : null });
+  }
+
+  /** The repositories with what was changed in them. */
+  private renderChangesSection() {
+    if (this.filesError) return panelSection("changes", { note: failedNote(this.filesError, () => void this.loadFiles(true)) });
+    if (this.groups) {
+      const { changes } = panelSections(this.groups);
+      const files = changes.reduce((n, g) => n + g.files.length, 0);
+      const only = changes.length === 1 && !changes[0].error ? changes[0].repo : null;
+      return panelSection("changes", {
+        count: changes.some((g) => g.truncated) ? `${files}+` : files,
+        // With several, each one's row opens its own.
+        actions: only === null ? nothing : reviewButton(() => (this.screen = { repo: only })),
+        rows: changes.length > 0 ? changes.map((g) => this.renderChange(g)) : null
+      });
     }
-    const groups = this.groups;
-    if (groups) {
-      const { outputs, changes } = panelSections(groups);
-      const guests = groups.filter((g) => g.kind === "Guest");
-      const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
-      const none = outputs.length === 0 && changes.length === 0;
-      const cut = outputsNote(groups, outputs.length);
-      return html`
-        ${outputs.length > 0 || guests.length > 0 || lone
-          ? html`<section class="files outs" aria-label="Outputs">
-              <nsb-disclosure quiet heading="Outputs" .count=${outputs.length} persist="panel.outputs">${kitIcon("file", "icon")}
-                ${guests.map((g) => this.renderGuest(g))}
-                ${outputs.length > 0 ? this.renderOutputs(outputs) : lone ? html`<p class="note">${FOLDER_NO_CHANGES}</p>` : nothing}
-                ${cut ? html`<p class="note why">${cut}</p>` : nothing}
-                ${lone?.pr_off ? html`<p class="note">${lone.pr_off}</p>` : nothing}
-              </nsb-disclosure>
-            </section>`
-          : nothing}
-        ${changes.length > 0
-          ? html`<section class="files chgs" aria-label="Changes">
-              <nsb-disclosure quiet heading="Changes" .count=${changes.length} persist="panel.changes">${kitIcon("pr", "icon")}
-                ${changes.map((g) => this.renderChange(g))}
-              </nsb-disclosure>
-            </section>`
-          : nothing}
-        ${none && guests.length === 0 && !lone ? html`<section class="files"><p class="note">No changes yet.</p></section>` : nothing}
-      `;
-    }
-    if (this.files.length === 0) return html`<section class="files"><p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p></section>`;
     // Before the start of a clone is known: the files, not shown one by one yet.
-    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure quiet heading="Changes" .count=${this.files.length} persist="panel.changes">${kitIcon("pr", "icon")}<div class="list">
-      ${this.files.map((f) => {
-        const { add, del } = counts(f);
-        return html`<div class="file plain">
-          <span class="st ${f.status === "?" ? "Q" : f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
-          ${shortPath(f.path)}
-          ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
-        </div>`;
-      })}
-    </div></nsb-disclosure></section>`;
-  }
-
-  private renderAction(icon: BarIconName, label: string, title: string, run: () => void, off = false) {
-    return panelBarButton(this.width, { icon, label, title, run, off });
-  }
-
-  private renderBar(pane: Pane) {
-    return html`<div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
-      ${pane.folder
-        ? this.renderAction("diff", "Diff", "Works directly in the folder: no clone to diff", () => undefined, true)
-        : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
-      ${this.renderAction("lock", "Variables", `Secrets and variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
-    </div>`;
+    const row = (f: ChangedFile) => {
+      const { add, del } = counts(f);
+      return html`<div class="file plain">
+        <span class="st ${f.status === "?" ? "Q" : f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
+        ${shortPath(f.path)}
+        ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
+      </div>`;
+    };
+    return panelSection("changes", { count: this.files.length, rows: this.files.length > 0 ? html`<div class="list">${this.files.map(row)}</div>` : null });
   }
 
   private renderSheets(pane: Pane) {
@@ -1103,7 +1091,7 @@ export class NsbWsDrawer extends LitElement {
                 .row=${this.row}
                 @nsb-env-changed=${(e: CustomEvent<EnvChangedDetail>) => (this.env = e.detail)}
               ></nsb-panel-env>`
-            : html`<p class="note">This sandbox's environment could not be read.</p>`
+            : nothing
           : nothing}
       </nsb-sheet>
       ${this.has("snapshots")
@@ -1159,8 +1147,9 @@ export class NsbWsDrawer extends LitElement {
   render() {
     const pane = this.pane;
     if (!pane) return html`<p class="note empty">Focus a pane to see its sandbox.</p>`;
+    const failed = createFailed(pane);
     return html`
-      ${this.renderSummary(pane)}
+      ${this.renderSummary(pane)} ${this.renderChanges(pane)}
       ${this.screen !== "panel"
         ? html`<nsb-branch-changes
             .paneId=${pane.id}
@@ -1173,10 +1162,12 @@ export class NsbWsDrawer extends LitElement {
         : nothing}
       <!-- Hidden, not removed, on the Changes screen: staged ticks in Skills and MCP servers stay. -->
       <div class="body" ?hidden=${this.screen !== "panel"} @nsb-pending=${(e: CustomEvent<SectionPending>) => this.onPending(e)}>
-        ${createFailed(pane) ? nothing : html`<nsb-panel-details class="details" .sandbox=${pane.sandbox} .row=${this.row} .active=${this.active && this.screen === "panel"}></nsb-panel-details>`}
-        ${createFailed(pane) || pane.agent === null || pane.mode === "Headless"
-          ? nothing
-          : html`<nsb-sandbox-sessions
+        ${inOrder({
+          details: () => (failed ? nothing : html`<nsb-panel-details class="details" .sandbox=${pane.sandbox} .row=${this.row} .active=${this.active && this.screen === "panel"}></nsb-panel-details>`),
+          sessions: () =>
+            failed || pane.agent === null || pane.mode === "Headless"
+              ? nothing
+              : html`<nsb-sandbox-sessions
               class="sessions"
               .paneId=${pane.id}
               .paneName=${pane.display_name ?? pane.agent ?? pane.sandbox}
@@ -1184,14 +1175,15 @@ export class NsbWsDrawer extends LitElement {
               .status=${pane.status.kind}
               .stopped=${pane.status.kind === "Stopped"}
               .active=${this.active && this.screen === "panel"}
-            ></nsb-sandbox-sessions>`}
-        ${createFailed(pane)
-          ? nothing
-          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>
-              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`}
-        ${createFailed(pane)
-          ? nothing
-          : html`<nsb-sandbox-artifacts
+            ></nsb-sandbox-sessions>`,
+          skills: () => (failed ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>`),
+          mcp: () => (failed ? nothing : html`<nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`),
+          secrets: () => this.renderEntries("secret"),
+          variables: () => this.renderEntries("env"),
+          artifacts: () =>
+            failed
+              ? nothing
+              : html`<nsb-sandbox-artifacts
               class="artifacts"
               .sandbox=${pane.sandbox}
               .blocked=${this.filesOff()}
@@ -1199,10 +1191,12 @@ export class NsbWsDrawer extends LitElement {
               ?narrow=${this.width < NARROW_PANEL}
               .active=${this.active && this.screen === "panel"}
               @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
-            ></nsb-sandbox-artifacts>`}
-        ${this.renderFiles()}
+            ></nsb-sandbox-artifacts>`,
+          outputs: () => (failed ? nothing : this.renderOutputsSection()),
+          changes: () => (failed ? nothing : this.renderChangesSection())
+        })}
       </div>
-      ${this.renderChanges(pane)} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
+      ${this.renderSheets(pane)} ${this.renderConfirm()}
       ${this.renderRestart()} ${this.renderReplace()}
       <nsb-artifact-dialog class="keep"></nsb-artifact-dialog>
       <nsb-pr-dialog

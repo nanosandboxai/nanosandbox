@@ -121,13 +121,13 @@ test("parity_env_app", async ({ page }) => {
   await page.screenshot({ path: "design/parity/env-app.png" });
 });
 
-// The panel's Env sheet (the actions bar's Env) is the sandbox picker: a
+// The panel's Env sheet (Choose in Secrets or Variables) is the sandbox picker: a
 // tick is saved at once and marked "applies when you recreate", and Apply
 // and recreate asks first.
 test("panel_env_sheet_picks_an_entry_and_applies_on_recreate", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
-  await drawer.locator(".bar").getByRole("button", { name: /^Variables/ }).click();
+  await drawer.getByRole("button", { name: "Choose variables" }).click();
   await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
   const env = drawer.locator("nsb-panel-env");
   const picker = env.locator("nsb-entry-picker");

@@ -2779,11 +2779,6 @@ pub fn pane_look_now(app: AppHandle, id: u32) {
 }
 
 #[tauri::command]
-pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
-    blocking(move || diff(&app.state::<Workspace>(), id, false)).await
-}
-
-#[tauri::command]
 pub async fn project_branches(project: String) -> Result<Vec<String>, ApiError> {
     blocking(move || branches(Path::new(&project))).await
 }

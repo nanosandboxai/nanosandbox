@@ -179,7 +179,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 640 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-    await drawer.locator(".bar").getByRole("button", { name: /^Variables/ }).click();
+    await drawer.getByRole("button", { name: "Choose variables" }).click();
     // As sketch 1d: a pick saved (pending), the other OPENAI_API_KEY replaced.
     const picker = drawer.locator("nsb-entry-picker");
     await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
@@ -215,8 +215,8 @@ test.describe("parity", () => {
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     const section = drawer.locator("nsb-sandbox-skills");
     await section.getByRole("button", { name: "Remove release-notes from claude-a3f9c1", exact: true }).click();
-    await panelAdd(section, "Add skills", "nsb-skill-add-sheet", "sql-conventions");
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await panelAdd(section, "Choose skills", "nsb-skill-add-sheet", "sql-conventions");
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     if (apply) {
       await drawer.locator(".changes.unapplied").getByRole("button", { name: "Apply" }).click();
       await page.getByRole("dialog", { name: /^Restart claude-a3f9c1/ }).waitFor();
@@ -241,9 +241,9 @@ test.describe("parity", () => {
     for (const [sel, name] of [
       ["nsb-sandbox-skills", /^Skills/],
       ["nsb-sandbox-mcp", /^MCP servers/],
-      ["section.files.chgs", /^Changes/]
+      ["[data-section=changes]", /^Changes/]
     ] as const)
-      await drawer.locator(`${sel} nsb-disclosure`).getByRole("button", { name }).first().click();
+      await drawer.locator(sel).getByRole("button", { name }).first().click();
     await sessions.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
     await page.getByRole("alertdialog", { name: "Delete this session?" }).waitFor();
     await page.waitForTimeout(800);
@@ -867,8 +867,8 @@ test.describe("parity", () => {
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     // As sketch 3h: Skills open and empty, Changes folded, one MCP server staged.
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     // sentry's check came back: its row ends in Connect.
     await drawer.getByRole("button", { name: "Connect sentry" }).waitFor();
@@ -893,8 +893,8 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Connect sentry" }).click();
     await drawer.getByRole("button", { name: "Cancel connecting sentry" }).waitFor();
@@ -917,8 +917,8 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Try refreshing sentry again" }).waitFor();
     await page.mouse.move(0, 0);

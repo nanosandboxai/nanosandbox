@@ -17,10 +17,10 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { SandboxMcpView } from "../ipc/bindings/SandboxMcpView";
 import "@nanosandbox/ui/button";
-import "@nanosandbox/ui/disclosure";
 import { noPending, type SectionPending } from "../panel-changes";
 import "@nanosandbox/ui/dialog";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles } from "./icons";
+import { panelSection } from "./panel-parts";
 import "./nsb-mcp-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
 
@@ -413,7 +413,7 @@ export class NsbSandboxMcp extends LitElement {
   render() {
     if (this.loadError) {
       return this.variant === "panel"
-        ? html`<nsb-disclosure quiet heading="MCP servers" persist="panel.mcp">${kitIcon("plug", "icon")}<p class="note">${this.loadError}</p></nsb-disclosure>`
+        ? panelSection("mcp", { note: html`<p class="note">${this.loadError}</p>` })
         : html`<p class="note">${this.loadError}</p>`;
     }
     const view = this.view;

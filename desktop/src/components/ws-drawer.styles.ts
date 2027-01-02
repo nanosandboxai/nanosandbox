@@ -6,8 +6,7 @@ import { shareStyles } from "./share-control";
 /**
  * The sandbox panel (`nsb-ws-drawer`): a card beside the panes. Its head
  * (robot, name, model, uptime, menu) and the lines under it (`.summary`), the
- * folding sections (Sessions, Skills, MCP servers, Outputs, Changes), the
- * `.changes` bar and the fixed actions `.bar`.
+ * folding sections (`panel-sections.json`) and the `.changes` bar.
  */
 export const wsDrawerStyles = css`
   ${boxSizing}
@@ -135,15 +134,7 @@ export const wsDrawerStyles = css`
     flex-direction: column;
     gap: 2px;
   }
-  .files {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 0;
-  }
-  .sessions,
-  .skills,
-  .mcp {
+  .body > * {
     flex: none;
   }
   .list {
@@ -412,7 +403,7 @@ export const wsDrawerStyles = css`
     display: flex;
     align-items: center;
     gap: 6px;
-    margin: 0 8px 8px;
+    margin: 8px 8px 0;
     padding: 6px 6px 6px 14px;
     border: 1px solid rgba(var(--accent-rgb), 0.45);
     border-radius: var(--radius-md);
@@ -437,29 +428,6 @@ export const wsDrawerStyles = css`
   }
   .changes .k:empty {
     display: none;
-  }
-
-  /* ── actions bar ── */
-  .bar {
-    flex: none;
-    margin-top: auto;
-    padding: 10px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    gap: 6px;
-  }
-  .bar > nsb-button {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .bar > nsb-button::part(control) {
-    padding: 0 8px;
-  }
-  .bar.narrow {
-    justify-content: space-around;
-  }
-  .bar.narrow > nsb-tooltip {
-    flex: none;
   }
 
   /* ── sheets ── */

@@ -7,12 +7,13 @@ import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "./nsb-skill-add-sheet";
 import type { NsbSkillAddSheet, SkillsAddedDetail } from "./nsb-skill-add-sheet";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles } from "./icons";
+import { PANEL_SECTIONS } from "../panel-sections";
+import { chooseButton, panelSection } from "./panel-parts";
 import { rowWarning, rowWarningStyles } from "./row-warning";
 
 /** Where the picker sits: the sandbox panel (an uppercase cap, one line per skill, the description only as the name's tooltip) or a form / the drawer (a group heading, the description under the name). */
@@ -211,7 +212,7 @@ export class NsbSkillPicker extends LitElement {
     this.toggle(id, false);
     await this.updateComplete;
     const target = next === undefined ? null : this.renderRoot.querySelector<HTMLElement>(`.it[data-id="${next}"] nsb-icon-button.rm`);
-    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.add"))?.focus();
+    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.add, nsb-button.choose"))?.focus();
   }
 
   /** The panel's rows (ids), in order. */
@@ -280,13 +281,13 @@ export class NsbSkillPicker extends LitElement {
     const n = this.skills.filter((s) => used.has(s.id) && !this.taken(s)).length + this.yml.length;
     // The kit controls inside (checkboxes, the sheet) fire their own
     // composed `change`: it stops here, so the host's `change` is only the picks.
-    const add = html`<nsb-button class="add" slot=${panel ? "actions" : nothing} size="sm" variant="ghost" ?disabled=${this.disabled} @click=${() => void this.openAdd()}
+    const add = panel ? chooseButton("skills", null, () => void this.openAdd(), this.disabled) : html`<nsb-button class="add" size="sm" variant="ghost" ?disabled=${this.disabled} @click=${() => void this.openAdd()}
       >${barIcon("plus")}Add skills</nsb-button
     >`;
     const body = html`${this.note ? html`<div class="note" role="note">${this.note}</div>` : nothing}
     ${listed.length === 0 && this.yml.length === 0
       ? panel && !this.note
-        ? html`<div class="empty">No skills in this sandbox.</div>`
+        ? html`<div class="empty">${PANEL_SECTIONS.skills.empty}</div>`
         : nothing
       : html`<div class="list">${listed.map((s) => this.renderRow(s, used))}${this.yml.map((f) => this.renderYml(f))}</div>`}`;
     const sheet = html`<nsb-skill-add-sheet mode="sandbox" .inSandbox=${this.skills.filter((s) => used.has(s.id) && !this.taken(s)).map((s) => s.id)}
@@ -294,7 +295,7 @@ export class NsbSkillPicker extends LitElement {
     if (panel) {
       // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
       return html`<section class="panel" aria-label="Skills" @change=${(e: Event) => e.stopPropagation()}>
-        <nsb-disclosure quiet heading="Skills" .count=${n} ?dot=${this.pending} persist="panel.skills">${kitIcon("book", "icon")}${add}${body}</nsb-disclosure>
+        ${panelSection("skills", { count: n, dot: this.pending, actions: add, rows: body })}
         ${sheet}
       </section>`;
     }

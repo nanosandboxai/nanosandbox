@@ -1,4 +1,5 @@
 // What an add-on shows in the app, on the test-only IPC stub.
+import { PANEL_SECTIONS, SECTION_ORDER } from "../src/panel-sections";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AddOnView } from "../src/ipc/bindings/AddOnView";
 import type { AddOnTerminalEvent } from "../src/ipc/bindings/AddOnTerminalEvent";
@@ -120,7 +121,9 @@ test("a_places_sandboxes_are_in_the_same_list", async ({ page }) => {
   const one = list.locator('tr[data-name="lab/a1"]');
   const two = list.locator('tr[data-name="lab/a2"]');
   await expect(one).toContainText("Acme Lab");
-  await expect(one).toContainText("Ends in 1h");
+  // Under its agent and project stands nothing while all is well. When it ends is a tooltip of how long it is up.
+  await expect(one.locator(".line")).toHaveCount(0);
+  await expect(one.locator('td[title^="Ends in 1h"]')).toHaveCount(1);
   // Its whole name is shown beside the place.
   expect(await one.locator("b").evaluate((b) => b.scrollWidth <= b.clientWidth)).toBe(true);
   await expect(two).toContainText("Uses another key");
@@ -465,8 +468,8 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
   await panel.getByRole("button", { name: /^Details/ }).click();
   await expect(panel).toContainText("in 1h 40m");
   // Where it runs is an icon there and in its tab, whose own tooltip says it.
-  const runs = panel.locator(".details dd").first();
-  await expect(panel.locator(".details dt").first()).toHaveText("Runs in");
+  const runs = panel.locator("[data-section=details] dd").first();
+  await expect(panel.locator("[data-section=details] dt").first()).toHaveText("Runs in");
   await expect(runs).toHaveText("");
   await expect(runs.getByRole("img", { name: "Acme Lab" })).toBeVisible();
   await expect(runs.locator("[title]")).toHaveAttribute("title", "Acme Lab");
@@ -504,7 +507,7 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
 const READS: AddOnSandbox["can"] = ["sessions", "outputs", "artifacts", "gets", "usage", "restart"];
 
 test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) => {
-  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: [...ALL, ...READS], facts: [{ label: "Size", value: "2 CPUs, 4 GB" }] })));
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: [...ALL, ...READS], facts: [{ label: "Size", value: "2 CPUs, 4 GB" }, { label: "Rate", value: "$0.05 an hour" }] })));
   await openScreen(page, "ws");
   const headings = (panel: Locator) => panel.locator("nsb-disclosure").evaluateAll((all) => all.map((d) => ({ y: d.getBoundingClientRect().y, h: d.getAttribute("heading") })).sort((a, b) => a.y - b.y).map((d) => d.h));
   const icons = (panel: Locator) => panel.locator("nsb-icon-button.act").evaluateAll((all) => all.map((b) => b.getAttribute("tip")));
@@ -513,24 +516,28 @@ test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) =
   const [sections, actions] = [await headings(here), await icons(here)];
 
   await openScreen(page, "sb");
+  await expect(page.locator('nsb-sandboxes tr[data-name="lab/a1"]')).not.toContainText("an hour");
   await page.locator("nsb-sandboxes").getByRole("button", { name: "Open terminal of claude-1a2b3c4d" }).click();
   const panel = page.locator("nsb-place-panel");
   await expect(panel.getByRole("button", { name: /^Changes/ })).toBeVisible();
-  const all = ["Details", "Sessions", "Skills", "MCP servers", "Artifacts", "Outputs", "Changes"];
+  const all = SECTION_ORDER.map((key) => PANEL_SECTIONS[key].name);
   expect(await headings(panel)).toEqual(all);
-  expect(sections, "the same order here").toEqual(all.filter((h) => sections.includes(h)));
+  expect(sections, "the same sections here").toEqual(all);
   expect(await icons(panel)).toEqual(actions);
   await expect(panel).toContainText("CPU 50 %");
   await expect(panel).toContainText("RAM 1.0 GB / 4.0 GB");
   await expect(panel).toContainText("Restart to load it");
+  // What it costs is at the top of its panel, and in its details, but not in the list.
+  await expect(panel.locator(".note.top")).toHaveText("$0.05 an hour");
 
   // What is opened from it is shown in the pane.
   const pane = page.locator("nsb-place-pane");
   await panel.getByRole("button", { name: "report.md" }).click();
   await expect(pane.locator("pre:visible")).toHaveText("# Shop");
-  await panel.getByRole("button", { name: "Variables" }).click();
-  await expect(panel.locator("nsb-sheet.env")).toContainText("API_KEY");
-  await page.keyboard.press("Escape");
+  // A secret by its name, beside the variables and not among them.
+  await expect(panel.locator("[data-section=secrets] .nm")).toHaveText("API_KEY");
+  await expect(panel.locator("[data-section=variables]")).toContainText("No variables in this sandbox.");
+  await expect(panel.getByRole("toolbar", { name: "Sandbox actions" })).toHaveCount(0);
 
   // Another conversation ends what the agent does, so it is asked first.
   const asked = () => page.evaluate(() => (window.__NSB_ADDON_TERMINAL__ ?? []).join("|"));
@@ -591,12 +598,12 @@ test("the_changed_files_of_a_places_sandbox_are_in_its_panel_and_a_diff_beside_i
   await expect(file).toHaveAttribute("aria-pressed", "false");
   expect(await asked()).toBe("open lab/a1");
 
-  // Esc goes back to the sections, and Diff opens the same list.
+  // Esc goes back to the sections, and Review opens the same list.
   await file.focus();
   await page.keyboard.press("Escape");
   await expect(screen).toHaveCount(0);
   await expect(panel.getByRole("button", { name: /^Sessions/ })).toBeVisible();
-  await panel.getByRole("button", { name: "Diff" }).click();
+  await panel.getByRole("button", { name: "Review changes" }).click();
   await expect(file).toBeVisible();
   await screen.getByRole("button", { name: "Back to the sandbox panel" }).click();
   await expect(screen).toHaveCount(0);
@@ -776,7 +783,7 @@ test("a_pull_request_is_made_from_a_places_sandbox", async ({ page }) => {
   await expect(panel.getByRole("button", { name: "Open PR #7" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Create PR" })).toHaveCount(0);
   await page.locator("nsb-toaster nsb-toast, nsb-app-toaster nsb-toast").getByRole("button", { name: "Dismiss" }).click();
-  await panel.getByRole("button", { name: "Diff" }).click();
+  await panel.getByRole("button", { name: "Review changes" }).click();
   await panel.getByRole("button", { name: "Push more" }).click();
   await expect(dialog).toContainText("Pull request #7 gets the new commits.");
   await dialog.getByRole("checkbox").click();

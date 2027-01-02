@@ -12,7 +12,6 @@ import {
   CANT_READ,
   CONVERSATION_CHANGED_EVENT,
   DELETE_TITLE,
-  NO_SESSIONS,
   PANEL_SESSIONS,
   UNSAVED_HELP,
   UNSAVED_TITLE,
@@ -25,11 +24,11 @@ import {
 } from "../conversations";
 import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
-import { rowStyles, sessionRow } from "./panel-parts";
+import { barIcon, barIconStyles } from "./icons";
+import { PANEL_SECTIONS } from "../panel-sections";
+import { panelSection, rowStyles, sessionRow } from "./panel-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/skeleton";
 
@@ -280,7 +279,7 @@ export class NsbSandboxSessions extends LitElement {
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
     // A stopped pane runs no conversation (as the Conversations sheet).
     const unsaved = list.unsaved && !this.stopped;
-    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">${NO_SESSIONS}</p>`;
+    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">${PANEL_SECTIONS.sessions.empty}</p>`;
     const now = Date.now();
     const current = this.stopped ? null : list.current;
     const inUse = this.stopped ? [] : list.in_use;
@@ -309,10 +308,11 @@ export class NsbSandboxSessions extends LitElement {
 
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
-    return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
-        ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-        ${this.renderBody()}
-      </nsb-disclosure>
+    return html`${panelSection("sessions", {
+        count,
+        actions: this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing,
+        rows: this.renderBody()
+      })}
       ${renderConfirmDialog(this, this.confirm, (ok) => this.confirmClosed(ok))}`;
   }
 }

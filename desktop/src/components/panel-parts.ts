@@ -6,16 +6,18 @@ import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import type { AgentSession } from "../ipc/bindings/AgentSession";
 import { deleteLabel, sessionMeta, switchLabel } from "../conversations";
+import { PANEL_SECTIONS, type SectionKey } from "../panel-sections";
 import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-agent-icon";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/tooltip";
 
-/** Below this panel width the actions bar shows icons only (with tooltips). */
+/** Below this panel width the actions of a repository get a line of their own. */
 export const NARROW_PANEL = 300;
 
 /** An icon of the title. */
@@ -80,15 +82,42 @@ export function panelMeters(cpu: { text: string; title: string | null; pct: numb
   </div>`;
 }
 
-/** A button of the actions bar at the panel's foot. */
-export function panelBarButton(width: number, b: { icon: BarIconName; label: string; title: string; run: () => void; off?: boolean }): TemplateResult {
-  if (width < NARROW_PANEL) {
-    return html`<nsb-tooltip text=${b.title}>
-      <nsb-button icon-only label=${b.label} ?disabled=${b.off ?? false} @click=${b.run}>${kitIcon(b.icon, "icon")}</nsb-button>
-    </nsb-tooltip>`;
-  }
-  return html`<nsb-button title=${b.title} ?disabled=${b.off ?? false} @click=${b.run}>${kitIcon(b.icon, "icon")}${b.label}</nsb-button>`;
+/** What stands in a section, on its line and under it. */
+export interface SectionParts {
+  count?: number | string;
+  /** Its action, at the right end of its line. */
+  actions?: unknown;
+  /** Something in it is not applied yet. */
+  dot?: boolean;
+  /** As it opens the first time. */
+  open?: boolean;
+  /** Its rows. Without any, `note` stands there, else the section's own words for that. */
+  rows?: unknown;
+  /** Why there are no rows, or what is said beside them. */
+  note?: unknown;
 }
+
+/** One section of the panel, by its name in the list of sections. All of them look the same. */
+export function panelSection(key: SectionKey, { count = "", actions = nothing, dot = false, open = true, rows = null, note = null }: SectionParts): TemplateResult {
+  const { name, icon, empty } = PANEL_SECTIONS[key];
+  return html`<nsb-disclosure class="sec" data-section=${key} quiet heading=${name} .count=${count} ?dot=${dot} .open=${open} persist="panel.${key}">${kitIcon(icon, "icon")}
+    ${actions} ${note ?? nothing} ${rows ?? (note || !empty ? nothing : html`<p class="note">${empty}</p>`)}
+  </nsb-disclosure>`;
+}
+
+/** The action of a section whose entries are chosen in a window or on a page of their own. */
+export const chooseButton = (what: string, title: string | null, run: () => void, off = false): TemplateResult =>
+  html`<nsb-button class="choose" slot="actions" size="sm" variant="ghost" label="Choose ${what}" title=${title ?? nothing} ?disabled=${off} @click=${run}>Choose</nsb-button>`;
+
+/** The action of Changes: what was changed, file by file. */
+export const reviewButton = (run: () => void): TemplateResult =>
+  html`<nsb-button class="review" slot="actions" size="sm" variant="ghost" label="Review changes" @click=${run}>Review</nsb-button>`;
+
+/** Something the sandbox has, by its name. A secret's value is never here. */
+export const entryRow = (e: { id: string; name: string; about: string | null; state: string | null }): TemplateResult =>
+  html`<div class="it" data-id=${e.id}>
+    <span class="lab"><span class="nm" title=${e.about ?? e.name}>${e.name}</span>${e.state ? html`<span class="m state">${e.state}</span>` : nothing}</span>
+  </div>`;
 
 /** An output's row: icon, name, the folder only where names collide. */
 export function outputRow(o: { repo: string; path: string; name: string; folder: string | null; on: boolean; open: () => void }, end: unknown): TemplateResult {
@@ -157,10 +186,39 @@ export const rowStyles = css`
   .tl nsb-chip {
     flex: none;
   }
+  .it .nm {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font: var(--fs-sm) var(--mono);
+  }
+  .it button.nm {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .it button.nm:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .it button.nm:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
   .m {
     font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
+  }
+  .m.state {
+    color: var(--accent-ink);
+    white-space: normal;
   }
 `;
 

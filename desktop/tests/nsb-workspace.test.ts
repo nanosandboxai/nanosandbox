@@ -68,7 +68,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1, changed_ms: null }],
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
-    paneDiff: async () => "M\tsrc/lib.rs",
     onUpload: async () => () => {}
   };
 });
@@ -553,7 +552,7 @@ describe("nsb-workspace", () => {
   it("shows_the_focused_panes_changed_files_in_the_drawer", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
-    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector<HTMLElement & { count: unknown }>("section.files nsb-disclosure")?.count).toBe(1));
+    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector<HTMLElement & { count: unknown }>("[data-section=changes]")?.count).toBe(1));
     expect(text(el)).toContain("src/lib.rs");
     expect(text(el)).toContain("nanosb/a3f9c1");
     el.remove();
@@ -571,12 +570,8 @@ describe("nsb-workspace", () => {
     expect(drawer.width).toBe(340);
     expect(drawer.metrics).toMatchObject({ name: "sb-1", cpu_pct: 38 });
     expect(drawer.shadowRoot?.querySelector(".summary .name")?.textContent).toBe("claude");
-    expect(drawer.shadowRoot?.querySelector('section.files nsb-icon-button[slot="actions"]')).toBeNull();
-    const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
-    expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Diff", false],
-      ["Variables", false]
-    ]);
+    expect(drawer.shadowRoot?.querySelector('[data-section="changes"] nsb-icon-button[slot="actions"]')).toBeNull();
+    expect(drawer.shadowRoot?.querySelector(".bar")).toBeNull();
     el.remove();
   });
 

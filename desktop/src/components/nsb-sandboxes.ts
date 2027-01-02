@@ -33,7 +33,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxesPatch } from "../ipc/bindings/SandboxesPatch";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
-import { OPEN_PLACE_EVENT, PLACE_ACT, actFailed, filterPlaceRows, placeDeletable, placeEnded, placeLabel, placeLine, placeLosses, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
+import { OPEN_PLACE_EVENT, PLACE_ACT, actFailed, filterPlaceRows, placeDeletable, placeEnded, placeEnds, placeLabel, placeLine, placeLosses, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
 import { bytes, cpuTitle, duration, memTitle } from "../format";
 import {
   FILTERS,
@@ -967,7 +967,7 @@ export class NsbSandboxes extends LitElement {
     const { place, box, key } = row;
     const asked = this.placeBusy[key];
     const spinning = SPINNING[box.state];
-    const line = placeLine(row, this.now);
+    const line = placeLine(row);
     const uptime = box.started_ms !== null && (box.state === "running" || box.state === "starting") ? duration(this.now - box.started_ms) : "—";
     const off = this.awayOff(row);
     return html`<tr
@@ -988,7 +988,7 @@ export class NsbSandboxes extends LitElement {
       <td class="muted">—</td>
       <td class="muted">—</td>
       <td class="muted">—</td>
-      <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
+      <td class=${uptime === "—" ? "muted" : ""} title=${placeEnds(row, this.now) ?? nothing}>${uptime}</td>
       <td class="acts">
         <span class="rowact">
           ${repeat(rowActs(row), (act) => act, (act) => {

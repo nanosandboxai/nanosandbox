@@ -122,10 +122,10 @@ test("without_gh_the_button_pushes_and_opens_github", async ({ page }) => {
 test("a_folder_without_git_has_no_repository_row", async ({ page }) => {
   await page.addInitScript(() => (window.__NSB_FOLDER_PANE__ = true));
   await openScreen(page, "ws");
-  await expect(page.locator("nsb-ws-drawer .outs button.outf")).toHaveCount(3);
+  await expect(page.locator("nsb-ws-drawer [data-section=outputs] button.outf")).toHaveCount(3);
   await expect(page.locator("nsb-ws-drawer .brow")).toHaveCount(0);
-  await expect(page.locator("nsb-ws-drawer .chgs")).toHaveCount(0);
-  await expect(page.locator("nsb-ws-drawer .files")).toContainText("This folder is not a Git repository.");
+  await expect(page.locator("nsb-ws-drawer [data-section=changes]")).toContainText("No changes yet.");
+  await expect(page.locator("nsb-ws-drawer [data-section=outputs]")).toContainText("This folder is not a Git repository.");
 });
 
 test("two_repositories_each_with_their_row_and_menu", async ({ page }) => {

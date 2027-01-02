@@ -11,13 +11,14 @@ import type { YmlServer } from "../ipc/bindings/YmlServer";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "./nsb-mcp-add-sheet";
 import type { McpAddedDetail, NsbMcpAddSheet } from "./nsb-mcp-add-sheet";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { PANEL_SECTIONS } from "../panel-sections";
+import { chooseButton, panelSection } from "./panel-parts";
 import { rowWarning, rowWarningStyles } from "./row-warning";
 import { renderRowAction, rowActionStyles } from "./mcp-row-action";
 import "./nsb-mcp-dialog";
@@ -281,7 +282,7 @@ export class NsbMcpPicker extends LitElement {
     this.toggle(id, false);
     await this.updateComplete;
     const target = next === undefined ? null : this.renderRoot.querySelector<HTMLElement>(`.it[data-id="${next}"] nsb-icon-button.rm`);
-    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.add"))?.focus();
+    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.add, nsb-button.choose"))?.focus();
   }
 
   /** The panel's rows (ids), in order. */
@@ -390,13 +391,13 @@ export class NsbMcpPicker extends LitElement {
     const listed = panel ? this.servers.filter((s) => used.has(s.id)) : this.servers;
     // Counted: the servers it really uses (one named like a sandbox.yml server is not written).
     const n = this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id)).length + this.yml.filter((y) => y.enabled).length;
-    const add = html`<nsb-button class="add" slot=${panel ? "actions" : nothing} size="sm" variant="ghost" ?disabled=${this.disabled} @click=${() => void this.openAdd()}
+    const add = panel ? chooseButton("servers", null, () => void this.openAdd(), this.disabled) : html`<nsb-button class="add" size="sm" variant="ghost" ?disabled=${this.disabled} @click=${() => void this.openAdd()}
       >${barIcon("plus")}Add servers</nsb-button
     >`;
     const body = html`${this.note ? html`<div class="note" role="note">${this.note}</div>` : nothing}
     ${listed.length === 0 && this.yml.length === 0
       ? panel && !this.note
-        ? html`<div class="empty">No MCP servers in this sandbox.</div>`
+        ? html`<div class="empty">${PANEL_SECTIONS.mcp.empty}</div>`
         : nothing
       : html`<div class="list">${listed.map((s) => this.renderRow(s, used))}${this.yml.map((y) => this.renderYml(y))}</div>`}`;
     const sheet = html`<nsb-mcp-dialog class="token"></nsb-mcp-dialog><nsb-mcp-add-sheet mode="sandbox" .inSandbox=${this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id)).map((s) => s.id)}
@@ -404,7 +405,7 @@ export class NsbMcpPicker extends LitElement {
     if (panel) {
       // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
       return html`<section class="panel" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
-        <nsb-disclosure quiet heading="MCP servers" .count=${n} ?dot=${this.pending} persist="panel.mcp">${kitIcon("plug", "icon")}${add}${body}</nsb-disclosure>
+        ${panelSection("mcp", { count: n, dot: this.pending, actions: add, rows: body })}
         ${sheet}
       </section>`;
     }

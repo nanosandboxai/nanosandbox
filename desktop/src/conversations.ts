@@ -56,8 +56,6 @@ export function conversationChanged(paneId: number): void {
   window.dispatchEvent(new CustomEvent<ConversationChangedDetail>(CONVERSATION_CHANGED_EVENT, { detail: { paneId } }));
 }
 
-/** The empty and problem lines of the list (the sheet and the panel). */
-export const NO_SESSIONS = "No saved sessions yet.";
 /** The row of an open conversation the agent has not saved yet (`SessionList.unsaved`): its title and its help line. */
 export const UNSAVED_TITLE = "New session";
 export const UNSAVED_HELP = "Saved after your first message";

@@ -3,7 +3,7 @@ import { repeat } from "lit/directives/repeat.js";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnGivenFile } from "../ipc/bindings/AddOnGivenFile";
-import type { AddOnHasKind } from "../ipc/bindings/AddOnHasKind";
+import type { AddOnHasEntry } from "../ipc/bindings/AddOnHasEntry";
 import type { AddOnLook } from "../ipc/bindings/AddOnLook";
 import type { AddOnRepository } from "../ipc/bindings/AddOnRepository";
 import type { AddOnSeen } from "../ipc/bindings/AddOnSeen";
@@ -11,9 +11,10 @@ import type { AgentSession } from "../ipc/bindings/AgentSession";
 import { addonForget, addonLook } from "../ipc/client";
 import { agentName } from "../mcp";
 import { OUTPUTS_SHOWN, outputName, type OutputFile } from "../changed-files";
-import { CANT_OPEN, DELETE_TITLE, NO_SESSIONS, PANEL_SESSIONS, deleteBody, shownSessions } from "../conversations";
+import { CANT_OPEN, DELETE_TITLE, PANEL_SESSIONS, deleteBody, shownSessions } from "../conversations";
 import { fileSize } from "../drawer";
 import { errorText, notifyError } from "../errors";
+import { PANEL_SECTIONS, inOrder } from "../panel-sections";
 import { bytes, duration } from "../format";
 import { notify } from "../notices";
 import { whenText } from "../sandbox-drawer";
@@ -21,15 +22,13 @@ import { placeState, type PlaceActDetail, type PlaceChange, type PlaceConversati
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, kitIcon, whereIconStyles, whereMark, type BarIconName } from "./icons";
 import { filesCount, prButtons, repositoryTotals } from "./nsb-place-changes";
-import { NARROW_PANEL, factLine, factStyles, failedNote, idLine, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, rowStyles, sessionRow, type PanelAction } from "./panel-parts";
+import { NARROW_PANEL, chooseButton, entryRow, factLine, factStyles, failedNote, idLine, outputRow, panelHead, panelMeters, panelSection, repositoryRow, reviewButton, rowStyles, sessionRow, type PanelAction } from "./panel-parts";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import "./nsb-place-changes";
 import "./nsb-place-pr-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
-import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/skeleton";
 
 /** How often the times are counted again. */
@@ -63,7 +62,7 @@ const ACTIONS: readonly { act: AddOnAct; label: string; icon: BarIconName }[] = 
 ];
 
 /** The lines of Details, in the order of this computer's; others of the add-on come after. */
-const FACTS = ["Runs in", "Project", "Repositories", "Agent", "Size", "Started", "Ends", "Volumes", "Image"];
+const FACTS = ["Runs in", "Project", "Repositories", "Agent", "Size", "Rate", "Started", "Ends", "Volumes", "Image"];
 
 /** In hours and minutes, and at what time. */
 export function endsText(ends: number, now: number): string {
@@ -93,7 +92,6 @@ export class NsbPlacePanel extends LitElement {
     reads: { state: true },
     allSessions: { state: true },
     allOutputs: { state: true },
-    env: { state: true },
     screen: { state: true },
     confirm: { state: true },
     pr: { state: true }
@@ -111,7 +109,6 @@ export class NsbPlacePanel extends LitElement {
   reads: Partial<Record<Part, Read>> = {};
   allSessions = false;
   allOutputs = false;
-  env = false;
   /** The Changes screen in place of the sections: of one repository, or of all. */
   screen: { repository: string | null } | null = null;
   confirm: Confirm | null = null;
@@ -126,50 +123,17 @@ export class NsbPlacePanel extends LitElement {
     factStyles,
     whereIconStyles,
     css`
-      .body > nsb-disclosure,
-      .files {
-        flex: none;
-      }
-      .nm {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--text);
-        font: var(--fs-sm) var(--mono);
-      }
-      button.nm {
-        display: block;
-        max-width: 100%;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        text-align: left;
-        cursor: pointer;
-      }
-      button.nm:hover {
-        text-decoration: underline;
-        text-underline-offset: 3px;
-      }
-      button.nm:focus-visible {
-        outline: 1px solid var(--border-focus);
-        outline-offset: 2px;
-        border-radius: var(--radius-xs);
-      }
       .share {
         flex: none;
         display: inline-flex;
         gap: 6px;
         margin-left: 8px;
       }
-      .m.state {
-        color: var(--accent-ink);
-        white-space: normal;
-      }
-      .body .note {
-        padding: 5px 0;
-      }
+      .top,
       .problem {
         padding: 0 14px;
+      }
+      .problem {
         color: var(--err);
       }
     `
@@ -195,7 +159,7 @@ export class NsbPlacePanel extends LitElement {
     const before = changed.get("row") as PlaceRow | null | undefined;
     if (before && before.key !== this.row?.key) {
       this.reads = {};
-      this.allSessions = this.allOutputs = this.env = false;
+      this.allSessions = this.allOutputs = false;
       this.confirm = null;
       this.screen = null;
       this.pr = null;
@@ -389,7 +353,7 @@ export class NsbPlacePanel extends LitElement {
       const missing = this.missing("sessions");
       if (missing && !seen) return missing;
       if (!seen?.supported) return html`<p class="note">${CANT_OPEN}</p>`;
-      if (list.length === 0) return html`${missing}<p class="note">${NO_SESSIONS}</p>`;
+      if (list.length === 0) return html`${missing}<p class="note">${PANEL_SECTIONS.sessions.empty}</p>`;
       return html`${missing}
         <div class="rows">
           ${repeat(
@@ -408,61 +372,48 @@ export class NsbPlacePanel extends LitElement {
         </div>
         ${list.length > PANEL_SESSIONS ? html`<nsb-button size="sm" variant="text" @click=${() => (this.allSessions = !this.allSessions)}>${this.allSessions ? "Show fewer" : "Show all"}</nsb-button>` : nothing}`;
     };
-    return html`<nsb-disclosure class="sessions" quiet heading="Sessions" .count=${seen?.supported ? list.length : ""} persist="panel.sessions">${kitIcon("chat", "icon")}
-      ${seen?.supported && live ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.converse(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-      ${body()}
-    </nsb-disclosure>`;
+    return panelSection("sessions", {
+      count: seen?.supported ? list.length : "",
+      actions: seen?.supported && live ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.converse(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing,
+      rows: body()
+    });
   }
 
-  /** Skills or servers: what it has. They are chosen on its page. */
-  private renderGets(kind: AddOnHasKind, heading: string, icon: "book" | "plug", persist: string, none: string) {
-    const entries = this.seen("gets")?.entries.filter((e) => e.kind === kind) ?? [];
-    const missing = this.missing("gets");
-    return html`<nsb-disclosure class=${kind} quiet heading=${heading} .count=${entries.length} persist=${persist}>${kitIcon(icon, "icon")}
-      ${this.renderChange(heading)} ${missing}
-      ${entries.length > 0 ? html`<div class="rows">${entries.map((e) => this.renderEntry(e))}</div>` : missing ? nothing : html`<p class="note">${none}</p>`}
-    </nsb-disclosure>`;
+  /** What it has of one kind, by name. It is chosen on its page. */
+  private renderGets(key: "skills" | "mcp" | "secrets" | "variables", mine: (e: AddOnHasEntry) => boolean) {
+    const entries = this.seen("gets")?.entries.filter(mine) ?? [];
+    return panelSection(key, { count: entries.length, actions: this.renderChoose(key), note: this.missing("gets"), rows: entries.length > 0 ? html`<div class="rows">${entries.map(entryRow)}</div>` : null });
   }
 
-  private renderEntry(e: Seen<"gets">["entries"][number]) {
-    return html`<div class="it" data-id=${e.id}>
-      <span class="lab"><span class="nm" title=${e.about ?? e.name}>${e.name}</span>${e.state ? html`<span class="m state">${e.state}</span>` : nothing}</span>
-      ${e.secret ? html`<nsb-chip>secret</nsb-chip>` : nothing}
-    </div>`;
-  }
-
-  private renderChange(what: string) {
-    return this.can("page") ? html`<nsb-button class="change" slot="actions" size="sm" variant="ghost" title="${what} of this sandbox are changed on its page" @click=${() => this.act("page")}>Change</nsb-button>` : nothing;
+  private renderChoose(key: "skills" | "mcp" | "secrets" | "variables" | "artifacts") {
+    const { name } = PANEL_SECTIONS[key];
+    return this.can("page") ? chooseButton(key === "mcp" ? "servers" : key, `${name} of this sandbox are chosen on its page`, () => this.act("page")) : nothing;
   }
 
   private renderArtifacts() {
     const files = this.seen("artifacts")?.files ?? [];
-    const missing = this.missing("artifacts");
     const row = (f: AddOnGivenFile) => {
       const name = f.path.slice(f.path.lastIndexOf("/") + 1);
       const about = [f.size === null ? "" : fileSize(f.size), f.updated_ms === null ? "" : whenText(f.updated_ms, this.now)].filter(Boolean).join(", ");
       return html`<div class="it" data-name=${name}><span class="lab"><button class="nm" title=${f.path} ?disabled=${!this.can("files")} @click=${() => this.openFile(f.path)}>${name}</button><span class="m">${about}</span></span></div>`;
     };
-    return html`<nsb-disclosure class="artifacts" quiet heading="Artifacts" .count=${files.length} persist="panel.artifacts">${kitIcon("file", "icon")}
-      ${this.renderChange("Artifacts")} ${missing}
-      ${files.length > 0 ? html`<div class="rows">${files.map(row)}</div>` : missing ? nothing : html`<p class="note">Nothing yet.</p>`}
-    </nsb-disclosure>`;
+    return panelSection("artifacts", { count: files.length, actions: this.renderChoose("artifacts"), note: this.missing("artifacts"), rows: files.length > 0 ? html`<div class="rows">${files.map(row)}</div>` : null });
   }
 
   private renderOutputs() {
     const files = this.seen("outputs")?.files ?? [];
-    const error = this.reads.outputs?.error;
-    if (files.length === 0 && !error) return nothing;
     const all: OutputFile[] = files.map((f) => ({ repo: "", path: f.path, status: "A", changed_ms: f.updated_ms }));
     const shown = this.allOutputs ? all : all.slice(0, OUTPUTS_SHOWN);
     const more = all.length - shown.length;
-    return html`<section class="files outs" aria-label="Outputs">
-      <nsb-disclosure quiet heading="Outputs" .count=${all.length} persist="panel.outputs">${kitIcon("file", "icon")}
-        ${error ? this.failed("outputs", error) : nothing}
-        <div class="list">${shown.map((o) => outputRow({ ...o, ...outputName(o.path, all), on: false, open: () => this.can("files") && this.openFile(o.path) }, nothing))}</div>
-        ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}
-      </nsb-disclosure>
-    </section>`;
+    return panelSection("outputs", {
+      count: all.length,
+      note: this.missing("outputs"),
+      rows:
+        all.length === 0
+          ? null
+          : html`<div class="list">${shown.map((o) => outputRow({ ...o, ...outputName(o.path, all), on: false, open: () => this.can("files") && this.openFile(o.path) }, nothing))}</div>
+              ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}`
+    });
   }
 
   private renderRepository(r: AddOnRepository) {
@@ -471,17 +422,14 @@ export class NsbPlacePanel extends LitElement {
   }
 
   private renderChanges() {
-    const seen = this.seen("changes");
-    const changed = seen?.repositories.filter((r) => r.files.length > 0) ?? [];
-    const error = this.reads.changes?.error;
-    if (changed.length === 0 && !error) {
-      return seen && this.seen("outputs")?.files.length === 0 ? html`<section class="files"><p class="note">No changes yet.</p></section>` : nothing;
-    }
-    return html`<section class="files chgs" aria-label="Changes">
-      <nsb-disclosure quiet heading="Changes" .count=${changed.length} persist="panel.changes">${kitIcon("pr", "icon")}
-        ${error ? this.failed("changes", error) : nothing} ${changed.map((r) => this.renderRepository(r))}
-      </nsb-disclosure>
-    </section>`;
+    const changed = this.seen("changes")?.repositories.filter((r) => r.files.length > 0) ?? [];
+    const files = changed.reduce((n, r) => n + r.files.length, 0);
+    return panelSection("changes", {
+      count: changed.some((r) => r.more) ? `${files}+` : files,
+      actions: changed.length > 0 && this.can("changes") ? reviewButton(() => this.openChanges(null)) : nothing,
+      note: this.missing("changes"),
+      rows: changed.length > 0 ? changed.map((r) => this.renderRepository(r)) : null
+    });
   }
 
   /** The Changes screen, when it is open. */
@@ -494,7 +442,7 @@ export class NsbPlacePanel extends LitElement {
       .can=${this.can("changes")}
       .open=${this.change}
       .canPr=${this.can("pull_request")}
-      .active=${this.active && !this.env && this.confirm === null && this.pr === null}
+      .active=${this.active && this.confirm === null && this.pr === null}
       @nsb-back=${() => (this.screen = null)}
       @nsb-create-pr=${(e: CustomEvent<string>) => (this.pr = e.detail)}
       @nsb-change=${(e: CustomEvent<PlaceChange | null>) => this.showDiff(e.detail)}
@@ -514,34 +462,30 @@ export class NsbPlacePanel extends LitElement {
     ];
     const at = (label: string) => (FACTS.includes(label) ? FACTS.indexOf(label) : FACTS.length);
     facts.sort((a, b) => at(a.label) - at(b.label));
-    return html`<nsb-disclosure class="details" quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
-      <dl aria-label="Details">${facts.map((f) => factLine(f.label, f.value))} ${idLine(box.id, () => void this.copy(box.id))}</dl>
-    </nsb-disclosure>`;
-  }
-
-  private renderEnv({ box }: PlaceRow) {
-    const entries = this.seen("gets")?.entries.filter((e) => e.kind === "variable") ?? [];
-    return html`<nsb-sheet class="env" heading="Variables" sub="${box.name} · its variables are changed on its page" .open=${this.env} @close=${(e: Event) => e.target === e.currentTarget && (this.env = false)}>
-      ${entries.length > 0 ? html`<div class="rows">${entries.map((e) => this.renderEntry(e))}</div>` : (this.missing("gets") ?? html`<p class="note">No variables were given to this sandbox.</p>`)}
-      ${this.can("page") ? html`<nsb-button size="sm" @click=${() => this.act("page")}>Open web page</nsb-button>` : nothing}
-    </nsb-sheet>`;
+    return panelSection("details", { open: false, rows: html`<dl aria-label="Details">${facts.map((f) => factLine(f.label, f.value))} ${idLine(box.id, () => void this.copy(box.id))}</dl>` });
   }
 
   render() {
     const row = this.row;
     if (!row) return nothing;
     const { box } = row;
-    return html`${this.renderHead(row)} ${box.problem ? html`<p class="note problem" role="alert">${box.problem}</p>` : box.note ? html`<p class="note" style="padding: 0 14px">${box.note}</p>` : nothing}
+    // What it costs stays in sight here; the list of sandboxes does not say it.
+    const top = [box.facts.find((f) => f.label === "Rate")?.value, box.note].filter(Boolean).join(" · ");
+    return html`${this.renderHead(row)} ${box.problem ? html`<p class="note problem" role="alert">${box.problem}</p>` : top ? html`<p class="note top">${top}</p>` : nothing}
       ${this.renderScreen()}
       <div class="body" ?hidden=${this.screen !== null}>
-        ${this.renderDetails(row)} ${this.renderSessions(row)} ${this.renderGets("skill", "Skills", "book", "panel.skills", "No skills in this sandbox.")}
-        ${this.renderGets("mcp", "MCP servers", "plug", "panel.mcp", "No MCP servers in this sandbox.")} ${this.renderArtifacts()} ${this.renderOutputs()} ${this.renderChanges()}
+        ${inOrder({
+          details: () => this.renderDetails(row),
+          sessions: () => this.renderSessions(row),
+          skills: () => this.renderGets("skills", (e) => e.kind === "skill"),
+          mcp: () => this.renderGets("mcp", (e) => e.kind === "mcp"),
+          secrets: () => this.renderGets("secrets", (e) => e.kind === "variable" && e.secret),
+          variables: () => this.renderGets("variables", (e) => e.kind === "variable" && !e.secret),
+          artifacts: () => this.renderArtifacts(),
+          outputs: () => this.renderOutputs(),
+          changes: () => this.renderChanges()
+        })}
       </div>
-      <div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
-        ${panelBarButton(this.width, { icon: "diff", label: "Diff", title: "Show the diff of this sandbox's work", run: () => this.openChanges(null), off: !this.can("changes") })}
-        ${panelBarButton(this.width, { icon: "lock", label: "Variables", title: `Variables of ${box.name}`, run: () => (this.env = true) })}
-      </div>
-      ${this.renderEnv(row)}
       <nsb-place-pr-dialog .row=${row} .repository=${this.pr ?? ""} .open=${this.pr !== null} @nsb-pr-closed=${() => (this.pr = null)} @nsb-pr-created=${() => void this.read("changes")}></nsb-place-pr-dialog>
       ${renderConfirmDialog(this, this.confirm, (ok) => {
         const c = this.confirm;

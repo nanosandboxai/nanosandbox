@@ -488,10 +488,6 @@ export function paneLookNow(id: number): Promise<void> {
   return call<void>("pane_look_now", { id }).catch(() => undefined);
 }
 
-export function paneDiff(id: number): Promise<string> {
-  return call<string>("pane_diff", { id });
-}
-
 export function projectBranches(project: string): Promise<string[]> {
   return call<string[]>("project_branches", { project });
 }

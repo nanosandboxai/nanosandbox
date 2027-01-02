@@ -497,7 +497,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     expect(el.staged).toEqual({ picked: [], excluded: ["a"] });
     expect(rows(el)).toEqual([]);
     expect(text(q(picker(el), ".empty"))).toBe("No MCP servers in this sandbox.");
-    expect(button(picker(el).shadowRoot, "Add servers")).not.toBeNull();
+    expect(button(picker(el).shadowRoot, "Choose")).not.toBeNull();
     expect(text(q(el, ".unapplied"))).toContain("2 changes not applied");
     expect(calls.map(([c]) => c)).not.toContain("sandbox_mcp_apply");
     button(el.shadowRoot!.querySelector(".unapplied"), "Discard")!.click();
@@ -512,7 +512,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     await remove(el, "a");
     expect(rows(el)).toEqual([]);
     const p = picker(el);
-    button(p.shadowRoot, "Add servers")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     const sheet = q<HTMLElement & { tab: string; updateComplete: Promise<unknown> }>(p, "nsb-mcp-add-sheet")!;
     await settle(sheet);
@@ -528,7 +528,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     expect(rows(el)).toEqual(["a"]);
     expect(q(el, ".unapplied")).toBeNull();
     // Opened again, the server it has again says so.
-    button(p.shadowRoot, "Add servers")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     await settle(sheet);
     expect(boxOf("a").disabled).toBe(true);
@@ -579,12 +579,12 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     const el = await mount("panel");
     const focused = () => {
       const a = picker(el).shadowRoot!.activeElement as HTMLElement | null;
-      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("add") ? "add" : null;
+      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("choose") ? "choose" : null;
     };
     await remove(el, "a", true);
     expect(focused()).toBe("b");
     await remove(el, "b", true);
-    expect(focused()).toBe("add");
+    expect(focused()).toBe("choose");
   });
 
   it("yml_rows_have_no_remove", async () => {

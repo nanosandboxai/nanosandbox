@@ -26,10 +26,10 @@ import type { SandboxSkillsView } from "../ipc/bindings/SandboxSkillsView";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/dialog";
 import { noPending, type SectionPending } from "../panel-changes";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles } from "./icons";
+import { panelSection } from "./panel-parts";
 import "./nsb-skill-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
 
@@ -389,7 +389,7 @@ export class NsbSandboxSkills extends LitElement {
   /** The panel's folding section (as the picker's) around read-only content or an error. */
   private section(n: number, content: unknown) {
     return this.variant === "panel"
-      ? html`<nsb-disclosure quiet heading="Skills" .count=${n} persist="panel.skills">${kitIcon("book", "icon")}${content}</nsb-disclosure>`
+      ? panelSection("skills", { count: n, rows: content })
       : html`${this.head()}${content}`;
   }
 

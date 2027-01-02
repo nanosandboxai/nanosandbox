@@ -1212,7 +1212,7 @@ title line: its name, a count and its actions.
 | View | What it does |
 |---|---|
 | Overview | The [state of this computer's sandboxes](#overview): what needs you, what your agents are doing and the latest notices |
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; secrets and variables; one changes bar). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain, the Linux CA bundle or the Windows certificate store work), falling back to the bundled Mozilla roots, which Windows also adds unless `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces its store (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Kind / Size·quota / Mounted in / Last saved, with Remove, and Browse (reveal the backing folder) or, for a shared volume, a ••• menu ([shared volumes](#shared-volumes)). Kind says where the volume is, *On this device*, and what it is: shared, a disk image or a folder. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Shared* (chosen first; Size in GB, 16 by default, 1 to 1024), *Managed* (the runtime owns the folder) or *My folder* (*Existing folder* without shared volumes; Choose folder; removing the volume leaves that folder in place), Quota (folders; disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
@@ -1699,7 +1699,7 @@ lose it at their next recreate (they are marked pending). Every result is a
 yet. Add one here and choose it for a sandbox, or make it a default for
 all." (or "No variables yet. …").
 
-**Choosing per sandbox.** The launch form chooses entries in [What it gets](#what-it-gets). The sandbox panel's Env sheet has a picker (`nsb-entry-picker`) with
+**Choosing per sandbox.** The launch form chooses entries in [What it gets](#what-it-gets). *Choose* in the sandbox panel's Secrets and Variables sections opens a picker (`nsb-entry-picker`) with
 two groups, **Secrets** and **Environment**, each table under a heading row
 (Name · Variable · Value): every entry as a row with a checkbox, Name,
 Variable and the value (Variable and value in mono, a secret masked),
@@ -1723,7 +1723,7 @@ Rust stays authoritative.
 **Which sandboxes.** Defaults and picks apply to sandboxes created or
 recreated from the app: they have a `sandbox-env/<sandbox>.json` (or their
 create is running in the app). A TUI, CLI or Import sandbox.yml sandbox gets
-none of them: its panel Env sheet, its drawer Env tab and `/env` say "This
+none of them: its panel, its drawer Env tab and `/env` say "This
 sandbox wasn't created in the app. Its variables come from where it was
 started." (`SandboxEnv.managed` is `false`, with no entries), and
 `/env KEY=VALUE` refuses with "This sandbox wasn't created in the app, so
@@ -3223,13 +3223,16 @@ splitter's 260–560 px:
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. There are no count chips: Env is in the actions
   bar, MCP servers is its own section, Snapshots is in More.
-- Eight sections, each folding (the kit's `nsb-disclosure`: a header button
-  with a chevron, the title, the count and a dot while it holds changes not
-  applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
-  stays on the header line; the open state is remembered per section in
-  `localStorage`, `nsb-disclosure:panel.sessions` / `panel.skills` /
-  `panel.mcp` / `panel.artifacts` / `panel.outputs` / `panel.changes` /
-  `panel.details`), sketch 3f–3h, 3k and 3r, top to bottom:
+- The sections are the same for every sandbox, here and in an add-on's
+  place, in the order of one list: `desktop/src/panel-sections.json` (name,
+  icon, and what an empty one says). Both panels are drawn with `inOrder`
+  and `panelSection`, so one that forgets a section does not compile. Each
+  is the kit's `nsb-disclosure` with a background, open or folded: a header
+  button with its icon, name, count and a dot while it holds changes not
+  applied, then its action (*New*, *Choose*, *Upload*, *Review*), which
+  stays on the line; the open state is remembered per section in
+  `localStorage` (`nsb-disclosure:panel.<key>`). A section with nothing in
+  it still stands there and says so. Top to bottom:
 - **Details** (`nsb-panel-details`) — where it runs (an icon), then what it is
   made of.
 - **Sessions** — the pane's [saved conversations](#sessions-in-the-sandbox-panel)
@@ -3238,9 +3241,12 @@ splitter's 260–560 px:
   create that failed).
 - **MCP servers** — the sandbox's [MCP servers](#mcp-servers-per-sandbox)
   (the MCP picker on its store servers and its sandbox.yml's).
+- **Secrets**, **Variables** — the names of what it uses; a secret's value is
+  never shown. Variables also names those that only this sandbox has and its
+  `.env` file.
 - **Artifacts** — the files the sandbox was given ([Artifacts](#artifacts);
   not for a create that failed).
-- **Outputs** (sketch 3r; only when there are some): the files the agent
+- **Outputs** (sketch 3r): the files the agent
   produced outside Git — the files of a folder without Git, the files
   beside the repositories of a project (`Files` groups of `pane_repos`) and
   everything a sandbox with no project made (`Guest` groups) — newest first
@@ -3258,7 +3264,8 @@ splitter's 260–560 px:
   `nsb-editor-view`, sketch 3s).
   A sandbox with no project keeps one row for each top folder with *Save to
   a folder* / *Save again* and where it was copied (sketches 3l / 3m).
-- **Changes, one row for each Git repository** (`pane_repos` →
+- **Changes, one row for each Git repository**, and *Review*, which opens the
+  files of the only one (`pane_repos` →
   `RepoChanges`, `repos.rs`; sketches 3o / 3p / 3r): a row for each Git
   repository or worktree of the project (its name, `+N −M` of its branch
   against the commit it started from, commits and uncommitted work
@@ -3536,7 +3543,7 @@ splitter's 260–560 px:
   compare with.", also for sandboxes from before), a deleted one "Deleted
   since the sandbox started."; symlinks are never followed. With nothing changed it
   says "No changes since the sandbox started." Its summary shows a `folder`
-  chip instead of a branch, and **Diff** (the whole clone diff) is off.
+  chip instead of a branch.
   The list follows the agent live: one thread watches every pane's clone
   and every Folder pane's folder
   (`files_watch.rs`, the `notify` crate: FSEvents on macOS, inotify on
@@ -3614,7 +3621,7 @@ splitter's 260–560 px:
   or no answer in time) gets "Files the agent created outside a project are
   deleted with it." Removing several at once (3n′) names each sandbox with
   such files in the one confirm.
-- **Changes bar** (above the actions, only when there is something to
+- **Changes bar** (above the sections, where no notification covers it; only when there is something to
   say) — Skills and MCP servers stage their ticks and report them
   (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It
   reads "N changes not applied" with what they are under it ("2 skills,
@@ -3627,13 +3634,10 @@ splitter's 260–560 px:
   a stopped one the notification "Skills and MCP servers saved — loads on
   next start" (or the one section's). Applied but not restarted: "Restart
   to load changes" with **Restart**.
-- **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
-  Workspace's output area), and **Env** (the Env sheet).
-  There is no Shell action: the pane's terminal beside the panel is the
-  sandbox's exec PTY. Under 300 px the bar shows icons only, each with an
-  `nsb-tooltip` and an accessible name.
+There is no bar of buttons at the foot, and no Shell action: the pane's
+terminal beside the panel is the sandbox's exec PTY.
 
-The **Env sheet** (`nsb-panel-env`) is the [sandbox picker](#environment-variables)
+The **Secrets & variables sheet** (`nsb-panel-env`; *Choose* in either section) is the [sandbox picker](#environment-variables)
 (`nsb-entry-picker`) on what the sandbox uses: a tick is saved at once
 (`sandbox_picks_set`) and applies when the sandbox is recreated — the sheet
 says "Saved. Applies when you recreate the sandbox." with **Apply and
@@ -3844,7 +3848,7 @@ Variables that are in no store: a name and a value in each row; lines of a `.env
 only the names (`NewAgentReq.own_env`), so no file and no log has a value. The values travel beside it (`agent_create`'s `own`), stay in memory until the
 sandbox is there, and are then in the encrypted secret store as `sandbox:<sandbox>:<NAME>` (`env_vars::record_created`). Start, Restart,
 Recreate and Retry use them; deleting the sandbox deletes them. They go before every other variable but the ones that the app itself sets for the agent, and count when Launch checks for a
-provider key. The Env sheet names them, without their values. *Load .env file* keeps a file's path instead, which is read each time the sandbox starts.
+provider key. The Variables section names them, without their values. *Load .env file* keeps a file's path instead, which is read each time the sandbox starts.
 
 #### The project's home
 

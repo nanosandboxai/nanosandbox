@@ -164,14 +164,14 @@ test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
   expect(fit.hidden).toEqual([]);
 });
 
-// The panel has no count chips: Env opens from the actions bar (Enter
+// The panel has no count chips: the picker opens from Variables (Enter
 // works), Snapshots from the More menu.
-test("panel_env_opens_from_the_actions_bar_with_the_keyboard", async ({ page }) => {
+test("panel_variables_open_with_the_keyboard", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
   await expect(drawer.locator(".counts")).toHaveCount(0);
   await expect(drawer.locator(".bar").getByRole("button", { name: "Shell" })).toHaveCount(0);
-  const env = drawer.locator(".bar").getByRole("button", { name: /^Variables/ });
+  const env = drawer.getByRole("button", { name: "Choose variables" });
   await env.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
