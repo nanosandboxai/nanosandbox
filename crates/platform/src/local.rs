@@ -421,6 +421,35 @@ mod tests {
         assert!(matches!(peer.join().unwrap(), Ok(0) | Err(_)));
     }
 
+    /// The shutdown comes while the reader is about to wait for more, at a slightly
+    /// other moment each time.
+    #[test]
+    fn a_shutdown_ends_the_read_whenever_it_comes() {
+        for round in 0..300u32 {
+            let (_d, mut server, client) = pair();
+            let closer = client.try_clone().unwrap();
+            let (tell, told) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut c = client;
+                c.read_exact(&mut [0u8; 1]).unwrap();
+                tell.send(()).unwrap();
+                let _ = c.read(&mut [0u8; 16]);
+            });
+            server.write_all(b"x").unwrap();
+            told.recv().unwrap();
+            for _ in 0..round * 10 {
+                std::hint::spin_loop();
+            }
+            closer.shutdown(std::net::Shutdown::Both).unwrap();
+            let t = Instant::now();
+            while !reader.is_finished() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::yield_now();
+            }
+            assert!(reader.is_finished(), "round {round}: the read still waits");
+            reader.join().unwrap();
+        }
+    }
+
     /// A client's `shutdown` never waits for a peer that stopped reading:
     /// what it wrote is left unread (Windows: no `FlushFileBuffers` there).
     #[test]

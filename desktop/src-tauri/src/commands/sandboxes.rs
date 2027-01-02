@@ -1087,7 +1087,6 @@ pub fn view_visibility(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use super::*;
 
