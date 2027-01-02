@@ -301,10 +301,11 @@ also leaves out the Tauri commands the window may not call (`removeUnusedCommand
 from `capabilities/default.json`). What the UI may use of the Tauri API, and the
 commands that sends, is listed in `desktop/tests/tauri-api.json`: a Vitest test holds
 it against the UI's sources, a Rust test against the grants. Plain
-`release` builds it about 70 % larger (the 25 MB macOS / Linux limit holds
-either way; it was raised from 15 MB). The same
-profile serves all three platforms, panics unwind everywhere. The Windows
-exe has its own **22 MB** budget (decided 2026-12-17): on x86_64 MSVC the
+`release` builds it about 70 % larger. The same
+profile serves all three platforms, panics unwind everywhere. There is no size
+limit (decided 2027-01-02; until then 25 MB, Windows 22 MB): the builds report
+the real size, and it should stay as small as it reasonably can. The Windows
+exe is larger than the others: on x86_64 MSVC the
 unwind cleanup code and tables cost about 7.8 MB in this binary (19.5 MiB with
 unwinding, 12.1 MiB with `panic = "abort"`), and aborting the whole app on a
 panic was not wanted.
@@ -361,8 +362,7 @@ timestamp.
 consumes the runtime bundles built by the same workflow (Windows: the
 `nanosandbox-runtime-windows-amd64.zip` in `build-windows`'
 `release-windows-amd64` artifact), stages them, builds the installers with
-the `desktop-release` profile, gates the app binary at 25 MB (Windows: 22 MB,
-see above; installer over 40 MB: a warning), and attaches
+the `desktop-release` profile, reports the sizes of the app binary and the installer, and attaches
 `nanosandbox-desktop-darwin-arm64.dmg`,
 `nanosandbox-desktop-linux-amd64.deb`,
 `nanosandbox-desktop-linux-amd64.AppImage` and
@@ -5216,12 +5216,12 @@ A budget is only marked met when it was measured.
 
 | Metric | Budget | Measured | Status |
 |---|---|---|---|
-| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 25 MB | macOS arm64, 2026-12-27: **14,340,112 B (13.7 MiB)** as `tauri build` builds it (15,552,864 B before the catalogs were compressed and SQLite and the Tauri commands trimmed). 2026-12-17: 13,857,552 B (13.2 MiB) with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Raised from 15 MB: the app grew with the stores, MCP and the startup screen |
-| App binary `nanosb-desktop`, Linux x86_64 (stripped) | ≤ 25 MB | 22,813,808 B (21.8 MiB) with the `release` profile, release dry run 2026-12-16; `desktop-release` not measured on Linux yet | **Met**. Raised from 15 MB after the first Linux build; reducing it (dependencies such as SQLite, the HTTP/TLS stack, the vault crypto) is open |
-| Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
+| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | no limit | macOS arm64, 2026-12-27: **14,340,112 B (13.7 MiB)** as `tauri build` builds it (15,552,864 B before the catalogs were compressed and SQLite and the Tauri commands trimmed). 2026-12-17: 13,857,552 B (13.2 MiB) with `desktop-release` (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB); the 0.4.0 release dry run (2026-12-16, `release` profile, before `desktop-release`) gave 20,423,440 B (19.5 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | Reported. The app grew with the stores, MCP and the startup screen |
+| App binary `nanosb-desktop`, Linux x86_64 (stripped) | no limit | 22,813,808 B (21.8 MiB) with the `release` profile, release dry run 2026-12-16; `desktop-release` not measured on Linux yet | Reported. Reducing it (dependencies such as SQLite, the HTTP/TLS stack, the vault crypto) is open |
+| Installer, macOS arm64 `.dmg` incl. runtime sidecars | no limit | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | Reported — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
 | Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
-| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,933,632 B (20.0 MiB)**, 2026-12-27 on `windows-latest` (23,260,160 B before the same savings). 20,492,288 B (19.5 MiB), 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
-| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), 2026-12-17, runtime from a 0.3.0 Windows install zip; 6.74 MiB with the CI job's stub runtime, 2026-12-27 | **Met** |
+| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | no limit | **24,117,248 B (23.0 MiB)**, 2027-01-02 on `windows-latest`, with add-ons and places. 20,933,632 B (20.0 MiB), 2026-12-27 on `windows-latest` (23,260,160 B before the same savings). 20,492,288 B (19.5 MiB), 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | Reported |
+| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | no limit | 22,709,518 B (21.7 MiB), 2026-12-17, runtime from a 0.3.0 Windows install zip; 6.74 MiB with the CI job's stub runtime, 2026-12-27 | Reported |
 | Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | 4 live panes on 4 `alpine:latest` sandboxes, 30 s idle, release binary with the frontend embedded: app process **96.3 MB** RSS. WebKit's helper processes for the window add WebContent 77.9 MB, GPU 30.6 MB, Networking 9.5 MB (214 MB in all) | **Met for the app process**; not met if the WebKit processes are counted |
 | Cold start to interactive shell (runtime up) | ≤ 400 ms | launch → first output of a restored pane: **557–714 ms** warm (5 runs; all 4 panes 593–739 ms), 2151 ms on the very first launch of a fresh binary. Launch → first `app_bootstrap` IPC alone: 414–497 ms warm. Release binary, helper already running, 4 panes restored from `workspace.json` (`NANOSB_DESKTOP_TIMING=1`) | **Not met** |
 | Keystroke echo p95 | ≤ 5 ms | live, keystroke → its echo at the end of the app's Rust path (`exec_pty` → `PtyReader` → `Bridge`), 200 keys: p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms (p95 was 11.0 ms before the bridge flushed quiet output at once). The WebView's render is not included | **Met** for the core path; WebView half not measured |

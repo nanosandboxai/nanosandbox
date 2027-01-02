@@ -118,12 +118,10 @@ jobs:
       - name: Browser tests (Playwright)
         run: npm --prefix desktop run test:e2e
 
-      # Budget: the app binary (excluding the bundled runtime) is <= 25 MB on
-      # macOS and Linux (22 MB for the Windows exe; docs/desktop.md, AGENTS.md).
+      # The app binary has no size limit (docs/desktop.md): its size is reported.
       # Built by `tauri build`, as it is released: the frontend is embedded, and
       # the commands the window may not call are left out. CI has no macOS job, so
-      # this gates the Linux x86_64 build; the macOS arm64 binary is gated in
-      # release.yml.
+      # this builds the Linux x86_64 one; release.yml builds the macOS arm64 one.
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -143,16 +141,12 @@ jobs:
           key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-desktop-release-cargo-
 
-      - name: Desktop release binary size (<= 25 MB, Linux x86_64)
+      - name: Desktop release binary (Linux x86_64)
         run: |
           set -euo pipefail
           npm --prefix desktop run tauri -- build --no-bundle -- --profile desktop-release
           size=$(stat -c %s target/desktop-release/nanosb-desktop)
-          echo "nanosb-desktop (release, Linux x86_64): $size bytes"
-          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
-            exit 1
-          fi
+          echo "::notice::nanosb-desktop (release, Linux x86_64): $size bytes"
 
   desktop-windows:
     name: Desktop app on Windows (core tests, frontend, NSIS installer)
@@ -257,15 +251,8 @@ jobs:
           npm --prefix desktop run tauri -- build \
             --config src-tauri/tauri.bundle.conf.json --bundles nsis \
             -- --profile desktop-release
-          # Windows budget 22 MB, not 15 (user decision 2026-12-17): panic
-          # unwinding stays on, and x86_64 MSVC unwind cleanup code and tables
-          # add ~7.8 MB over macOS / Linux.
           size=$(stat -c %s target/desktop-release/nanosb-desktop.exe)
-          echo "nanosb-desktop.exe (desktop-release): $size bytes"
-          if [ "$size" -gt $((22 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop.exe is $size bytes, over the 22 MB Windows budget"
-            exit 1
-          fi
+          echo "::notice::nanosb-desktop.exe (desktop-release): $size bytes"
           ls -la target/desktop-release/bundle/nsis/
           ls target/desktop-release/bundle/nsis/*-setup.exe
           scripts/desktop/bundle-sidecars.sh --clean

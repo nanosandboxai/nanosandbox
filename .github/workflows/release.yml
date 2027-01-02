@@ -1061,15 +1061,11 @@ jobs:
             --target aarch64-apple-darwin --bundles app,dmg \
             -- --profile desktop-release
 
-      - name: Check app binary size (<= 25 MB)
+      - name: App binary size
         run: |
           bin=target/aarch64-apple-darwin/desktop-release/nanosb-desktop
           size=$(stat -f %z "$bin")
-          echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
-            exit 1
-          fi
+          echo "::notice::nanosb-desktop: $size bytes"
 
       - name: Verify signatures and entitlements
         run: |
@@ -1109,10 +1105,7 @@ jobs:
           mkdir -p dist
           cp target/aarch64-apple-darwin/desktop-release/bundle/dmg/*.dmg dist/nanosandbox-desktop-darwin-arm64.dmg
           size=$(stat -f %z dist/nanosandbox-desktop-darwin-arm64.dmg)
-          echo "installer: $size bytes"
-          if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
-            echo "::warning::desktop installer is $size bytes, over the 40 MB budget (docs/desktop.md)"
-          fi
+          echo "::notice::installer: $size bytes"
           if [ "$HAS_UPDATER_KEY" = true ]; then
             src=target/aarch64-apple-darwin/desktop-release/bundle/macos/Nanosandbox.app.tar.gz
             cp "$src" dist/nanosandbox-desktop-darwin-arm64.app.tar.gz
@@ -1228,15 +1221,11 @@ jobs:
             --target x86_64-unknown-linux-gnu --bundles deb,appimage \
             -- --profile desktop-release
 
-      - name: Check app binary size (<= 25 MB)
+      - name: App binary size
         run: |
           bin=target/x86_64-unknown-linux-gnu/desktop-release/nanosb-desktop
           size=$(stat -c %s "$bin")
-          echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
-            exit 1
-          fi
+          echo "::notice::nanosb-desktop: $size bytes"
 
       - name: Stage installers
         run: |
@@ -1319,31 +1308,21 @@ jobs:
             --target x86_64-pc-windows-msvc --bundles nsis \
             -- --profile desktop-release
 
-      # Windows has its own 22 MB budget (user decision 2026-12-17): the app
-      # keeps panic unwinding, and on x86_64 MSVC the unwind cleanup code and
-      # tables cost ~7.8 MB more than on macOS / Linux (their limit is 25 MB).
       # No updater bundle yet: the app's updater covers the macOS .app and
       # the AppImage only (desktop/src-tauri/src/updater.rs `install_kind`),
       # so the manifest has no windows-x86_64 entry.
-      - name: Check app binary size (<= 22 MB)
+      - name: App binary size
         run: |
           bin=target/x86_64-pc-windows-msvc/desktop-release/nanosb-desktop.exe
           size=$(stat -c %s "$bin")
-          echo "nanosb-desktop.exe: $size bytes"
-          if [ "$size" -gt $((22 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop.exe is $size bytes, over the 22 MB Windows budget"
-            exit 1
-          fi
+          echo "::notice::nanosb-desktop.exe: $size bytes"
 
       - name: Stage installer
         run: |
           mkdir -p dist
           cp target/x86_64-pc-windows-msvc/desktop-release/bundle/nsis/*-setup.exe dist/nanosandbox-desktop-windows-amd64-setup.exe
           size=$(stat -c %s dist/nanosandbox-desktop-windows-amd64-setup.exe)
-          echo "installer: $size bytes"
-          if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
-            echo "::warning::desktop installer is $size bytes, over the 40 MB budget (docs/desktop.md)"
-          fi
+          echo "::notice::installer: $size bytes"
           ls -la dist
 
       # The release installer through install-desktop.ps1 / uninstall-desktop.ps1

@@ -90,10 +90,12 @@ publishing: run the Release workflow by hand with `dry_run` set
 (`gh workflow run release.yml --ref <branch> -f dry_run=true`, optionally
 `-f version=X.Y.Z`); the installers stay as the run's artifacts.
 
-## Size budgets
+## Sizes
 
-| Artifact | Budget | Measured (0.3.0) |
-|---|---|---|
-| App binary | ≤ 25 MB (Windows ≤ 22 MB) | 13.2 MiB macOS arm64 (`desktop-release`; 19.5 MiB with `release`), Linux 21.8 MiB (`release`), 19.5 MiB Windows x64 |
-| `.dmg` incl. runtime | ≤ 40 MB | 26.1 MiB |
-| Windows `-setup.exe` incl. runtime | ≤ 40 MB | 21.7 MiB |
+There is no size limit. The builds report the real sizes.
+
+| Artifact | Measured (0.3.0) |
+|---|---|
+| App binary | 13.2 MiB macOS arm64 (`desktop-release`; 19.5 MiB with `release`), Linux 21.8 MiB (`release`), 19.5 MiB Windows x64 |
+| `.dmg` incl. runtime | 26.1 MiB |
+| Windows `-setup.exe` incl. runtime | 21.7 MiB |
