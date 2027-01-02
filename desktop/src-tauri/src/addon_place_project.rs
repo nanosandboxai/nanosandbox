@@ -12,13 +12,14 @@ use serde_json::{json, Value};
 use ts_rs::TS;
 
 use crate::addon;
-use crate::addon_form::{self, AddOnField, AddOnGets, Picks, Values, MAX_FIELDS};
+use crate::addon_form::{self, AddOnField, AddOnGets, Picks, Values, MAX_FIELDS, SILENCE};
 use crate::addon_project::{address_of, public, read};
 use crate::addon_run::{
     long, once, short, AddOnProjectRepository, AddOnView, Fault, Runner, ANSWER,
 };
 use crate::error::ApiError;
 use crate::project_list::{check_name, is_here, repository_name, ProjectEntry};
+use nanosb_protocol::VolumeInfo;
 
 /// How long a new project may take to be in the add-on's list.
 const LISTED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -119,12 +120,17 @@ pub struct PlaceProjectForm {
     pub picks: Picks,
     /// The project of this computer that moves there.
     pub from: Option<String>,
+    /// The home volume of that one goes along.
+    #[serde(default)]
+    pub home_volume: Option<String>,
 }
 
 impl PlaceProjectForm {
     /// Make it, and get its id there.
     pub fn make(&self, runner: &Runner) -> Result<String, Fault> {
-        let made = self.send(runner, "project_new", None)?;
+        // (A place that saves a home says now and then that it goes on.)
+        let limit = self.home_volume.as_ref().map_or(ANSWER, |_| SILENCE);
+        let made = self.send(runner, "project_new", None, limit)?;
         let id = made["id"].as_str().filter(|id| addon::is_id(id));
         // (Made, but it can't be found again: the list shows it.)
         let id = id.map(String::from).ok_or(Fault::Silent)?;
@@ -135,13 +141,19 @@ impl PlaceProjectForm {
 
     /// Change it, when it still has the `revision` that the person saw.
     pub fn change(&self, runner: &Runner, revision: &str) -> Result<(), Fault> {
-        self.send(runner, "project_change", Some(revision))?;
+        self.send(runner, "project_change", Some(revision), ANSWER)?;
         let its = |v: &AddOnView| v.project(&at(&self.place, &self.id))?.revision.clone();
         until(runner, |v| its(v).as_deref() != Some(revision));
         Ok(())
     }
 
-    fn send(&self, runner: &Runner, what: &str, revision: Option<&str>) -> Result<Value, Fault> {
+    fn send(
+        &self,
+        runner: &Runner,
+        what: &str,
+        revision: Option<&str>,
+        limit: Duration,
+    ) -> Result<Value, Fault> {
         let refuse = |e: ApiError| Fault::Refused(e.message);
         let name = check_name(&self.name).map_err(refuse)?;
         let mut repositories = Vec::new();
@@ -157,9 +169,9 @@ impl PlaceProjectForm {
         let line = json!({
             "do": what, "place": self.place, "project": self.id, "revision": revision, "name": name,
             "repositories": repositories, "agent": self.agent, "values": self.values,
-            "picks": self.picks,
+            "picks": self.picks, "home_volume": self.home_volume,
         });
-        runner.ask(|v| v.takes_projects(&self.place), line, ANSWER, &|_| {})
+        runner.ask(|v| v.takes_projects(&self.place), line, limit, &|_| {})
     }
 }
 
@@ -231,6 +243,41 @@ impl PlaceProjectSheet {
                 .collect(),
             fields: once(fields, |f| &f.id).take(MAX_FIELDS).collect(),
         })
+    }
+}
+
+/// The home volume of a project of this computer, as a move sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct PlaceHome {
+    pub volume: String,
+    /// It can go along.
+    pub can: bool,
+    /// What the place says of that.
+    pub about: String,
+}
+
+impl PlaceHome {
+    /// `None`: the project `id` has none.
+    pub fn of(
+        runner: &Runner,
+        place: &str,
+        id: &str,
+        all: &[VolumeInfo],
+    ) -> Result<Option<Self>, Fault> {
+        let folder = Path::new(id).canonicalize().ok();
+        let folder = folder.as_ref().and_then(|f| f.to_str()).unwrap_or(id);
+        let home = all.iter().find(|v| v.home_of.as_deref() == Some(folder));
+        let Some(volume) = home.map(|v| v.name.clone()) else {
+            return Ok(None);
+        };
+        let line = json!({ "do": "project_home", "place": place, "home_volume": volume });
+        let said = runner.ask(|v| v.takes_projects(place), line, ANSWER, &|_| {})?;
+        Ok(Some(Self {
+            volume,
+            can: said["can"] == true,
+            about: said["about"].as_str().map(long).unwrap_or_default(),
+        }))
     }
 }
 

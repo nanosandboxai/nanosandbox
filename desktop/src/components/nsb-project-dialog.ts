@@ -224,7 +224,7 @@ export class NsbProjectDialog extends LitElement {
     // The branch that work is based on stays with its repository.
     const branch = (address: string) => sheet?.repositories.find((r) => r.address === address)?.branch ?? null;
     const repositories = this.repositories.map((r) => ({ address: r.value, branch: branch(r.value) }));
-    const form = { place: this.at, id: project?.away?.project ?? this.request, name: this.name.trim(), repositories, agent: this.agent, values: this.values, picks: this.picks, from: null };
+    const form = { place: this.at, id: project?.away?.project ?? this.request, name: this.name.trim(), repositories, agent: this.agent, values: this.values, picks: this.picks, from: null, home_volume: null };
     if (project === null) return placeProjectNew(form);
     await placeProjectChange(form, sheet?.revision ?? "");
     return { id: project.id, projects: await projectsList() };

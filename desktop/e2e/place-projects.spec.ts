@@ -215,6 +215,40 @@ test("a_project_of_this_computer_moves_to_a_place_and_back", async ({ page }) =>
   await expect(row(page, "Shop").filter({ hasText: "Acme Lab" })).toHaveCount(1);
 });
 
+test("the_home_goes_along_only_when_asked", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_PLACE_HOME__ = { volume: "web-shop", can: true, about: "It moves with its files." }));
+  await app(page);
+  await openProjects(page);
+  await row(page, "Web shop").click();
+  await page.getByRole("dialog", { name: "Web shop" }).getByRole("button", { name: "Switch to Acme Lab" }).click();
+  const ask = page.locator("nsb-project-move");
+  const home = ask.getByRole("radiogroup", { name: "Home volume" });
+  await expect(home.getByRole("radio", { name: "Stays here" })).toBeChecked();
+  await expect(ask).toContainText("start without its files");
+  const go = ask.getByRole("button", { name: "Switch to Acme Lab" });
+  await ask.getByRole("textbox", { name: "Name" }).fill("taken");
+  await go.click();
+  await expect(ask.getByRole("alert")).toBeVisible();
+  await home.getByRole("radio", { name: "Goes along" }).click();
+  await expect(ask).toContainText("web-shop: It moves with its files.");
+  await capture(page, "place-projects-move-home-app");
+  await ask.getByRole("textbox", { name: "Name" }).fill("Shop");
+  await go.click();
+  await expect(page.locator("nsb-toaster")).toContainText("Shop now runs in Acme Lab");
+  expect((await made(page)).map((f) => f.home_volume)).toEqual([null, "web-shop"]);
+});
+
+test("a_home_that_cant_go_along_says_why", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_PLACE_HOME__ = { volume: "web-shop", can: false, about: "Link it first." }));
+  await app(page);
+  await openProjects(page);
+  await row(page, "Web shop").click();
+  await page.getByRole("dialog", { name: "Web shop" }).getByRole("button", { name: "Switch to Acme Lab" }).click();
+  const ask = page.locator("nsb-project-move");
+  await expect(ask).toContainText(/web-shop stays on this .*\. Link it first\./);
+  await expect(ask.getByRole("radiogroup")).toHaveCount(0);
+});
+
 test("a_place_that_is_out_of_reach_or_signed_out", async ({ page }) => {
   const menu = await app(page, view({ projects_old: "Can't reach the lab" }));
   await openProjects(page);

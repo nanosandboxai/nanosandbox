@@ -2,7 +2,7 @@
 //! [`crate::addon`] takes it, and the two talk in JSON lines. It sends what to
 //! show, as data; the app draws it and sends back what the person chose.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::addon::{self, AddOn, Trust, FORMAT};
+use crate::addon_library::PlaceKind;
 use crate::startup::StartupStep;
 
 pub const VIEW_EVENT: &str = "app://addon";
@@ -45,8 +46,6 @@ const MAX_PROJECTS: usize = 500;
 const MAX_REPOSITORIES: usize = 50;
 const MAX_STEPS: usize = 20;
 const MAX_FACTS: usize = 12;
-/// Links of answers that are kept.
-const MAX_LINKS: usize = 200;
 /// How long the add-on has for an answer.
 pub const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
@@ -134,6 +133,10 @@ pub struct AddOnPlace {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub projects_old: Option<String>,
+    /// The kinds of its library that can be managed here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PlaceKind>>", optional)]
+    pub library: Vec<PlaceKind>,
 }
 
 /// A project of a place: its sandboxes run there.
@@ -380,6 +383,7 @@ struct RawPlace {
     name: String,
     icon: Option<String>,
     off: Option<String>,
+    library: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -479,6 +483,13 @@ fn view(name: &str, raw: RawView) -> AddOnView {
                 sandboxes: Vec::new(),
                 projects: None,
                 projects_old: None,
+                // (A kind of a later add-on is left out.)
+                library: p
+                    .library
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|kind| PlaceKind::deserialize(kind).ok())
+                    .collect(),
                 id: p.id,
             })
             .collect(),
@@ -569,6 +580,12 @@ impl AddOnView {
     pub fn takes_projects(&self, place: &str) -> bool {
         let mut places = self.places.iter();
         places.any(|p| p.id == place && p.off.is_none() && p.projects.is_some())
+    }
+
+    /// Whether the entries of `kind` in `place` can be managed now.
+    pub fn has_library(&self, place: &str, kind: PlaceKind) -> bool {
+        let mut places = self.places.iter();
+        places.any(|p| p.id == place && p.off.is_none() && p.library.contains(&kind))
     }
 
     /// The project of a place behind the app's id of it, `<place>/<its id there>`.
@@ -676,8 +693,6 @@ struct Now {
     asked: HashMap<u64, Sender<Said>>,
     last_id: u64,
     focused: bool,
-    /// The links of the last answers, which the person can choose as well.
-    links: VecDeque<String>,
 }
 
 impl Now {
@@ -703,8 +718,7 @@ impl Runner {
     pub fn choose(&self, id: &str) -> bool {
         let mut now = self.lock();
         let Some(view) = &now.view else { return true };
-        let linked = now.links.iter().any(|l| l == id);
-        let (offered, closes) = (view.offers(id) || linked, view.closes_with(id));
+        let (offered, closes) = (view.offers(id), view.closes_with(id));
         if !offered && !closes {
             return true;
         }
@@ -712,17 +726,6 @@ impl Runner {
         // Closing a dialog asks for no page.
         now.chosen = (taken && offered).then(Instant::now);
         taken
-    }
-
-    /// An answer that is shown has these links.
-    pub fn link(&self, items: impl IntoIterator<Item = String>) {
-        let links = &mut self.lock().links;
-        for item in items {
-            links.retain(|l| *l != item);
-            links.push_back(item);
-        }
-        let old = links.len().saturating_sub(MAX_LINKS);
-        links.drain(..old);
     }
 
     /// Ask the add-on what `line` says, if it is `offered` now, and wait for the
@@ -773,18 +776,29 @@ impl Runner {
     pub fn act(&self, place: &str, sandbox: &str, act: AddOnAct) -> Result<(), Fault> {
         let line = serde_json::json!({ "do": act, "place": place, "sandbox": sandbox });
         let offered = |view: &AddOnView| act.is_done() && view.allows(place, sandbox, act);
-        if act == AddOnAct::Page {
+        let done = match act {
+            AddOnAct::Page => self.ask_page(offered, line, ANSWER),
+            _ => self.ask(offered, line, ANSWER, &|_| {}),
+        };
+        done.map(drop)
+    }
+
+    /// Ask for something that opens a page, which comes before the answer.
+    pub fn ask_page(
+        &self,
+        offered: impl Fn(&AddOnView) -> bool,
+        line: serde_json::Value,
+        limit: Duration,
+    ) -> Result<serde_json::Value, Fault> {
+        {
             let mut now = self.lock();
-            if now.view.as_ref().is_some_and(offered) {
+            if now.view.as_ref().is_some_and(&offered) {
                 now.chosen = Some(Instant::now());
             }
         }
-        let done = self.ask(offered, line, ANSWER, &|_| {}).map(drop);
-        if act == AddOnAct::Page {
-            // (The page comes before the answer.)
-            self.lock().chosen = None;
-        }
-        done
+        let answer = self.ask(offered, line, limit, &|_| {});
+        self.lock().chosen = None;
+        answer
     }
 
     /// Delete a saved conversation of the agent in a sandbox of a place.

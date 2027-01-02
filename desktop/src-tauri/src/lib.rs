@@ -7,6 +7,7 @@ pub mod acting;
 pub mod activity;
 pub mod addon;
 pub mod addon_form;
+pub mod addon_library;
 pub mod addon_look;
 pub mod addon_place_project;
 pub mod addon_project;
@@ -432,6 +433,14 @@ pub fn run() {
             commands::addon::place_project_delete,
             commands::addon::place_project_back,
             commands::addon::project_left,
+            commands::addon::place_home,
+            commands::addon::place_library,
+            commands::addon::place_library_entry,
+            commands::addon::place_library_save,
+            commands::addon::place_library_asked,
+            commands::addon::place_library_again,
+            commands::addon::place_library_cancel,
+            commands::addon::place_library_delete,
             commands::project::project_add,
             commands::project::project_save,
             commands::project::project_gets,

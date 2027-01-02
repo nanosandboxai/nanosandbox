@@ -56,7 +56,7 @@ mod running {
     use crate::addon_form::{AddOnAccess, AddOnValue, Values, Wanted};
     use crate::addon_look::{AddOnEntryKind, AddOnFileStatus, AddOnHasKind, AddOnLook, AddOnSeen};
     use crate::addon_place_project::{
-        delete, PlaceProjectForm, PlaceProjectRepository, PlaceProjectSheet,
+        delete, PlaceHome, PlaceProjectForm, PlaceProjectRepository, PlaceProjectSheet,
     };
     use crate::addon_project::Repository;
     use crate::addon_terminal::{
@@ -341,6 +341,79 @@ esac; done"#,
     }
 
     #[test]
+    fn the_library_of_a_place_is_changed_on_its_page() {
+        use crate::addon_library::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg(
+            tmp.path(),
+            r#"echo '{"is":"ready","format":1}'
+echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","library":["secrets","pets"]}],"box":{"label":"ready"}}'
+while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+echo "$line" >> "$NANOSB_HOME/asked"
+case "$line" in
+*'"library"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"entries\":[{\"id\":\"e1\",\"revision\":\"3\",\"name\":\"k\\u202ey\",\"projects\":[\"p\"],\"sandboxes\":2},{\"id\":\"../x\",\"revision\":\"1\",\"name\":\"Odd\"}]}}";;
+*'"library_entry"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"revision\":\"3\",\"entry\":{\"name\":\"key\",\"value\":\"leaked\"}}}";;
+*'"library_save"'*) echo '{"is":"open","page":"https://example.test/confirm"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"asked\":\"a1\"}}";;
+*'"library_asked"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"state\":\"answered\",\"results\":[{\"id\":\"e1\",\"state\":\"refused\",\"why\":null}]}}";;
+*'"library_delete"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Changed.\",\"changed\":true}";;
+esac; done"#,
+        );
+        let (runner, seen) = (Runner::default(), Seen::default());
+        std::thread::scope(|s| {
+            s.spawn(|| runner.run_once(&cfg, &addon_of(&cfg), &seen));
+            seen.wait("show ready");
+            runner.focus(true);
+            let of = |kind| PlaceLibrary {
+                place: "lab".into(),
+                kind,
+            };
+            let shown = runner.view().unwrap();
+            assert_eq!(shown.places[0].library, [PlaceKind::Secrets]);
+            assert!(of(PlaceKind::Skills).entries(&runner).is_err());
+            let lab = of(PlaceKind::Secrets);
+            let all = lab.entries(&runner).unwrap();
+            assert_eq!((all.len(), all[0].name.as_str()), (1, "ky"));
+            assert_eq!((all[0].sandboxes, all[0].projects.len()), (2, 1));
+            let sheet = lab.entry(&runner, "e1").unwrap();
+            assert_eq!(sheet.entry.value, None, "no secret comes back");
+
+            let settings = crate::settings_store::settings_file(tmp.path());
+            let settings = crate::settings_store::SettingsStore::open(settings);
+            let here = Here {
+                settings: &settings,
+                secrets: &crate::keys::MemoryStore::default(),
+                home: tmp.path(),
+            };
+            let change = || PlaceChange {
+                id: "e1".into(),
+                revision: Some("3".into()),
+                entry: PlaceEntryForm {
+                    name: Some("key".into()),
+                    // Only an artifact has a file.
+                    file: Some("/etc/hosts".into()),
+                    ..PlaceEntryForm::default()
+                },
+                from: None,
+                project: None,
+            };
+            assert!(lab.save(&runner, &here, Vec::new()).is_err());
+            let many = (0..21).map(|_| change()).collect();
+            assert!(lab.save(&runner, &here, many).is_err());
+            let asked = lab.save(&runner, &here, vec![change()]).unwrap();
+            assert_eq!(asked.id, "a1");
+            seen.wait("open https://example.test/confirm");
+            let answer = lab.asked(&runner, "a1").unwrap();
+            assert_eq!(answer.results[0].state, PlaceResultState::Refused);
+            assert_eq!(seen.count("open"), 1, "only what the person asked for");
+            let gone = lab.delete(&runner, "e1", "3");
+            assert_eq!(gone, Err(Fault::Changed("Changed.".into())));
+            let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap();
+            assert!(!asked.contains("/etc/hosts"));
+            runner.lock().to = None;
+        });
+    }
+
+    #[test]
     fn a_place_asks_for_a_new_sandbox_and_makes_it() {
         let tmp = tempfile::tempdir().unwrap();
         // Its first create goes on longer than one silence; the second falls silent.
@@ -401,16 +474,6 @@ esac; done"#,
             assert_eq!(data.held.as_deref(), Some("In use"));
             assert_eq!(form.extras_problem["data"], "No path");
             assert_eq!((form.links.len(), &*form.links[0].item), (1, "money"));
-            // What the form offered can be chosen, and nothing else.
-            let told = || std::fs::read_to_string(tmp.path().join("asked")).unwrap();
-            for item in ["other", "money"] {
-                assert!(runner.choose(item));
-            }
-            let until = Instant::now() + Duration::from_secs(5);
-            while !told().contains("\"money\"") && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(told().contains("\"money\"") && !told().contains("\"other\""));
             let [skills, mcp] = &form.gets[..] else {
                 panic!("only the kinds it knows")
             };
@@ -477,6 +540,7 @@ while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 echo "$line" >> "$NANOSB_HOME/asked"
 case "$line" in
 *'"taken"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Another one has this name.\"}";;
+*project_home*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"can\":true,\"about\":\"Moves\"}}";;
 *project_new*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"id\":\"p2\"}}"
   echo '{"is":"projects","place":"lab","list":[],"old":"Not reached"}'; echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab"}],"box":{"label":"old"}}';;
 esac; done"#,
@@ -512,6 +576,7 @@ esac; done"#,
                 values: Default::default(),
                 picks: Default::default(),
                 from: None,
+                home_volume: None,
             };
             let taken = Fault::Refused("Another one has this name.".into());
             assert_eq!(form.make(&runner), Err(taken));
@@ -521,6 +586,18 @@ esac; done"#,
             form.repositories[0].address = "/Users/dana/shop".into();
             assert!(form.make(&runner).is_err(), "only on this computer");
             form.repositories.clear();
+            let volume = |home_of: &str| -> nanosb_protocol::VolumeInfo {
+                serde_json::from_value(serde_json::json!({ "name": "shop", "home_of": home_of }))
+                    .unwrap()
+            };
+            let home = |of: &str| PlaceHome::of(&runner, "lab", "/no/shop", &[volume(of)]);
+            assert_eq!(home("/no/other"), Ok(None));
+            let its = home("/no/shop").unwrap().unwrap();
+            assert_eq!(
+                (&*its.volume, its.can, &*its.about),
+                ("shop", true, "Moves")
+            );
+            form.home_volume = Some(its.volume);
             assert_eq!(form.make(&runner), Ok("p2".into()));
             seen.wait("show old");
             let lab = runner.view().unwrap().places.remove(0);
@@ -579,6 +656,7 @@ esac; done"#,
                 values: [("size".to_string(), AddOnValue::Text("2x4096".into()))].into(),
                 picks: [("a1".to_string(), true)].into(),
                 from: None,
+                home_volume: None,
             };
             let late = || Fault::Changed("It was changed.".into());
             assert_eq!(form.change(&runner, "2"), Err(late()));

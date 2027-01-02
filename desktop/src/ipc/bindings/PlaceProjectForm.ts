@@ -25,4 +25,8 @@ picks: { [key in string]: boolean },
 /**
  * The project of this computer that moves there.
  */
-from: string | null, };
+from: string | null, 
+/**
+ * The home volume of that one goes along.
+ */
+home_volume: string | null, };

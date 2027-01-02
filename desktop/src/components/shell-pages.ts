@@ -1,6 +1,7 @@
-import { html, nothing } from "lit";
+import { html, nothing, type TemplateResult } from "lit";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
+import type { PlaceKind } from "../ipc/bindings/PlaceKind";
 import type { Project } from "../projects";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -16,6 +17,7 @@ import "./nsb-secrets";
 import "./nsb-environment";
 import "./nsb-skills";
 import "./nsb-mcp";
+import "./nsb-library";
 import "./nsb-settings";
 
 /** What the shell hands the non-Workspace pages. */
@@ -38,6 +40,11 @@ export interface PageContext {
   onOpenSandbox: (name: string) => void;
   /** The runtime's lifecycle (Settings → Runtime & storage). */
   runtimeState: RuntimeState | null;
+}
+
+/** The page of this computer, with a switch to the places that have such entries too. */
+function library(kind: PlaceKind, ctx: PageContext, here: TemplateResult): TemplateResult {
+  return html`<nsb-library .kind=${kind} .places=${ctx.places}>${here}</nsb-library>`;
 }
 
 /**
@@ -76,15 +83,15 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
     case "volumes":
       return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
     case "artifacts":
-      return html`<nsb-artifacts .sandboxes=${ctx.sandboxes}></nsb-artifacts>`;
+      return library("artifacts", ctx, html`<nsb-artifacts .sandboxes=${ctx.sandboxes}></nsb-artifacts>`);
     case "secrets":
-      return html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
+      return library("secrets", ctx, html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`);
     case "environment":
-      return html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`;
+      return library("variables", ctx, html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`);
     case "skills":
-      return html`<nsb-skills></nsb-skills>`;
+      return library("skills", ctx, html`<nsb-skills></nsb-skills>`);
     case "mcp":
-      return html`<nsb-mcp></nsb-mcp>`;
+      return library("mcp", ctx, html`<nsb-mcp></nsb-mcp>`);
     case "settings":
       return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
   }

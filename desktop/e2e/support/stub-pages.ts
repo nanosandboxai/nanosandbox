@@ -14,6 +14,7 @@ import type { AddOnField } from "../../src/ipc/bindings/AddOnField";
 import type { AddOnProject } from "../../src/ipc/bindings/AddOnProject";
 import type { PlaceProjectSheet } from "../../src/ipc/bindings/PlaceProjectSheet";
 import type { PlaceProjectForm } from "../../src/ipc/bindings/PlaceProjectForm";
+import type { PlaceHome } from "../../src/ipc/bindings/PlaceHome";
 import type { ProjectLeft } from "../../src/ipc/bindings/ProjectLeft";
 import type { ProjectForm } from "../../src/ipc/bindings/ProjectForm";
 import type { CopyProgress } from "../../src/ipc/bindings/CopyProgress";
@@ -25,6 +26,7 @@ import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
 import type { UploadProgress } from "../../src/ipc/bindings/UploadProgress";
 import { UPLOAD_EVENT } from "../../src/ipc/client";
 import { STUB_MANIFEST } from "./stub-import";
+import { PlaceLibraryStub } from "./stub-place-library";
 
 const HOME = "/Users/me/.nanosandbox";
 
@@ -79,6 +81,8 @@ declare global {
   interface Window {
     /** The projects asked for in a place, in order. */
     __NSB_PLACE_PROJECTS__?: PlaceProjectForm[];
+    /** The home of each project of this computer. */
+    __NSB_PLACE_HOME__?: PlaceHome;
     /** The name that a project of a place got elsewhere before the next change of it. */
     __NSB_PLACE_CHANGED__?: string;
     /** Each change of what a project gets. */
@@ -108,6 +112,7 @@ function getsOf(given: readonly string[]): AddOnGets[] {
 export class PagesStub {
   private selected: string | null;
   private nextUpload = 1;
+  private readonly library = new PlaceLibraryStub();
   private projects: ProjectEntry[];
 
   constructor(
@@ -273,9 +278,19 @@ export class PagesStub {
       case "place_project_change":
       case "place_project_delete":
         return this.placeAct(cmd, args);
+      case "place_library":
+      case "place_library_entry":
+      case "place_library_save":
+      case "place_library_asked":
+      case "place_library_again":
+      case "place_library_cancel":
+      case "place_library_delete":
+        return this.library.act(cmd, args);
       case "place_project_back":
         this.projects = this.projects.map(({ moved, ...p }) => (p.id === args.id ? p : { ...p, ...(moved ? { moved } : {}) }));
         return this.projects;
+      case "place_home":
+        return window.__NSB_PLACE_HOME__ ?? null;
       case "project_left": {
         const p = this.projects.find((x) => x.id === args.id);
         return {

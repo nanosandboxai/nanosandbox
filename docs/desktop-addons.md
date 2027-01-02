@@ -103,7 +103,7 @@ next launch. What it writes to its error output is not kept.
       "menu": [{ "item": "sign-out", "label": "Sign out of Acme Lab", "icon": "plug" }, { "heading": "Signed in on two computers" }],
       "box": { "label": "Hours left", "value": "12", "short": "12", "tone": "info", "note": null, "item": null },
       "dialog": { "title": "Finish in your browser", "text": "…", "buttons": [{ "item": "again", "label": "Open the page again" }], "close": "cancel" },
-      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null }]
+      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null, "library": ["skills", "mcp"] }]
     }
 
 Every part can be `null` or missing. Texts are shown as plain text, without
@@ -165,6 +165,13 @@ the app shows the project as it is now, and asks the person to repeat the change
 project without a `revision` can't be changed in the app. The add-on sends `projects`
 right after a change. The sandboxes of a deleted project go on without one.
 
+When a project of this computer moves to the place, the app asks `project_home` whether its home
+volume can go along: `can`, and `about`, one or two sentences on what that means or why not. Only
+when the person chooses it, `project_new` has its name in `home_volume`. The place then goes on
+with the volume, and sandboxes here can't write to it until the person brings it back. That can
+take long: a `progress` at least every 2 minutes keeps the app waiting. When only that fails, the
+answer is an `error`, and the same `project_new` can come again, with or without `home_volume`.
+
 `project_form` answers with what can be chosen: `agents` (ids), and `fields` like those
 of a launch, of which the app shows the `choice` ones. For a `project` that is there it
 also has `name`, `revision`, `repositories`, and `agent`, which is `custom` with an
@@ -177,14 +184,58 @@ unticks goes back as `picks` (`true` or `false` by id), only where it changed. W
 project was saved but not all of what it gets, the `error` says so, and the app may send
 the same again.
 
+### The library of a place
+
+`library` in a place's part of the `view` names the kinds of entries that the person can
+manage there from the app: `skills`, `mcp`, `variables`, `secrets`, `artifacts`. Their pages
+then have a switch between this computer and the place. A kind the app does not know is left out.
+
+An entry in the list has `id`, `revision` (both by the rule for an `item`), `name`, `about`,
+`variable`, `all` (every sandbox there gets it), `projects` (ids of the place's projects that get
+it) and `sandboxes` (how many have it). At most 1000. `library_entry` answers with `revision` and
+the whole `entry`, in the fields of its kind:
+
+| Kind | Fields |
+|---|---|
+| `skills` | `name`, `description`, `instructions`; for a copy from this computer only `text`, the whole `SKILL.md` |
+| `mcp` | `name`, `description`, `transport` (`stdio`, `http`, `sse`), then `command`, `args`, `env` or `url`, `headers`; `env` and `headers` are lists of `name` and `value` |
+| `variables` | `name`, `variable`, `value` |
+| `secrets` | the same. The add-on never sends the `value`, and the app drops one that comes. A change without one keeps it |
+| `artifacts` | `name`; and `file`, the path of a file on this computer, for a new one or new content |
+
+The app saves nothing there by itself. `library_save` has 1 to 20 `changes` (`kind`, `id`,
+`revision`, `entry`, `project`); the `id` of a new entry is a UUID that the app chose, its
+`revision` is `null`, and `project` is the place's project that gets it. The add-on prepares them,
+sends an `open` with the place's own page, and answers with an id, `asked`. **Only the person's yes
+on that page may save them.** The page says what will be saved: it is the place's protection
+against a program on this computer that asks in the person's name.
+
+While its dialog is open the app asks `library_asked` every 2 seconds: `state` is `waiting`,
+`saving`, `answered`, `expired` or `unknown` (the place can't say whether they were saved), and `results` has `id`, `state` (`done`, `refused`, `failed`)
+and `why` for each change. `library_cancel` takes changes back that wait, and does nothing to
+others. `library_delete` is the one change that is done at once; the app has asked the person
+before and said who has the entry. It follows the rule for `revision` of a project.
+
+An entry of this computer goes to a place only when the person copies it. The secret values
+inside an MCP server stay here: `${NAME}` stands in their place, and the app says which secrets
+to add there.
+
 `do` is one of:
 
 | `do` | With | Answer |
 |---|---|---|
 | `project_form` | `place`, `project` (`null` for a new one) | `name`, `revision`, `repositories`, `agents`, `agent`, `image`, `fields`, `gets` |
-| `project_new` | `place`, `project`, `name`, `repositories`, `agent`, `values`, `picks` | `{ "id" }` of the new project |
+| `project_home` | `place`, `home_volume` | `can`, `about` |
+| `project_new` | `place`, `project`, `name`, `repositories`, `agent`, `values`, `picks`, `home_volume` | `{ "id" }` of the new project |
 | `project_change` | the same, and `revision` | `{}` |
 | `project_delete` | `place`, `project`, `revision` | `{}`, also when it is already gone |
+| `library` | `place`, `kind` | `entries` |
+| `library_entry` | `place`, `kind`, `entry` | `revision`, `entry` |
+| `library_save` | `place`, `kind`, `changes` | `{ "asked" }`, after an `open` with the page |
+| `library_asked` | `place`, `kind`, `asked` | `state`, `results` |
+| `library_again` | `place`, `kind`, `asked` | `{}`, after an `open` with the same page |
+| `library_cancel` | `place`, `kind`, `asked` | `{}` |
+| `library_delete` | `place`, `kind`, `entry`, `revision` | `{}`, also when it is already gone |
 | `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
 | `create` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `variables`, `request` | `{ "id" }` of the new sandbox, which the app then opens; without it the app shows the list |
 | `start`, `stop`, `remove`, `pause`, `resume`, `restart`, `retry`, `extend` | `place`, `sandbox` | `{}` |
@@ -296,13 +347,14 @@ those that could not be read.
 `request` is a UUID for one press of the button. A `create` may say nothing for 2
 minutes; after that the app says that it doesn't know whether there is a sandbox,
 and the same create, pressed again, has the same `request`: the add-on must never
-make two for one, and what came with the first counts. Every other question
-has 30 seconds. A create goes on when the
+make two for one, and what came with the first counts. A `library_save` has 3 minutes, every other
+question 30 seconds. A create goes on when the
 person closes the form.
 
 ## What the app never does
 
-- It asks an add-on for no key, password or token, and has no field for one.
-- It sends an add-on no secret, sign-in, variable or file content.
+- It asks an add-on for no key, password or token, and shows none that comes.
+- It sends an add-on no secret, sign-in, variable or file content, except what the person
+  types into or copies to the library of a place.
 - It takes no decision from an add-on's word about rights or limits; these are
   for the add-on to check.

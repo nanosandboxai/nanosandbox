@@ -1,9 +1,10 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import type { PlaceHome } from "../ipc/bindings/PlaceHome";
 import type { ProjectLeft } from "../ipc/bindings/ProjectLeft";
 import type { SavedProject } from "../ipc/bindings/SavedProject";
-import { placeProjectNew, projectLeft } from "../ipc/client";
+import { placeHome, placeProjectNew, projectLeft } from "../ipc/client";
 import { errorText } from "../errors";
 import { isMac } from "../keymap";
 import { newRequest } from "../place-form";
@@ -14,6 +15,7 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/text-field";
 
 /**
@@ -28,6 +30,8 @@ export class NsbProjectMove extends LitElement {
     name: { state: true },
     left: { state: true },
     without: { state: true },
+    home: { state: true },
+    along: { state: true },
     busy: { state: true },
     error: { state: true }
   };
@@ -40,6 +44,10 @@ export class NsbProjectMove extends LitElement {
   left: ProjectLeft | null = null;
   /** The addresses that were unticked. */
   without: readonly string[] = [];
+  /** Its home volume; null: it has none, or the place says nothing of it. */
+  home: PlaceHome | null = null;
+  /** The home goes along. */
+  along = false;
   busy = false;
   error = "";
   /** Its id there, the same at each try. */
@@ -105,9 +113,18 @@ export class NsbProjectMove extends LitElement {
     this.name = this.project.name;
     this.left = null;
     this.without = [];
+    this.home = null;
+    this.along = false;
     this.error = "";
     this.request = newRequest();
     void this.read(this.project.id);
+    void this.readHome(this.project.id);
+  }
+
+  private async readHome(id: string): Promise<void> {
+    // (An add-on from before knows no homes: then it stays, as before.)
+    const home = await placeHome(this.place?.id ?? "", id).catch(() => null);
+    if (this.project?.id === id) this.home = home;
   }
 
   private async read(id: string): Promise<void> {
@@ -136,7 +153,7 @@ export class NsbProjectMove extends LitElement {
     this.error = "";
     try {
       const repositories = this.addresses().filter((a) => !this.without.includes(a)).map((address) => ({ address, branch: null }));
-      this.fire<SavedProject>("nsb-project-moved", await placeProjectNew({ place: place.id, id: this.request, name: this.name.trim(), repositories, agent: null, values: {}, picks: {}, from: project.id }));
+      this.fire<SavedProject>("nsb-project-moved", await placeProjectNew({ place: place.id, id: this.request, name: this.name.trim(), repositories, agent: null, values: {}, picks: {}, from: project.id, home_volume: this.along && this.home ? this.home.volume : null }));
     } catch (err) {
       this.error = errorText(err);
     } finally {
@@ -179,8 +196,27 @@ export class NsbProjectMove extends LitElement {
               ${work.map((f) => html`<li class="stays"><b>${folderName(f.path)}</b>: ${f.stays.join(", ")}. Push it first if the sandboxes need it.</li>`)}
             </ul>`
         : nothing}
+      ${this.renderHome(place)}
       <h5>What stays as it is</h5>
-      <p>The folders keep their files, and the project remembers them. Its sandboxes and its home on this computer stay here.</p>`;
+      <p>The folders keep their files, and the project remembers them. Its sandboxes ${this.along ? "stay here" : "and its home on this computer stay here"}.</p>`;
+  }
+
+  private renderHome(place: AddOnPlace) {
+    const home = this.home;
+    if (!home) return nothing;
+    const here = isMac() ? "this Mac" : "this computer";
+    if (!home.can) return html`<h5>Home volume</h5><p>${home.volume} stays on ${here}. ${home.about}</p>`;
+    return html`<h5>Home volume</h5>
+      <nsb-segmented
+        pills
+        label="Home volume"
+        .options=${[{ value: "stays", label: `Stays here` }, { value: "along", label: "Goes along" }]}
+        .value=${this.along ? "along" : "stays"}
+        ?disabled=${this.busy}
+        @change=${(e: CustomEvent<{ value: string }>) => (this.along = e.detail.value === "along")}
+      ></nsb-segmented>
+      <p>${this.along ? html`${home.volume}: ${home.about}` : `${home.volume} stays on ${here}. New sandboxes in ${place.name} start without its files.`}</p>
+      ${this.along && this.busy ? html`<p role="status">Saving it in ${place.name}. A large one takes some minutes.</p>` : nothing}`;
   }
 
   render() {

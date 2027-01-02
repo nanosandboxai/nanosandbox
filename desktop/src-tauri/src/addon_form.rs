@@ -23,7 +23,7 @@ const MAX_LINKS: usize = 4;
 /// Of the text of one `lines` field.
 const MAX_LINES: usize = 128 * 1024;
 /// How long a create may say nothing.
-const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
+pub const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -331,7 +331,7 @@ impl Wanted<'_> {
         )?;
         let raw: RawForm = serde_json::from_value(got).map_err(|_| Fault::Silent)?;
         let fields = once(raw.fields.into_iter().filter_map(field), |f| &f.id);
-        let form = AddOnForm {
+        Ok(AddOnForm {
             fields: fields.take(MAX_FIELDS).collect(),
             notes: raw.notes.iter().take(MAX_NOTES).map(|n| long(n)).collect(),
             problem: raw.problem.as_deref().map(long),
@@ -361,9 +361,7 @@ impl Wanted<'_> {
                 .collect(),
             only_here: Vec::new(),
             stays: Vec::new(),
-        };
-        runner.link(form.links.iter().map(|l| l.item.clone()));
-        Ok(form)
+        })
     }
 
     /// Make it, and get its id when the place says it. `request` stays the same until the add-on answered: it never

@@ -74,6 +74,7 @@ import type { ProjectFolder } from "./bindings/ProjectFolder";
 import type { PlaceProjectForm } from "./bindings/PlaceProjectForm";
 import type { PlaceProjectSheet } from "./bindings/PlaceProjectSheet";
 import type { ProjectForm } from "./bindings/ProjectForm";
+import type { PlaceHome } from "./bindings/PlaceHome";
 import type { ProjectLeft } from "./bindings/ProjectLeft";
 import type { SavedProject } from "./bindings/SavedProject";
 import type { ProjectEntry } from "./bindings/ProjectEntry";
@@ -791,6 +792,11 @@ export function placeProjectDelete(place: string, project: string, revision: str
 /** Use a project that moved to a place on this computer again; returns the new list. */
 export function placeProjectBack(id: string): Promise<ProjectEntry[]> {
   return call<ProjectEntry[]>("place_project_back", { id });
+}
+
+/** The home volume of the project `id`, and whether it can go along to `place`; null: it has none. */
+export function placeHome(place: string, id: string): Promise<PlaceHome | null> {
+  return call<PlaceHome | null>("place_home", { place, id });
 }
 
 /** What of the project `id` a place can't have. */

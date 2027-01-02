@@ -244,7 +244,7 @@ fn only_its_own_pages_open() {
     let mut addon = check(&p.dir, &trust(), SYSTEM).unwrap().unwrap();
     let page = "https://example.test/device?code=ABCD";
     assert_eq!(may_open(&addon, page).expect("opens").as_str(), page);
-    let local = "http://127.0.0.1:8080/device";
+    let local = "http://127.0.0.1:28190/device";
     for page in [
         "https://example.test.evil.test/",
         "https://sub.example.test/",

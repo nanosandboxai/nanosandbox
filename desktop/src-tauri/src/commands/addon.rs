@@ -12,9 +12,12 @@ use ts_rs::TS;
 
 use crate::addon::{self, Trust};
 use crate::addon_form::{AddOnForm, AddOnRepositoryFacts, Picks, Values, Variables, Wanted};
+use crate::addon_library::{
+    Here, PlaceAnswer, PlaceAsked, PlaceChange, PlaceEntry, PlaceEntrySheet, PlaceLibrary,
+};
 use crate::addon_look::{AddOnLook, AddOnSeen};
 use crate::addon_place_project::{
-    self, PlaceProjectForm, PlaceProjectSheet, ProjectLeft, ProjectMoved,
+    self, PlaceHome, PlaceProjectForm, PlaceProjectSheet, ProjectLeft, ProjectMoved,
 };
 use crate::addon_project::{self, Repository};
 use crate::addon_run::{
@@ -23,9 +26,11 @@ use crate::addon_run::{
 use crate::addon_terminal::{
     is_session, AddOnTerminalEvent, AddOnTerminalOf, AddOnTerminalSize, Terminals,
 };
+use crate::commands::keys::Keys;
 use crate::commands::projects_cmd::ProjectStores;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::project_list::{self, ProjectEntry, ProjectFolder};
+use crate::settings_store::SettingsStore;
 
 /// What a create is doing: `[request, text]`.
 const PROGRESS_EVENT: &str = "app://addon-progress";
@@ -212,7 +217,7 @@ pub fn addon_terminal_close(terminals: State<'_, Terminals>, id: u32) {
 }
 
 /// A refusal is a Conflict; without an answer it is open what was done.
-fn told(e: Fault) -> ApiError {
+pub fn told(e: Fault) -> ApiError {
     match e {
         Fault::Refused(why) => ApiError::new(ApiErrorCode::Conflict, why),
         Fault::Unsure(why) => ApiError::new(ApiErrorCode::NoAnswer, why),
@@ -478,6 +483,20 @@ pub async fn place_project_back(id: String) -> Result<Vec<ProjectEntry>, ApiErro
     .await
 }
 
+/// The home volume of the project `id`, and whether it can go along to `place`.
+#[tauri::command]
+pub async fn place_home(
+    app: AppHandle,
+    place: String,
+    id: String,
+) -> Result<Option<PlaceHome>, ApiError> {
+    super::sandboxes::blocking(move || {
+        let all = nanosb_host::volumes::VolumeRegistry::new().list();
+        PlaceHome::of(&app.state::<Runner>(), &place, &id, &all).map_err(told)
+    })
+    .await
+}
+
 /// What of the project `id` a place can't have.
 #[tauri::command]
 pub async fn project_left(id: String) -> Result<ProjectLeft, ApiError> {
@@ -485,6 +504,88 @@ pub async fn project_left(id: String) -> Result<ProjectLeft, ApiError> {
         let stores = ProjectStores::default_paths();
         let project = project_list::project(&nanosb_home(), &stores, &id)?;
         Ok(addon_place_project::left(&project))
+    })
+    .await
+}
+
+/// The entries of one kind of a place's library.
+#[tauri::command]
+pub async fn place_library(app: AppHandle, of: PlaceLibrary) -> Result<Vec<PlaceEntry>, ApiError> {
+    super::sandboxes::blocking(move || of.entries(&app.state::<Runner>()).map_err(told)).await
+}
+
+/// One of them, whole. Never the value of a secret.
+#[tauri::command]
+pub async fn place_library_entry(
+    app: AppHandle,
+    of: PlaceLibrary,
+    id: String,
+) -> Result<PlaceEntrySheet, ApiError> {
+    super::sandboxes::blocking(move || of.entry(&app.state::<Runner>(), &id).map_err(told)).await
+}
+
+/// Prepare new and changed entries, or copies from this computer. Nothing is saved before the
+/// person says yes on the place's own page, which opens.
+#[tauri::command]
+pub async fn place_library_save(
+    app: AppHandle,
+    of: PlaceLibrary,
+    changes: Vec<PlaceChange>,
+) -> Result<PlaceAsked, ApiError> {
+    super::sandboxes::blocking(move || {
+        let (settings, keys) = (app.state::<SettingsStore>(), app.state::<Keys>());
+        let here = Here {
+            settings: &settings,
+            secrets: keys.secrets(),
+            home: &nanosb_home(),
+        };
+        of.save(&app.state::<Runner>(), &here, changes)
+    })
+    .await
+}
+
+/// What became of them.
+#[tauri::command]
+pub async fn place_library_asked(
+    app: AppHandle,
+    of: PlaceLibrary,
+    asked: String,
+) -> Result<PlaceAnswer, ApiError> {
+    super::sandboxes::blocking(move || of.asked(&app.state::<Runner>(), &asked).map_err(told)).await
+}
+
+/// Open their page once more.
+#[tauri::command]
+pub async fn place_library_again(
+    app: AppHandle,
+    of: PlaceLibrary,
+    asked: String,
+) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || of.again(&app.state::<Runner>(), &asked).map_err(told)).await
+}
+
+/// Take them back.
+#[tauri::command]
+pub async fn place_library_cancel(
+    app: AppHandle,
+    of: PlaceLibrary,
+    asked: String,
+) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || of.cancel(&app.state::<Runner>(), &asked).map_err(told))
+        .await
+}
+
+/// Delete an entry of a place, as the person last saw it.
+#[tauri::command]
+pub async fn place_library_delete(
+    app: AppHandle,
+    of: PlaceLibrary,
+    id: String,
+    revision: String,
+) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || {
+        let runner = app.state::<Runner>();
+        of.delete(&runner, &id, &revision).map_err(told)
     })
     .await
 }
