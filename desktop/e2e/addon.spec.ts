@@ -4,7 +4,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AddOnView } from "../src/ipc/bindings/AddOnView";
 import type { AddOnTerminalEvent } from "../src/ipc/bindings/AddOnTerminalEvent";
 import type { AddOnSandbox } from "../src/ipc/bindings/AddOnSandbox";
-import { capture, openScreen, pickProject, refuses } from "./support/app";
+import { capture, openScreen, pickProject, posixPage, refuses } from "./support/app";
 
 const nothing: AddOnView = { name: "Acme Lab", account: null, menu: [], foot: null, dialog: null, places: [] };
 const signedOut: AddOnView = { ...nothing, menu: [{ item: "in", label: "Sign in to Acme Lab", icon: "plug", off: null }] };
@@ -250,6 +250,7 @@ test("a_new_sandbox_can_run_in_a_place", async ({ page }) => {
 });
 
 test("a_place_says_which_repositories_it_can_read", async ({ page }) => {
+  await posixPage(page);
   await page.addInitScript((v) => ((window.__NSB_ADDON__ = v), (window.__NSB_ADDON_MOST__ = 2)), withPlace(null));
   await openScreen(page, "sb");
   await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
