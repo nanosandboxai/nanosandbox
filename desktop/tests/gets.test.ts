@@ -61,6 +61,11 @@ describe("what a project gets", () => {
   it("says why an entry can't be changed", () => {
     expect(groupsOf(groups)[0]?.entries.map((e) => e.held)).toEqual(["All get it.", undefined, undefined]);
     expect(groupsOf([{ kind: "mcp", off: null, entries: [] }])[0]?.can.choose).toBe(false);
+    // A new one is made where the place's library takes it; a file goes to the library.
+    const empty = (kind: "mcp" | "artifacts") => [{ kind, off: null, entries: [] }];
+    expect(groupsOf(empty("mcp"), ["skills"])[0]?.can).toEqual({ choose: false });
+    expect(groupsOf(empty("mcp"), ["mcp"])[0]?.can).toEqual({ choose: false, new: true });
+    expect(groupsOf(empty("artifacts"), ["artifacts"])[0]?.can).toEqual({ choose: false, upload: "library" });
   });
 
   it("tells only what is another choice than before", () => {

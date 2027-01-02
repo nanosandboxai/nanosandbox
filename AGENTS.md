@@ -33,6 +33,18 @@ and "known limitation" never count as done.
   (credentials, paid resources, access, a product decision): report it as
   BLOCKED with what is needed, and carry on with everything else.
 
+## Tested means tested on the real thing
+
+Decided by the owner on 2027-01-01. A feature that a user sees counts as tested
+only after it ran in the real app, with real sandboxes, and against the real
+service where it talks to one.
+
+- A practice server, sample data or a stand-in is never given as proof that
+  something works, and never handed to the user to try.
+- Automated tests may use test doubles. They come before the real run and don't
+  replace it.
+- What could not be run for real yet is said as open.
+
 ## Repository layout
 
 | Path | Contents |

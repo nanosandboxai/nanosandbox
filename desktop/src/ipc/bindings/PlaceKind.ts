@@ -3,4 +3,4 @@
 /**
  * A kind of entry, in the order of the menu.
  */
-export type PlaceKind = "skills" | "mcp" | "variables" | "secrets" | "artifacts";
+export type PlaceKind = "skills" | "mcp" | "variables" | "secrets" | "artifacts" | "registries";

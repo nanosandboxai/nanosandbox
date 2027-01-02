@@ -2,9 +2,11 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import type { AddOnGets } from "../ipc/bindings/AddOnGets";
 import type { AddOnField } from "../ipc/bindings/AddOnField";
+import type { AddOnOption } from "../ipc/bindings/AddOnOption";
 import type { AddOnValue } from "../ipc/bindings/AddOnValue";
 import type { SavedProject } from "../ipc/bindings/SavedProject";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import type { PlaceProjectForm } from "../ipc/bindings/PlaceProjectForm";
 import type { PlaceProjectSheet } from "../ipc/bindings/PlaceProjectSheet";
 import { placeProjectChange, placeProjectForm, placeProjectNew, projectGets, projectGive, projectSave, projectsList, toApiError } from "../ipc/client";
 import { errorText } from "../errors";
@@ -12,6 +14,7 @@ import { folderSource, repositorySource, type Source, type SourceKind } from "..
 import { HERE, newRequest, runsOnOptions } from "../place-form";
 import { changedBy, groupsOf, type GetsEvent } from "../gets";
 import { agentName } from "../mcp";
+import { CUSTOM, IMAGE_PLACEHOLDER } from "../new-agent";
 import { knownProjects, thisComputer, type Project } from "../projects";
 import { RULES, fieldRules, problem } from "../validation";
 import "@nanosandbox/ui/button";
@@ -21,6 +24,7 @@ import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
 import "./nsb-gets";
 import "./nsb-give-access";
+import "./nsb-image-check";
 import "./nsb-source-list";
 
 const SECTIONS: readonly { kind: SourceKind; title: string }[] = [
@@ -57,6 +61,7 @@ export class NsbProjectDialog extends LitElement {
     repositories: { state: true },
     sheet: { state: true },
     agent: { state: true },
+    image: { state: true },
     values: { state: true },
     gets: { state: true },
     picks: { state: true },
@@ -82,6 +87,8 @@ export class NsbProjectDialog extends LitElement {
   /** The project as its place has it now, and what can be chosen; null: on this computer, or not read yet. */
   sheet: PlaceProjectSheet | null = null;
   agent = "";
+  /** The image of the person's own: beside the agents in a place, alone on this computer. */
+  image = "";
   values: Record<string, AddOnValue> = {};
   /** What its new sandboxes get now; null: not read yet. */
   gets: AddOnGets[] | null = null;
@@ -145,6 +152,8 @@ export class NsbProjectDialog extends LitElement {
     this.folders = (p?.folders ?? []).map((f) => folderSource(f, false));
     this.repositories = (p?.repositories ?? []).map((r) => repositorySource(r, false));
     this.error = "";
+    this.agent = "";
+    this.image = p?.image ?? "";
     this.at = p ? (p.away?.place ?? HERE) : this.takers().some((t) => t.id === this.place) ? this.place : HERE;
     this.request = newRequest();
     this.made = null;
@@ -168,6 +177,7 @@ export class NsbProjectDialog extends LitElement {
       this.sheet = sheet;
       this.gets = sheet.gets;
       this.agent = sheet.agent ?? "";
+      if (this.project !== null) this.image = sheet.image ?? "";
       this.values = Object.fromEntries(sheet.fields.flatMap((f) => (f.value === null ? [] : [[f.id, f.value]])));
       if (this.project === null) return;
       this.name = sheet.name;
@@ -191,8 +201,22 @@ export class NsbProjectDialog extends LitElement {
     return nameTaken(this.name, this.at, this.project?.id ?? null);
   }
 
+  /** It has an image of the person's own instead of an agent. */
+  private get custom(): boolean {
+    return this.at === HERE ? this.image.trim() !== "" : this.agent === CUSTOM;
+  }
+
+  private imageError(): string {
+    return this.custom ? problem(this.image, RULES.imageRef) : "";
+  }
+
+  /** Whether an image goes to the place's page, where the person confirms it. */
+  private get confirms(): boolean {
+    return this.at !== HERE && this.custom && this.image.trim() !== (this.sheet?.image ?? "");
+  }
+
   private async submit(): Promise<void> {
-    if (this.busy || this.nameError() !== "" || problem(this.name, RULES.projectName) !== "") return;
+    if (this.busy || this.nameError() !== "" || problem(this.name, RULES.projectName) !== "" || this.imageError() !== "") return;
     this.busy = true;
     this.error = "";
     try {
@@ -208,7 +232,7 @@ export class NsbProjectDialog extends LitElement {
 
   private async saveHere(): Promise<SavedProject> {
     const values = (list: readonly Source[]) => list.map((s) => s.value);
-    const saved = await projectSave({ id: this.project?.id ?? this.made, name: this.name.trim(), folders: values(this.folders), repositories: values(this.repositories) });
+    const saved = await projectSave({ id: this.project?.id ?? this.made, name: this.name.trim(), folders: values(this.folders), repositories: values(this.repositories), image: this.image.trim() || null });
     if (Object.keys(this.picks).length === 0) return saved;
     try {
       await projectGive(saved.id, this.picks);
@@ -225,30 +249,67 @@ export class NsbProjectDialog extends LitElement {
     // The branch that work is based on stays with its repository.
     const branch = (address: string) => sheet?.repositories.find((r) => r.address === address)?.branch ?? null;
     const repositories = this.repositories.map((r) => ({ address: r.value, branch: branch(r.value) }));
-    const form = { place: this.at, id: project?.away?.project ?? this.request, name: this.name.trim(), repositories, agent: this.agent, values: this.values, picks: this.picks, from: null, home_volume: null };
+    const form = { place: this.at, id: project?.away?.project ?? this.request, name: this.name.trim(), repositories, agent: this.agent, image: this.confirms ? this.image.trim() : null, values: this.values, picks: this.picks, from: null, home_volume: null };
     if (project === null) return placeProjectNew(form);
-    await placeProjectChange(form, sheet?.revision ?? "");
+    try {
+      await placeProjectChange(form, sheet?.revision ?? "");
+    } catch (err) {
+      if (form.image !== null) await this.follow(form);
+      throw err;
+    }
     return { id: project.id, projects: await projectsList() };
   }
 
-  private renderSelect(id: string, label: string, options: { value: string; label: string }[], value: string, set: (value: string) => void, help = "") {
+  /** The rest of `form` may be saved without its image: the next try then changes that state. */
+  private async follow(form: PlaceProjectForm): Promise<void> {
+    const now = await placeProjectForm(form.place, form.id).catch(() => null);
+    const same = now?.name === form.name && now.repositories.map((r) => r.address).join(" ") === form.repositories.map((r) => r.address).join(" ");
+    // (Another state is somebody else's: the next try says so.)
+    if (now && same && this.sheet) this.sheet = { ...this.sheet, revision: now.revision, image: now.image };
+  }
+
+  private renderImage(label: string, help: string) {
+    return html`<h5>${label}</h5>
+      <nsb-text-field
+        id="image"
+        mono
+        label="Image"
+        placeholder=${IMAGE_PLACEHOLDER}
+        ${fieldRules(this.at === HERE && this.image === "" ? {} : RULES.imageRef)}
+        help=${help}
+        ?disabled=${this.busy}
+        .value=${live(this.image)}
+        @input=${(e: CustomEvent<{ value: string }>) => {
+          this.image = e.detail.value;
+          this.error = "";
+        }}
+      ></nsb-text-field>
+      <nsb-image-check .place=${this.places.find((p) => p.id === this.at) ?? null} .image=${this.image}></nsb-image-check>`;
+  }
+
+  private renderSelect(id: string, label: string, options: AddOnOption[], value: string, set: (value: string) => void, help = "") {
     return html`<h5>${label}</h5>
       <nsb-select id=${id} label=${label} .options=${options} .value=${live(value)} help=${help} ?disabled=${this.busy} @change=${(e: CustomEvent<{ value: string }>) => set(e.detail.value)}></nsb-select>`;
   }
 
   /** What a launch in this project of a place starts with. */
   private renderSheet() {
-    if (this.at === HERE) return nothing;
+    if (this.at === HERE) return this.renderImage("Custom image (optional)", "Launches in this project start from it instead of an agent. You can change it each time.");
     const sheet = this.sheet;
     if (!sheet) return this.error === "" ? html`<p class="help on" role="status">Checking…</p>` : nothing;
-    const place = this.places.find((p) => p.id === this.at)?.name ?? "";
-    const own = sheet.image !== null && sheet.agent !== null;
-    const agents = [{ value: "", label: ANY }, ...sheet.agents.map((a) => ({ value: a, label: agentName(a) })), ...(own ? [{ value: sheet.agent ?? "", label: sheet.image ?? "" }] : [])];
+    const place = this.places.find((p) => p.id === this.at);
+    const name = place?.name ?? "";
+    // (A place that takes no images here may still have one that was set elsewhere.)
+    const own = place?.images ? CUSTOM : sheet.image !== null ? sheet.agent : null;
+    const ownLabel = place?.images ? "Custom image" : (sheet.image ?? "");
+    const help = !own || this.agent !== own ? "A launch in this project starts with these choices. You can change them each time." : place?.images ? "" : `Another image is set in ${name}'s web app.`;
+    const agents = [{ value: "", label: ANY }, ...sheet.agents.map((a) => ({ value: a, label: agentName(a) })), ...(own ? [{ value: own, label: ownLabel }] : [])];
     const choice = (f: AddOnField) => {
       const value = this.values[f.id];
       return this.renderSelect(`field-${f.id}`, f.label, f.choices, typeof value === "string" ? value : "", (v) => (this.values = { ...this.values, [f.id]: v }), f.help ?? "");
     };
-    return html`${this.renderSelect("agent", "Agent", agents, this.agent, (v) => (this.agent = v), own ? `Another image is set in ${place}'s web app.` : "A launch in this project starts with these choices. You can change them each time.")}
+    return html`${this.renderSelect("agent", "Agent", agents, this.agent, (v) => (this.agent = v), help)}
+      ${place?.images && this.custom ? this.renderImage("Image", `You get a terminal in it. ${name} asks you to confirm it in your browser.`) : nothing}
       ${sheet.fields.filter((f) => f.kind === "choice").map(choice)}`;
   }
 
@@ -265,8 +326,9 @@ export class NsbProjectDialog extends LitElement {
 
   private renderGets() {
     // (An image of the user's own takes nothing of the library.)
-    const own = this.sheet !== null && this.sheet.image !== null && this.agent === this.sheet.agent;
-    if (own || this.gets === null || this.gets.length === 0) return nothing;
+    const own = this.at !== HERE && this.custom;
+    if (own) return html`<p class="help on">With a custom image its sandboxes get no Git repositories, skills or other entries of ${this.places.find((p) => p.id === this.at)?.name}. What is chosen here stays for when you go back to an agent.</p>`;
+    if (this.gets === null || this.gets.length === 0) return nothing;
     return html`<h5>What it gets</h5>
       <p class="help on">Each new sandbox in this project gets it. You can change it for one when you launch it.</p>
       <nsb-gets whose="this project" .groups=${groupsOf(this.getsNow)} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.pick(e.detail)} @close=${(e: Event) => e.stopPropagation()}></nsb-gets>`;
@@ -319,7 +381,7 @@ export class NsbProjectDialog extends LitElement {
   render() {
     // Until it is read, what is typed would be lost.
     const reading = this.project !== null && this.at !== HERE && this.sheet === null;
-    const off = (this.at !== HERE && this.sheet === null) || this.nameError() !== "" || problem(this.name, RULES.projectName) !== "";
+    const off = (this.at !== HERE && this.sheet === null) || this.nameError() !== "" || problem(this.name, RULES.projectName) !== "" || this.imageError() !== "";
     return html`<nsb-dialog heading=${this.project ? (this.project.away ? `Edit project in ${this.project.away.name}` : "Edit project") : "New project"} ?persistent=${this.busy} .open=${this.open} @close=${() => this.fire("nsb-close", null)}>
       A project keeps the sandboxes of one piece of work together, with the folders and repositories they can start with.
       <div slot="body">
@@ -345,11 +407,12 @@ export class NsbProjectDialog extends LitElement {
                 }}
               ></nsb-text-field>
               ${this.renderRunsOn()}
-              ${SECTIONS.filter((s) => this.at === HERE || s.kind === "repositories").map(({ kind, title }) => html`<h5>${title}</h5>${this.renderList(kind)}`)}
+              ${SECTIONS.filter((s) => this.at === HERE || (s.kind === "repositories" && !this.custom)).map(({ kind, title }) => html`<h5>${title}</h5>${this.renderList(kind)}`)}
               ${this.renderKept()} ${this.renderSheet()} ${this.renderGets()}
             </div>
             <p class="help">Only the name is needed.${this.project ? " Changes here apply to new sandboxes only." : ""}</p>`
           : nothing}
+        ${this.busy && this.confirms ? html`<p class="help" role="status">Confirm the image in your browser. The rest is saved already.</p>` : nothing}
         ${this.error !== "" ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
         ${this.error !== "" && this.at !== HERE ? html`<nsb-give-access .place=${this.at} .addresses=${this.repositories.map((r) => r.value)}></nsb-give-access>` : nothing}
       </div>

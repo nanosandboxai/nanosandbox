@@ -3,6 +3,7 @@
 
 import type { AddOnGets } from "./ipc/bindings/AddOnGets";
 import type { AddOnGetsEntry } from "./ipc/bindings/AddOnGetsEntry";
+import type { PlaceKind } from "./ipc/bindings/PlaceKind";
 
 export type GetsKind = "skills" | "mcp" | "variables" | "artifacts";
 
@@ -34,8 +35,8 @@ export interface GetsCan {
   choose?: boolean;
   new?: boolean;
   import?: boolean;
-  /** Files for this sandbox; in the checklist: files for the library. */
-  upload?: boolean;
+  /** Files for this sandbox; in the checklist, or with `library` everywhere: files for the library. */
+  upload?: boolean | "library";
   edit?: boolean;
 }
 
@@ -58,10 +59,11 @@ export type GetsEvent =
   /** `library`: from the checklist, so for the library and not only for this sandbox. */
   | { do: "upload"; kind: GetsKind; library: boolean };
 
-/** `groups` as the core or a place answers them. */
-export function groupsOf(groups: readonly AddOnGets[]): GetsGroup[] {
+/** `groups` as the core or a place answers them. `makes`: the kinds that a new entry can be made of here. */
+export function groupsOf(groups: readonly AddOnGets[], makes: readonly PlaceKind[] = []): GetsGroup[] {
+  const made = (kind: GetsKind): GetsCan => (!makes.includes(kind) ? {} : kind === "artifacts" ? { upload: "library" } : { new: true });
   const said = (e: AddOnGetsEntry) => ({ about: e.about ?? undefined, given: e.given ?? undefined, slot: e.slot ?? undefined, held: e.held ?? undefined });
-  return groups.map(({ kind, off, entries }) => ({ kind, off: off ?? undefined, can: { choose: entries.length > 0 }, entries: entries.map((e) => ({ ...e, ...said(e) })) }));
+  return groups.map(({ kind, off, entries }) => ({ kind, off: off ?? undefined, can: { choose: entries.length > 0, ...made(kind) }, entries: entries.map((e) => ({ ...e, ...said(e) })) }));
 }
 
 /** What `done` ticks or unticks, only where it is another choice than `groups` have. */

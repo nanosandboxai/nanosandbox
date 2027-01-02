@@ -176,6 +176,11 @@ test("a_new_sandbox_can_run_in_a_place", async ({ page }) => {
   await sheet.getByRole("radio", { name: "Acme Lab" }).click();
   const size = sheet.getByRole("radiogroup", { name: "Size" });
   await expect(size.getByRole("radio", { name: "Small" })).toBeChecked();
+  // One that is off is shown, and a click does nothing.
+  const off = size.getByRole("radio", { name: "Huge" });
+  await expect(off).toBeDisabled();
+  await off.click({ force: true });
+  await expect(size.getByRole("radio", { name: "Small" })).toBeChecked();
   await expect(sheet).toContainText("It costs money until it ends.");
   await expect(sheet).toContainText("Only on this computer, so not in the new sandbox: 1 commit that isn't pushed.");
   await expect(sheet.locator(".grp.run")).toHaveCount(0);
@@ -295,6 +300,35 @@ test("a_place_that_is_off_says_why", async ({ page }) => {
   await expect(sheet.locator(".grp.run")).toBeVisible();
 });
 
+test("a_places_agent_that_says_nothing_is_explained", async ({ page }) => {
+  await page.clock.install();
+  const now = await page.evaluate(() => Date.now());
+  const steps = [{ id: "start", label: "Starting the machine", state: "done" as const, started_ms: now - 4000, elapsed_ms: 3000, detail: null, bytes_done: null, bytes_total: null }];
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: ["terminal", "stop"], steps })));
+  await openScreen(page, "sb");
+  const asked = () => page.evaluate(() => (window.__NSB_ADDON_TERMINAL__ ?? []).join("|"));
+  const says = (event: AddOnTerminalEvent) => page.evaluate((e) => window.__NSB_ADDON_SAYS__?.(e), event);
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Open terminal of claude-1a2b3c4d" }).click();
+  const wait = page.locator("nsb-place-terminal .loading");
+  // The steps of its start stay, and the agent is the last one.
+  await expect(wait.getByRole("heading")).toHaveText("Starting Claude");
+  await expect(wait).toContainText("Starting the machine");
+  await page.clock.runFor(100);
+  await expect.poll(asked).toBe("open lab/a1");
+  await says({ is: "live" });
+  await page.clock.runFor(10_000);
+  await expect(wait).toContainText("Waiting for its first output");
+  await page.clock.runFor(11_000);
+  await expect(wait).toContainText("nothing has come from it");
+  await page.clock.resume();
+  await wait.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(asked).toBe("open lab/a1|close|open lab/a1");
+  // It could not be connected at all: the reason, and the same way out.
+  await says({ is: "end", code: null, error: "The sandbox can't be reached." });
+  await expect(wait).toContainText("The sandbox can't be reached.");
+  await expect(wait.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
 test("a_places_sandbox_has_its_terminal", async ({ page }) => {
   // Without WebGL the letters are elements, which a test can read.
   await page.addInitScript(() => {
@@ -313,12 +347,16 @@ test("a_places_sandbox_has_its_terminal", async ({ page }) => {
   const tab = page.getByRole("tab", { name: /claude-1a2b3c4d/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   const status = page.locator("nsb-place-terminal .status");
-  await expect(status).toContainText("Connecting");
+  // Never an empty screen: how far it is stands there until there is something to read.
+  const wait = page.locator("nsb-place-terminal .loading");
+  await expect(wait).toContainText("Opening Claude");
+  await expect(wait).toContainText("Connecting");
   await expect.poll(asked).toBe("open lab/a1");
   await page.keyboard.type("no");
 
   await says({ is: "live" });
   await expect(status).toBeHidden();
+  await expect(wait).toContainText("Waiting for its first output");
   await page.keyboard.type("ls");
   await expect.poll(asked).toBe("open lab/a1|in l|in s");
   // A question of the program: answered when it is new, not when it was on a screen before.
@@ -332,6 +370,7 @@ test("a_places_sandbox_has_its_terminal", async ({ page }) => {
   expect(cols).toBeGreaterThan(60);
   await says({ is: "data", b64: btoa("\r\nhello from the lab"), replayed: false });
   await expect(page.locator("nsb-place-terminal .xterm-rows")).toContainText("hello from the lab");
+  await expect(wait).toHaveCount(0);
   // A link the program marks shows its real address before anything opens.
   await says({ is: "data", b64: btoa("\r\n\x1b]8;;https://other.example.test/x\x1b\\https://good.example\x1b]8;;\x1b\\"), replayed: false });
   await page.locator("nsb-place-terminal .xterm-rows").getByText("https://good.example").click({ force: true });
@@ -402,7 +441,8 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
 
   // The panel says where it runs and until when, and acts on it.
   const panel = page.locator("nsb-place-panel");
-  await expect(panel).toContainText("Acme Lab");
+  // Only the icon in Details says where it runs.
+  await expect(panel).not.toContainText("Acme Lab");
   await panel.getByRole("button", { name: /^Details/ }).click();
   await expect(panel).toContainText("in 1h 40m");
   // Where it runs is an icon there and in its tab, whose own tooltip says it.
@@ -624,17 +664,39 @@ test("a_start_in_a_place_shows_its_steps_as_one_here_does", async ({ page }) => 
   const machine = step("machine", "Finding a machine", "done");
   await show(page, withPlace(null, box({ state: "starting", can: ["remove"], steps: [machine, step("image", "Getting the image", "active"), step("agent", "Preparing the agent", "pending")] })));
   const steps = pane.locator(".st");
-  // One still to come is not listed, and the running one counts its time.
-  await expect(steps).toHaveCount(2);
+  // Its agent and its name, every step in order, and the running one counts its time.
+  await expect(pane.getByRole("heading", { name: "Starting Claude" })).toBeVisible();
+  await expect(pane.locator(".top .who")).toHaveText("claude-1a2b3c4d");
+  await expect(steps).toHaveCount(3);
+  await expect(steps.nth(2)).not.toHaveClass(/now|done|fail/);
+  await expect(pane.getByRole("status")).toHaveText("Starting Claude. Getting the image");
   await expect(steps.nth(0)).toHaveText(/Finding a machine\s*1\.2 s/);
   await expect(steps.nth(1)).toHaveClass(/now/);
   const time = await steps.nth(1).locator(".t").textContent();
   await expect.poll(() => steps.nth(1).locator(".t").textContent()).not.toBe(time);
 
+  // What the place says of a long wait is one whole line under its step.
+  const wait = "No room yet. It starts by itself as soon as there is some.";
+  await show(page, withPlace(null, box({ state: "starting", can: ["remove"], agent: null, steps: [step("machine", "Finding a machine", "active", wait), step("image", "Getting the image", "pending")] })));
+  await expect(steps.first().locator(".det")).toHaveText(wait);
+  expect(await steps.first().locator(".det").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(pane.getByRole("heading", { name: "Starting sandbox" })).toBeVisible();
+  await expect(pane.getByRole("status")).toHaveText(`Starting sandbox. Finding a machine. ${wait}`);
+
+  // It runs already while its last steps get it ready.
+  await show(page, withPlace(null, box({ can: ["stop"], steps: [machine, step("agent", "Preparing the agent", "active")] })));
+  await expect(pane.getByRole("heading", { name: "Starting Claude" })).toBeVisible();
+
+  // One that is stopped meanwhile is no start any more.
+  await show(page, withPlace(null, box({ state: "stopping", can: ["remove"], steps: [machine, step("agent", "Preparing the agent", "pending")] })));
+  await expect(pane.getByRole("heading", { name: "Stopping" })).toBeVisible();
+  await expect(steps).toHaveCount(0);
+
   // A failed one says why, before the terminal that is there all the same.
   const code = step("code", "Copying the code", "failed", "the repository can't be read");
   await show(page, withPlace(null, box({ can: ["retry", ...ALL], steps: [machine, code] })));
   await expect(pane.getByRole("heading", { name: "Could not start" })).toBeVisible();
+  await expect(steps).toHaveCount(2);
   await expect(steps.nth(1)).toContainText(/the repository can't be read/i);
   await pane.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_ACTS__ ?? [])).toEqual(["lab/a1 retry"]);
@@ -710,4 +772,23 @@ test("no_pull_request_is_offered_where_a_place_makes_none", async ({ page }) => 
   const panel = page.locator("nsb-place-panel");
   await expect(panel.getByRole("button", { name: /shop/ })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Create PR" })).toHaveCount(0);
+});
+
+test("a_time_of_ones_own_in_a_place", async ({ page }) => {
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null));
+  await page.addInitScript(() => (window.__NSB_ADDON_TIMES__ = true));
+  await openScreen(page, "sb");
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Launch an agent" });
+  await sheet.getByRole("radio", { name: "Acme Lab" }).click();
+  await sheet.getByRole("radio", { name: "Own time" }).click();
+  const [hours, minutes] = [sheet.getByRole("spinbutton", { name: "Hours" }), sheet.getByRole("spinbutton", { name: "Minutes" })];
+  await hours.fill("3");
+  await expect(sheet.getByRole("alert")).toHaveText("Type 5 minutes to 2 h.");
+  await hours.fill("1");
+  await minutes.fill("45");
+  await expect(sheet.getByRole("alert")).toHaveCount(0);
+  const [h, m] = [await hours.boundingBox(), await minutes.boundingBox()];
+  expect(h && m && Math.abs(h.y - m.y) < 1 && m.x > h.x, "beside each other").toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1)?.values)).toMatchObject({ time: "own", hours: "1", minutes: "45" });
 });

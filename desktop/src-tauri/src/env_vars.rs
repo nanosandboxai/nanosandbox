@@ -409,6 +409,15 @@ pub fn read_env_file(path: &Path) -> Result<ParsedEnv, ApiError> {
     read_with(path, ENV_FILE_MAX, true)
 }
 
+/// Each variable of a `.env` file with its value, once every line of it reads.
+pub fn file_vars(path: &Path) -> Result<Vec<(String, String)>, ApiError> {
+    let parsed = read_dotenv(path)?;
+    match unreadable_lines(path, &parsed) {
+        Some(why) => Err(ApiError::new(ApiErrorCode::Conflict, why)),
+        None => Ok(parsed.vars.into_iter().map(|(_, n, v)| (n, v)).collect()),
+    }
+}
+
 /// `parsed`'s lines that are not valid assignments, as one plain sentence
 /// (line numbers and reasons, never values); `None` when every line reads.
 /// A name set again is not an error (the later line wins).

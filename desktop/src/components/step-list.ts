@@ -1,8 +1,10 @@
 import { css, html, nothing } from "lit";
 import { plainFailure } from "../errors";
+import { agentName } from "../mcp";
 import { pullPercent, stepTime } from "../panes";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
 import { barIcon } from "./icons";
+import "./nsb-agent-icon";
 import "@nanosandbox/ui/progress";
 
 /** The look of a start-up's steps, in a pane of this computer and in one of an add-on's place. */
@@ -76,9 +78,78 @@ export const stepListStyles = css`
     min-height: 40px;
     overflow: auto;
   }
+  .startup .top,
   .startup .msg,
   .startup .foot {
     flex: none;
+  }
+  /* Whose start it is: the agent's robot, the heading and the sandbox's name, centred over the steps. */
+  .steps > .top {
+    display: grid;
+    justify-items: center;
+    gap: 2px 10px;
+    margin-bottom: 14px;
+    text-align: center;
+  }
+  .top nsb-agent-icon {
+    --agent-icon: 56px;
+    margin-bottom: 8px;
+  }
+  .top .head,
+  .top .who {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .startup .top .head {
+    margin: 0;
+  }
+  .top .who {
+    color: var(--text-muted);
+    font: var(--fs-xs)/16px var(--mono);
+  }
+  .top ~ .foot {
+    justify-content: center;
+  }
+  .loading.centred {
+    container: launch / size;
+  }
+  /* A low pane (a grid's): the robot beside the words leaves the height to the steps. */
+  @container launch (max-height: 419px) {
+    .steps > .top {
+      grid-template-columns: auto minmax(0, auto);
+      justify-content: center;
+      justify-items: start;
+      align-items: center;
+      margin-bottom: 8px;
+      text-align: start;
+    }
+    .top nsb-agent-icon {
+      --agent-icon: 32px;
+      grid-row: 1 / 3;
+      margin: 0;
+    }
+  }
+  /* Not even room for every step: the ones so far, as they run. */
+  @container launch (max-height: 329px) {
+    .startup .st.next {
+      display: none;
+    }
+    .centred:has(.bootlog) .top {
+      display: none;
+    }
+  }
+  /* An open log takes the room of the steps to come. */
+  .centred:has(.bootlog) .st.next {
+    display: none;
+  }
+  /* Only for a screen reader. */
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   /* No steps (a stopped sandbox, a start that failed before any step): heading, reason and actions centred. */
   .startup.bare {
@@ -147,8 +218,49 @@ export const stepListStyles = css`
   }
 `;
 
+/** What starts: the agent by its name, or a sandbox without one. */
+export function startingTitle(agent: string | null): string {
+  return `Starting ${agent ? agentName(agent) : "sandbox"}`;
+}
+
+/** Over the steps of a start: the agent's robot (the plain one without an agent), what happens, and the sandbox's name. */
+export function renderLaunchHead(agent: string | null, heading: string, name: string, failed = false) {
+  return html`<div class="top">
+    <nsb-agent-icon .agent=${agent}></nsb-agent-icon>
+    <div class="head ${failed ? "fail" : ""}" role="heading" aria-level="3">${heading}</div>
+    <div class="who">${name}</div>
+  </div>`;
+}
+
+/**
+ * What a screen reader hears of a start, in a `role="status"` of its own: it
+ * changes with the step, never with a time that counts.
+ */
+export function launchSays(heading: string, steps: readonly StartupStep[], more: string | null = null): string {
+  const at = steps.find((s) => s.state === "failed" || s.state === "active");
+  return [heading, at && (at.state === "failed" ? `${at.label} failed` : at.label), more].filter(Boolean).join(". ");
+}
+
+/** Keeps the running step in sight in a list that scrolls; where the person scrolls to stays until the next step. */
+export function followStep(root: ParentNode): void {
+  const list = root.querySelector<HTMLElement>(".startup > .list");
+  const now = list?.querySelector<HTMLElement>(".st.now");
+  if (!list || !now || list.dataset.at === now.dataset.step) return;
+  list.dataset.at = now.dataset.step;
+  const over = now.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+  if (over > 0) list.scrollTop += over;
+}
+
+/** The state in words, where only an icon shows it (the spinner has its own). */
+const STATE_WORDS: Partial<Record<StartupStep["state"], string>> = { pending: "to come", done: "done", failed: "failed" };
+
+/** The steps of a start, in order. `now`: epoch ms. */
+export function renderSteps(steps: readonly StartupStep[], now: number) {
+  return html`<div class="list" role="list">${steps.map((s) => renderStep(s, now))}</div>`;
+}
+
 /** One step: icon, label and time, the running step's detail and pull bar under it. `now`: epoch ms. */
-export function renderStep(step: StartupStep, now: number) {
+function renderStep(step: StartupStep, now: number) {
   const icon =
     step.state === "done"
       ? barIcon("check")
@@ -157,10 +269,11 @@ export function renderStep(step: StartupStep, now: number) {
         : step.state === "failed"
           ? barIcon("x")
           : barIcon("ring");
-  const cls = step.state === "done" ? "done" : step.state === "active" ? "now" : step.state === "failed" ? "fail" : "";
+  const cls = step.state === "done" ? "done" : step.state === "active" ? "now" : step.state === "failed" ? "fail" : "next";
   const pct = step.state === "active" ? pullPercent(step) : null;
-  return html`<div class="st ${cls}" data-step=${step.id}>
+  return html`<div class="st ${cls}" role="listitem" data-step=${step.id}>
     ${icon}<span>${step.label}</span><span class="t">${stepTime(step, now)}</span>
+    ${STATE_WORDS[step.state] ? html`<span class="sr">${STATE_WORDS[step.state]}</span>` : nothing}
     ${step.detail ? renderDetail(step) : nothing}
     ${pct !== null ? html`<nsb-progress class="bar" value=${pct} label="Pulling image"></nsb-progress>` : nothing}
   </div>`;

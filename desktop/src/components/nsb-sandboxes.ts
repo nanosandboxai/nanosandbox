@@ -34,7 +34,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxesPatch } from "../ipc/bindings/SandboxesPatch";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
-import { OPEN_PLACE_EVENT, PLACE_ACT, filterPlaceRows, placeLine, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
+import { OPEN_PLACE_EVENT, PLACE_ACT, actFailed, filterPlaceRows, placeLine, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
 import { bytes, cpuTitle, duration, memTitle } from "../format";
 import {
   FILTERS,
@@ -896,7 +896,7 @@ export class NsbSandboxes extends LitElement {
       }
     };
     if (act !== "remove") {
-      const run = (): Promise<void> => this.run(`Could not ${act} ${box.name}`, ask);
+      const run = (): Promise<void> => this.run(actFailed(act, box.name), ask);
       if (act === "stop") this.confirm = { ...stopQuestion(row), run };
       else void run();
       return;

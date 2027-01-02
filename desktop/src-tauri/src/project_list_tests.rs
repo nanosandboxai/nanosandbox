@@ -59,6 +59,7 @@ fn form(id: Option<&str>, name: &str, folders: &[&str], repositories: &[&str]) -
         name: name.into(),
         folders: own(folders),
         repositories: own(repositories),
+        image: None,
     }
 }
 
@@ -173,4 +174,20 @@ fn a_repository_is_called_by_its_owner_and_name() {
     ] {
         assert_eq!(repository_name(address), name, "{address}");
     }
+}
+
+#[test]
+fn a_project_keeps_its_image_until_it_is_taken_away() {
+    let at = Home::new();
+    let with = |id: Option<&str>, image: &str| ProjectForm {
+        image: Some(image.into()),
+        ..form(id, "Tools", &[], &[])
+    };
+    let id = at.save(with(None, " ghcr.io/acme/tools:1 ")).unwrap();
+    assert_eq!(at.one(&id).image.as_deref(), Some("ghcr.io/acme/tools:1"));
+    for wrong in ["a b", " ", &"x".repeat(600)] {
+        assert!(at.save(with(Some(&id), wrong)).is_err());
+    }
+    at.save(form(Some(&id), "Tools", &[], &[])).unwrap();
+    assert_eq!(at.one(&id).image, None);
 }

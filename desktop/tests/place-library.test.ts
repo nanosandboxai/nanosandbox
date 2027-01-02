@@ -21,8 +21,8 @@ describe("the library of a place", () => {
   });
 
   it("names who loses a deleted entry", () => {
-    expect(placeDeleteBody(entry(), place)).toBe("Deletes review from Acme Lab. This can't be undone.");
-    expect(placeDeleteBody(entry({ projects: ["p"], sandboxes: 1 }), place)).toContain("New sandboxes of Payments no longer get it. 1 sandbox uses it now.");
+    expect(placeDeleteBody("skills", entry(), place)).toBe("Deletes review from Acme Lab. This can't be undone.");
+    expect(placeDeleteBody("skills", entry({ projects: ["p"], sandboxes: 1 }), place)).toContain("New sandboxes of Payments no longer get it. 1 sandbox uses it now.");
   });
 
   it("wants a value for a new secret only", () => {
@@ -31,6 +31,17 @@ describe("the library of a place", () => {
     expect(entryReady("secrets", { ...f, value: "x" }, true)).toBe(true);
     expect(entryReady("secrets", f, false)).toBe(true);
     expect(entryReady("secrets", { ...f, variable: "not one" }, false)).toBe(false);
+  });
+
+  it("wants a password for a new registry only, and says what a deleted login ends", () => {
+    const f = { ...newEntry("registries"), name: "ghcr.io", username: "dana" };
+    expect(entryReady("registries", f, true)).toBe(false);
+    expect(entryReady("registries", { ...f, value: "x" }, true)).toBe(true);
+    expect(entryReady("registries", f, false)).toBe(true);
+    expect(entryReady("registries", { ...f, name: "ghcr.io/acme", value: "x" }, true)).toBe(false);
+    expect(entryReady("registries", { ...f, username: " ", value: "x" }, true)).toBe(false);
+    expect(sentEntry("registries", { ...f, username: " dana " })).toMatchObject({ name: "ghcr.io", username: "dana" });
+    expect(placeDeleteBody("registries", entry({ name: "ghcr.io", all: true }), place)).toBe("Deletes the login for ghcr.io from Acme Lab. This can't be undone. Its private images can't be used there any more.");
   });
 
   it("wants a file for a new artifact, and a name for each value of a server", () => {

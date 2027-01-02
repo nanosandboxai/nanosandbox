@@ -12,6 +12,8 @@ import { folderName, repositoryName, shortAddress, type Project } from "../proje
 import { RULES, fieldRules, problem } from "../validation";
 import { nameTaken } from "./nsb-project-dialog";
 import "./nsb-give-access";
+import "./nsb-image-check";
+import { CUSTOM } from "../new-agent";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
@@ -33,6 +35,7 @@ export class NsbProjectMove extends LitElement {
     without: { state: true },
     home: { state: true },
     along: { state: true },
+    image: { state: true },
     busy: { state: true },
     error: { state: true }
   };
@@ -49,6 +52,8 @@ export class NsbProjectMove extends LitElement {
   home: PlaceHome | null = null;
   /** The home goes along. */
   along = false;
+  /** The image that its launches start from there; empty: an agent is chosen each time. */
+  image = "";
   busy = false;
   error = "";
   /** Its id there, the same at each try. */
@@ -116,6 +121,7 @@ export class NsbProjectMove extends LitElement {
     this.without = [];
     this.home = null;
     this.along = false;
+    this.image = this.place?.images ? (this.project.image ?? "") : "";
     this.error = "";
     this.request = newRequest();
     void this.read(this.project.id);
@@ -153,12 +159,12 @@ export class NsbProjectMove extends LitElement {
 
   private async submit(): Promise<void> {
     const { project, place, left } = this;
-    if (this.busy || !project || !place || !left || this.wrongName() !== "") return;
+    if (this.busy || !project || !place || !left || this.wrongName() !== "" || this.wrongImage() !== "") return;
     this.busy = true;
     this.error = "";
     try {
       const repositories = this.going().map((address) => ({ address, branch: null }));
-      this.fire<SavedProject>("nsb-project-moved", await placeProjectNew({ place: place.id, id: this.request, name: this.name.trim(), repositories, agent: null, values: {}, picks: {}, from: project.id, home_volume: this.along && this.home ? this.home.volume : null }));
+      this.fire<SavedProject>("nsb-project-moved", await placeProjectNew({ place: place.id, id: this.request, name: this.name.trim(), repositories, agent: this.image.trim() === "" ? null : CUSTOM, image: this.image.trim() || null, values: {}, picks: {}, from: project.id, home_volume: this.along && this.home ? this.home.volume : null }));
     } catch (err) {
       this.error = errorText(err);
     } finally {
@@ -168,6 +174,33 @@ export class NsbProjectMove extends LitElement {
 
   private wrongName(): string {
     return problem(this.name, RULES.projectName) || nameTaken(this.name, this.place?.id ?? "", null);
+  }
+
+  private wrongImage(): string {
+    return this.image.trim() === "" ? "" : problem(this.image, RULES.imageRef);
+  }
+
+  /** The image that its launches start from here. */
+  private renderImage(place: AddOnPlace) {
+    const its = this.project?.image;
+    if (!its) return nothing;
+    if (!place.images) return html`<h5>Custom image</h5><p>${its} is not used in ${place.name}. You choose an agent at each launch there.</p>`;
+    return html`<h5>Custom image (optional)</h5>
+      <nsb-text-field
+        id="image"
+        mono
+        label="Image"
+        ${fieldRules(this.image === "" ? {} : RULES.imageRef)}
+        help="${place.name} asks you to confirm it in your browser. An image that is only on this computer can't be used there. Leave it empty to choose an agent at each launch."
+        ?disabled=${this.busy}
+        .value=${live(this.image)}
+        @input=${(e: CustomEvent<{ value: string }>) => {
+          this.image = e.detail.value;
+          this.error = "";
+        }}
+      ></nsb-text-field>
+      <nsb-image-check .place=${place} .image=${this.image}></nsb-image-check>
+      ${this.busy && this.image.trim() !== "" ? html`<p role="status">Confirm the image in your browser.</p>` : nothing}`;
   }
 
   private renderLeft(left: ProjectLeft, place: AddOnPlace) {
@@ -201,7 +234,7 @@ export class NsbProjectMove extends LitElement {
               ${work.map((f) => html`<li class="stays"><b>${folderName(f.path)}</b>: ${f.stays.join(", ")}. Push it first if the sandboxes need it.</li>`)}
             </ul>`
         : nothing}
-      ${this.renderHome(place)}
+      ${this.renderImage(place)} ${this.renderHome(place)}
       <h5>What stays as it is</h5>
       <p>The folders keep their files, and the project remembers them. Its sandboxes ${this.along ? "stay here" : "and its home on this computer stay here"}.</p>`;
   }
@@ -227,7 +260,7 @@ export class NsbProjectMove extends LitElement {
   render() {
     const { project, place } = this;
     const at = place?.name ?? "";
-    const off = this.left === null || this.wrongName() !== "";
+    const off = this.left === null || this.wrongName() !== "" || this.wrongImage() !== "";
     return html`<nsb-dialog heading=${project ? `Switch ${project.name} to ${at}?` : ""} ?persistent=${this.busy} .open=${project !== null} @close=${() => this.fire("nsb-close", null)}>
       New sandboxes of this project run in ${at} from then on.
       <div slot="body">

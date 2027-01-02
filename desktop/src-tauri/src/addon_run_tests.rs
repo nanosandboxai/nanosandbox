@@ -450,6 +450,61 @@ esac; done"#,
     }
 
     #[test]
+    fn identities_are_listed_and_a_launch_opens_one_page() {
+        use crate::addon_identities as its;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg(
+            tmp.path(),
+            r#"echo '{"is":"ready","format":1}'
+echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","identities":true},{"id":"old","name":"Old"}],"box":{"label":"ready"}}'
+echo '{"is":"sandboxes","place":"lab","list":[{"id":"a1","name":"one","state":"running","can":["allow"]}]}'
+while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+case "$line" in
+*'"identities"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"identities\":[{\"id\":\"i1\",\"name\":\"c\\u202ei\",\"about\":\"read\",\"on\":true,\"used_ms\":-1},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]}}";;
+*'"identity_off"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
+*'"identity_page"'*) echo '{"is":"open","page":"https://example.test/identities"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
+*'"allow"'*) echo '{"is":"open","page":"https://example.test/allow"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
+*'"form"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
+*'"create"'*) echo '{"is":"open","page":"https://example.test/yes"}'; echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"id\":\"a2\"}}";;
+esac; done"#,
+        );
+        let (runner, seen) = (Runner::default(), Seen::default());
+        std::thread::scope(|s| {
+            s.spawn(|| runner.run_once(&cfg, &addon_of(&cfg), &seen));
+            seen.wait("show ready");
+            runner.focus(true);
+            assert!(its::list(&runner, "old").is_err());
+            let all = its::list(&runner, "lab").unwrap();
+            assert_eq!((all.len(), all[0].name.as_str()), (1, "ci"));
+            assert_eq!(all[0].used_ms, None);
+            its::turn_off(&runner, "lab", "i1").unwrap();
+            assert_eq!(seen.count("open"), 0, "only what the person asked for");
+            its::open_page(&runner, "lab").unwrap();
+            seen.wait("open https://example.test/identities");
+            runner.act("lab", "a1", AddOnAct::Allow).unwrap();
+            seen.wait("open https://example.test/allow");
+
+            let wanted = Wanted {
+                place: "lab",
+                agent: "claude",
+                project: None,
+                repositories: &[],
+                home_volume: None,
+                again: false,
+                values: &Default::default(),
+                picks: &Default::default(),
+                extras: &[],
+            };
+            wanted.form(&runner).unwrap();
+            let made = wanted.create(&runner, "r-1", &Default::default(), &|_| {});
+            assert_eq!(made, Ok(Some("a2".into())));
+            seen.wait("open https://example.test/yes");
+            assert_eq!(seen.count("open"), 3, "a launch opens one, a form none");
+            runner.lock().to = None;
+        });
+    }
+
+    #[test]
     fn a_place_asks_for_a_new_sandbox_and_makes_it() {
         let tmp = tempfile::tempdir().unwrap();
         // Its first create goes on longer than one silence; the second falls silent.
@@ -460,7 +515,7 @@ echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab"},{"id":"shut","name":
 while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 echo "$line" >> "$NANOSB_HOME/asked"
 case "$line" in
-*'"form"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"fields\":[{\"id\":\"size\",\"label\":\"Size\",\"kind\":\"choice\",\"choices\":[{\"value\":\"s\",\"label\":\"Small\"}],\"value\":\"s\",\"problem\":\"Too small\"},{\"id\":\"x\",\"label\":\"X\",\"kind\":\"dial\"},{\"id\":\"on\",\"label\":\"On\",\"kind\":\"switch\",\"value\":\"yes\"},{\"id\":\"task\",\"label\":\"Task\",\"kind\":\"lines\",\"value\":\"a\\\\nb\"},{\"id\":\"t\",\"label\":\"T\",\"kind\":\"text\",\"value\":\"a\\\\nb\"}],\"most\":3,\"cost\":\"1 an hour\",\"copies\":true,\"volumes\":[{\"value\":\"data\",\"label\":\"data\",\"held\":\"In use\"},{\"value\":\"\",\"label\":\"none\"}],\"extras_problem\":{\"data\":\"No path\"},\"links\":[{\"item\":\"money\",\"label\":\"Add money\"},{\"item\":\"../x\",\"label\":\"Odd\"}],\"gets\":[{\"kind\":\"skills\",\"entries\":[{\"id\":\"e-1\",\"name\":\"Review\",\"on\":true},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]},{\"kind\":\"mcp\",\"off\":\"Not here\"},{\"kind\":\"pets\"}],\"repositories\":[{\"address\":\"a\",\"access\":\"none\",\"problem\":\"Gone\",\"give\":{\"item\":\"login-0\",\"label\":\"Give login\"}},{\"address\":\"b\",\"access\":\"private\",\"branches\":[\"main\",\"x\\\\ny\"],\"base\":\"main\"},{\"address\":\"c\",\"access\":\"odd\"}],\"notes\":[\"A note\"],\"problem\":\"Pick a size\"}}";;
+*'"form"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"fields\":[{\"id\":\"size\",\"label\":\"Size\",\"kind\":\"choice\",\"choices\":[{\"value\":\"s\",\"label\":\"Small\"},{\"value\":\"xl\",\"label\":\"Huge\",\"disabled\":true}],\"value\":\"s\",\"problem\":\"Too small\",\"link\":{\"item\":\"more\",\"label\":\"How it works\"}},{\"id\":\"x\",\"label\":\"X\",\"kind\":\"dial\"},{\"id\":\"on\",\"label\":\"On\",\"kind\":\"switch\",\"value\":\"yes\"},{\"id\":\"task\",\"label\":\"Task\",\"kind\":\"lines\",\"value\":\"a\\\\nb\"},{\"id\":\"t\",\"label\":\"T\",\"kind\":\"text\",\"value\":\"a\\\\nb\"}],\"most\":3,\"cost\":\"1 an hour\",\"copies\":true,\"volumes\":[{\"value\":\"data\",\"label\":\"data\",\"held\":\"In use\"},{\"value\":\"\",\"label\":\"none\"}],\"extras_problem\":{\"data\":\"No path\"},\"links\":[{\"item\":\"money\",\"label\":\"Add money\"},{\"item\":\"../x\",\"label\":\"Odd\"}],\"gets\":[{\"kind\":\"skills\",\"entries\":[{\"id\":\"e-1\",\"name\":\"Review\",\"on\":true},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]},{\"kind\":\"mcp\",\"off\":\"Not here\"},{\"kind\":\"pets\"}],\"repositories\":[{\"address\":\"a\",\"access\":\"none\",\"problem\":\"Gone\",\"give\":{\"item\":\"login-0\",\"label\":\"Give login\"}},{\"address\":\"b\",\"access\":\"private\",\"branches\":[\"main\",\"x\\\\ny\"],\"base\":\"main\"},{\"address\":\"c\",\"access\":\"odd\"}],\"notes\":[\"A note\"],\"problem\":\"Pick a size\"}}";;
 *'"r-3"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Lost it.\",\"unsure\":true}";;
 *'"r-4"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Gone.\",\"over\":true}";;
 *'"r-1"'*) for n in 1 2 3; do echo "{\"is\":\"progress\",\"id\":$id,\"text\":\"step $n\"}"; sleep 0.8; done
@@ -502,6 +557,8 @@ esac; done"#,
             assert_eq!(form.fields[1].value, task);
             let size = &form.fields[0];
             assert_eq!(size.problem.as_deref(), Some("Too small"));
+            let off: Vec<_> = size.choices.iter().map(|c| c.disabled).collect();
+            assert_eq!(off, [false, true], "a choice can be off");
             assert_eq!((form.most, form.repositories.len()), (3, 2));
             assert_eq!(form.cost.as_deref(), Some("1 an hour"));
             let [data] = &form.volumes.as_ref().unwrap()[..] else {
@@ -511,6 +568,11 @@ esac; done"#,
             assert!(form.copies);
             assert_eq!(form.extras_problem["data"], "No path");
             assert_eq!((form.links.len(), &*form.links[0].item), (1, "money"));
+            let more = form.fields[0]
+                .link
+                .as_ref()
+                .expect("the page that says more");
+            assert_eq!((&*more.item, &*more.label), ("more", "How it works"));
             let [skills, mcp] = &form.gets[..] else {
                 panic!("only the kinds it knows")
             };
@@ -621,6 +683,7 @@ esac; done"#,
                     branch: Some("main".into()),
                 }],
                 agent: None,
+                image: None,
                 values: Default::default(),
                 picks: Default::default(),
                 from: None,
@@ -701,6 +764,7 @@ esac; done"#,
                 name: "Store".into(),
                 repositories: Vec::new(),
                 agent: Some("claude".into()),
+                image: None,
                 values: [("size".to_string(), AddOnValue::Text("2x4096".into()))].into(),
                 picks: [("a1".to_string(), true)].into(),
                 from: None,
@@ -858,6 +922,66 @@ cat > /dev/null"#,
                 all.push(events);
             }
             assert!(all.len() >= 8, "{}", all.len());
+            runner.lock().to = None;
+        });
+    }
+
+    #[test]
+    fn a_projects_image_waits_for_its_page_and_only_a_place_with_images_gets_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg(
+            tmp.path(),
+            r#"echo '{"is":"ready","format":1}'
+echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","images":true},{"id":"old","name":"Old"}]}'
+echo '{"is":"projects","place":"lab","list":[]}'; echo '{"is":"projects","place":"old","list":[]}'
+echo '{"is":"notice","title":"Listed"}'
+while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+echo "$line" >> "$NANOSB_HOME/asked"
+case "$line" in
+*image_check*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"good\":false,\"text\":\"Needs a login\",\"login\":true}}";;
+*project_new*) echo '{"is":"open","page":"https://example.test/confirm"}'; echo "{\"is\":\"progress\",\"id\":$id,\"text\":\"Waiting\"}"
+  echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"id\":\"p2\"}}"; echo '{"is":"projects","place":"lab","list":[{"id":"p2","name":"Shop","agent":"custom","repositories":[]}]}';;
+esac; done"#,
+        );
+        let (runner, seen) = (Runner::default(), Seen::default());
+        std::thread::scope(|s| {
+            s.spawn(|| runner.run_once(&cfg, &addon_of(&cfg), &seen));
+            seen.wait("notice");
+            runner.focus(true);
+            let check = |place, image| crate::addon_images::check(&runner, place, image);
+            let said = check("lab", " ghcr.io/acme/tools:1 ").unwrap();
+            assert_eq!(
+                (said.good, said.login, &*said.text),
+                (false, true, "Needs a login")
+            );
+            assert!(check("lab", "a b").is_err() && check("old", "a").is_err());
+            let form = |place: &str, image: &str| PlaceProjectForm {
+                place: place.into(),
+                id: "0b0e".into(),
+                name: "Shop".into(),
+                repositories: Vec::new(),
+                agent: Some("custom".into()),
+                image: Some(image.into()),
+                values: Default::default(),
+                picks: Default::default(),
+                from: None,
+                home_volume: None,
+            };
+            assert!(form("old", "a").make(&runner).is_err());
+            assert!(form("lab", " ").make(&runner).is_err());
+            assert_eq!(
+                form("lab", "ghcr.io/acme/tools:1").make(&runner),
+                Ok("p2".into())
+            );
+            seen.wait("open https://example.test/confirm");
+            let asked = std::fs::read_to_string(cfg.home.join("asked")).unwrap();
+            assert_eq!(
+                (
+                    asked.matches("project_new").count(),
+                    asked.matches("image_check").count()
+                ),
+                (1, 1)
+            );
             runner.lock().to = None;
         });
     }

@@ -85,13 +85,14 @@ for (const width of [1180, 560]) {
     }
     all(b.boxButtons, "Choose").forEach((btn, i) => near(btn.mid, boxTitles[i].mid, "Choose vs its title, centre"));
 
-    // Hours and minutes, and a variable's name and value, share one height and fill the column.
+    // Hours and minutes, and a variable's name and value, share one height. The variable fills the column.
     for (const [first, second] of [["hours", "minutes"], ["name", "value"]] as const) {
       const [one1, two] = [one(b[first], first), one(b[second], second)];
       near(two.top, one1.top, `${second} vs ${first}, top`);
       near(two.height, one1.height, `${second} vs ${first}, height`);
       near(one1.left, model.left, `${first}, left edge`);
-      near(two.right, right, `${second}, right edge`);
+      if (first === "name") near(two.right, right, `${second}, right edge`);
+      else near(two.right - two.left, one1.right - one1.left, `${second} vs ${first}, width`);
     }
     // Every group title and label on one left edge.
     for (const t of [...all(b.titles, "group titles"), ...all(b.labels, "labels")]) near(t.left, left, "title / label, left edge");

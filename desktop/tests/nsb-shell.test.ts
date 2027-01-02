@@ -116,7 +116,7 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { GO_TO_VIEWS, NsbShell, projectName } = await import("../src/components/nsb-shell");
+const { goToViews, NsbShell, projectName } = await import("../src/components/nsb-shell");
 const { typingTarget } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
 const { openSettings } = await import("../src/errors");
@@ -620,13 +620,13 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector("nsb-secrets")).not.toBeNull();
     // Environment: its own page, also in the palette's Go to group.
-    expect(GO_TO_VIEWS.map((v) => v.key)).toContain("environment");
+    expect(goToViews().map((v) => v.key)).toContain("environment");
     el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Environment"]')?.click();
     await el.updateComplete;
     expect(el.view).toBe("environment");
     expect(el.shadowRoot?.querySelector("nsb-environment")).not.toBeNull();
     // Skills: after Environment on the rail, also in Go to.
-    expect(GO_TO_VIEWS.map((v) => v.key)).toContain("skills");
+    expect(goToViews().map((v) => v.key)).toContain("skills");
     el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Skills"]')?.click();
     await el.updateComplete;
     expect(el.view).toBe("skills");

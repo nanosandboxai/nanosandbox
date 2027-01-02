@@ -56,7 +56,7 @@ pub enum AddOnSeen {
     Artifacts(AddOnGivenFiles),
     Gets(AddOnHas),
     Usage(AddOnUsage),
-    PullRequest(AddOnPullRequest),
+    PullRequest(Box<AddOnPullRequest>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -301,7 +301,7 @@ impl AddOnLook {
             Self::Usage => serde_json::from_value(got).map(AddOnSeen::Usage),
             Self::PullRequest { .. } => addon_pr::seen(got).map(|p| {
                 runner.link(p.give.iter().map(|g| g.item.clone()));
-                AddOnSeen::PullRequest(p)
+                AddOnSeen::PullRequest(Box::new(p))
             }),
         };
         seen.map_err(|_| Fault::Refused("The add-on's answer can't be read.".into()))

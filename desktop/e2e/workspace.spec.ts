@@ -283,13 +283,13 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   const after = await steps.boundingBox();
   expect(after?.y).toBe(before?.y);
 
-  // Start: the steps appear one at a time, then the terminal connects.
+  // Start: its steps run one after another, then the terminal connects.
   await view.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(view.locator(".st")).toHaveCount(1);
+  await expect(view.locator(".head")).toHaveText("Starting Codex");
   await expect(view.locator(".st").first()).toContainText("Checking resources");
-  // The stub adds a step every 400 ms; under load a retry can skip a count,
-  // so check that more arrive, still with one running step.
-  await expect.poll(() => view.locator(".st").count()).toBeGreaterThan(1);
+  await expect(view.locator(".st").last()).toContainText("Attaching terminal");
+  // The stub goes a step on every 400 ms.
+  await expect.poll(() => view.locator(".st.done").count()).toBeGreaterThan(1);
   await expect(view.locator(".st.now")).toHaveCount(1);
   await expect(pane.locator(".ph .chip").first()).toHaveText("Starting");
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });

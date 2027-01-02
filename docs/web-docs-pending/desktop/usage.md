@@ -500,8 +500,9 @@ again, in the app's stores, your provider keys and its env file, for the names i
 had. If one has no value any more, nothing is started and the message names it:
 set it again, or recreate the sandbox.
 
-While the sandbox starts, its new pane lists what happens, one step at a
-time as each starts: Cloning project (Git repo only), Preparing sandbox,
+While the sandbox starts, its new pane shows the agent's icon, *Starting
+<agent>*, the sandbox's name and every step, those still to come in grey:
+Cloning project (Git repo only), Preparing sandbox,
 Checking resources, Image (`cached`, or the pull's progress in MB with a
 bar), Root filesystem, Network, Starting microVM, Guest boot, Starting agent
 and Attaching terminal, each with how long it took. The list stays centred

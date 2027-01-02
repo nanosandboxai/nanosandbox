@@ -139,6 +139,14 @@ pub struct AddOnPlace {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<PlaceKind>>", optional)]
     pub library: Vec<PlaceKind>,
+    /// Its identities can be seen here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub identities: bool,
+    /// It says whether it can use an image, and takes one for a project.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub images: bool,
 }
 
 /// A project of a place: its sandboxes run there.
@@ -248,6 +256,8 @@ pub enum AddOnAct {
     Usage,
     /// Its new commits go to the repository, with a pull request.
     PullRequest,
+    /// The place asks the person on a page of its own whether this computer may use it.
+    Allow,
     /// Its page in the person's browser.
     Page,
 }
@@ -259,7 +269,7 @@ impl AddOnAct {
         match self {
             Self::Start | Self::Stop | Self::Remove => true,
             Self::Pause | Self::Resume | Self::Restart | Self::Retry => true,
-            Self::Extend | Self::Page => true,
+            Self::Extend | Self::Allow | Self::Page => true,
             Self::Terminal | Self::Shell | Self::Logs | Self::Files | Self::Changes => false,
             Self::Sessions | Self::Outputs | Self::Artifacts | Self::Gets | Self::Usage => false,
             Self::PullRequest => false,
@@ -389,6 +399,8 @@ struct RawPlace {
     icon: Option<String>,
     off: Option<String>,
     library: Option<Vec<serde_json::Value>>,
+    identities: Option<bool>,
+    images: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -495,6 +507,8 @@ fn view(name: &str, raw: RawView) -> AddOnView {
                     .iter()
                     .filter_map(|kind| PlaceKind::deserialize(kind).ok())
                     .collect(),
+                identities: p.identities.unwrap_or_default(),
+                images: p.images.unwrap_or_default(),
                 id: p.id,
             })
             .collect(),
@@ -591,6 +605,16 @@ impl AddOnView {
     pub fn has_library(&self, place: &str, kind: PlaceKind) -> bool {
         let mut places = self.places.iter();
         places.any(|p| p.id == place && p.off.is_none() && p.library.contains(&kind))
+    }
+
+    pub fn has_identities(&self, place: &str) -> bool {
+        let mut places = self.places.iter();
+        places.any(|p| p.id == place && p.off.is_none() && p.identities)
+    }
+
+    pub fn takes_images(&self, place: &str) -> bool {
+        let mut places = self.places.iter();
+        places.any(|p| p.id == place && p.off.is_none() && p.images)
     }
 
     /// The project of a place behind the app's id of it, `<place>/<its id there>`.
@@ -796,7 +820,7 @@ impl Runner {
         let line = serde_json::json!({ "do": act, "place": place, "sandbox": sandbox });
         let offered = |view: &AddOnView| act.is_done() && view.allows(place, sandbox, act);
         let done = match act {
-            AddOnAct::Page => self.ask_page(offered, line, ANSWER),
+            AddOnAct::Page | AddOnAct::Allow => self.ask_page(offered, line, ANSWER, &|_| {}),
             _ => self.ask(offered, line, ANSWER, &|_| {}),
         };
         done.map(drop)
@@ -808,6 +832,7 @@ impl Runner {
         offered: impl Fn(&AddOnView) -> bool,
         line: serde_json::Value,
         limit: Duration,
+        progress: &dyn Fn(&str),
     ) -> Result<serde_json::Value, Fault> {
         {
             let mut now = self.lock();
@@ -815,7 +840,7 @@ impl Runner {
                 now.chosen = Some(Instant::now());
             }
         }
-        let answer = self.ask(offered, line, limit, &|_| {});
+        let answer = self.ask(offered, line, limit, progress);
         self.lock().chosen = None;
         answer
     }

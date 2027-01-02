@@ -9,6 +9,7 @@ import type { PlaceSignIn } from "./ipc/bindings/PlaceSignIn";
 import { artifactsList } from "./ipc/artifacts";
 import { storeList } from "./ipc/env";
 import { mcpList } from "./ipc/mcp";
+import { registryLogins } from "./ipc/registries";
 import { skillsList } from "./ipc/skills";
 import { thisComputer } from "./projects";
 import { RULES, problem } from "./validation";
@@ -32,7 +33,8 @@ export const PLACE_KINDS: Record<PlaceKind, KindText> = {
   mcp: { title: "MCP servers", noun: ["server", "servers"], columns: [about("Command or address", true)], empty: "A server gives agents tools, such as your issues or a database." },
   variables: { title: "Environment", noun: ["variable", "variables"], columns: [variable, about("Value", true)], empty: "A variable is a plain value that sandboxes get." },
   secrets: { title: "Secrets", noun: ["secret", "secrets"], columns: [variable], empty: "A secret is a key or a password that sandboxes get. Its value is never shown again." },
-  artifacts: { title: "Artifacts", noun: ["artifact", "artifacts"], columns: [about("Size")], empty: "An artifact is a file that sandboxes start with." }
+  artifacts: { title: "Artifacts", noun: ["artifact", "artifacts"], columns: [about("Size")], empty: "An artifact is a file that sandboxes start with." },
+  registries: { title: "Registries", noun: ["registry", "registries"], columns: [about("User name")], empty: "Add one to use its private images there." }
 };
 
 /** The places whose entries of `kind` can be managed here. */
@@ -50,7 +52,8 @@ export function givenText(e: PlaceEntry, place: AddOnPlace): string {
 }
 
 /** What the delete question says: who loses it. */
-export function placeDeleteBody(e: PlaceEntry, place: AddOnPlace): string {
+export function placeDeleteBody(kind: PlaceKind, e: PlaceEntry, place: AddOnPlace): string {
+  if (kind === "registries") return `Deletes the login for ${e.name} from ${place.name}. This can't be undone. Its private images can't be used there any more.`;
   const who = e.all ? " New sandboxes there no longer get it." : e.projects.length > 0 ? ` New sandboxes of ${givenText(e, place)} no longer get it.` : "";
   const boxes = e.sandboxes > 0 ? ` ${count(e.sandboxes, ["sandbox uses", "sandboxes use"])} it now.` : "";
   return `Deletes ${e.name} from ${place.name}. This can't be undone.${who}${boxes}`;
@@ -70,7 +73,7 @@ export function placeSignOutBody(e: PlaceEntry, place: AddOnPlace): string {
 }
 
 export const EMPTY_ENTRY: PlaceEntryForm = {
-  name: null, description: null, instructions: null, text: null, transport: null, command: null, args: null, env: null, url: null, headers: null, variable: null, value: null, file: null
+  name: null, description: null, instructions: null, text: null, transport: null, command: null, args: null, env: null, url: null, headers: null, variable: null, username: null, value: null, file: null
 };
 
 /** A new entry of `kind`. */
@@ -79,10 +82,11 @@ export function newEntry(kind: PlaceKind): PlaceEntryForm {
   if (kind === "skills") return { ...form, description: "", instructions: "" };
   if (kind === "mcp") return { ...form, description: "", transport: "stdio", command: "", args: [], env: [] };
   if (kind === "artifacts") return form;
+  if (kind === "registries") return { ...form, username: "", value: "" };
   return { ...form, variable: "", value: "" };
 }
 
-const RULE = { skills: RULES.skillName, mcp: RULES.mcpName, variables: RULES.entryName, secrets: RULES.entryName, artifacts: RULES.artifactName };
+const RULE = { skills: RULES.skillName, mcp: RULES.mcpName, variables: RULES.entryName, secrets: RULES.entryName, artifacts: RULES.artifactName, registries: RULES.registry };
 export const nameRules = (kind: PlaceKind) => RULE[kind];
 
 /** Whether the form can go to the place, which checks it again. */
@@ -98,6 +102,8 @@ export function entryReady(kind: PlaceKind, f: PlaceEntryForm, isNew: boolean): 
       return problem(f.variable ?? "", RULES.entryVariable) === "" && problem(f.value ?? "", RULES.envValue) === "";
     case "secrets":
       return problem(f.variable ?? "", RULES.entryVariable) === "" && problem(f.value ?? "", RULES.secretValue) === "" && (!isNew || f.value !== "");
+    case "registries":
+      return problem(f.username?.trim() ?? "", RULES.registryUser) === "" && (!isNew || Boolean(f.value));
     case "artifacts":
       return !isNew || f.file !== null;
   }
@@ -106,6 +112,7 @@ export function entryReady(kind: PlaceKind, f: PlaceEntryForm, isNew: boolean): 
 /** The form as it goes out: only the fields of a server's transport, and lines that say something. */
 export function sentEntry(kind: PlaceKind, f: PlaceEntryForm): PlaceEntryForm {
   const name = f.name?.trim() ?? null;
+  if (kind === "registries") return { ...f, name, username: f.username?.trim() ?? "" };
   if (kind !== "mcp") return { ...f, name };
   const rows = (all: PlaceEntryForm["env"]) => (all ?? []).map((v) => ({ name: v.name.trim(), value: v.value }));
   if (f.transport === "stdio") return { ...f, name, command: f.command?.trim() ?? "", args: (f.args ?? []).filter((a) => a !== ""), env: rows(f.env), url: null, headers: null };
@@ -136,6 +143,8 @@ export async function localEntries(kind: PlaceKind): Promise<LocalEntry[]> {
       return (await storeList("env")).entries.map((e) => ({ id: e.id, name: e.name, about: e.variable, off: null }));
     case "secrets":
       return (await storeList("secret")).entries.map((e) => ({ id: e.id, name: e.name, about: e.variable, off: e.missing ? "Its value is missing" : null }));
+    case "registries":
+      return (await registryLogins()).map((r) => ({ id: r.registry, name: r.registry, about: r.username, off: null }));
     case "artifacts":
       return (await artifactsList()).map(({ entry }) => ({ id: entry.id, name: entry.name, about: fileSize(entry.size), off: null }));
   }

@@ -4,6 +4,7 @@ import "@nanosandbox/ui/menu";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { AddOnView } from "../ipc/bindings/AddOnView";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { addonMenu, chosenItem, initial, person } from "../addon";
@@ -23,6 +24,7 @@ export type ViewKey =
   | "images"
   | "volumes"
   | "secrets"
+  | "identities"
   | "environment"
   | "skills"
   | "mcp"
@@ -51,6 +53,15 @@ export const RAIL_ITEMS: readonly RailItem[] = [
 export const PROJECTS_ITEM: RailItem = { key: "projects", title: "Projects", icon: ICONS.folder };
 
 export const SETTINGS_ITEM: RailItem = { key: "settings", title: "Settings", icon: ICONS.sliders };
+
+const IDENTITIES_ITEM: RailItem = { key: "identities", title: "Identities", icon: ICONS.badge };
+
+/** The Library's items. Identities are only in a place, so without one that has them there is no such page. */
+export function shelf(places: readonly AddOnPlace[] | undefined): RailItem[] {
+  const items = RAIL_ITEMS.slice(TOP);
+  if (places?.some((p) => p.identities)) items.splice(items.findIndex((i) => i.key === "secrets") + 1, 0, IDENTITIES_ITEM);
+  return items;
+}
 
 /** The first items stand on their own; the others are the Library. */
 export const TOP = 3;
@@ -540,7 +551,7 @@ export class NsbRail extends LitElement {
 
   private renderWide() {
     const projects = menuProjects(this.sandboxes, this.query, this.projects, this.project, this.addon?.places);
-    const library = RAIL_ITEMS.slice(TOP).filter((i) => this.found(i.title));
+    const library = shelf(this.addon?.places).filter((i) => this.found(i.title));
     return html`
       <!-- free text: a filter matches any typed text -->
       <nsb-text-field
@@ -556,7 +567,7 @@ export class NsbRail extends LitElement {
         ${this.renderProjects(projects)}
         ${library.length === 0 ? nothing : this.renderGroup("library", "Library", ICONS.book)}
         ${this.open("library") ? library.map((i) => this.renderItem(i, "shelf")) : nothing}
-        ${this.query && projects.length === 0 && ![...RAIL_ITEMS, PROJECTS_ITEM].some((i) => this.found(i.title))
+        ${this.query && projects.length === 0 && library.length === 0 && ![...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM].some((i) => this.found(i.title))
           ? html`<p class="none">Nothing found</p>`
           : nothing}
       </nav>
@@ -569,7 +580,7 @@ export class NsbRail extends LitElement {
       ${RAIL_ITEMS.slice(0, TOP).map((i) => this.renderItem(i))}
       ${this.renderItem(PROJECTS_ITEM)}
       <span class="rule" aria-hidden="true"></span>
-      ${RAIL_ITEMS.slice(TOP).map((i) => this.renderItem(i))}
+      ${shelf(this.addon?.places).map((i) => this.renderItem(i))}
     </nav>`;
   }
 

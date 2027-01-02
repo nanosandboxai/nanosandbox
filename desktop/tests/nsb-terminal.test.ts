@@ -1272,7 +1272,8 @@ describe("a stopping or restarting pane shows its steps", () => {
     expect(labels(el)).toEqual([
       ["Stopping the VM", "done"],
       ["Cleaning up", "done"],
-      ["Checking resources", "now"]
+      ["Checking resources", "now"],
+      ["Attaching terminal", "?"]
     ]);
     // Back: Attaching terminal (the core sends no steps then); the list stays, with its heading.
     el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, stopping: null };
@@ -1319,7 +1320,7 @@ describe("a stopping or restarting pane shows its steps", () => {
     // A later reconnect waits for its agent without the restart's heading.
     await el.reconnect();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.st[data-step="agent-ready"]')).not.toBeNull(), { timeout: 2000 });
-    expect(head(el)).toBeNull();
+    expect(head(el)).toBe("Starting Codex");
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });

@@ -11,6 +11,7 @@ import type { AddOnWanted } from "./ipc/bindings/AddOnWanted";
 import { addonCreate, addonForm, onAddOnProgress, toApiError } from "./ipc/client";
 import { errorText } from "./errors";
 import { changedBy, groupsOf, type GetsEvent, type GetsGroup } from "./gets";
+import type { PlaceKind } from "./ipc/bindings/PlaceKind";
 import { thisComputer } from "./projects";
 import type { VolumeChoice } from "./launch-volumes";
 
@@ -165,9 +166,15 @@ export class PlaceForm {
     this.changed();
   }
 
-  /** What it gets, for `nsb-gets`. */
-  get gets(): GetsGroup[] {
-    return groupsOf(this.form?.gets ?? []);
+  /** What it gets, for `nsb-gets`. `makes`: what can be added to the place's library here. */
+  gets(makes: readonly PlaceKind[] = []): GetsGroup[] {
+    return groupsOf(this.form?.gets ?? [], makes);
+  }
+
+  /** These are new in the place's library, and made for this sandbox. */
+  made(ids: readonly string[]): void {
+    this.picks = { ...this.picks, ...Object.fromEntries(ids.map((id) => [id, true])) };
+    this.ask(0);
   }
 
   /** What was done in `nsb-gets`. */

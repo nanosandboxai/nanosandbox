@@ -18,7 +18,12 @@ text: string | null,
  */
 transport: string | null, command: string | null, args: Array<string> | null, env: Array<PlaceValue> | null, url: string | null, headers: Array<PlaceValue> | null, variable: string | null, 
 /**
- * Of a variable or a secret. A place never says that of a secret.
+ * The user name of a registry's login, whose `name` is the registry.
+ */
+username: string | null, 
+/**
+ * Of a variable or a secret, or a registry's password. A place never says that of a secret
+ * or a registry.
  */
 value: string | null, 
 /**

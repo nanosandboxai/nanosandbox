@@ -182,3 +182,34 @@ test("signed_out_says_why_and_reads_nothing", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add skill" })).toHaveCount(0);
   expect(await calls(page, "place_library")).toHaveLength(0);
 });
+
+test("the_registries_of_a_place_stand_on_the_images_page", async ({ page }) => {
+  await app(page, "img", { library: ["registries"] });
+  await page.locator("nsb-images").getByRole("radio", { name: "Registries" }).click();
+  await expect(page.getByRole("button", { name: "Add registry" })).toHaveCount(1);
+  await goThere(page);
+  await expect(table(page)).toContainText("acme-ci");
+  await expect(table(page).locator("th")).toHaveText(["Name", "User name", ""]);
+  await capture(page, "place-library-registries");
+  await page.getByRole("button", { name: "Add registry" }).click();
+  const dialog = await opened(page, "Add registry to Acme Lab");
+  await dialog.getByLabel("Registry", { exact: true }).fill("quay.io");
+  await dialog.getByLabel("User name", { exact: true }).fill("dana");
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await dialog.getByLabel("Password", { exact: true }).fill("hush");
+  await expect(dialog.getByRole("combobox")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog).toContainText("Confirm in your browser");
+  expect((await sent(page))[0]).toMatchObject({ revision: null, project: null, entry: { name: "quay.io", username: "dana", value: "hush" } });
+  await answer(page, "done");
+  await expect(table(page)).toContainText("quay.io");
+
+  await page.getByRole("button", { name: "Edit ghcr.io" }).click();
+  const edit = await opened(page, "Edit ghcr.io");
+  await expect(edit.getByLabel("User name", { exact: true })).toHaveValue("acme-ci");
+  await expect(edit.getByLabel("Password", { exact: true })).toHaveValue("");
+  await expect(edit.getByLabel("Registry", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Delete ghcr.io" }).click();
+  await expect(page.locator("nsb-place-library")).toContainText("Its private images can't be used there any more.");
+});

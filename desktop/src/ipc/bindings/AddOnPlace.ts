@@ -22,4 +22,12 @@ projects_old?: string,
 /**
  * The kinds of its library that can be managed here.
  */
-library?: Array<PlaceKind>, };
+library?: Array<PlaceKind>, 
+/**
+ * Its identities can be seen here.
+ */
+identities?: boolean, 
+/**
+ * It says whether it can use an image, and takes one for a project.
+ */
+images?: boolean, };

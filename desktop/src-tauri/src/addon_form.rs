@@ -10,10 +10,10 @@ use ts_rs::TS;
 
 use crate::addon;
 use crate::addon_project::Repository;
-use crate::addon_run::{long, once, short, Fault, Runner, ANSWER};
+use crate::addon_run::{long, once, short, AddOnView, Fault, Runner, ANSWER};
 use crate::extra_volumes::ExtraVolume;
 
-pub const MAX_FIELDS: usize = 12;
+pub const MAX_FIELDS: usize = 16;
 const MAX_CHOICES: usize = 100;
 const MAX_NOTES: usize = 8;
 /// Of one kind that a sandbox can get.
@@ -57,6 +57,10 @@ pub enum AddOnFieldKind {
 pub struct AddOnOption {
     pub value: String,
     pub label: String,
+    /// It is shown, but can't be picked. The field's `help` says why.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -72,6 +76,10 @@ pub struct AddOnField {
     /// Why this value can't be used.
     #[serde(default)]
     pub problem: Option<String>,
+    /// A page of the place that says more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub link: Option<AddOnLink>,
 }
 
 /// Who can read a repository, as the place sees it.
@@ -284,11 +292,12 @@ pub fn field(raw: Value) -> Option<AddOnField> {
         label: short(&f.label),
         help: f.help.as_deref().map(long),
         problem: f.problem.as_deref().map(long),
+        link: f.link.and_then(checked),
         choices: choices
             .take(MAX_CHOICES)
             .map(|c| AddOnOption {
                 label: short(&c.label),
-                value: c.value,
+                ..c
             })
             .collect(),
         ..f
@@ -328,7 +337,12 @@ impl Wanted<'_> {
         line["values"] = json!(self.values);
         line["picks"] = json!(self.picks);
         line["extras"] = json!(self.extras);
-        runner.ask(|view| view.usable(self.place), line, limit, progress)
+        let offered = |view: &AddOnView| view.usable(self.place);
+        // (A launch can need a yes on a page of the place first.)
+        match line["do"] == "create" {
+            true => runner.ask_page(offered, line, limit, progress),
+            false => runner.ask(offered, line, limit, progress),
+        }
     }
 
     pub fn form(&self, runner: &Runner) -> Result<AddOnForm, Fault> {
@@ -373,7 +387,9 @@ impl Wanted<'_> {
             stays: Vec::new(),
         };
         let gives = form.repositories.iter().filter_map(|r| r.give.as_ref());
-        runner.link(gives.chain(&form.links).map(|l| l.item.clone()));
+        let more = form.fields.iter().filter_map(|f| f.link.as_ref());
+        let links = gives.chain(more).chain(&form.links);
+        runner.link(links.map(|l| l.item.clone()));
         Ok(form)
     }
 

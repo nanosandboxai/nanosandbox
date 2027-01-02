@@ -90,6 +90,19 @@ fn a_copy_leaves_the_keys_of_a_server_here() {
     assert_eq!(sent.name.as_deref(), Some("plan.csv"));
     assert_eq!(std::fs::read(sent.file.unwrap()).unwrap(), b"a,b");
     assert!(here.entry(PlaceKind::Skills, "../x", &mut notes).is_err());
+
+    let login = |id| here.entry(PlaceKind::Registries, id, &mut Vec::new());
+    crate::registry_logins::save(dir.path(), "ghcr.io", "dana", Some("hush")).unwrap();
+    let sent = login("ghcr.io").unwrap();
+    assert_eq!(
+        (
+            sent.name.as_deref(),
+            sent.username.as_deref(),
+            sent.value.as_deref()
+        ),
+        (Some("ghcr.io"), Some("dana"), Some("hush"))
+    );
+    assert!(login("quay.io").is_err());
 }
 
 #[test]

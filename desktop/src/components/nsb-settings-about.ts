@@ -12,7 +12,7 @@ import { checkForUpdates, checkedText, onUpdateInfo, restartToUpdate, updateInfo
 import { barIcon, barIconStyles } from "./icons";
 import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
-import logoUrl from "../assets/logo.svg";
+import "./nsb-agent-icon";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/switch";
@@ -51,6 +51,9 @@ export class NsbSettingsAbout extends LitElement {
         display: flex;
         gap: 14px;
         align-items: center;
+      }
+      .brand .logo {
+        --agent-icon: 44px;
       }
       .brand .name {
         font-size: var(--fs-lg);
@@ -208,7 +211,7 @@ export class NsbSettingsAbout extends LitElement {
     return html`<nsb-section heading="About" sub="Nanosandbox runs AI coding agents in hardware-isolated microVMs.">
       <nsb-card role="region" aria-label="Nanosandbox">
         <div class="brand">
-          <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
+          <nsb-agent-icon class="logo" glow></nsb-agent-icon>
           <div><div class="name">Nanosandbox</div><div class="muted">${s ? `Version ${s.app_version}` : ""}${this.trial ? " · Trial build, takes test add-ons" : ""}</div></div>
         </div>
       </nsb-card>

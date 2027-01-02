@@ -103,7 +103,7 @@ next launch. What it writes to its error output is not kept.
       "menu": [{ "item": "sign-out", "label": "Sign out of Acme Lab", "icon": "plug" }, { "heading": "Signed in on two computers" }],
       "box": { "label": "Hours left", "value": "12", "short": "12", "tone": "info", "note": null, "item": null },
       "dialog": { "title": "Finish in your browser", "text": "…", "buttons": [{ "item": "again", "label": "Open the page again" }], "close": "cancel" },
-      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null, "library": ["skills", "mcp"] }]
+      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null, "library": ["skills", "mcp"], "identities": true, "images": true }]
     }
 
 Every part can be `null` or missing. Texts are shown as plain text, without
@@ -123,7 +123,8 @@ One in a list has `id`, `name`, `agent`, `state` (`starting`, `running`,
 (when it ends by itself), `note`, `paused` (it is `running`, and stands still)
 and `can`: what the person can do with it now, of `start`, `stop`, `remove`,
 `pause`, `resume`, `restart`, `retry` (try the failed step of its start again), `extend` (it ends an hour later), `terminal`, `shell` (one
-beside its agent), `logs`, `files`, `changes`, `sessions`, `outputs`, `artifacts`, `gets`, `usage`, `pull_request` and `page` (open its page in the
+beside its agent), `logs`, `files`, `changes`, `sessions`, `outputs`, `artifacts`, `gets`, `usage`, `pull_request`, `allow` (the place asks on a page of its own
+whether this computer may use the sandbox, and lists it anew after the answer) and `page` (open its page in the
 browser, for what the app can't do with it). An entry or a `can` the app does not know is left out. They stand
 in the app's one Sandboxes list, after this computer's, with the place's name
 beside them, and count in its totals. They have no tick box and no details. An
@@ -133,8 +134,10 @@ the list says what a sandbox does. The list of a place that leaves the `view` is
 forgotten. Of two with one `id` the first counts, also among places and fields.
 
 `steps` are those of its start, at most 20, in order: `id`, `label`, `state` (`pending`, `active`,
-`done`, `failed`), `started_ms`, `elapsed_ms`, `detail` (why it failed), `bytes_done` and
-`bytes_total`. The app draws them as it draws the start of a sandbox on this computer. `problem` says why it
+`done`, `failed`), `started_ms`, `elapsed_ms`, `detail` (why it failed,
+or a sentence on why the running one takes long), `bytes_done` and
+`bytes_total`. The app draws them as it draws the start of a sandbox on this computer: all
+of them from the first moment, so give those to come too, and only the ones it will have. `problem` says why it
 does not work. `facts` are more lines of its Details, `{ "label", "value" }`, at most 12.
 
 ### Projects of a place
@@ -175,7 +178,7 @@ answer is an `error`, and the same `project_new` can come again, with or without
 `project_form` answers with what can be chosen: `agents` (ids), and `fields` like those
 of a launch, of which the app shows the `choice` ones. For a `project` that is there it
 also has `name`, `revision`, `repositories`, and `agent`, which is `custom` with an
-`image` that was set elsewhere. The value `""` leaves a choice open for each launch; an
+`image` of the person's own. The value `""` leaves a choice open for each launch; an
 `agent` that comes back as `custom` leaves the image as it is.
 
 Its `gets` is what each new sandbox of the project gets, in the groups of a launch. An
@@ -187,7 +190,7 @@ the same again.
 ### The library of a place
 
 `library` in a place's part of the `view` names the kinds of entries that the person can
-manage there from the app: `skills`, `mcp`, `variables`, `secrets`, `artifacts`. Their pages
+manage there from the app: `skills`, `mcp`, `variables`, `secrets`, `artifacts`, `registries`. Their pages
 then have a switch between this computer and the place. A kind the app does not know is left out.
 
 An entry in the list has `id`, `revision` (both by the rule for an `item`), `name`, `about`,
@@ -203,6 +206,7 @@ the whole `entry`, in the fields of its kind:
 | `variables` | `name`, `variable`, `value` |
 | `secrets` | the same. The add-on never sends the `value`, and the app drops one that comes. A change without one keeps it |
 | `artifacts` | `name`; and `file`, the path of a file on this computer, for a new one or new content |
+| `registries` | `name`, the registry as an image's name has it before the first slash; `username`; and `value`, the password, by the rules of a secret. Every project there can use it, so `project` is `null`. The name never changes |
 
 The app saves nothing there by itself. `library_save` has 1 to 20 `changes` (`kind`, `id`,
 `revision`, `entry`, `project`); the `id` of a new entry is a UUID that the app chose, its
@@ -216,6 +220,19 @@ While its dialog is open the app asks `library_asked` every 2 seconds: `state` i
 and `why` for each change. `library_cancel` takes changes back that wait, and does nothing to
 others. `library_delete` is the one change that is done at once; the app has asked the person
 before and said who has the entry. It follows the rule for `revision` of a project.
+
+### Images of the person's own
+
+`images` in a place's part of the `view` says that the place answers `image_check`, and that a
+project there can have an image instead of an agent. `project_new` and `project_change` then have
+the `agent` `custom` with the `image`; without an `image` it stays as it is. Such an image counts
+only after the person's yes: the add-on saves the rest of the project, sends one `open` with the
+place's own page, a `progress` at least every 2 minutes, and its answer after theirs. When only the
+image was not saved, the answer is an `error` that says so, and the same question can come again.
+In the list the project's `agent` is `custom` then, and the `form` for it begins with its image.
+
+The app never sends its own logins for registries. `login` in the answer to `image_check` says that
+one at the place would help.
 
 A sign-in to a server is given only on the place's own page: `library_sign_in` opens it, and the
 app reads the list again when its window is in front. `library_sign_out` ends it at once; the app
@@ -231,9 +248,10 @@ to add there.
 |---|---|---|
 | `project_form` | `place`, `project` (`null` for a new one) | `name`, `revision`, `repositories`, `agents`, `agent`, `image`, `fields`, `gets` |
 | `project_home` | `place`, `home_volume` | `can`, `about` |
-| `project_new` | `place`, `project`, `name`, `repositories`, `agent`, `values`, `picks`, `home_volume` | `{ "id" }` of the new project |
+| `project_new` | `place`, `project`, `name`, `repositories`, `agent`, `image`, `values`, `picks`, `home_volume` | `{ "id" }` of the new project |
 | `project_change` | the same, and `revision` | `{}` |
 | `project_delete` | `place`, `project`, `revision` | `{}`, also when it is already gone |
+| `image_check` | `place`, `image` | `good`, `text` (one or two sentences), `login` |
 | `library` | `place`, `kind` | `entries` |
 | `library_entry` | `place`, `kind`, `entry` | `revision`, `entry` |
 | `library_save` | `place`, `kind`, `changes` | `{ "asked" }`, after an `open` with the page |
@@ -243,9 +261,13 @@ to add there.
 | `library_delete` | `place`, `kind`, `entry`, `revision` | `{}`, also when it is already gone |
 | `library_sign_in` | `place`, `kind`, `entry` | `{}`, after an `open` with the page |
 | `library_sign_out` | `place`, `kind`, `entry` | `{}`, also when it is already signed out |
+| `identities` | `place` | `identities`: `id`, `name`, `about` (what it can do there), `on`, `used_ms` |
+| `identity_off` | `place`, `identity` | `{}`: its access has ended |
+| `identity_page` | `place` | `{}`, after an `open` with the page where they are made and changed |
 | `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `copies`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
 | `create` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `variables`, `request` | `{ "id" }` of the new sandbox, which the app then opens; without it the app shows the list |
 | `start`, `stop`, `remove`, `pause`, `resume`, `restart`, `retry`, `extend` | `place`, `sandbox` | `{}` |
+| `allow` | `place`, `sandbox` | `{}`, after an `open` with the page |
 | `forget` | `place`, `sandbox`, `session` | `{}`: this saved conversation is deleted. Asked only with `sessions` in `can` |
 | `page` | `place`, `sandbox` | `{}`, after an `open` with the page |
 | `look` | `place`, `sandbox`, `look` | what was looked at |
@@ -271,6 +293,9 @@ home, which is `.`:
 
 `more` says that there is more than was sent. The app shows all of it as plain
 text, at most 5000 entries or files.
+
+`identities` in a place's part of the `view` says that programs can sign in there with identities, and that the
+app may list them. The app shows a page for them only then. It turns one off after a question.
 
 ### In the Workspace
 
@@ -323,7 +348,9 @@ program's input. The program then has 5 seconds to end, and the sandbox goes on.
 New sandbox asks first where it runs: on this computer, or in a place without
 `off`. For a place it shows the agent, the project with its Git repositories, and the `fields`:
 `{ "id", "label", "help", "kind": "choice" | "text" | "lines" | "switch", "choices":
-[{ "value", "label" }], "value", "problem" }`, at most 12 with 100 choices each. A `text` is one line of at most 256 bytes; `lines` is a text of more lines, at most 128 KiB. An app that doesn't know a kind leaves the field out. The app
+[{ "value", "label", "disabled" }], "value", "problem", "link" }`, at most 16 with 100 choices each. A choice with
+`"disabled": true` is shown but can't be picked, and the field's `help` says why. An app that doesn't know `disabled` lets
+the person pick it, so the place has to refuse that value. A `text` is one line of at most 256 bytes; `lines` is a text of more lines, at most 128 KiB. An app that doesn't know a kind leaves the field out. The app
 asks `form` again when a value, the agent, the project or its repositories change, sends the
 `values` by field `id`, and shows the values that come back; an answer to an
 older `form` is dropped. `notes` (at most 8) are lines under the fields, such as
@@ -333,13 +360,16 @@ write them down or repeat them in a message. `gets` is what the sandbox gets, in
 `mcp`, `variables` and `artifacts`: `{ "kind", "off", "entries": [{ "id", "name", "about", "secret", "given", "on",
 "slot" }] }`, at most 500 of a kind and never a value. With `off` nothing of the kind can be chosen there, and it
 says why. `given` says who gets the entry anyway, and of the entries with the same `slot` only one can be `on`. What
-the person ticks or unticks comes back as `"picks": { "id": true }`; the place answers with the new `on`. `problem` keeps the button off and says why. A field's own `problem` does too, and stands
+the person ticks or unticks comes back as `"picks": { "id": true }`; the place answers with the new `on`. For the
+kinds in the place's `library` the form has New (Upload for files) as well: that is a `library_save` like any other,
+with the person's yes on the place's page, and then the entry's id is among the `picks`. A new secret is always given
+to the sandbox's project, and none can be added for a sandbox without one. `problem` keeps the button off and says why. A field's own `problem` does too, and stands
 under it once it has a value.
 
 `volumes` is what can be a volume beside the home: `{ "value", "label", "held" }`, at most 200. `held` says why one can
 only be read now. Without `volumes` the place takes none. Those that the person adds come back as
 `"extras": [{ "name", "path", "readonly" }]`, `name` being the `value`, and `extras_problem` says by name what is wrong
-with one. `links` (at most 4) are `{ "item", "label" }`: a click sends `chosen` with the `item`, and the place opens its page.
+with one. A field can have one `link` as well, which stands behind its `help`. `links` (at most 4) are `{ "item", "label" }`: a click sends `chosen` with the `item`, and the place opens its page.
 
 The app draws the list of repositories: those of the project, and those that the person adds
 only for this sandbox. The place gets each as `{ "address", "ticked", "start", "branch",
@@ -361,6 +391,8 @@ and `base` is the one to start from when none is picked. `most` is how many one 
 without it, one. The button stays off while a ticked one can't be read, is still being
 checked, or there are more than `most`. With `"again": true` the person asks to look again at
 those that could not be read.
+
+A `create` may `open` one page, when the place needs a yes of the person first, and says so in a `progress`.
 
 `request` is a UUID for one press of the button. A `create` may say nothing for 2
 minutes; after that the app says that it doesn't know whether there is a sandbox,

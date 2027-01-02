@@ -4047,11 +4047,17 @@ A pane created by New sandbox (or `/add`) lists its start-up steps while the
 agent is created: **Cloning project** (with a project, Git repo only) · **Preparing
 sandbox** · **Checking resources** · **Image** · **Root filesystem** ·
 **Network** · **Starting microVM** · **Guest boot** · **Starting agent**
-(interactive agents) · **Attaching terminal**. The steps appear one by one
-as they run: the steps done and the one running are listed; steps still to
-come are not. Each step has a 16 px state icon (check = done, the kit
-spinner = running, a red x = failed) and its time right-aligned (`1.2 s`;
-the running step's time ticks).
+(interactive agents) · **Attaching terminal**. Over them stand the agent's
+robot (the plain one for a sandbox without an agent), **Starting <agent>**
+and the sandbox's name; in a low pane the robot is small and beside the
+words, and in a very low one, or beside an open log, the steps to come are left
+out and the running one stays in sight. Every step is listed from the start, in the core's order, those to
+come muted; after a failure only the steps it reached. A place's sandbox
+starts on the same page (`step-list.ts`). Each step has a 16 px state icon
+(check = done, the kit spinner = running, a ring = to come, a red x =
+failed) and its time right-aligned (`1.2 s`; the running step's time ticks).
+A screen reader hears the heading and the step when it changes, from a
+status line of its own, never the time.
 The running step shows its detail on a muted line under it — `cached`, or
 `pulling <image> 45/120 MB` with a determinate bar while the pull's size is
 known; a finished image keeps `cached` / `pulled … MB`. A step the create

@@ -21,6 +21,7 @@ import {
   canOpenTerminal,
   asksHome,
   createFailed,
+  failureCause,
   isAttaching,
   isRestarting,
   isStopped,
@@ -43,7 +44,7 @@ import {
   WAITING_STEP as WAITING
 } from "../panes";
 import { barIcon, barIconStyles, kitIcon, whereMark } from "./icons";
-import { renderStep, stepListStyles } from "./step-list";
+import { followStep, launchSays, renderLaunchHead, renderSteps, startingTitle, stepListStyles } from "./step-list";
 import { paneHeadStyles } from "./pane-head.styles";
 import type { AgentStateDetail, NsbTerminal } from "./nsb-terminal";
 import { agentWaitSteps, type AgentWait } from "../agent-ready";
@@ -398,6 +399,12 @@ export class NsbPane extends LitElement {
     return this.agentLabel ?? p?.display_name ?? p?.agent ?? p?.sandbox ?? "";
   }
 
+  /** The start this pane shows, a restart included: its heading, over the steps; null while nothing starts. */
+  private launchTitle(pane: Pane): string | null {
+    if (isRestarting(pane.status) || (this.transitionHeading && pane.status.kind !== "Stopping")) return this.transitionHeading;
+    return this.agentLabel && pane.agent ? `Starting ${this.agentLabel}` : startingTitle(pane.agent);
+  }
+
   /**
    * A stop or restart: its heading; a restart that is back keeps its steps
    * (the core sends none once it attaches), its attach step running, and
@@ -471,6 +478,7 @@ export class NsbPane extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    followStep(this.renderRoot);
     const pane = this.pane;
     if (changed.has("pane")) {
       // The pane is a named region: in the Tabs layout its header doesn't
@@ -1137,9 +1145,26 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
+  /** The agent's robot, `heading` and the sandbox's name, over the steps of a start. */
+  private launchHead(pane: Pane, heading: string, failed = false) {
+    return renderLaunchHead(pane.agent, heading, pane.sandbox, failed);
+  }
+
+  /** What a screen reader hears while it starts, or when that failed. The time and the pull's bytes never count as news. */
+  private says(pane: Pane): string {
+    if (this.view === "logs" || this.held || showsPaused(pane, this.row) || asksHome(pane) || (pane.mode === "Headless" && isAttaching(pane.status))) return "";
+    if (pane.status.kind === "Stopping") return launchSays(this.transitionHeading ?? "", pane.stopping?.steps ?? []);
+    if (isRestarting(pane.status)) return launchSays(this.launchTitle(pane) ?? "", pane.stopping?.steps ?? []);
+    if (this.waitingForAgent()) return launchSays(this.launchTitle(pane) ?? "", this.agentWait ? agentWaitSteps(this.stepsBefore, this.agentWait) : this.stepsBefore);
+    if (pane.status.kind === "Loading" && (pane.startup || this.keptStartup)) return launchSays(this.launchTitle(pane) ?? "", pane.startup?.steps ?? this.stepsBefore);
+    if (!showsStateView(pane)) return "";
+    const why = failureCause(pane);
+    return launchSays(stateHeadline(pane), pane.startup?.steps ?? [], why ? plainFailure(why) : null);
+  }
+
   /**
-   * The start-up steps (done ones, the running one; steps still to come are
-   * not listed) and, for a failed create or a stopped sandbox, what
+   * The start-up steps (every one of a start, those to come muted; those
+   * reached once it failed) and, for a failed create or a stopped sandbox, what
    * happened with its actions. Centred: with steps, a column as wide as its
    * content (≤ 560 px) with the steps left-aligned in it; without steps, the
    * heading, reason and actions centred on the line. The log opens below
@@ -1148,16 +1173,19 @@ export class NsbPane extends LitElement {
   private renderStartup(pane: Pane) {
     const home = asksHome(pane);
     if (home) return this.renderHomeQuestion(pane, home);
-    const steps = visibleSteps(pane.startup?.steps ?? []);
+    const starts = pane.status.kind === "Loading";
+    const steps = starts ? (pane.startup?.steps ?? []) : visibleSteps(pane.startup?.steps ?? []);
     const log = this.bootLog;
     const stateView = showsStateView(pane);
     const failed = createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed);
-    return html`<div class="loading centred" role="status">
+    return html`<div class="loading centred">
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
-        ${stateView
+        ${starts || steps.length > 0
+          ? this.launchHead(pane, starts ? (this.launchTitle(pane) ?? "") : stateHeadline(pane), failed)
+          : stateView
           ? html`<div class="head ${failed ? "fail" : ""}" role="heading" aria-level="3">${stateHeadline(pane)}</div>`
           : nothing}
-        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => renderStep(s, this.now))}</div>` : nothing}
+        ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
         ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : this.renderStoppedMsg(pane)}
         ${this.renderActions(pane)}
       </div>
@@ -1182,18 +1210,22 @@ export class NsbPane extends LitElement {
    * then "Starting <agent>" with its latest line, and *Show terminal* (once
    * that step shows; an agent ready within 300 ms never shows it).
    */
-  private renderAgentWait(wait: AgentWait) {
-    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show, this.transitionHeading);
+  private renderAgentWait(pane: Pane, wait: AgentWait) {
+    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show, this.startHead(pane));
+  }
+
+  private startHead(pane: Pane) {
+    return this.launchHead(pane, this.launchTitle(pane) ?? "");
   }
 
   /** A list of start-up steps, centred (the start-up view's layout); `showTerminal`: with *Show terminal*. */
-  private renderStepList(steps: StartupStep[], showTerminal: boolean, heading: string | null = null, log = false) {
+  private renderStepList(steps: StartupStep[], showTerminal: boolean, head: unknown, log = false) {
     const bootLog = this.bootLog;
     // A click on the view focuses the pane and its terminal (the agent gets the keys).
-    return html`<div class="loading centred agent-wait" role="status" @click=${() => this.focusFromView()}>
+    return html`<div class="loading centred agent-wait" @click=${() => this.focusFromView()}>
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
-        ${heading ? html`<div class="head" role="heading" aria-level="3">${heading}</div>` : nothing}
-        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => renderStep(s, this.now))}</div>` : nothing}
+        ${head}
+        ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
         ${showTerminal || log
           ? html`<div class="foot">
               ${showTerminal
@@ -1218,9 +1250,12 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
-  /** A stop or restart under way: its heading, its steps as the core reports them, Show log. */
+  /** A stop or restart under way: its heading, its steps as the core reports them (all of a restart, which is a start too), Show log. */
   private renderTransition(pane: Pane) {
-    return this.renderStepList(visibleSteps(pane.stopping?.steps ?? []), false, this.transitionHeading, true);
+    const steps = pane.stopping?.steps ?? [];
+    if (isRestarting(pane.status)) return this.renderStepList(steps, false, this.startHead(pane), true);
+    const heading = this.transitionHeading;
+    return this.renderStepList(visibleSteps(steps), false, heading ? html`<div class="head" role="heading" aria-level="3">${heading}</div>` : nothing, true);
   }
 
   private focusFromView(): void {
@@ -1263,11 +1298,11 @@ export class NsbPane extends LitElement {
     if (this.held) return this.renderSnapshot(pane);
     if (showsPaused(pane, this.row)) return this.renderPaused(pane);
     if (inTransition(pane.status)) return this.renderTransition(pane);
-    if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
+    if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(pane, this.agentWait);
     // Connected, the open not answered yet (an agent pane): the steps it has, as they are.
-    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
+    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false, this.startHead(pane));
     // Attaching after pty_open dropped the start-up list: the list it had, its attach step running.
-    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
+    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false, this.startHead(pane));
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
@@ -1307,6 +1342,7 @@ export class NsbPane extends LitElement {
         </span>
       </div>
       <div class="body">
+        <div class="sr" role="status">${this.says(pane)}</div>
         ${pane.mode === "Headless"
           ? html`<nsb-log-view class=${classMap({ off: this.view !== "agent" })} .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !createFailed(pane) && !this.hidden}></nsb-log-view>`
           : html`<nsb-terminal

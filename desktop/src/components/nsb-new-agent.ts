@@ -17,6 +17,9 @@ import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon, whereIcon } from "./icons";
 import "./nsb-gets";
+import "./nsb-image-check";
+import "./nsb-place-entry-dialog";
+import type { NsbPlaceEntryDialog, PlaceSavedDetail } from "./nsb-place-entry-dialog";
 import type { GetsEvent } from "../gets";
 import "./nsb-launch-library";
 import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
@@ -43,7 +46,7 @@ import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
 import type { PickRow } from "../ipc/bindings/PickRow";
-import { storeImportPreview, storeList } from "../ipc/env";
+import { envFileVars, storeImportPreview, storeList } from "../ipc/env";
 import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import { mcpList } from "../ipc/mcp";
@@ -136,7 +139,7 @@ const PILL_FIELDS: readonly string[] = ["permissions", "home", "size", "time"];
 const NO_TASK = "Say what the agent should do.";
 
 /** The fields of a place that have their own spot in the form; the others follow the time. */
-const KNOWN_FIELDS: readonly string[] = ["branch", "name", "image", "model", "task", "home_volume", "home_name", ...PILL_FIELDS];
+const KNOWN_FIELDS: readonly string[] = ["branch", "name", "image", "model", "task", "home_volume", "home_name", "hours", "minutes", ...PILL_FIELDS];
 
 const TASK_PLACEHOLDER = "Fix the failing tests and explain the cause";
 const PLACEHOLDERS: Readonly<Record<string, string>> = { name: NAME_PLACEHOLDER, image: IMAGE_PLACEHOLDER, branch: BRANCH_PLACEHOLDER, task: TASK_PLACEHOLDER };
@@ -279,6 +282,8 @@ export class NsbNewAgent extends LitElement {
   kept: KeptIn = {};
   /** The image that was typed, kept while an agent is chosen. */
   private image = "";
+  /** The agent that a project's image took the place of. */
+  private agentBefore: string | null = null;
 
   /** What it gets is what the project's last sandbox had. */
   private asBefore = false;
@@ -383,6 +388,13 @@ export class NsbNewAgent extends LitElement {
     try {
       const path = await pickEnvFile("Load .env file");
       if (!path) return;
+      if (this.place) {
+        // Not sent as a file: its lines are in the form like typed ones.
+        const vars = (await envFileVars(path)).map(([name, value]) => ({ name, value }));
+        if (vars.length === 0) this.error = "The .env file has no variables.";
+        else this.setOwn(withPasted(this.own, -1, vars));
+        return;
+      }
       await storeImportPreview(path);
       this.set({ env_file: path });
     } catch (err) {
@@ -1014,12 +1026,14 @@ export class NsbNewAgent extends LitElement {
       case "choice":
         if (PILL_FIELDS.includes(f.id)) {
           return html`${this.lab(f.label, id)}<nsb-segmented pills id=${id} label=${f.label} .options=${f.choices} .value=${live(text)} ?disabled=${this.busy} @change=${set}></nsb-segmented>
-            ${error ? html`<p class="help err">${error}</p>` : help ? html`<p class="help">${help}</p>` : nothing}`;
+            ${error ? html`<p class="help err">${error}</p>` : f.link ? this.renderLinked(help, f.link) : help ? html`<p class="help">${help}</p>` : nothing}`;
         }
-        return html`${this.lab(f.label, id)}<nsb-select id=${id} label=${f.label} .options=${f.choices} .value=${text} help=${help} .error=${error} ?disabled=${this.busy} @change=${set}></nsb-select>`;
+        return html`${this.lab(f.label, id)}<nsb-select id=${id} label=${f.label} .options=${f.choices} .value=${text} help=${f.link ? nothing : help} .error=${error} ?disabled=${this.busy} @change=${set}></nsb-select>
+          ${f.link ? this.renderLinked(help, f.link) : nothing}`;
       case "text":
         // free text: the place checks it and answers with its `problem`.
-        return html`${this.lab(f.label, id)}<nsb-text-field id=${id} mono label=${f.label} placeholder=${PLACEHOLDERS[f.id] ?? nothing} .value=${live(text)} help=${help} .error=${error} ?disabled=${this.busy} @input=${(e: Event) => set(e, true)}></nsb-text-field>`;
+        return html`${this.lab(f.label, id)}<nsb-text-field id=${id} mono label=${f.label} placeholder=${PLACEHOLDERS[f.id] ?? nothing} .value=${live(text)} help=${help} .error=${error} ?disabled=${this.busy} @input=${(e: Event) => set(e, true)}></nsb-text-field>
+          ${f.id === "image" ? html`<nsb-image-check .place=${this.place ?? null} .image=${text}></nsb-image-check>` : nothing}`;
       case "lines":
         // free text: as above, with more lines.
         return html`${this.lab(f.label, id)}<nsb-text-field id=${id} multiline label=${f.label} placeholder=${PLACEHOLDERS[f.id] ?? nothing} .value=${live(text)} help=${help} .error=${error} ?disabled=${this.busy} @input=${(e: Event) => set(e, true)}></nsb-text-field>`;
@@ -1027,6 +1041,22 @@ export class NsbNewAgent extends LitElement {
         return html`${this.lab(f.label, id)}<nsb-switch id=${id} label=${f.label} .checked=${live(value === true)} ?disabled=${this.busy} @change=${(e: Event) => this.placeForm.set(f.id, (e.currentTarget as NsbSwitch).checked)}></nsb-switch>
           ${f.problem ? html`<p class="help err">${f.problem}</p>` : f.help ? html`<p class="help">${f.help}</p>` : nothing}`;
     }
+  }
+
+  /** A time of one's own in a place, as this computer's: hours and minutes beside each other, what is wrong below. */
+  private renderPlaceTime(fields: readonly AddOnField[]) {
+    const parts = fields.filter((f) => f.id === "hours" || f.id === "minutes");
+    if (parts.length === 0) return nothing;
+    const wrong = parts.find((f) => f.problem !== null)?.problem;
+    return html`<div class="time">
+        ${repeat(
+          parts,
+          (f) => f.id,
+          // free text: the place checks the two together and answers with the `problem` below.
+          (f) => html`<nsb-text-field id=${`place-${f.id}`} type="number" min="0" label=${f.label} .value=${live(String(this.placeForm.value(f.id) ?? ""))} ?disabled=${this.busy} @input=${(e: Event) => this.placeForm.set(f.id, eventValue(e), true)}><span slot="suffix">${f.id}</span></nsb-text-field>`
+        )}
+      </div>
+      ${wrong && !this.placeForm.asking ? html`<p class="help err" role="alert">${wrong}</p>` : nothing}`;
   }
 
   private renderPlaceFields(fields: readonly AddOnField[]) {
@@ -1044,22 +1074,47 @@ export class NsbNewAgent extends LitElement {
     const stays = staysText(form?.stays ?? []);
     const fields = form?.fields ?? [];
     const only = (...ids: string[]) => this.renderPlaceFields(ids.flatMap((id) => fields.filter((f) => f.id === id)));
-    const gets = this.placeForm.gets;
-    return html`${this.group("project", "", html`<div class="form">${this.renderProjectPick()}${only("name")}${this.renderRunsOn()}${this.custom ? nothing : this.renderPlaceSources()}${stays ? html`<p class="help stays" role="note">${stays}</p>` : nothing}${only("branch")}</div>`)}
+    const gets = this.placeForm.gets(this.place?.library);
+    return html`${this.group("project", "", html`<div class="form">${this.renderProjectPick()}${only("name")}${this.renderRunsOn()}${this.custom ? html`<p class="help">A custom image gets no Git repositories, skills or other entries of ${this.place?.name}.</p>` : this.renderPlaceSources()}${stays ? html`<p class="help stays" role="note">${stays}</p>` : nothing}${only("branch")}</div>`)}
     ${this.group("place", "", html`<div class="form">
         <label>Agent</label>${this.renderAgents()}
-        ${form ? html`${only("image", "model")}${this.renderPlaceRun(fields)}${only("home", "home_volume", "home_name")}${this.renderPlaceVolumes()}${only("size", "time")}${this.renderPlaceFields(fields.filter((f) => !KNOWN_FIELDS.includes(f.id)))}` : this.placeForm.asking || this.checking ? html`<p class="help">Checking…</p>` : nothing}
+        ${form ? html`${only("image", "model")}${this.renderPlaceRun(fields)}${only("home", "home_volume", "home_name")}${this.renderPlaceVolumes()}${only("size", "time")}${this.renderPlaceTime(fields)}${this.renderPlaceFields(fields.filter((f) => !KNOWN_FIELDS.includes(f.id)))}` : this.placeForm.asking || this.checking ? html`<p class="help">Checking…</p>` : nothing}
       </div>`)}
     ${gets.length > 0
-      ? this.group("gets", "What it gets", html`<nsb-gets .groups=${gets} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.placeForm.pick(e.detail)}></nsb-gets>`)
+      ? this.group(
+          "gets",
+          "What it gets",
+          html`<nsb-gets .groups=${gets} ?disabled=${this.busy} @nsb-gets=${this.onPlaceGets}></nsb-gets>
+            <nsb-place-entry-dialog
+              @change=${(e: Event) => e.stopPropagation()}
+              @input=${(e: Event) => e.stopPropagation()}
+              @nsb-place-saved=${(e: CustomEvent<PlaceSavedDetail>) => this.placeForm.made(e.detail.ids)}
+            ></nsb-place-entry-dialog>`
+        )
       : nothing}
     ${this.placeForm.takesVariables ? this.renderOwn() : nothing}
     ${this.group("notes", "", html`${form?.notes.map((n) => html`<p class="help">${n}</p>`)}<p class="help">This computer's secrets, sign-ins, skills and MCP servers are not sent there.</p>`)}`;
   }
 
+  private readonly onPlaceGets = (e: CustomEvent<GetsEvent>): void => {
+    const done = e.detail;
+    const { place } = this;
+    if (place && (done.do === "new" || done.do === "upload")) {
+      return this.renderRoot.querySelector<NsbPlaceEntryDialog>("nsb-place-entry-dialog")!.openFor(place, done.kind, this.project?.away?.project ?? "");
+    }
+    this.placeForm.pick(done);
+  };
+
+  /** What it costs: the amount that it starts with stands out. */
+  private renderCost() {
+    const { cost } = this.placeForm.form ?? {};
+    const amount = /^\S*\d\S*( [A-Z]{3}\b)?/.exec(cost ?? "")?.[0] ?? "";
+    return cost ? html`<small><b>${amount}</b>${cost.slice(amount.length)}</small>` : html`<small></small>`;
+  }
+
   private renderPlaceVolumes() {
     const { volumes, extrasProblem } = this.placeForm;
-    if (volumes === null) return nothing;
+    if (volumes === null || volumes.length === 0) return nothing;
     return html`<nsb-launch-volumes
       .volumes=${volumes}
       .extras=${this.placeExtras}
@@ -1090,6 +1145,12 @@ export class NsbNewAgent extends LitElement {
     this.placeForm.again();
   };
 
+  /** A field's line with a page of the place that says more. */
+  private renderLinked(help: string, link: AddOnLink) {
+    const open = () => addonChoose(link.item).catch((err: unknown) => (this.error = errorText(err)));
+    return html`<p class="help">${help} <button class="more" @click=${() => void open()}>${link.label}</button></p>`;
+  }
+
   /** Pages of the place's web app that help with what is wrong. */
   private renderPlaceLinks() {
     const { links } = this.placeForm;
@@ -1113,7 +1174,7 @@ export class NsbNewAgent extends LitElement {
       ${this.renderPlaceLinks()}
       ${this.busy ? html`<div class="doing" role="status">${this.placeForm.progress || "Launching…"} You can close this: it goes on.</div>` : nothing}
       <footer>
-        ${bad || said ? html`<small class="err" role="status">${bad || said}</small>` : html`<small>${this.placeForm.form?.cost ?? nothing}</small>`}
+        ${bad || said ? html`<small class="err" role="status">${bad || said}</small>` : this.renderCost()}
         <button class="btn" @click=${() => this.close()}>${this.busy ? "Close" : "Cancel"}</button>
         <button class="btn primary" ?disabled=${off} title=${this.placeStop() ?? nothing} @click=${() => void this.createIn(place)}>${this.launchLabel(this.placeForm.form?.copies === true)}</button>
       </footer>`;
@@ -1223,9 +1284,21 @@ export class NsbNewAgent extends LitElement {
     void this.loadSetup();
   }
 
-  /** The agent that a project in a place was given there. */
+  /** The agent or the image that the project was given; without one, the agent from before its image. */
   private takeAgent(): void {
-    const agent = this.project?.away?.agent;
+    const { away, image } = this.project ?? {};
+    const agent = away ? away.agent : image ? CUSTOM : null;
+    const before = this.agentBefore;
+    if (agent === CUSTOM) {
+      if (!this.custom) this.agentBefore = this.req.agent;
+      // (A place fills in the image of its project itself.)
+      if (!away) this.image = image ?? "";
+      this.req = { ...this.req, image: this.image };
+      this.chooseAgent(CUSTOM);
+      return;
+    }
+    this.agentBefore = null;
+    if (!agent && before !== null && this.custom) return this.chooseAgent(before);
     if (agent && agent !== this.req.agent && this.catalog.some((a) => a.name === agent)) this.chooseAgent(agent);
   }
 
@@ -1613,7 +1686,7 @@ export class NsbNewAgent extends LitElement {
         )}
         <div class="acts">
           <nsb-button class="another" size="sm" ?disabled=${this.busy} @click=${() => (this.own = [...own, { name: "", value: "" }])}>Add another</nsb-button>
-          ${this.place ? nothing : html`<nsb-button class="env-file" size="sm" ?disabled=${this.busy} @click=${() => void this.loadEnvFile()}>Load .env file</nsb-button>`}
+          <nsb-button class="env-file" size="sm" ?disabled=${this.busy} @click=${() => void this.loadEnvFile()}>Load .env file</nsb-button>
         </div>
         ${this.req.env_file && !this.place
           ? html`<p class="help file"><span>Read each time it is made: <code>${this.req.env_file}</code></span><nsb-button variant="text" size="sm" label="Remove the .env file" @click=${() => this.set({ env_file: null })}>Remove</nsb-button></p>`

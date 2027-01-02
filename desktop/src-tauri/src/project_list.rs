@@ -44,6 +44,9 @@ pub struct Own {
     /// The known folders that it stands for ([`list_projects`]).
     #[serde(default)]
     pub known: Vec<String>,
+    /// The image that its launches start with, instead of one of the agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// Unix epoch ms of its last launch.
     #[serde(default)]
     pub last_used_ms: u64,
@@ -83,6 +86,10 @@ pub struct ProjectEntry {
     pub name: String,
     pub folders: Vec<ProjectFolder>,
     pub repositories: Vec<ProjectRepository>,
+    /// The image that its launches start with, instead of one of the agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image: Option<String>,
     /// Unix epoch ms (0 = unknown).
     #[ts(type = "number")]
     pub last_used_ms: u64,
@@ -230,6 +237,7 @@ fn of_known(home: &Path, path: &str, last_used_ms: u64) -> Own {
         folders: if copied { vec![] } else { vec![path.into()] },
         repositories,
         known: vec![path.to_string()],
+        image: None,
         last_used_ms,
     }
 }
@@ -268,6 +276,7 @@ fn entry(own: Own, copies: &[(String, PathBuf)], moves: &Moves, branches: bool) 
         moved: moves.get(&own.id),
         id: own.id,
         name: own.name,
+        image: own.image,
         last_used_ms: own.last_used_ms,
     }
 }
@@ -298,6 +307,9 @@ pub struct ProjectForm {
     pub name: String,
     pub folders: Vec<String>,
     pub repositories: Vec<String>,
+    /// See [`ProjectEntry::image`].
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 /// The real path of `folder`, as the lists have it.
@@ -391,6 +403,10 @@ pub fn save(home: &Path, stores: &ProjectStores, form: &ProjectForm) -> Result<S
         folders: check_folders(&form.folders, &before.folders)?,
         repositories: check_repositories(&form.repositories, &before.repositories)?,
         known: before.known.clone(),
+        image: match form.image.as_deref().map(crate::addon_images::image_name) {
+            Some(Err(why)) => return Err(conflict(format!("Image: {why}"))),
+            image => image.and_then(Result::ok).map(String::from),
+        },
         last_used_ms: match had {
             Some(p) => p.last_used_ms,
             None => crate::commands::projects_cmd::now_ms(),

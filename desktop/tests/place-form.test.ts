@@ -102,12 +102,12 @@ describe("PlaceForm", () => {
     const form = new PlaceForm(() => {});
     form.follow({ ...wanted, project: "p" });
     await settled(form);
-    expect(form.gets.map((g) => [g.kind, g.can.choose, g.off])).toEqual([["skills", true, undefined], ["mcp", false, "Not here"]]);
+    expect(form.gets().map((g) => [g.kind, g.can.choose, g.off])).toEqual([["skills", true, undefined], ["mcp", false, "Not here"]]);
     form.pick({ do: "use", kind: "skills", ids: ["a", "b"] });
     await settled(form);
     form.pick({ do: "leave", kind: "skills", id: "a" });
     await settled(form);
-    expect(form.gets[0].entries.map((e) => e.on)).toEqual([false, true, false]);
+    expect(form.gets()[0].entries.map((e) => e.on)).toEqual([false, true, false]);
     form.follow({ ...wanted, project: "q" });
     await settled(form);
     expect(asked).toEqual([{}, { b: true, c: false }, { a: false, b: true, c: false }, {}]);

@@ -31,6 +31,9 @@ import "./nsb-file-picker";
 import type { FilesDetail } from "./nsb-file-picker";
 import { settingsStyles } from "./settings.styles";
 
+/** Detail of `nsb-place-saved`: the entries that are saved now, where that is certain. */
+export type PlaceSavedDetail = { ids: string[] };
+
 /** How often the page is asked for its answer. */
 const POLL = 2000;
 
@@ -41,7 +44,7 @@ const TRANSPORTS = [
 ];
 
 type Step = "closed" | "reading" | "form" | "copy" | "waiting" | "answered";
-type TextField = "name" | "description" | "instructions" | "command" | "url" | "variable" | "value";
+type TextField = "name" | "description" | "instructions" | "command" | "url" | "variable" | "username" | "value";
 
 interface FieldOptions {
   label: string;
@@ -58,7 +61,7 @@ interface FieldOptions {
  * place saves nothing before the person says yes on its own page in the
  * browser: the dialog waits for that, and says what became of each entry.
  *
- * Fires `nsb-place-saved` when the place's entries may have changed.
+ * Fires `nsb-place-saved` (detail: {@link PlaceSavedDetail}) when the place's entries may have changed.
  */
 export class NsbPlaceEntryDialog extends LitElement {
   static properties = {
@@ -69,6 +72,7 @@ export class NsbPlaceEntryDialog extends LitElement {
     form: { state: true },
     files: { state: true },
     project: { state: true },
+    launch: { state: true },
     locals: { state: true },
     ticked: { state: true },
     busy: { state: true },
@@ -87,6 +91,8 @@ export class NsbPlaceEntryDialog extends LitElement {
   files: ChosenFile[] = [];
   /** The project that gets a new entry; `""`: none yet. */
   project = "";
+  /** The entry is made for a sandbox that is about to start: in this project, `""` in none. */
+  launch: string | null = null;
   /** What this computer has; `null`: not read yet. */
   locals: LocalEntry[] | null = null;
   ticked: string[] = [];
@@ -170,6 +176,24 @@ export class NsbPlaceEntryDialog extends LitElement {
     this.close();
   }
 
+  /** Open on a new entry for a sandbox that is about to start in `project` of `place`. */
+  openFor(place: AddOnPlace, kind: PlaceKind, project: string): void {
+    this.place = place;
+    this.kind = kind;
+    void this.openEntry(null);
+    this.launch = project;
+  }
+
+  /** A sandbox that is started here gets a secret only through its project, so it is given to that. */
+  private toSecret(secret: boolean): void {
+    const kind = secret ? "secrets" : "variables";
+    if (kind === this.kind) return;
+    const { name, variable } = this.form;
+    this.kind = kind;
+    this.form = { ...newEntry(kind), name, variable };
+    this.project = secret ? (this.launch ?? "") : "";
+  }
+
   /** Open on `entry` as the place has it now, or on a new one. */
   async openEntry(entry: PlaceEntry | null): Promise<void> {
     const turn = this.begin();
@@ -184,7 +208,7 @@ export class NsbPlaceEntryDialog extends LitElement {
       const sheet = await placeLibraryEntry(this.of(), entry.id);
       if (turn !== this.turn) return;
       this.was = { id: entry.id, revision: sheet.revision, name: sheet.entry.name ?? entry.name };
-      this.form = this.kind === "secrets" ? { ...sheet.entry, value: "" } : sheet.entry;
+      this.form = this.kind === "secrets" || this.kind === "registries" ? { ...sheet.entry, value: "" } : sheet.entry;
       this.step = "form";
     } catch (err) {
       if (turn === this.turn) this.error = errorText(err);
@@ -207,6 +231,7 @@ export class NsbPlaceEntryDialog extends LitElement {
     this.close();
     this.was = null;
     this.project = "";
+    this.launch = null;
     this.files = [];
     this.locals = null;
     this.ticked = [];
@@ -241,8 +266,8 @@ export class NsbPlaceEntryDialog extends LitElement {
     return { place: this.place.id, kind: this.kind };
   }
 
-  private saved(): void {
-    this.dispatchEvent(new CustomEvent("nsb-place-saved"));
+  private saved(ids: string[] = []): void {
+    this.dispatchEvent(new CustomEvent<PlaceSavedDetail>("nsb-place-saved", { detail: { ids } }));
   }
 
   private patch(p: Partial<PlaceEntryForm>): void {
@@ -336,7 +361,7 @@ export class NsbPlaceEntryDialog extends LitElement {
   }
 
   private answered(results: PlaceResult[], names: Map<string, string>): void {
-    this.saved();
+    this.saved(results.filter((r) => r.state === "done").map((r) => r.id));
     if (results.length > 0 && results.every((r) => r.state === "done")) {
       const { noun } = PLACE_KINDS[this.kind];
       const what = results.length === 1 ? (names.get(results[0].id) ?? "") : count(results.length, noun);
@@ -427,7 +452,10 @@ export class NsbPlaceEntryDialog extends LitElement {
 
   private renderProject() {
     const projects = this.place.projects ?? [];
-    if (projects.length === 0) return nothing;
+    if (projects.length === 0 || this.kind === "registries") return nothing;
+    if (this.launch !== null && this.kind === "secrets") {
+      return html`<p class="note">It is given to the project ${projects.find((p) => p.id === this.project)?.name ?? ""}: a sandbox that starts from this computer gets a secret only through its project.</p>`;
+    }
     return html`<nsb-row label="Give to project" help="You can change this in the project later">
       <nsb-select
         label="Give to project"
@@ -435,6 +463,18 @@ export class NsbPlaceEntryDialog extends LitElement {
         .value=${this.project}
         @change=${(e: CustomEvent<ValueDetail>) => (this.project = e.detail.value)}
       ></nsb-select>
+    </nsb-row>`;
+  }
+
+  /** A variable or a secret, for a sandbox that is about to start. */
+  private renderSecrecy() {
+    if (this.launch === null || !this.place.library?.includes("secrets")) return nothing;
+    const options = [
+      { value: "variables", label: "Variable" },
+      { value: "secrets", label: "Secret", disabled: this.launch === "" }
+    ];
+    return html`<nsb-row label="Kind" help=${this.launch === "" ? "A secret needs a project: choose one for the sandbox first" : "A secret's value is never shown again"}>
+      <nsb-segmented label="Kind" .options=${options} .value=${this.kind} @change=${(e: CustomEvent<ValueDetail>) => this.toSecret(e.detail.value === "secrets")}></nsb-segmented>
     </nsb-row>`;
   }
 
@@ -451,10 +491,14 @@ export class NsbPlaceEntryDialog extends LitElement {
       case "mcp":
         return html`${name} ${this.field("description", { label: "Description", help: "Optional" })} ${this.renderServer()} ${project}`;
       case "variables":
-        return html`${name} ${variable()} ${this.field("value", { label: "Value", help: "Plain text, shown in the list", rules: RULES.envValue, mono: true })} ${project}`;
+        return html`${this.renderSecrecy()} ${name} ${variable()} ${this.field("value", { label: "Value", help: "Plain text, shown in the list", rules: RULES.envValue, mono: true })} ${project}`;
       case "secrets":
-        return html`${name} ${variable()}
+        return html`${this.renderSecrecy()} ${name} ${variable()}
         ${this.field("value", { label: "Value", help: isNew ? "Never shown again" : "Never shown; leave blank to keep it", placeholder: isNew ? "Value" : "Unchanged", rules: RULES.secretValue, mono: true, type: "password" })} ${project}`;
+      case "registries":
+        return html`${isNew ? this.field("name", { label: "Registry", help: "The first part of an image's name", placeholder: "ghcr.io", rules: RULES.registry, mono: true }) : nothing}
+        ${this.field("username", { label: "User name", help: "The registry's own; for ghcr.io your GitHub name", rules: RULES.registryUser })}
+        ${this.field("value", { label: "Password", help: isNew ? "Or an access token; never shown again" : "Never shown; leave blank to keep it", placeholder: isNew ? "Password or token" : "Unchanged", rules: RULES.secretValue, mono: true, type: "password" })}`;
       case "artifacts":
         return html`<nsb-file-picker .files=${this.files} ?busy=${this.busy} hint=${isNew ? "" : "Leave this empty to keep the file and change only its name."} @change=${(e: CustomEvent<FilesDetail>) => this.chose(e.detail)}></nsb-file-picker>
           ${name} ${project}`;
@@ -506,6 +550,13 @@ export class NsbPlaceEntryDialog extends LitElement {
     return this.was ? `Edit ${this.was.name}` : `Add ${noun[0]} to ${this.place.name}`;
   }
 
+  /** Whom an entry reaches that is made while a sandbox is set up: more than only that one. */
+  private reach(): string {
+    if (this.launch === null) return "";
+    if (this.kind === "artifacts") return " The file stays in the library there, also for later sandboxes. This sandbox gets it too.";
+    return this.kind === "secrets" ? " All sandboxes of the project can get this secret." : "";
+  }
+
   private about(): string {
     switch (this.step) {
       case "waiting":
@@ -515,7 +566,7 @@ export class NsbPlaceEntryDialog extends LitElement {
       case "answered":
         return "";
       default:
-        return `Saved in ${this.place.name} once you confirm it in your browser.`;
+        return `Saved in ${this.place.name} once you confirm it in your browser.${this.reach()}`;
     }
   }
 

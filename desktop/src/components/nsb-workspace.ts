@@ -63,7 +63,7 @@ import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
-import { conversationQuestion, placeRows, removeQuestion, restartQuestion, stopQuestion, type PlaceActDetail, type PlaceChange, type PlaceConversationDetail, type PlaceDiffDetail, type PlaceOpenDetail, type PlaceRow, type PlaceView } from "../places";
+import { actFailed, conversationQuestion, placeRows, removeQuestion, restartQuestion, stopQuestion, type PlaceActDetail, type PlaceChange, type PlaceConversationDetail, type PlaceDiffDetail, type PlaceOpenDetail, type PlaceRow, type PlaceView } from "../places";
 import type { NsbPlacePane, PlacePaneAction } from "./nsb-place-pane";
 import "./nsb-place-pane";
 import "./nsb-place-panel";
@@ -517,7 +517,7 @@ export class NsbWorkspace extends LitElement {
     try {
       await addonAct(place.id, box.id, act);
     } catch (err) {
-      this.report(act === "extend" ? `Could not add time to ${box.name}` : act === "page" ? `Could not open the page of ${box.name}` : `Could not ${act} ${box.name}`, err);
+      this.report(actFailed(act, box.name), err);
     } finally {
       const { [key]: _done, ...rest } = this.placeBusy;
       this.placeBusy = rest;

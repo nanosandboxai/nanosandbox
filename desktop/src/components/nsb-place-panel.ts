@@ -320,7 +320,7 @@ export class NsbPlacePanel extends LitElement {
   // ── render ──────────────────────────────────────────────────────────────
 
   private renderHead(row: PlaceRow) {
-    const { place, box } = row;
+    const { box } = row;
     const state = placeState(row);
     const actions: PanelAction[] = ACTIONS.filter(({ act }) => box.can.includes(act)).map(({ act, label, icon }) => ({
       value: act,
@@ -349,8 +349,7 @@ export class NsbPlacePanel extends LitElement {
       actions,
       menu,
       run: (value) => this.run(value),
-      where: html`${box.project ? html`<span class="proj">${box.project}</span><span aria-hidden="true">·</span>` : nothing}
-        <nsb-chip title="Runs in ${place.name}">${place.name}</nsb-chip>
+      where: html`${box.project ? html`<span class="proj">${box.project}</span>` : nothing}
         ${box.branch ? html`<nsb-chip tone="info" title=${box.branch}>⎇ ${box.branch}</nsb-chip>` : nothing}
         ${state.text === "running" ? nothing : html`<span class="up">${state.text}</span>`}`,
       meters: this.renderMeters()

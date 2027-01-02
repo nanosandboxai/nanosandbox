@@ -301,6 +301,13 @@ pub async fn store_import_preview(
     .await
 }
 
+/// The variables of the `.env` file that the person chose for a launch form which takes them
+/// like typed ones. A line that can't be read is an error, which names no value.
+#[tauri::command]
+pub async fn env_file_vars(path: String) -> Result<Vec<(String, String)>, ApiError> {
+    blocking(move || env_vars::file_vars(&PathBuf::from(path))).await
+}
+
 /// Import the chosen rows of the `.env` file at `path`, each into the
 /// store it names (the file is read again here, so no value crosses IPC).
 #[tauri::command]

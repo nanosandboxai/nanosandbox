@@ -179,8 +179,8 @@ describe("start-up helpers", () => {
 describe("pane start-up steps", () => {
   it("renders_each_step_with_its_state_time_and_detail", async () => {
     const el = await mount(pane());
-    // Step by step: the steps done and the one running; those to come are not listed.
-    expect(rows(el).map((r) => r.querySelector("span")?.textContent)).toEqual(["Cloning project", "Preparing sandbox", "Checking resources", "Image"]);
+    // Every step, in the core's order: those to come too.
+    expect(rows(el).map((r) => r.querySelector("span")?.textContent)).toEqual(pulling().map((s) => s.label));
     // Done: a check and its time; running: the kit spinner, ticking time,
     // the detail and a determinate bar; pending: a ring, no time.
     const clone = row(el, "clone");
@@ -194,13 +194,43 @@ describe("pane start-up steps", () => {
     expect(image?.querySelector(".det")?.textContent).toBe("pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB");
     const bar = image?.querySelector<HTMLElement & { value?: number }>("nsb-progress.bar");
     expect(bar?.value).toBe(37.5);
-    expect(row(el, "network")).toBeNull();
+    const network = row(el, "network");
+    expect(network?.className.trim()).toBe("st next");
+    expect(network?.querySelector(".t")?.textContent).toBe("");
+    expect(network?.querySelector(".sr")?.textContent).toBe("to come");
     // The running step's time ticks.
     el.now = NOW + 1_000;
     await el.updateComplete;
     expect(row(el, "image")?.querySelector(".t")?.textContent).toBe("3.4 s");
     // No glyph characters as icons.
     expect(el.shadowRoot?.querySelector(".startup")?.textContent).not.toMatch(/[✓○●⟳…]/u);
+  });
+
+  it("shows_whose_start_it_is_over_the_steps", async () => {
+    const el = await mount(pane());
+    const top = el.shadowRoot?.querySelector(".startup > .top");
+    expect(top?.querySelector("nsb-agent-icon")?.agent).toBe("goose");
+    expect(top?.querySelector('[role="heading"]')?.textContent).toBe("Starting Goose");
+    expect(top?.querySelector(".who")?.textContent).toBe(pane().sandbox);
+    // A shell has no agent: the plain robot.
+    el.pane = pane({ agent: null });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-agent-icon")?.agent).toBeNull();
+    expect(el.shadowRoot?.querySelector(".top .head")?.textContent).toBe("Starting sandbox");
+  });
+
+  it("a_screen_reader_hears_the_step_and_not_its_time", async () => {
+    const el = await mount(pane());
+    const said = () => [...(el.shadowRoot?.querySelectorAll('[role="status"]') ?? [])].map((s) => s.textContent);
+    expect(said()).toEqual(["Starting Goose. Image"]);
+    el.now = NOW + 60_000;
+    await el.updateComplete;
+    expect(said()).toEqual(["Starting Goose. Image"]);
+    const steps = pulling();
+    steps[3] = { ...steps[3], state: "failed", elapsed_ms: 2_900 };
+    el.pane = pane({ status: { kind: "Error", msg: "image pull failed" }, startup: { steps } });
+    await el.updateComplete;
+    expect(said()[0]).toMatch(/^Could not start\. Image failed\. .*image pull failed/i);
   });
 
   it("show_log_expands_the_boot_log", async () => {
@@ -247,6 +277,8 @@ describe("pane start-up steps", () => {
     expect(image?.querySelector("nsb-progress")).toBeNull();
     expect(image?.querySelector("svg.i")).not.toBeNull();
     expect(image?.querySelector(".t")?.textContent).toBe("2.9 s");
+    // The steps after it never come.
+    expect(rows(el)).toHaveLength(4);
     expect(el.shadowRoot?.querySelector(".startup .msg")?.textContent).toContain("image pull failed");
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".bootlog")?.textContent).toContain("Pulling image"));
     expect(ipc.bootLogs).toEqual([7]);
@@ -557,12 +589,12 @@ describe("a stopped sandbox", () => {
     expect(ipc.starts).toEqual([]);
   });
 
-  it("start_runs_the_start_and_the_steps_appear_as_they_run", async () => {
+  it("start_runs_the_start_and_shows_its_steps", async () => {
     ipc.starts = [];
     const el = await mount(stopped());
     button(el, "Start")?.click();
     await vi.waitFor(() => expect(ipc.starts).toEqual([7]));
-    // The core answers with the start's steps: only the first one is listed.
+    // The core answers with the start's steps, the first one running.
     const steps = [
       step("admission", "Checking resources", { state: "active", started_ms: NOW }),
       step("image", "Image"),
@@ -571,13 +603,14 @@ describe("a stopped sandbox", () => {
     ];
     el.pane = pane({ status: { kind: "Loading", step: "Checking resources" }, startup: { steps } });
     await el.updateComplete;
-    expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission"]);
-    expect(el.shadowRoot?.querySelector(".startup .head")).toBeNull();
+    expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission", "image", "guest", "attach"]);
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent).toBe("Starting Goose");
     steps[0] = { ...steps[0], state: "done", elapsed_ms: 100 };
     steps[1] = { ...steps[1], state: "active", started_ms: NOW };
     el.pane = pane({ status: { kind: "Loading", step: "Image" }, startup: { steps: [...steps] } });
     await el.updateComplete;
-    expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission", "image"]);
+    expect(rows(el).map((r) => r.getAttribute("data-step"))).toHaveLength(4);
+    expect(rows(el).findIndex((r) => r.classList.contains("now"))).toBe(1);
   });
 
   // Start continues the agent's last conversation; its menu starts a new one or opens Conversations.

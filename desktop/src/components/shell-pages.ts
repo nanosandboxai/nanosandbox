@@ -15,6 +15,7 @@ import "./nsb-artifacts";
 import "./nsb-images";
 import "./nsb-secrets";
 import "./nsb-environment";
+import "./nsb-identities";
 import "./nsb-skills";
 import "./nsb-mcp";
 import "./nsb-library";
@@ -79,13 +80,15 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
     case "projects":
       return html`<nsb-projects .projects=${ctx.projects} .error=${ctx.projectsError} .sandboxes=${ctx.sandboxes} .places=${ctx.places}></nsb-projects>`;
     case "images":
-      return html`<nsb-images .capabilities=${ctx.capabilities}></nsb-images>`;
+      return html`<nsb-images .capabilities=${ctx.capabilities} .places=${ctx.places}></nsb-images>`;
     case "volumes":
       return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
     case "artifacts":
       return library("artifacts", ctx, html`<nsb-artifacts .sandboxes=${ctx.sandboxes}></nsb-artifacts>`);
     case "secrets":
       return library("secrets", ctx, html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`);
+    case "identities":
+      return html`<nsb-identities .places=${ctx.places}></nsb-identities>`;
     case "environment":
       return library("variables", ctx, html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`);
     case "skills":

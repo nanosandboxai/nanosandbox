@@ -15,6 +15,10 @@ id: string, name: string, repositories: Array<PlaceProjectRepository>,
  */
 agent: string | null, 
 /**
+ * With the agent `custom`: the image, which the person confirms on the place's own page.
+ */
+image: string | null, 
+/**
  * The values of the place's own fields.
  */
 values: { [key in string]: AddOnValue }, 

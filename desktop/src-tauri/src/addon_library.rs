@@ -1,5 +1,5 @@
 //! The library of an add-on's place ([`crate::addon_run`]): its skills, MCP servers, variables,
-//! secrets and artifacts beside those of this computer. The place asks the person itself before
+//! secrets, artifacts and registry logins beside those of this computer. The place asks the person itself before
 //! anything is saved there, on a page of its own; only a deletion is asked here.
 //!
 //! An entry of this computer goes there only when the person copies it.
@@ -19,7 +19,7 @@ use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::SecretStore;
 use crate::mcp_store::{McpAuth, McpItem, McpTransportSetting};
 use crate::settings_store::SettingsStore;
-use crate::{artifact_store, entry_store, mcp_store, skill_store};
+use crate::{artifact_store, entry_store, mcp_store, registry_logins, skill_store};
 
 const MAX_ENTRIES: usize = 1000;
 /// How many changes one page asks for.
@@ -37,6 +37,8 @@ pub enum PlaceKind {
     Variables,
     Secrets,
     Artifacts,
+    /// The logins for private image registries.
+    Registries,
 }
 
 /// Whether the place is signed in to an MCP server for the person.
@@ -104,7 +106,10 @@ pub struct PlaceEntryForm {
     pub url: Option<String>,
     pub headers: Option<Vec<PlaceValue>>,
     pub variable: Option<String>,
-    /// Of a variable or a secret. A place never says that of a secret.
+    /// The user name of a registry's login, whose `name` is the registry.
+    pub username: Option<String>,
+    /// Of a variable or a secret, or a registry's password. A place never says that of a secret
+    /// or a registry.
     pub value: Option<String>,
     /// An artifact's file on this computer.
     pub file: Option<String>,
@@ -212,7 +217,7 @@ impl PlaceLibrary {
         line["kind"] = json!(self.kind);
         let offered = |v: &crate::addon_run::AddOnView| v.has_library(&self.place, self.kind);
         match opens {
-            true => runner.ask_page(offered, line, SAVE),
+            true => runner.ask_page(offered, line, SAVE, &|_| {}),
             false => runner.ask(offered, line, ANSWER, &|_| {}),
         }
     }
@@ -238,7 +243,7 @@ impl PlaceLibrary {
     pub fn entry(&self, runner: &Runner, id: &str) -> Result<PlaceEntrySheet, Fault> {
         let raw = self.ask(runner, "library_entry", json!({ "entry": id }), false)?;
         let mut sheet: PlaceEntrySheet = serde_json::from_value(raw).map_err(|_| Fault::Silent)?;
-        if self.kind == PlaceKind::Secrets {
+        if matches!(self.kind, PlaceKind::Secrets | PlaceKind::Registries) {
             sheet.entry.value = None;
         }
         Ok(sheet)
@@ -400,6 +405,17 @@ impl Here<'_> {
                     name: Some(e.name),
                     variable: Some(e.variable),
                     value: Some(value),
+                    ..none
+                }
+            }
+            PlaceKind::Registries => {
+                let all =
+                    nanosb_registry_logins::load(self.home).map_err(registry_logins::failed)?;
+                let (username, password) = all.get(id).ok_or_else(gone)?;
+                PlaceEntryForm {
+                    name: Some(id.into()),
+                    username: Some(username.into()),
+                    value: Some(password.into()),
                     ..none
                 }
             }

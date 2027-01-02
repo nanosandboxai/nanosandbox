@@ -44,7 +44,7 @@ export function placeLine({ box }: PlaceRow, now: number): string {
   return [ends, box.note].filter(Boolean).join(" · ");
 }
 
-type PlaceIcon = "play" | "stop" | "x" | "term" | "pause" | "plus" | "lines" | "folder" | "diff" | "open" | "reset" | "chat" | "file";
+type PlaceIcon = "lock" | "play" | "stop" | "x" | "term" | "pause" | "plus" | "lines" | "folder" | "diff" | "open" | "reset" | "chat" | "file";
 
 export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: PlaceIcon }> = {
   start: { label: "Start", doing: "Starting", icon: "play" },
@@ -66,8 +66,15 @@ export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: P
   gets: { label: "Show what is given to", doing: "Reading what is given to", icon: "file" },
   usage: { label: "Show the usage of", doing: "Reading the usage of", icon: "lines" },
   pull_request: { label: "Create a pull request of", doing: "Creating a pull request of", icon: "diff" },
+  allow: { label: "Allow access to", doing: "Asking for access to", icon: "lock" },
   page: { label: "Open on the web:", doing: "Opening on the web:", icon: "open" }
 };
+
+/** The title of the message when `act` with `name` failed. */
+export function actFailed(act: AddOnAct, name: string): string {
+  if (act === "extend") return `Could not add time to ${name}`;
+  return act === "page" || act === "allow" ? `Could not open the page of ${name}` : `Could not ${act} ${name}`;
+}
 
 /** What a Workspace pane shows of a sandbox in a place. */
 export type PlaceView = "agent" | "shell" | "files" | "logs";
@@ -84,7 +91,7 @@ export function viewOf(act: AddOnAct): PlaceView | null {
   return PLACE_VIEWS.find((v) => v.act === act)?.value ?? null;
 }
 
-const ROW_ACTS: readonly AddOnAct[] = ["pause", "resume", "start", "stop", "remove"];
+const ROW_ACTS: readonly AddOnAct[] = ["allow", "pause", "resume", "start", "stop", "remove"];
 
 /** The buttons of its row in the list: one that opens it, and what is done with it. The rest is in the Workspace. */
 export function rowActs({ box }: PlaceRow): AddOnAct[] {

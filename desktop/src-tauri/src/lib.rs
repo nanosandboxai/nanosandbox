@@ -7,6 +7,8 @@ pub mod acting;
 pub mod activity;
 pub mod addon;
 pub mod addon_form;
+pub mod addon_identities;
+pub mod addon_images;
 pub mod addon_library;
 pub mod addon_look;
 pub mod addon_place_project;
@@ -419,6 +421,7 @@ pub fn run() {
             commands::env::store_save,
             commands::env::store_delete,
             commands::env::store_import_preview,
+            commands::env::env_file_vars,
             commands::env::store_import_apply,
             commands::env::sandbox_env_get,
             commands::env::sandbox_picks_set,
@@ -444,6 +447,10 @@ pub fn run() {
             commands::addon::place_library_delete,
             commands::addon::place_library_sign_in,
             commands::addon::place_library_sign_out,
+            commands::addon::place_image_check,
+            commands::addon::place_identities,
+            commands::addon::place_identity_off,
+            commands::addon::place_identity_page,
             commands::project::project_add,
             commands::project::project_save,
             commands::project::project_gets,

@@ -363,3 +363,154 @@ test("a_project_of_a_place_says_what_its_new_sandboxes_get", async ({ page }) =>
   await expect(edit.getByRole("textbox", { name: "Name" })).toHaveCount(0);
   expect((await made(page)).at(-1)?.picks).toEqual({ sentry: true });
 });
+
+test("a_custom_image_is_checked_and_confirmed_on_the_places_page", async ({ page }) => {
+  await app(page, view({ images: true }));
+  await openProjects(page);
+  await page.locator("nsb-projects").getByRole("button", { name: "New project" }).click();
+  const dialog = page.locator("nsb-project-dialog");
+  await dialog.getByRole("radio", { name: "Acme Lab" }).click();
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Tools");
+  await dialog.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: "Custom image" }).click();
+  await expect(dialog).not.toContainText("Git repositories (optional)");
+  await expect(dialog).toContainText("get no Git repositories, skills or other entries of Acme Lab");
+  const create = dialog.getByRole("button", { name: "Create project" });
+  await expect(create).toBeDisabled();
+  const image = dialog.getByRole("textbox", { name: "Image" });
+  await image.fill("ghcr.io/acme/refused:1");
+  await expect(dialog.locator("nsb-image-check")).toContainText("Needs a login.");
+  await expect(dialog.locator("nsb-image-check")).toContainText("under Images, Registries");
+  await capture(page, "place-projects-image-app");
+  await create.click();
+  await expect(dialog.getByRole("alert")).toContainText("saved, but not its image");
+  await image.fill("ghcr.io/acme/good:1");
+  await expect(dialog.locator("nsb-image-check")).toContainText("Acme Lab can use this image.");
+  await create.click();
+  await expect(page.locator("nsb-ws-bar .proj")).toContainText("Tools");
+  const [first, second] = await made(page);
+  expect(second).toMatchObject({ agent: "custom", image: "ghcr.io/acme/good:1", id: first.id });
+
+  // A launch in it starts with the image.
+  const line = page.locator("nsb-rail .pj").filter({ hasText: "Tools" });
+  await line.hover();
+  await line.getByRole("button", { name: "New sandbox in Tools" }).click();
+  await expect(sheet(page).getByRole("radio", { name: /^Custom/ })).toBeChecked();
+});
+
+test("a_place_without_images_offers_none", async ({ page }) => {
+  await app(page);
+  await openProjects(page);
+  await page.locator("nsb-projects").getByRole("button", { name: "New project" }).click();
+  const dialog = page.locator("nsb-project-dialog");
+  await dialog.getByRole("radio", { name: "Acme Lab" }).click();
+  await dialog.getByRole("combobox", { name: "Agent" }).click();
+  await expect(page.getByRole("option", { name: "Codex" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Custom image" })).toHaveCount(0);
+});
+
+test("a_project_of_this_computer_starts_from_its_image_and_takes_it_along", async ({ page }) => {
+  await app(page, view({ images: true }));
+  await openProjects(page);
+  await row(page, "Web shop").click();
+  await page.getByRole("dialog", { name: "Web shop" }).getByRole("button", { name: "Edit project" }).click();
+  const dialog = page.locator("nsb-project-dialog");
+  const image = dialog.getByRole("textbox", { name: "Image" });
+  await image.fill("a b");
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+  await image.fill("ghcr.io/acme/good:1");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Image" })).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  const line = page.locator("nsb-rail .pj").filter({ hasText: "Web shop" });
+  await line.hover();
+  await line.getByRole("button", { name: "New sandbox in Web shop" }).click();
+  const form = sheet(page);
+  await expect(form.getByRole("radio", { name: /^Custom/ })).toBeChecked();
+  await expect(form.getByRole("textbox", { name: "Image" })).toHaveValue("ghcr.io/acme/good:1");
+  // One without an image has the agent from before again.
+  await pickProject(form, "");
+  await expect(form.getByRole("radio", { name: /^Custom/ })).not.toBeChecked();
+  await page.keyboard.press("Escape");
+
+  await openProjects(page);
+  await row(page, "Web shop").click();
+  await page.getByRole("dialog", { name: "Web shop" }).getByRole("button", { name: "Switch to Acme Lab" }).click();
+  const ask = page.locator("nsb-project-move");
+  await expect(ask.getByRole("textbox", { name: "Image" })).toHaveValue("ghcr.io/acme/good:1");
+  await expect(ask).toContainText("Acme Lab can use this image.");
+  await capture(page, "place-projects-move-image-app");
+  await ask.getByRole("button", { name: "Switch to Acme Lab" }).click();
+  await expect.poll(async () => (await made(page)).at(-1)).toMatchObject({ agent: "custom", image: "ghcr.io/acme/good:1", from: "web-shop" });
+});
+
+const inPayments = async (page: Page) => {
+  const line = page.locator("nsb-rail .pj").filter({ hasText: "Payments" });
+  await line.hover();
+  await line.getByRole("button", { name: "New sandbox in Payments" }).click();
+  return sheet(page);
+};
+const lastForm = (page: Page) => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1));
+
+test("the_form_of_a_place_makes_what_the_sandbox_gets", async ({ page }) => {
+  await app(page, view({ library: ["skills", "variables", "secrets", "artifacts"] }));
+  const form = await inPayments(page);
+  const gets = form.locator("nsb-gets");
+  await expect(gets.getByRole("button", { name: "New server for MCP servers" })).toHaveCount(0);
+  await expect(gets.getByRole("button", { name: "Upload to library" })).toHaveCount(1);
+  await gets.getByRole("button", { name: "New skill for Skills" }).click();
+  const dialog = form.locator("nsb-place-entry-dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("lint-it");
+  await dialog.getByLabel("Description", { exact: true }).fill("Lints");
+  await dialog.getByLabel("Instructions", { exact: true }).fill("Lint.");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog).toContainText("Confirm in your browser");
+  await expect(gets).not.toContainText("lint-it");
+  await page.evaluate(() => (window.__NSB_LIBRARY_ANSWER__ = "done"));
+  await expect(gets.locator("section.skills .tags")).toContainText("lint-it");
+
+  // A secret goes to the sandbox's project.
+  await gets.getByRole("button", { name: "New entry for Secrets & variables" }).click();
+  await dialog.getByRole("radio", { name: "Secret" }).click();
+  await expect(dialog).toContainText("It is given to the project Payments");
+  await expect(dialog).toContainText("All sandboxes of the project can get this secret.");
+  await dialog.getByLabel("Name", { exact: true }).fill("staging");
+  await dialog.getByLabel("Variable", { exact: true }).fill("STAGING_KEY");
+  await dialog.getByLabel("Value", { exact: true }).fill("hush");
+  await capture(page, "place-form-new-secret");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await page.evaluate(() => (window.__NSB_LIBRARY_ANSWER__ = "done"));
+  await expect(gets.locator("section.variables .tags")).toContainText("staging");
+  const saves = await page.evaluate(() => window.__NSB_LIBRARY_CALLS__?.filter((c) => c.cmd === "place_library_save").map((c) => ({ kind: c.kind, change: (c.args.changes as { project: string | null }[])[0] })));
+  expect(saves).toMatchObject([{ kind: "skills", change: { project: null } }, { kind: "secrets", change: { project: "p-1", entry: { variable: "STAGING_KEY", value: "hush" } } }]);
+
+  // Without a project there is none that a secret could be given to.
+  await pickProject(form, "");
+  await form.getByRole("radio", { name: "Acme Lab" }).click();
+  await gets.getByRole("button", { name: "New entry for Secrets & variables" }).click();
+  await expect(dialog.getByRole("radio", { name: "Secret" })).toBeDisabled();
+  await expect(dialog).toContainText("A secret needs a project");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await gets.getByRole("button", { name: "Upload to library" }).click();
+  await expect(dialog).toContainText("The file stays in the library there, also for later sandboxes.");
+  await capture(page, "place-form-upload");
+});
+
+test("the_form_of_a_place_takes_an_env_file_and_says_what_it_costs", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_ADDON_TIMES__ = true));
+  await app(page);
+  const form = await inPayments(page);
+  await expect(form.locator("footer b")).toHaveText("€0.05");
+  await expect(form.locator("footer small")).toHaveText("€0.05 an hour, at most €0.05");
+  await form.getByRole("button", { name: "How it works" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_CHOSEN__)).toEqual(["sizes"]);
+  await form.getByRole("button", { name: "Load .env file" }).click();
+  await expect(form.getByLabel("Variable name")).toHaveCount(2);
+  await expect(form.getByLabel("Variable value").nth(1)).toHaveAttribute("type", "password");
+  await capture(page, "place-form-env-file");
+  // It is not sent to the place with the form, only at the launch.
+  expect(JSON.stringify(await lastForm(page))).not.toContain("hush");
+  await form.getByRole("button", { name: "Launch", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_CREATES__?.at(-1)?.variables)).toEqual({ LOG_LEVEL: "debug", API_KEY: "hush" });
+});

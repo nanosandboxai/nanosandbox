@@ -354,6 +354,8 @@ export class SettingsStub {
         const exists = (name: string) => (["env", "secret"] as const).filter((k) => this.entries.some((e) => e.kind === k && e.name === name));
         return { path: String(args.path), rows: ENV_FILE_ROWS.map((r) => ({ ...r, exists: exists(r.name) })), skipped: [{ line: 3, reason: "no = sign" }] } satisfies EnvImportPreview;
       }
+      case "env_file_vars":
+        return [["LOG_LEVEL", "debug"], ["API_KEY", "hush"]] satisfies [string, string][];
       case "store_import_apply":
         return this.importEntries(Array.isArray(args.picks) ? (args.picks as EnvImportPick[]) : []);
       case "sandbox_env_get":

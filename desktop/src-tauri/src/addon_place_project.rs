@@ -112,6 +112,9 @@ pub struct PlaceProjectForm {
     /// The agent for it; `""`: chosen at each launch, `None`: not said.
     #[serde(default)]
     pub agent: Option<String>,
+    /// With the agent `custom`: the image, which the person confirms on the place's own page.
+    #[serde(default)]
+    pub image: Option<String>,
     /// The values of the place's own fields.
     #[serde(default)]
     pub values: Values,
@@ -129,8 +132,7 @@ impl PlaceProjectForm {
     /// Make it, and get its id there.
     pub fn make(&self, runner: &Runner) -> Result<String, Fault> {
         // (A place that saves a home says now and then that it goes on.)
-        let limit = self.home_volume.as_ref().map_or(ANSWER, |_| SILENCE);
-        let made = self.send(runner, "project_new", None, limit)?;
+        let made = self.send(runner, "project_new", None)?;
         let id = made["id"].as_str().filter(|id| addon::is_id(id));
         // (Made, but it can't be found again: the list shows it.)
         let id = id.map(String::from).ok_or(Fault::Silent)?;
@@ -141,19 +143,13 @@ impl PlaceProjectForm {
 
     /// Change it, when it still has the `revision` that the person saw.
     pub fn change(&self, runner: &Runner, revision: &str) -> Result<(), Fault> {
-        self.send(runner, "project_change", Some(revision), ANSWER)?;
+        self.send(runner, "project_change", Some(revision))?;
         let its = |v: &AddOnView| v.project(&at(&self.place, &self.id))?.revision.clone();
         until(runner, |v| its(v).as_deref() != Some(revision));
         Ok(())
     }
 
-    fn send(
-        &self,
-        runner: &Runner,
-        what: &str,
-        revision: Option<&str>,
-        limit: Duration,
-    ) -> Result<Value, Fault> {
+    fn send(&self, runner: &Runner, what: &str, revision: Option<&str>) -> Result<Value, Fault> {
         let refuse = |e: ApiError| Fault::Refused(e.message);
         let name = check_name(&self.name).map_err(refuse)?;
         let mut repositories = Vec::new();
@@ -166,12 +162,26 @@ impl PlaceProjectForm {
             };
             repositories.push(json!({ "address": address, "branch": r.branch }));
         }
+        let image = self.image.as_deref().map(crate::addon_images::image_name);
+        let image = image
+            .transpose()
+            .map_err(|why| Fault::Refused(format!("Image: {why}")))?;
         let line = json!({
             "do": what, "place": self.place, "project": self.id, "revision": revision, "name": name,
-            "repositories": repositories, "agent": self.agent, "values": self.values,
+            "repositories": repositories, "agent": self.agent, "image": image, "values": self.values,
             "picks": self.picks, "home_volume": self.home_volume,
         });
-        runner.ask(|v| v.takes_projects(&self.place), line, limit, &|_| {})
+        let offered = |v: &AddOnView| {
+            v.takes_projects(&self.place) && (image.is_none() || v.takes_images(&self.place))
+        };
+        match image {
+            // (It says now and then that it waits for the person's yes on its page.)
+            Some(_) => runner.ask_page(offered, line, SILENCE, &|_| {}),
+            None => {
+                let limit = self.home_volume.as_ref().map_or(ANSWER, |_| SILENCE);
+                runner.ask(offered, line, limit, &|_| {})
+            }
+        }
     }
 }
 
@@ -398,6 +408,7 @@ mod tests {
             folders: [&shop, &alone, &notes, &dir.path().join("gone")]
                 .map(|p| look(&text(p), false))
                 .into(),
+            image: None,
             repositories: [
                 origin.to_string(),
                 text(&shop),

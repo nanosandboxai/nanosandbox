@@ -38,9 +38,9 @@ test("submit_shows_loading_pane", async ({ page }) => {
     const label = (await active.textContent({ timeout: 200 }).catch(() => null)) ?? null;
     if (label && seen.at(-1) !== label) {
       seen.push(label);
-      // Never a step still to come: the list ends at the running step.
+      // Every step from the start, in its order, those to come after the running one.
       const shown = await listed.allTextContents();
-      expect(shown).toEqual(order.slice(0, order.indexOf(label) + 1));
+      expect(shown).toEqual(order);
     }
     expect(seen.at(-1)).toBe("Attaching terminal");
   }).toPass({ intervals: [50], timeout: 10_000 });

@@ -517,9 +517,9 @@ describe("nsb-settings", () => {
   it("about_shows_logo_versions_and_links", async () => {
     const b = backend();
     const el = await mount("about");
-    const logo = page(el).shadowRoot?.querySelector<HTMLImageElement>("img.logo");
-    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
-    expect(logo?.alt).toBe("Nanosandbox");
+    const logo = page(el).shadowRoot?.querySelector<HTMLElement & { agent: string | null; glow: boolean }>("nsb-agent-icon.logo");
+    expect(logo?.agent).toBeNull();
+    expect(logo?.glow).toBe(true);
     const about = rows(card(el, "About"));
     expect(about).toEqual([
       "App version 0.3.0",

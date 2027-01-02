@@ -8,6 +8,10 @@ import type { ProjectRepository } from "./ProjectRepository";
  */
 export type ProjectEntry = { id: string, name: string, folders: Array<ProjectFolder>, repositories: Array<ProjectRepository>, 
 /**
+ * The image that its launches start with, instead of one of the agents.
+ */
+image?: string, 
+/**
  * Unix epoch ms (0 = unknown).
  */
 last_used_ms: number, 

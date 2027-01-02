@@ -1,6 +1,9 @@
 // The add-on for the Playwright suites. Without `__NSB_ADDON__` there is
 // none, as in a plain install of the app.
 import { emit } from "@tauri-apps/api/event";
+import type { AddOnGetsEntry } from "../../src/ipc/bindings/AddOnGetsEntry";
+import type { PlaceChange } from "../../src/ipc/bindings/PlaceChange";
+import type { PlaceKind } from "../../src/ipc/bindings/PlaceKind";
 import type { AddOnNotice } from "../../src/ipc/bindings/AddOnNotice";
 import type { AddOnTerminalEvent } from "../../src/ipc/bindings/AddOnTerminalEvent";
 import type { AddOnLook } from "../../src/ipc/bindings/AddOnLook";
@@ -10,6 +13,7 @@ import type { AddOnTerminalOf } from "../../src/ipc/bindings/AddOnTerminalOf";
 import type { AddOnView } from "../../src/ipc/bindings/AddOnView";
 import type { AddOnForm } from "../../src/ipc/bindings/AddOnForm";
 import type { AddOnWanted } from "../../src/ipc/bindings/AddOnWanted";
+import type { PlaceIdentity } from "../../src/ipc/bindings/PlaceIdentity";
 import { ADDON_EVENT, ADDON_NOTICE_EVENT, ADDON_PROGRESS_EVENT } from "../../src/ipc/client";
 
 declare global {
@@ -25,6 +29,8 @@ declare global {
     __NSB_ADDON_ACTS__?: string[];
     /** What was looked at in the places' sandboxes, in order. */
     __NSB_ADDON_LOOKS__?: AddOnLook[];
+    /** The form offers times, and one that is typed. */
+    __NSB_ADDON_TIMES__?: boolean;
     /** What a look at a pull request says, and those that were asked for. */
     __NSB_ADDON_PR__?: { problem?: string | null; made?: boolean; uncommitted?: number; by_hand?: boolean };
     __NSB_ADDON_PRS__?: AddOnPrWanted[];
@@ -46,7 +52,21 @@ declare global {
     __NSB_ADDON_SAYS__?: (event: AddOnTerminalEvent) => void;
     /** The add-on's refusal of the next one. */
     __NSB_ADDON_REFUSES__?: string | null;
+    /** The identities of the places. */
+    __NSB_IDENTITIES__?: PlaceIdentity[];
   }
+}
+
+/** Offered times and one that is typed, which is 5 minutes to 2 hours. */
+function times({ values }: AddOnWanted): AddOnForm["fields"] {
+  const text = { help: null, kind: "text" as const, choices: [], problem: null };
+  const time = values.time ?? "3600";
+  const [hours, minutes] = [String(values.hours ?? "1"), String(values.minutes ?? "0")];
+  const own = Number(hours) * 60 + Number(minutes);
+  return [
+    { ...text, id: "time", label: "Lands after", kind: "choice", choices: [{ value: "3600", label: "1 h" }, { value: "own", label: "Own time" }], value: time },
+    ...(time === "own" ? [{ ...text, id: "hours", label: "Hours", value: hours }, { ...text, id: "minutes", label: "Minutes", value: minutes, problem: own >= 5 && own <= 120 ? null : "Type 5 minutes to 2 h." }] : [])
+  ];
 }
 
 const said = (what: AddOnTerminalOf): string => (what.is === "agent" ? "" : what.is === "shell" ? " shell" : ` ${what.id ?? "new"}`);
@@ -91,6 +111,12 @@ function seen(look: AddOnLook): AddOnSeen {
   }
 }
 
+/** What was added to the place's library from the app, as its form has it then. */
+function made(kind: PlaceKind, wanted: AddOnWanted): AddOnGetsEntry[] {
+  const changes = (window.__NSB_LIBRARY_CALLS__ ?? []).filter((c) => c.cmd === "place_library_save" && c.kind === kind).flatMap((c) => c.args.changes as PlaceChange[]);
+  return changes.map((c) => ({ id: c.id, name: c.entry.name ?? "", about: c.entry.variable, secret: kind === "secrets", given: null, on: wanted.picks[c.id] ?? false, slot: c.entry.variable, held: null }));
+}
+
 export class AddOnStub {
   constructor() {
     window.__NSB_ADDON_SHOW__ = (view) => void emit(ADDON_EVENT, view);
@@ -109,6 +135,18 @@ export class AddOnStub {
         const message = window.__NSB_ADDON_REFUSES__;
         window.__NSB_ADDON_REFUSES__ = null;
         if (message) throw { code: "Internal", message };
+        return null;
+      }
+      case "place_identities":
+        return window.__NSB_IDENTITIES__ ?? [];
+      case "place_identity_page":
+        (window.__NSB_ADDON_ACTS__ ??= []).push(`${String(args.place)} identities`);
+        return null;
+      case "place_identity_off": {
+        const message = window.__NSB_ADDON_REFUSES__;
+        window.__NSB_ADDON_REFUSES__ = null;
+        if (message) throw { code: "Conflict", message };
+        window.__NSB_IDENTITIES__ = window.__NSB_IDENTITIES__?.map((i) => (i.id === args.id ? { ...i, on: false } : i));
         return null;
       }
       case "addon_forget":
@@ -134,7 +172,8 @@ export class AddOnStub {
         return {
           fields: [
             { id: "name", label: "Name", help: null, kind: "text", choices: [], value: wanted.values.name ?? "", problem: wanted.values.name === "My Shop" ? "Small letters, digits and dashes, at most 63" : null },
-            { id: "size", label: "Size", help: "€0.05 an hour", kind: "choice", choices: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }], value: size, problem: null },
+            { id: "size", label: "Size", help: "€0.05 an hour", link: { item: "sizes", label: "How it works" }, kind: "choice", choices: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }, { value: "xl", label: "Huge", disabled: true }], value: size, problem: null },
+            ...(window.__NSB_ADDON_TIMES__ ? times(wanted) : []),
             { id: "branch", label: "New branch", help: null, kind: "text", choices: [], value: wanted.values.branch ?? "lab/one", problem: null },
             ...(size === "l" ? [{ id: "keep", label: "Keep it running", help: "Until you stop it", kind: "switch" as const, choices: [], value: wanted.values.keep ?? false, problem: null }, { id: "task", label: "Task", help: "Optional", kind: "lines" as const, choices: [], value: wanted.values.task ?? "", problem: null }] : [])
           ],
@@ -147,7 +186,9 @@ export class AddOnStub {
           copies: wanted.values.branch === "copy",
           variables: true,
           gets: [
-            { kind: "skills", off: null, entries: [{ id: "review", name: "review", about: "Reviews a change", secret: false, given: "Given to all projects", on: wanted.picks.review ?? true, slot: null, held: null }, { id: "deploy", name: "deploy", about: null, secret: false, given: null, on: wanted.picks.deploy ?? false, slot: null, held: null }] },
+            { kind: "skills", off: null, entries: [{ id: "review", name: "review", about: "Reviews a change", secret: false, given: "Given to all projects", on: wanted.picks.review ?? true, slot: null, held: null }, { id: "deploy", name: "deploy", about: null, secret: false, given: null, on: wanted.picks.deploy ?? false, slot: null, held: null }, ...made("skills", wanted)] },
+            { kind: "variables", off: null, entries: [...made("variables", wanted), ...made("secrets", wanted)] },
+            { kind: "artifacts", off: null, entries: made("artifacts", wanted) },
             { kind: "mcp", off: "Choose servers on its page.", entries: [] }
           ],
           volumes: [{ value: "data", label: "data", held: null }, { value: "docs", label: "docs (used by the device Studio)", held: "It is in use by the device Studio, so this agent can only read it, as last saved." }],

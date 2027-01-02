@@ -8,7 +8,7 @@ import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnSandbox } from "../ipc/bindings/AddOnSandbox";
 import { barIcon, barIconStyles, whereMark } from "./icons";
 import { paneHeadStyles } from "./pane-head.styles";
-import { renderStep, stepListStyles } from "./step-list";
+import { followStep, launchSays, renderLaunchHead, renderSteps, startingTitle, stepListStyles } from "./step-list";
 import { visibleSteps } from "../panes";
 import { plainFailure } from "../errors";
 import type { AddOnLook } from "../ipc/bindings/AddOnLook";
@@ -24,9 +24,14 @@ const TICK_MS = 100;
 /** The step of its start that failed. */
 const broken = (box: AddOnSandbox) => box.steps.find((s) => s.state === "failed") ?? null;
 
+/** Its start goes on: also once it runs, while the last steps get it ready. */
+const launching = (box: AddOnSandbox) =>
+  !broken(box) && !box.paused && (box.state === "starting" || (box.state === "running" && box.steps.some((s) => s.state !== "done")));
+
 function stateTitle({ box }: PlaceRow, failed: boolean): string {
   if (failed) return "Could not start";
   if (box.paused) return "Paused";
+  if (launching(box)) return startingTitle(box.agent);
   return { starting: "Starting", running: `${box.name} is running`, stopping: "Stopping", stopped: "Stopped", error: "Failed" }[box.state];
 }
 
@@ -88,9 +93,17 @@ export class NsbPlacePane extends LitElement {
       border-radius: 0 0 var(--radius-lg) var(--radius-lg);
     }
     ${stepListStyles}
+    /* What the place says of a step, why it waits or failed, is a sentence and not a path: all of it shows. */
+    .startup .st .det {
+      font: var(--fs-xs)/16px var(--sans);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
     .body {
       flex: 1;
       position: relative;
+      overflow: hidden;
+      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
       min-height: 0;
     }
   `;
@@ -124,6 +137,7 @@ export class NsbPlacePane extends LitElement {
   }
 
   protected updated(): void {
+    followStep(this.renderRoot);
     const runs = this.isConnected && !this.hidden && this.active && (this.row?.box.steps.some((s) => s.state === "active") ?? false);
     if (runs && !this.timer) this.timer = setInterval(() => (this.now = Date.now()), TICK_MS);
     if (!runs) this.rest();
@@ -206,26 +220,33 @@ export class NsbPlacePane extends LitElement {
     </header>`;
   }
 
-  /** Its start as this computer's sandboxes show it: the steps so far, or what failed and what helps. */
+  /** Its start as this computer's sandboxes show it: every step in order, or what failed and what helps. */
   private renderState(row: PlaceRow) {
     const { box } = row;
     const failed = broken(box);
-    const steps = box.state === "stopped" && !failed ? [] : visibleSteps(box.steps);
+    const starts = launching(box);
+    const steps = starts ? box.steps : failed || box.state === "error" ? visibleSteps(box.steps) : [];
+    const heading = stateTitle(row, failed !== null);
+    const bad = failed !== null || box.state === "error";
     // (A failed step says why itself.)
     const why = failed?.detail ? null : box.problem;
-    const helps = (["retry", "resume", "start"] as const).find((act) => box.can.includes(act));
+    const plain = !why && !starts && steps.length === 0 ? box.note : null;
+    const helps = (["allow", "retry", "resume", "start"] as const).find((act) => box.can.includes(act));
     const logs = box.can.includes("logs");
     const open = failed !== null && box.can.includes("terminal");
-    return html`<div class="body"><div class="loading centred" role="status">
+    // The step's own words count too: those of a place change seldom.
+    const at = failed ?? steps.find((s) => s.state === "active");
+    const words = at?.detail ? (failed ? plainFailure(at.detail) : at.detail) : why ? plainFailure(why) : plain;
+    return html`<div class="body"><div class="sr" role="status">${launchSays(heading, steps, words)}</div><div class="loading centred">
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
-        ${steps.length > 0 && !failed && box.state !== "error"
-          ? nothing
-          : html`<div class="head ${failed || box.state === "error" ? "fail" : ""}" role="heading" aria-level="3">${stateTitle(row, failed !== null)}</div>`}
-        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => renderStep(s, this.now))}</div>` : nothing}
-        ${why ? html`<div class="msg" title=${why}>${plainFailure(why)}</div>` : steps.length === 0 && box.note ? html`<div class="msg plain">${box.note}</div>` : nothing}
+        ${starts || steps.length > 0
+          ? renderLaunchHead(box.agent, heading, box.name, bad)
+          : html`<div class="head ${bad ? "fail" : ""}" role="heading" aria-level="3">${heading}</div>`}
+        ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
+        ${why ? html`<div class="msg" title=${why}>${plainFailure(why)}</div>` : plain ? html`<div class="msg plain">${plain}</div>` : nothing}
         <div class="foot">
           ${helps
-            ? html`<nsb-button variant="filled" size="sm" ?disabled=${this.busy !== null} ?loading=${this.busy === helps} @click=${() => this.act(helps)}>${helps === "retry" ? "Retry" : PLACE_ACT[helps].label}</nsb-button>`
+            ? html`<nsb-button variant="filled" size="sm" ?disabled=${this.busy !== null} ?loading=${this.busy === helps} @click=${() => this.act(helps)}>${helps === "retry" ? "Retry" : helps === "allow" ? "Allow access" : PLACE_ACT[helps].label}</nsb-button>`
             : nothing}
           ${open ? html`<nsb-button variant="ghost" size="sm" @click=${() => this.show("agent")}>Show terminal</nsb-button>` : nothing}
           ${logs ? html`<nsb-button variant="ghost" size="sm" @click=${() => this.show("logs")}>Show log</nsb-button>` : nothing}

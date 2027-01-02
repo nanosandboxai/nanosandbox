@@ -39,10 +39,12 @@ const STAR = "0l6 14 14 6-14 6-6 14-6-14-14-6 14-6z";
  * is always beside it), so it is hidden from screen readers.
  */
 export class NsbAgentIcon extends LitElement {
-  static properties = { agent: {} };
+  static properties = { agent: {}, glow: { type: Boolean, reflect: true } };
 
   /** The agent's id, or null: the accent's robot. */
   agent: string | null = null;
+  /** The Nanosandbox logo of a page or a window: the accent's robot in a soft light. */
+  glow = false;
 
   static styles = css`
     :host {
@@ -66,6 +68,9 @@ export class NsbAgentIcon extends LitElement {
     }
     .hd {
       fill: var(--bot-face);
+    }
+    :host([glow]) .hd {
+      filter: drop-shadow(0 0 9px color-mix(in srgb, currentColor 75%, transparent));
     }
     .hd,
     .m {

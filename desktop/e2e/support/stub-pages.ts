@@ -13,6 +13,7 @@ import type { AddOnGetsEntry } from "../../src/ipc/bindings/AddOnGetsEntry";
 import type { AddOnField } from "../../src/ipc/bindings/AddOnField";
 import type { AddOnProject } from "../../src/ipc/bindings/AddOnProject";
 import type { PlaceProjectSheet } from "../../src/ipc/bindings/PlaceProjectSheet";
+import type { PlaceImage } from "../../src/ipc/bindings/PlaceImage";
 import type { PlaceProjectForm } from "../../src/ipc/bindings/PlaceProjectForm";
 import type { PlaceHome } from "../../src/ipc/bindings/PlaceHome";
 import type { ProjectLeft } from "../../src/ipc/bindings/ProjectLeft";
@@ -180,7 +181,7 @@ export class PagesStub {
   private save(form: ProjectForm): SavedProject {
     if (this.projects.some((p) => p.id !== form.id && p.name.toLowerCase() === form.name.toLowerCase())) throw { code: "Conflict", message: `Name: There is a project named ${form.name} already` } satisfies ApiError;
     const id = form.id ?? form.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    const saved: ProjectEntry = { id, name: form.name, folders: form.folders.map((f) => folder(f)), repositories: form.repositories.map(repository), last_used_ms: 0 };
+    const saved: ProjectEntry = { id, name: form.name, folders: form.folders.map((f) => folder(f)), repositories: form.repositories.map(repository), last_used_ms: 0, ...(form.image ? { image: form.image } : {}) };
     this.projects = form.id === null ? [saved, ...this.projects] : this.projects.map((p) => (p.id === id ? { ...saved, last_used_ms: p.last_used_ms } : p));
     return { id, projects: this.projects };
   }
@@ -190,6 +191,7 @@ export class PagesStub {
     (window.__NSB_PLACE_PROJECTS__ ??= []).push(form);
     if (form.name.includes("taken")) throw { code: "Conflict", message: "Another project has this name. Choose another one." } satisfies ApiError;
     if (form.repositories.some((r) => r.address.includes("private"))) throw { code: "Conflict", message: "Acme Lab can't read a repository of this project." } satisfies ApiError;
+    if (form.image?.includes("refused")) throw { code: "Conflict", message: "The project is saved, but not its image. You didn't confirm it in the browser." } satisfies ApiError;
     const view = window.__NSB_ADDON__;
     const its = { id: "p-new", name: form.name, revision: "1", agent: form.agent || null, repositories: form.repositories, last_used_ms: null };
     if (view) {
@@ -273,6 +275,11 @@ export class PagesStub {
         return this.give(String(args.project), args.picks as Record<string, boolean>);
       case "project_save":
         return this.save(args.form as ProjectForm);
+      case "place_image_check": {
+        const image = String(args.image);
+        const good = image.includes("good");
+        return { good, text: good ? "Acme Lab can use this image." : "Needs a login. ghcr.io shows it to nobody without one.", login: !good } satisfies PlaceImage;
+      }
       case "place_project_new":
         return this.placeNew(args.form as PlaceProjectForm);
       case "place_project_form":

@@ -1,16 +1,16 @@
 import { css, html, nothing, svg, type SVGTemplateResult } from "lit";
 
 /**
- * The app's monochrome stroke icons: the sketch's `<symbol>` defs
- * (desktop/design/sketches/index.html), drawn on a 24×24 grid. Render inside
+ * The app's monochrome stroke icons, drawn on a 24×24 grid. The web app has the
+ * same drawings: change one only together with it. Render inside
  * `<svg viewBox="0 0 24 24">` with {@link strokeIconStyles}.
  */
 export const ICONS = {
-  grid: svg`<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>`,
+  grid: svg`<rect x="3" y="3" width="8" height="10" rx="1.5"/><rect x="13" y="3" width="8" height="6" rx="1.5"/><rect x="3" y="15" width="8" height="6" rx="1.5"/><rect x="13" y="11" width="8" height="10" rx="1.5"/>`,
   box: svg`<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>`,
   layers: svg`<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>`,
   key: svg`<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/>`,
-  disk: svg`<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>`,
+  disk: svg`<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>`,
   terminal: svg`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>`,
   info: svg`<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>`,
   braces: svg`<path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/>`,
@@ -19,16 +19,43 @@ export const ICONS = {
   plug: svg`<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>`,
   lines: svg`<path d="M5 6h14M5 10.500h9M5 15h14M5 19.500h6"/>`,
   sliders: svg`<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>`,
+  /** Identities: a badge with a person. */
+  badge: svg`<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M9.500 3h5v4h-5z"/><circle cx="12" cy="12" r="2"/><path d="M8.500 18a3.500 3.500 0 0 1 7 0"/>`,
   file: svg`<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>`,
   folder: svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`,
   down: svg`<path d="m5 9 7 7 7-7"/>`,
   plus: svg`<path d="M12 5v14M5 12h14"/>`,
-  search: svg`<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>`,
+  search: svg`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>`,
   /** The account button at the menu's foot. */
   user: svg`<circle cx="12" cy="8.500" r="3.500"/><path d="M5 20a7 7 0 0 1 14 0"/>`,
   /** The menu's last button: widen or shrink it. */
   rail: svg`<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>`,
-  keyboard: svg`<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>`
+  keyboard: svg`<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>`,
+  // For the small icons below.
+  x: svg`<path d="M6 6l12 12M18 6 6 18"/>`,
+  renew: svg`<path d="M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5"/>`,
+  check: svg`<path d="m5 12.5 4.5 4.5L19 7.5"/>`,
+  more: svg`<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>`,
+  stop: svg`<rect x="6" y="6" width="12" height="12" rx="2"/>`,
+  play: svg`<path d="M7 5l12 7-12 7z"/>`,
+  pause: svg`<path d="M8 5v14M16 5v14"/>`,
+  copy: svg`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V5a1 1 0 0 1 1-1h10v1"/>`,
+  right: svg`<path d="m9 5 7 7-7 7"/>`,
+  left: svg`<path d="m15 5-7 7 7 7"/>`,
+  lock: svg`<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.500V7.500a4 4 0 0 1 8 0v3"/>`,
+  pencil: svg`<path d="m4 20 1-4.5L16.5 4a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19zM14.5 6l3.5 3.5"/>`,
+  clock: svg`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>`,
+  chat: svg`<path d="M4 5h16v11H10l-5 4v-4H4z"/>`,
+  pr: svg`<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-3M14 3l-3 3 3 3"/>`,
+  alert: svg`<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.1"/>`,
+  upload: svg`<path d="M12 15V4M7 9l5-5 5 5M4 20h16"/>`,
+  out: svg`<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>`,
+  panel: svg`<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/>`,
+  download: svg`<path d="M12 4v11M7 11l5 5 5-5M4 20h16"/>`,
+  bookmark: svg`<path d="M6 3h12v18l-6-4.500L6 21z"/>`,
+  trash: svg`<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`,
+  eyeOff: svg`<path d="M4 4l16 16M10 10a3 3 0 0 0 4 4M6.8 7.200C4 9 2.5 12 2.5 12S6 18.5 12 18.500c1.9 0 3.5-.600 4.9-1.500M10.5 5.600c.500-.100 1-.100 1.5-.100 6 0 9.5 6.5 9.5 6.500s-.700 1.4-2.1 2.9"/>`,
+  cloud: svg`<path d="M7 18.500a4.5 4.5 0 0 1-.45-8.950 5.7 5.7 0 0 1 10.9-.9A4.950 4.950 0 0 1 17 18.500z"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type IconName = keyof typeof ICONS;
@@ -47,81 +74,84 @@ export const strokeIconStyles = css`
   }
 `;
 
+/** One of the icons above on the 16×16 grid, with lines as thick as those of the others there. */
+const small = (shape: SVGTemplateResult) => svg`<g transform="scale(.6667)" stroke-width="2.4">${shape}</g>`;
+
 /**
  * The toolbar's 16×16 icons (`toolbar-variants.html` `<symbol>`s). Render
  * inside `<svg class="i" viewBox="0 0 16 16">` with {@link barIconStyles}.
  */
 export const BAR_ICONS = {
-  lines: svg`<path d="M3 3.500h10M3 6.500h6M3 9.500h10M3 12.500h4"/>`,
-  search: svg`<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>`,
-  plus: svg`<path d="M8 3v10M3 8h10"/>`,
-  chev: svg`<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>`,
-  folder: svg`<path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/>`,
+  lines: small(ICONS.lines),
+  search: small(ICONS.search),
+  plus: small(ICONS.plus),
+  chev: small(ICONS.down),
+  folder: small(ICONS.folder),
   bell: svg`<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>`,
   // The ui-kit.html 24-grid symbols redrawn on the 16 grid (x, full are the
   // toolbar sketch's own).
-  x: svg`<path d="M4 4l8 8M12 4l-8 8"/>`,
-  refresh: svg`<path d="M13.3 8a5.3 5.3 0 1 1-1.5-3.8l1.5 1.5"/><path d="M13.3 2.7v3h-3"/>`,
-  check: svg`<path d="m3.3 8.3 3 3L12.7 5"/>`,
+  x: small(ICONS.x),
+  refresh: small(ICONS.renew),
+  check: small(ICONS.check),
   ring: svg`<circle cx="8" cy="8" r="3.5"/>`,
   dot: svg`<circle cx="8" cy="8" r="2.5" fill="currentColor"/>`,
-  more: svg`<circle cx="3.7" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="12.3" cy="8" r=".7"/>`,
+  more: small(ICONS.more),
   full: svg`<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>`,
   hide: svg`<circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/>`,
-  stop: svg`<rect x="4" y="4" width="8" height="8" rx="1.3"/>`,
-  play: svg`<path d="M5 3.3v9.4l7.3-4.7z"/>`,
-  pause: svg`<path d="M5.5 3.5v9M10.5 3.5v9"/>`,
-  copy: svg`<rect x="6" y="6" width="7.3" height="7.3" rx="1.3"/><path d="M3.3 10V4a1.3 1.3 0 0 1 1.3-1.3H10"/>`,
+  stop: small(ICONS.stop),
+  play: small(ICONS.play),
+  pause: small(ICONS.pause),
+  copy: small(ICONS.copy),
   layout: svg`<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>`,
   chevUp: svg`<path d="m4.5 9.5 3.5-3.5 3.5 3.5"/>`,
-  chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`,
-  chevLeft: svg`<path d="m9.5 4.5-3.5 3.5 3.5 3.5"/>`,
-  lock: svg`<rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>`,
-  edit: svg`<path d="M10.5 3.2 12.8 5.5 6 12.3H3.7V10z"/><path d="m9.2 4.5 2.3 2.3"/>`,
+  chevRight: small(ICONS.right),
+  chevLeft: small(ICONS.left),
+  lock: small(ICONS.lock),
+  edit: small(ICONS.pencil),
   reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`,
   // index.html b-snapshot (the panel's More → Snapshots).
-  snapshot: svg`<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2V8l2 1.4"/>`,
+  snapshot: small(ICONS.clock),
   // index.html b-file (sketch 3r: an output's row).
-  file: svg`<path d="M4 1.8h5l3 3V14a.2.2 0 0 1-.2.2H4.2A.2.2 0 0 1 4 14z"/><path d="M9 1.8V5h3"/>`,
+  file: small(ICONS.file),
   // index.html b-fork (sketch 2c″: the Sandboxes drawer's More → Fork).
   fork: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="11.5" cy="3.8" r="1.5"/><circle cx="8" cy="12.2" r="1.5"/><path d="M4.5 5.3v1.2A1.5 1.5 0 0 0 6 8h4a1.5 1.5 0 0 0 1.5-1.5V5.3M8 8v2.7"/>`,
   // Sketch 3t: a diff block's Undo in the editor (the sketch's "↶").
   undo: svg`<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7"/>`,
   // Sketch 3f / 3i / 3j: the Changes screen's back arrow and Create PR (Open in editor uses `open`).
-  back: svg`<path d="M13 8H3M7 4 3 8l4 4"/>`,
+  back: small(ICONS.left),
   // The pane's More / Start menus: Conversations, Choose conversation.
-  chat: svg`<path d="M2.5 4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.5a1 1 0 0 1-1-1z"/>`,
-  pr: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="4.5" cy="12.2" r="1.5"/><circle cx="11.5" cy="12.2" r="1.5"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a1.5 1.5 0 0 0-1.5-1.5H7.5M9 3.5 7.5 5 9 6.5"/>`,
+  chat: small(ICONS.chat),
+  pr: small(ICONS.pr),
   // Sketch 3h: a picker row with a problem (its reason in the tooltip).
-  warn: svg`<path d="M8 2.5 1.8 13.5h12.4z"/><path d="M8 6.8v3M8 11.6h.01"/>`,
+  warn: small(ICONS.alert),
   info: svg`<circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5.3h.01"/>`,
   // panel-variants.html (variant C's actions bar).
   diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
-  upload: svg`<path d="M8 11V3M5 6l3-3 3 3M3 13h10"/>`,
-  term: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 7 2 1.5L5 10M9 10h2"/>`,
-  open: svg`<path d="M9 3h4v4M13 3 7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>`,
+  upload: small(ICONS.upload),
+  term: small(ICONS.terminal),
+  open: small(ICONS.out),
   tabs: svg`<rect x="2" y="4.5" width="12" height="8.5" rx="1.5"/><path d="M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2"/>`,
-  panel: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>`,
+  panel: small(ICONS.panel),
   /** Copy a file out of the library (Artifacts). */
-  download: svg`<path d="M8 3v8M5 8l3 3 3-3M3 13h10"/>`,
+  download: small(ICONS.download),
   /** Keep a file in the library (Artifacts). */
-  bookmark: svg`<path d="M4 2h8v12l-4-3-4 3z"/>`,
+  bookmark: small(ICONS.bookmark),
   // The sandbox panel's sections Skills and MCP servers.
-  book: svg`<path d="M3.3 2.7H12v8.600H4.700a1.400 1.400 0 0 0-1.400 1.400zM3.300 12.700a1.400 1.400 0 0 0 1.400 1.300H12M6 5.300h3.300"/>`,
-  plug: svg`<path d="M6 2v3.300M10 2v3.300M4 5.300h8v2a4 4 0 0 1-8 0zM8 11.300V14"/>`,
+  book: small(ICONS.book),
+  plug: small(ICONS.plug),
   // Sandbox panel Sessions (sketch 3f, 3k): switch the pane to a conversation, delete one.
   attach: svg`<path d="M9.5 2.8h2.7a1 1 0 0 1 1 1v8.4a1 1 0 0 1-1 1H9.5"/><path d="M2.8 8h7.4M7.4 5.2 10.2 8l-2.8 2.8"/>`,
-  trash: svg`<path d="M2.8 4.3h10.4M6.3 4.3V2.8h3.4v1.5M4.3 4.3l.6 8.2a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.2M6.8 6.8v4M9.2 6.8v4"/>`,
-  eyeOff: svg`<path d="M2 2l12 12M6.6 6.6a2 2 0 0 0 2.8 2.8M4.3 4.6C2.6 5.8 1.5 8 1.5 8s2.5 4.5 6.5 4.5c1.3 0 2.5-.4 3.4-1M7 3.6l1-.1c4 0 6.5 4.5 6.5 4.5s-.5 1-1.5 2.1"/>`,
+  trash: small(ICONS.trash),
+  eyeOff: small(ICONS.eyeOff),
   // The account menu and the Settings sections.
-  sliders: svg`<path d="M2.700 4.700h6M12.700 4.700h.6M2.700 11.300h.6M7.300 11.300h6"/><circle cx="10.700" cy="4.700" r="2"/><circle cx="5.300" cy="11.300" r="2"/>`,
-  keyboard: svg`<rect x="1.700" y="4" width="12.600" height="8" rx="1.300"/><path d="M4.300 6.700h.01M6.700 6.700h.01M9 6.700h.01M11.700 6.700h.01M5.300 9.300h5.300"/>`,
-  key: svg`<circle cx="5.300" cy="10" r="2.700"/><path d="m7.300 8 6-6M11.300 4l2 2"/>`,
-  disk: svg`<ellipse cx="8" cy="4" rx="5.300" ry="2"/><path d="M2.700 4v8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2V4M2.700 8c0 1.100 2.400 2 5.300 2s5.300-.9 5.300-2"/>`,
-  box: svg`<path d="M14 5.300 8 2 2 5.300v5.400L8 14l6-3.300z"/><path d="m2 5.300 6 3.400 6-3.400M8 8.700V14"/>`,
+  sliders: small(ICONS.sliders),
+  keyboard: small(ICONS.keyboard),
+  key: small(ICONS.key),
+  disk: small(ICONS.disk),
+  box: small(ICONS.box),
   /** Where a project or a sandbox runs: this computer, or a place. */
   laptop: svg`<rect x="3" y="3.300" width="10" height="7" rx="1.200"/><path d="M1.700 12.700h12.600"/>`,
-  cloud: svg`<path d="M4.700 12.300a3 3 0 0 1-.3-5.970 3.800 3.800 0 0 1 7.250-.6 3.300 3.300 0 0 1-.35 6.570z"/>`
+  cloud: small(ICONS.cloud)
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;

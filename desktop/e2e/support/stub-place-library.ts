@@ -18,7 +18,7 @@ declare global {
   }
 }
 
-const NONE: PlaceEntryForm = { name: null, description: null, instructions: null, text: null, transport: null, command: null, args: null, env: null, url: null, headers: null, variable: null, value: null, file: null };
+const NONE: PlaceEntryForm = { name: null, description: null, instructions: null, text: null, transport: null, command: null, args: null, env: null, url: null, headers: null, variable: null, username: null, value: null, file: null };
 const entry = (id: string, name: string, about: string, more: Partial<PlaceEntry> = {}): PlaceEntry => ({ id, revision: "1", name, about, variable: null, all: false, projects: [], sandboxes: 0, sign_in: null, ...more });
 
 export class PlaceLibraryStub {
@@ -27,12 +27,14 @@ export class PlaceLibraryStub {
     mcp: [entry("m1", "tickets", "https://mcp.example.test/", { projects: ["p-1"], sandboxes: 1, sign_in: "out" }), entry("m2", "files", "npx files-mcp")],
     variables: [],
     secrets: [entry("k1", "staging-key", "", { variable: "API_KEY" })],
-    artifacts: [entry("f1", "plan.csv", "12 KB")]
+    artifacts: [entry("f1", "plan.csv", "12 KB")],
+    registries: [entry("r1", "ghcr.io", "acme-ci", { all: true })]
   };
   private readonly forms: Record<string, Partial<PlaceEntryForm>> = {
     s1: { description: "Reviews a diff for bugs", instructions: "Look twice." },
     m1: { description: "Our tickets", transport: "http", url: "https://mcp.example.test/", headers: [{ name: "Authorization", value: "Bearer ${TICKETS}" }] },
-    k1: { variable: "API_KEY" }
+    k1: { variable: "API_KEY" },
+    r1: { username: "acme-ci" }
   };
   private asked: { kind: PlaceKind; changes: PlaceChange[] } | null = null;
 
@@ -62,7 +64,7 @@ export class PlaceLibraryStub {
         const list = this.entries[this.asked.kind];
         for (const c of changes) {
           const at = list.findIndex((e) => e.id === c.id);
-          const next = entry(c.id, c.entry.name ?? `copy of ${c.from}`, c.entry.description ?? c.entry.value ?? "", { variable: c.entry.variable, projects: c.project ? [c.project] : [] });
+          const next = entry(c.id, c.entry.name ?? `copy of ${c.from}`, c.entry.description ?? c.entry.username ?? c.entry.value ?? "", { variable: c.entry.variable, projects: c.project ? [c.project] : [] });
           if (at < 0) list.push(next);
           else list[at] = { ...list[at], ...(c.entry.name ? { name: c.entry.name } : {}), revision: "2" };
         }

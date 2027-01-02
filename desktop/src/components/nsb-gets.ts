@@ -264,7 +264,7 @@ export class NsbGets extends LitElement {
     return html`${can.choose && any
       ? html`<nsb-button class="choose" size="sm" label="Choose ${name}" ?disabled=${this.disabled} @click=${() => this.open(kind)}>${barIcon("lines")}Choose</nsb-button>`
       : nothing}
-    ${can.upload ? html`<nsb-button class="upload" size="sm" label="Upload files for this sandbox" ?disabled=${this.disabled} @click=${() => this.fire({ do: "upload", kind, library: false })}>${barIcon("upload")}Upload</nsb-button>` : nothing}
+    ${can.upload ? html`<nsb-button class="upload" size="sm" label=${can.upload === "library" ? "Upload to library" : "Upload files for this sandbox"} ?disabled=${this.disabled} @click=${() => this.fire({ do: "upload", kind, library: can.upload === "library" })}>${barIcon("upload")}Upload</nsb-button>` : nothing}
     ${can.new ? html`<nsb-button class="new" size="sm" label="New ${one} for ${name}" ?disabled=${this.disabled} @click=${() => this.fire({ do: "new", kind })}>${barIcon("plus")}New</nsb-button>` : nothing}
     ${can.import && !any ? html`<nsb-button class="import" size="sm" label="Import ${name}" ?disabled=${this.disabled} @click=${() => this.fire({ do: "import", kind })}>${barIcon("upload")}Import</nsb-button>` : nothing}`;
   }

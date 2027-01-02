@@ -124,7 +124,7 @@ export class NsbPlaceLibrary extends LitElement {
   private requestDelete(e: PlaceEntry): void {
     this.confirm = {
       title: `Delete ${e.name}?`,
-      body: placeDeleteBody(e, this.place),
+      body: placeDeleteBody(this.kind, e, this.place),
       label: "Delete",
       run: async () => {
         await placeLibraryDelete({ place: this.place.id, kind: this.kind }, e.id, e.revision);
@@ -187,36 +187,38 @@ export class NsbPlaceLibrary extends LitElement {
 
   private renderTable(entries: PlaceEntry[]) {
     const { title, columns } = PLACE_KINDS[this.kind];
+    // (Each project there can use a registry: nobody is given it.)
+    const given = this.kind !== "registries";
     const signs = entries.some((e) => e.sign_in !== null);
     return html`<table aria-label="${title} in ${this.place.name}">
       <colgroup>
         <col style="width:${signs ? 18 : 22}%" />
         ${columns.map(() => html`<col style="width:${(signs ? 24 : 38) / columns.length}%" />`)}
         ${signs ? html`<col style="width:20%" />` : nothing}
-        <col style="width:${signs ? 18 : 20}%" />
-        <col style="width:10%" />
+        ${given ? html`<col style="width:${signs ? 18 : 20}%" /><col style="width:10%" />` : nothing}
         <col style="width:10%" />
       </colgroup>
       <thead>
-        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}${signs ? html`<th>Sign-in</th>` : nothing}<th>Who gets it</th><th>Used by</th><th></th></tr>
+        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}${signs ? html`<th>Sign-in</th>` : nothing}${given ? html`<th>Who gets it</th><th>Used by</th>` : nothing}<th></th></tr>
       </thead>
       <tbody>
-        ${this.pages.rows(entries).map((e) => {
-          const given = givenText(e, this.place);
-          return html`<tr>
+        ${this.pages.rows(entries).map(
+          (e) => html`<tr>
             <td class="name" title=${e.name}>${e.name}</td>
             ${columns.map((c) => html`<td class=${c.mono ? "mono" : ""} title=${c.of(e)}>${c.of(e)}</td>`)}
             ${signs ? this.renderSignIn(e) : nothing}
-            <td title=${given}>${given}</td>
-            <td class=${e.sandboxes === 0 ? "muted" : ""}>${e.sandboxes === 0 ? "—" : e.sandboxes}</td>
+            ${given
+              ? html`<td title=${givenText(e, this.place)}>${givenText(e, this.place)}</td>
+                  <td class=${e.sandboxes === 0 ? "muted" : ""}>${e.sandboxes === 0 ? "—" : e.sandboxes}</td>`
+              : nothing}
             <td>
               <span class="rowact">
                 <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${() => void this.dialog()?.openEntry(e)}>${barIcon("edit")}</nsb-icon-button>
                 <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("x")}</nsb-icon-button>
               </span>
             </td>
-          </tr>`;
-        })}
+          </tr>`
+        )}
       </tbody>
     </table>`;
   }

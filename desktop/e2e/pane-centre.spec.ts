@@ -59,6 +59,28 @@ async function failedCreate(page: Page, width: number) {
   return view;
 }
 
+// A low pane (four in a small window) has no room for every step: the ones so far, and the log below them.
+test("a_low_pane_keeps_the_running_step_and_the_log_in_sight", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "ws-grid");
+  const view = page.locator('nsb-pane[aria-label^="goose"] .loading.centred');
+  await expect(view.locator(".st.now")).toBeVisible();
+  await expect(view.locator(".st.next").first()).toBeHidden();
+  const inside = async (sel: string) => {
+    const list = await box(view.locator(".list"));
+    const b = await box(view.locator(sel));
+    return b.y >= list.y - 1 && b.y + b.height <= list.y + list.height + 1;
+  };
+  expect(await inside(".st.now")).toBe(true);
+  await view.getByRole("button", { name: "Show log" }).click();
+  await expect(view.locator(".bootlog")).toBeVisible();
+  expect((await box(view.locator(".bootlog"))).height).toBeGreaterThan(30);
+  // A high one has them all.
+  await view.getByRole("button", { name: "Hide log" }).click();
+  await page.setViewportSize({ width: 1180, height: 1000 });
+  await expect(view.locator(".st.next").last()).toBeVisible();
+});
+
 for (const width of [1600, 900]) {
   test(`a_stopped_pane_is_centred_at_${width}`, async ({ page }) => {
     await page.addInitScript(() => {
@@ -115,10 +137,11 @@ for (const width of [1600, 900]) {
     await expect(column).not.toHaveClass(/\bbare\b/);
     expect(await offCentre(view, column)).toBeLessThanOrEqual(3);
     expect((await box(column)).width).toBeLessThanOrEqual(560);
-    // The steps stay left-aligned in the column.
+    // Whose start it was is centred over the steps, which stay left-aligned in the column.
     const c = await box(column);
     const step = await box(view.locator(".st").first());
     expect(Math.abs(step.x - c.x)).toBeLessThanOrEqual(1);
-    expect(await view.locator(".head").evaluate((el) => getComputedStyle(el).textAlign)).not.toBe("center");
+    const head = await box(view.locator(".top"));
+    expect(Math.abs(head.x + head.width / 2 - (c.x + c.width / 2))).toBeLessThanOrEqual(1);
   });
 }

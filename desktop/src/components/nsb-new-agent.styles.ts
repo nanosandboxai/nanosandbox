@@ -170,13 +170,28 @@ export const newAgentStyles = css`
     color: var(--text-muted);
   }
   /* Own time: hours and minutes beside each other. */
-  .time,
+  .time {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .ev {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
-  .time nsb-text-field,
+  .time nsb-text-field {
+    width: 144px;
+  }
+  .help .more {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .ev nsb-text-field {
     width: 100%;
     min-width: 0;

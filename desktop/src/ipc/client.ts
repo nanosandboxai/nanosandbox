@@ -73,6 +73,7 @@ import type { HomeChoice } from "./bindings/HomeChoice";
 import type { VolumeVersion } from "./bindings/VolumeVersion";
 import type { PullHandle } from "./bindings/PullHandle";
 import type { ProjectFolder } from "./bindings/ProjectFolder";
+import type { PlaceImage } from "./bindings/PlaceImage";
 import type { PlaceProjectForm } from "./bindings/PlaceProjectForm";
 import type { PlaceProjectSheet } from "./bindings/PlaceProjectSheet";
 import type { ProjectForm } from "./bindings/ProjectForm";
@@ -779,6 +780,11 @@ export function projectGive(project: string, picks: Record<string, boolean>): Pr
 /** What can be chosen for the project `project` of a place, or for a new one there. */
 export function placeProjectForm(place: string, project: string | null): Promise<PlaceProjectSheet> {
   return call<PlaceProjectSheet>("place_project_form", { place, project });
+}
+
+/** Whether a sandbox in `place` can start from `image`. */
+export function placeImageCheck(place: string, image: string): Promise<PlaceImage> {
+  return call<PlaceImage>("place_image_check", { place, image });
 }
 
 /** Change a project of a place that the person saw as `revision`; "Changed" when it isn't that any more. */

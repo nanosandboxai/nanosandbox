@@ -4,13 +4,16 @@ import type { FitAddon } from "@xterm/addon-fit";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import xtermCss from "@xterm/xterm/css/xterm.css?inline";
 import { boxSizing } from "../styles/shared";
-import { errorText, notifyError } from "../errors";
+import { agentWaitSteps, visibleLines } from "../agent-ready";
+import { errorText, notifyError, plainFailure } from "../errors";
+import { agentName } from "../mcp";
 import { isWebUrl } from "../panes";
 import { THEME_EVENT } from "../theme";
 import type { PlaceRow } from "../places";
 import type { AddOnTerminalOf } from "../ipc/bindings/AddOnTerminalOf";
 import type { AddOnTerminalEvent } from "../ipc/bindings/AddOnTerminalEvent";
 import { addonTerminalClose, addonTerminalDrawn, addonTerminalInput, addonTerminalOpen, addonTerminalResize } from "../ipc/client";
+import { followStep, launchSays, renderLaunchHead, renderSteps, startingTitle, stepListStyles } from "./step-list";
 import { AckBatcher, FULL_RESET, isTyping, newTerminal, xtermTheme } from "./nsb-terminal";
 import "@nanosandbox/ui/button";
 
@@ -19,6 +22,13 @@ const RESIZE_MS = 50;
 const PART = 8 * 1024;
 /** The add-on takes no more just now: asked again after this. */
 const FULL_MS = 30;
+
+/** Connected and without a word for this long, it says so. */
+export const SILENT_MS = 20_000;
+/** How often the running step's time is counted again (as `nsb-pane`). */
+const TICK_MS = 100;
+/** A start that ended longer ago is no longer shown: the agent runs already. */
+const START_MS = 120_000;
 
 type At = "opening" | "live" | "again" | "ended";
 
@@ -38,7 +48,9 @@ export class NsbPlaceTerminal extends LitElement {
     what: {},
     at: { state: true },
     said: { state: true },
-    link: { state: true }
+    link: { state: true },
+    empty: { state: true },
+    now: { state: true }
   };
 
   row: PlaceRow | null = null;
@@ -48,6 +60,15 @@ export class NsbPlaceTerminal extends LitElement {
   said = "";
   /** A link behind a text of the program, until the person has seen its address. */
   link: { url: string; host: string } | null = null;
+
+  /** Nothing to read has come yet: how far it is stands over the screen, until the person asks for the screen. */
+  empty = true;
+  /** For the time of the step that runs. */
+  now = Date.now();
+  /** When it was opened, and when it was connected without having said anything. */
+  private since = Date.now();
+  private liveAt: number | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
 
   private term: Terminal | null = null;
   private fit: FitAddon | null = null;
@@ -75,8 +96,10 @@ export class NsbPlaceTerminal extends LitElement {
   static styles = [
     boxSizing,
     unsafeCSS(xtermCss),
+    stepListStyles,
     css`
       :host {
+        position: relative;
         display: flex;
         flex-direction: column;
         flex: 1;
@@ -86,10 +109,16 @@ export class NsbPlaceTerminal extends LitElement {
       :host([hidden]) {
         display: none;
       }
+      /* Over the screen, which is made after it. */
+      .loading {
+        z-index: 1;
+      }
       .screen {
         flex: 1;
         min-height: 0;
         padding: 8px 10px;
+        /* (The terminal's own layers stay below what stands over it.) */
+        isolation: isolate;
       }
       .status,
       .link {
@@ -151,9 +180,22 @@ export class NsbPlaceTerminal extends LitElement {
     window.addEventListener(THEME_EVENT, this.onTheme);
   }
 
+  protected updated(): void {
+    followStep(this.renderRoot);
+    const runs = this.isConnected && !this.hidden && this.empty && this.at !== "ended";
+    if (runs && !this.timer) this.timer = setInterval(() => (this.now = Date.now()), TICK_MS);
+    if (!runs) this.rest();
+  }
+
+  private rest(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.leave();
+    this.rest();
     clearTimeout(this.resizeTimer);
     this.observer?.disconnect();
     window.removeEventListener(THEME_EVENT, this.onTheme);
@@ -195,6 +237,9 @@ export class NsbPlaceTerminal extends LitElement {
     const turn = ++this.turn;
     this.at = "opening";
     this.said = "";
+    this.empty = true;
+    this.since = this.now = Date.now();
+    this.liveAt = null;
     this.no = null;
     this.drawn = 0;
     this.typed = [];
@@ -224,6 +269,7 @@ export class NsbPlaceTerminal extends LitElement {
     switch (event.is) {
       case "live":
         this.at = "live";
+        this.liveAt = Date.now();
         break;
       case "again":
         // What was typed may have arrived or not: it is not sent again.
@@ -245,6 +291,7 @@ export class NsbPlaceTerminal extends LitElement {
           done();
           break;
         }
+        if (this.empty && visibleLines(new TextDecoder().decode(bytes)).length > 0) this.empty = false;
         this.term?.write(bytes, done);
         break;
       }
@@ -347,8 +394,39 @@ export class NsbPlaceTerminal extends LitElement {
     }
   }
 
+  /** Until there is something to read: the start with the agent as its last step, or why nothing comes. */
+  private renderWait(box: PlaceRow["box"]) {
+    const ended = this.at === "ended";
+    const silent = this.at === "live" && this.liveAt !== null && this.now - this.liveAt >= SILENT_MS;
+    const agent = this.what === "agent" ? box.agent : null;
+    const last = box.steps.at(-1);
+    const fresh = this.what === "agent" && !!last && (last.started_ms ?? 0) + (last.elapsed_ms ?? 0) > this.since - START_MS;
+    const name = this.what === "shell" ? "a shell" : agent ? agentName(agent) : "the terminal";
+    const heading = ended || silent ? "Nothing to show yet" : fresh ? startingTitle(box.agent) : `Opening ${name}`;
+    const detail = this.at === "opening" ? "Connecting" : this.at === "again" ? "Not connected. Trying again" : "Waiting for its first output";
+    const steps = ended || silent ? [] : agentWaitSteps(fresh ? box.steps : [], { agent: name, startedMs: this.since, detail, show: true });
+    const why = ended ? plainFailure(this.said) : silent ? "The terminal is connected, but nothing has come from it. It may still be starting." : null;
+    return html`<div class="sr" role="status">${launchSays(heading, steps, why ?? detail)}</div>
+      <div class="loading centred">
+        <div class="steps startup ${steps.length === 0 ? "bare" : ""}">
+          ${renderLaunchHead(agent, heading, box.name, ended)}
+          ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
+          ${why ? html`<div class="msg ${ended ? "" : "plain"}">${why}</div>` : nothing}
+          <div class="foot">
+            ${ended || silent || this.at === "again" ? html`<nsb-button variant="filled" size="sm" @click=${() => this.again()}>Try again</nsb-button>` : nothing}
+            ${ended ? nothing : html`<nsb-button variant="ghost" size="sm" @click=${() => this.uncover()}>Show terminal</nsb-button>`}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  private uncover(): void {
+    this.empty = false;
+    this.term?.focus();
+  }
+
   render() {
-    return html`<div class="screen ${this.at === "live" ? "" : "off"}"><div class="host"></div></div>
+    return html`${this.empty && this.row ? this.renderWait(this.row.box) : nothing}<div class="screen ${this.at === "live" ? "" : "off"}"><div class="host"></div></div>
       ${this.link
         ? html`<div class="link">
             <span>Open ${this.link.host}? <span class="url">${this.link.url}</span></span>
@@ -356,7 +434,7 @@ export class NsbPlaceTerminal extends LitElement {
             <nsb-button size="sm" @click=${() => (this.link = null)}>Don't open</nsb-button>
           </div>`
         : nothing}
-      <div class="status" role="status" ?hidden=${this.at === "live"}>
+      <div class="status" role="status" ?hidden=${this.at === "live" || this.empty}>
         <span>${this.status}</span>
         ${this.at === "ended" ? html`<nsb-button size="sm" @click=${() => this.again()}>Open again</nsb-button>` : nothing}
       </div>`;
