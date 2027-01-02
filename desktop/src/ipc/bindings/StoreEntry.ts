@@ -7,7 +7,11 @@ export type StoreEntry = { id: string, name: string, variable: string,
 /**
  * An Environment entry's value; always `None` for a Secret entry.
  */
-value: string | null, default: boolean, changed_ms: number, 
+value: string | null, default: boolean, 
+/**
+ * The projects whose new sandboxes get it ([`crate::project_gets`]).
+ */
+projects?: Array<string>, changed_ms: number, 
 /**
  * A Secret entry whose value the secret store does not have.
  */

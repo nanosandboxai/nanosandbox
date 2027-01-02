@@ -19,14 +19,13 @@ async function panelSkills(page: Page, flags: Record<string, unknown> = {}) {
 type Loc = ReturnType<Page["locator"]>;
 /** Row names as matchers (a row's name is followed by its chips). */
 const names = (...n: string[]) => n.map((x) => new RegExp(`^${x}(?:default|Local|Remote|$)`));
-const box = (section: Loc, name: string) => section.getByRole("checkbox", { name: `Use ${name}`, exact: true });
 /** The panel row's remove button. */
 const rm = (section: Loc, name: string) => section.getByRole("button", { name: `Remove ${name} from claude-a3f9c1`, exact: true });
 /** The panel's rows by name. */
 const listed = (section: Loc) => section.locator("nsb-skill-picker .it[data-id] .nm");
 /** Add skills → the sheet (on Installed) → tick `names` → Add. */
 async function addSkills(section: Loc, ...names: string[]): Promise<void> {
-  await section.getByRole("button", { name: "Add skills" }).click();
+  await section.getByRole("button", { name: "Choose skills" }).click();
   const sheet = section.locator("nsb-skill-add-sheet");
   await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeVisible();
   for (const name of names) await sheet.getByRole("checkbox", { name: `Select ${name}`, exact: true }).click();
@@ -49,7 +48,7 @@ test("apply_on_a_running_sandbox_asks_and_restart_now_restarts_it", async ({ pag
   await changes(page).getByRole("button", { name: "Apply" }).click();
   const dialog = page.getByRole("dialog", { name: "Restart claude-a3f9c1 to load 2 skill changes?" });
   await expect(dialog).toBeVisible();
-  await expect(restartDialog(page)).toContainText("The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.");
+  await expect(restartDialog(page)).toContainText("The agent restarts and continues your last session. Text typed in the terminal and not sent is lost.");
   const applies = await page.evaluate(() => window.__NSB_SKILL_APPLIES__ ?? []);
   expect(applies).toEqual([{ sandbox: "claude-a3f9c1", picks: { picked: ["0000000000000c03"], excluded: ["0000000000000c01"] } }]);
   await restartDialog(page).getByRole("button", { name: "Restart now" }).click();
@@ -120,35 +119,32 @@ test("an_agent_without_skill_files_says_so", async ({ page }) => {
   const section = await panelSkills(page, { __NSB_SKILLS_UNSUPPORTED__: true });
   await expect(section).toContainText("This agent can't use skills yet");
   await expect(rm(section, "code-review")).toBeDisabled();
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeDisabled();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeDisabled();
 });
 
-test("the_sandboxes_drawer_has_a_skills_tab", async ({ page }) => {
+test("the_sandboxes_drawer_has_the_skills_section", async ({ page }) => {
   await openScreen(page, "sb", "overview");
-  await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "Skills" }).click();
-  const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-skills");
-  await expect(tab.locator("nsb-skill-picker .it")).toHaveCount(4);
-  await box(tab, "k8s-debug").click();
-  await expect(tab.locator(".unapplied")).toContainText("1 change not applied");
-  await tab.locator(".unapplied").getByRole("button", { name: "Discard" }).click();
-  await expect(tab.locator(".unapplied")).toHaveCount(0);
+  const section = page.locator("nsb-sandbox-drawer nsb-sandbox-skills");
+  await expect(listed(section)).toHaveText(names("code-review", "release-notes"));
+  await rm(section, "code-review").click();
+  await expect(section.locator(".unapplied")).toContainText("1 change not applied");
+  await section.locator(".unapplied").getByRole("button", { name: "Discard" }).click();
+  await expect(section.locator(".unapplied")).toHaveCount(0);
 });
 
 test("the_new_sandbox_sheet_sends_its_skill_picks", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const skills = getsBox(sheet, "Skills");
-  await expect(skills).toContainText("2 of 4");
-  await skills.getByRole("button", { name: "Leave out release-notes" }).click();
-  await expect(skills).toContainText("1 of 4");
+  await expect(skills).toContainText("0 of 4");
   await chooseGets(sheet, "Skills", "k8s-debug");
-  await expect(skills).toContainText("2 of 4");
+  await expect(skills).toContainText("1 of 4");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);
-  expect(reqs[0].skills).toEqual({ picked: ["0000000000000c04"], excluded: ["0000000000000c02"] });
+  expect(reqs[0].skills).toEqual({ picked: ["0000000000000c04"], excluded: expect.arrayContaining(["0000000000000c02"]) });
 });
 
 // §3a alignment: the shared bar's Discard and Apply share one height and
@@ -163,16 +159,16 @@ test("the_skills_section_is_aligned", async ({ page }) => {
   expect(discard && apply).toBeTruthy();
   expect(Math.abs(discard!.height - apply!.height)).toBeLessThan(1);
   expect(Math.abs(discard!.y - apply!.y)).toBeLessThan(1);
-  const add = await section.getByRole("button", { name: "Add skills" }).boundingBox();
+  const add = await section.getByRole("button", { name: "Choose skills" }).boundingBox();
   const row = await section.locator("nsb-skill-picker .it").first().boundingBox();
   expect(Math.abs(add!.x + add!.width - (row!.x + row!.width))).toBeLessThan(1);
   // The rows start 10px inside the section, under its title.
-  const files = await page.locator("nsb-ws-drawer section.files").first().boundingBox();
+  const files = await page.locator("nsb-ws-drawer [data-section=secrets]").first().boundingBox();
   expect(Math.abs(row!.x - (files!.x + 10))).toBeLessThan(1);
 });
 
 // The Workspace panel stays mounted while Sandboxes shows: an Apply in the
-// drawer's Skills tab drops the panel's staged ticks and it shows the new picks.
+// drawer's Skills section drops the panel's staged ticks and it shows the new picks.
 test("an_apply_in_the_drawer_reaches_the_workspace_panel", async ({ page }) => {
   const section = await panelSkills(page, { __NSB_SKILL_APPLY_STOPPED__: true });
   await rm(section, "release-notes").click();
@@ -180,15 +176,14 @@ test("an_apply_in_the_drawer_reaches_the_workspace_panel", async ({ page }) => {
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
   await page.locator("nsb-sandboxes").getByRole("row", { name: /claude-a3f9c1/ }).click();
   const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-skills");
-  await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "Skills" }).click();
-  await box(tab, "sql-conventions").click();
+  await rm(tab, "code-review").click();
   await tab.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
   await expect(page.locator("nsb-app-toaster")).toContainText("Skills changed elsewhere — review again");
   // The panel lies over the page: close it to go on there.
   await page.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   await page.locator("nsb-rail").getByRole("button", { name: /Workspace/ }).click();
   // The drawer's Apply: the panel's staged removal is dropped and it lists what was applied.
-  await expect(listed(section)).toHaveText(names("code-review", "release-notes", "sql-conventions"));
+  await expect(listed(section)).toHaveText(names("release-notes"));
   await expect(changes(page)).toHaveCount(0);
 });
 
@@ -220,7 +215,7 @@ test("removed_item_can_be_added_back_from_the_add_sheet", async ({ page }) => {
   await rm(section, "release-notes").click();
   await expect(listed(section)).toHaveText(names("code-review"));
   await expect(changes(page)).toContainText("1 change not applied");
-  await section.getByRole("button", { name: "Add skills" }).click();
+  await section.getByRole("button", { name: "Choose skills" }).click();
   const sheet = section.locator("nsb-skill-add-sheet");
   // Installed: the skill it has says so; the removed one can be ticked.
   await expect(sheet.locator('.item[data-key="installed:0000000000000c01"]')).toContainText("In this sandbox");
@@ -236,7 +231,7 @@ test("an_empty_section_says_so", async ({ page }) => {
   await rm(section, "code-review").click();
   await rm(section, "release-notes").click();
   await expect(section.locator("nsb-skill-picker .empty")).toHaveText("No skills in this sandbox.");
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeVisible();
   // Discard brings them back.
   await changes(page).getByRole("button", { name: "Discard" }).click();
   await expect(listed(section)).toHaveText(names("code-review", "release-notes"));
@@ -247,5 +242,5 @@ test("remove_moves_focus_to_the_next_row_then_add", async ({ page }) => {
   await rm(section, "code-review").click();
   await expect(rm(section, "release-notes")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(section.getByRole("button", { name: "Add skills" })).toBeFocused();
+  await expect(section.getByRole("button", { name: "Choose skills" })).toBeFocused();
 });

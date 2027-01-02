@@ -34,7 +34,7 @@ const LIBRARY = [ALL, WEB, PICKED];
 
 describe("who gets a file", () => {
   it("names_the_projects_and_asks_for_one", () => {
-    expect(givenText({ to: "all" })).toBe("All sandboxes");
+    expect(givenText({ to: "all" })).toBe("All projects");
     expect(givenText({ to: "picked" })).toBe("Only when picked");
     expect(givenText({ to: "projects", paths: ["/a/web", "/a/api"] })).toBe("web and api");
     expect(givenError({ to: "projects", paths: [] })).toBe("Choose at least one project");

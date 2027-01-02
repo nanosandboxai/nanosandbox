@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AddOnPlace } from "../src/ipc/bindings/AddOnPlace";
+import type { AddOnSandbox } from "../src/ipc/bindings/AddOnSandbox";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 
 const ipc = vi.hoisted(() => ({
   actions: [] as [string, string][],
-  pruned: 0,
   /** `name:action` the stub refuses. */
   fail: "" as string,
   /** When set, `sandboxAction` waits for it before answering. */
   hold: null as Promise<void> | null,
   follows: [] as [string, number | null][],
+  /** What was asked of places' sandboxes, and the one that refuses. */
+  away: [] as string[],
+  awayFail: "" as string,
   /** `sandboxes_drawer_width_set` widths, in order. */
   widths: [] as number[],
   /** What `sandboxes_drawer_width_get` answers. */
@@ -25,6 +29,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (ipc.hold) await ipc.hold;
       if (`${name}:${action}` === ipc.fail) throw { code: "Conflict", message: `invalid_state: sandbox '${name}' is busy` };
     },
+    addonAct: async (place: string, sandbox: string, act: string) => {
+      ipc.away.push(`${place}/${sandbox} ${act}`);
+      if (`${place}/${sandbox}` === ipc.awayFail) throw { code: "Internal", message: "Not now." };
+    },
     sandboxSaveWork: async (name: string) => {
       ipc.actions.push([name, "save-work"]);
     },
@@ -38,10 +46,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     // The core's answer: only `web` has a clone to save.
     sandboxesProjectWork: async (names: string[]) => names.filter((n) => n === "web"),
-    sandboxesPruneStopped: async () => {
-      ipc.pruned += 1;
-      return { removed: ["old"], failed: [] };
-    },
     logsFollow: async (sandbox: string, _cursor: string | null, _on: unknown, tail: number | null = null) => {
       ipc.follows.push([sandbox, tail]);
       return { id: ipc.follows.length };
@@ -105,6 +109,18 @@ function click(el: HTMLElement, selector: string, text?: string): void {
 function confirmDialog(el: Element): (HTMLElement & { open: boolean; heading: string; tone: string }) | null {
   return el.shadowRoot?.querySelector("nsb-dialog.confirm") ?? null;
 }
+
+function press(el: Element, text: string): void {
+  const b = [...(confirmDialog(el)?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((n) => n.textContent?.trim() === text);
+  if (!b) throw new Error(`no ${text} in the question`);
+  b.click();
+}
+
+/** A sandbox of a place, and the place. */
+const away = (id: string, name: string, state: AddOnSandbox["state"], can: AddOnSandbox["can"] = ["remove"]): AddOnSandbox => ({
+  id, name, state, can, agent: "claude", project: null, branch: null, started_ms: null, ends_ms: null, note: null, paused: false, steps: [], problem: null, facts: []
+});
+const lab = (...sandboxes: AddOnSandbox[]): AddOnPlace => ({ id: "lab", name: "Acme Lab", icon: "plug", off: null, sandboxes });
 
 describe("nsb-sandboxes", () => {
   it("row_action_shows_a_spinner_until_it_settles", async () => {
@@ -249,7 +265,7 @@ describe("nsb-sandboxes", () => {
     el.query = "GOOSE";
     await el.updateComplete;
     expect(names(el)).toEqual(["goose-b"]);
-    expect(el.shadowRoot?.textContent).toContain("3 total · 1 running");
+    expect(el.shadowRoot?.textContent).toContain("3 total, 1 running");
     el.remove();
   });
 
@@ -331,7 +347,7 @@ describe("nsb-sandboxes", () => {
     expect(heads).toEqual(["", "Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
     const head = [...(root?.querySelectorAll<HTMLElementTagNameMap["nsb-button"]>(".pagehead nsb-button") ?? [])];
     // Import sandbox.yml is in the New sandbox menu beside it and the palette.
-    expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([["Prune stopped", false]]);
+    expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([["Delete stopped", false]]);
     expect(root?.querySelector("nsb-segmented")?.options.map((o) => o.label)).toEqual(["All", "Running", "Stopped", "Agents"]);
     const filter = root?.querySelector("nsb-text-field");
     expect([filter?.type, filter?.label, filter?.placeholder]).toEqual(["search", "Filter sandboxes", "Filter by name, agent, label…"]);
@@ -418,22 +434,101 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 
-  it("prunes_after_confirmation", async () => {
-    ipc.pruned = 0;
-    const el = await mount([row("a", "running"), row("old", "stopped")]);
-    click(el, ".pagehead nsb-button", "Prune stopped");
-    await el.updateComplete;
-    expect(confirmDialog(el)?.textContent).toContain("1 stopped sandbox is removed");
-    expect(ipc.pruned).toBe(0);
-    // Cancel closes it without pruning; asking again and confirming prunes.
+  it("deletes_the_stopped_ones_it_named_after_confirmation", async () => {
+    ipc.actions.length = 0;
+    noticeStore.reset();
+    const el = await mount([row("a", "running"), row("old", "stopped"), row("back", "stopped")]);
+    const ask = async () => {
+      click(el, ".pagehead nsb-button", "Delete stopped");
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+    };
+    await ask();
+    expect(confirmDialog(el)?.heading).toBe("Delete 2 stopped sandboxes?");
+    expect(confirmDialog(el)?.textContent).toContain("old and back are removed with their state.");
+    // Cancel closes it and deletes nothing.
     confirmDialog(el)?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
     await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
-    expect(ipc.pruned).toBe(0);
-    click(el, ".pagehead nsb-button", "Prune stopped");
+    expect(ipc.actions).toEqual([]);
+    await ask();
+    // Meanwhile one started again, and another stopped that was not named: both stay.
+    el.rows = [row("a", "stopped"), row("old", "stopped"), row("back", "running")];
     await el.updateComplete;
-    expect(confirmDialog(el)?.open).toBe(true);
-    confirmDialog(el)?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
-    await vi.waitFor(() => expect(ipc.pruned).toBe(1));
+    press(el, "Delete");
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    expect(ipc.actions).toEqual([["old", "stop-and-remove"]]);
+    expect(noticeStore.items[0]?.detail).toBe("Skipped: back (started again).");
+    el.remove();
+  });
+
+  it("selects_and_deletes_the_sandboxes_here_and_in_a_place_together", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "";
+    ipc.away.length = 0;
+    ipc.awayFail = "lab/a2";
+    noticeStore.reset();
+    const el = await mount([row("web", "running"), row("old", "stopped")]);
+    el.places = [lab(away("a1", "web", "running"), away("a2", "lab-two", "stopped"), away("a3", "lab-three", "stopped", []))];
+    await el.updateComplete;
+    const boxes = () => [...(el.shadowRoot?.querySelectorAll<HTMLElement & { checked: boolean; disabled: boolean; label: string }>("nsb-checkbox") ?? [])];
+    // One of the same name in a place is another one; what the add-on can't delete can't be ticked.
+    expect(boxes().map((b) => [b.label, b.disabled])).toEqual([
+      ["Select all sandboxes", false],
+      ["Select web", false],
+      ["Select old", false],
+      ["Select web in Acme Lab", false],
+      ["Select lab-two in Acme Lab", false],
+      ["Select lab-three in Acme Lab", true]
+    ]);
+    boxes()[0]?.click();
+    await el.updateComplete;
+    expect(el.picked).toEqual(["web", "old", "lab/a1", "lab/a2"]);
+    expect(boxes()[0]?.checked).toBe(true);
+    // One that went is no longer selected, and a filter drops what it hides.
+    el.query = "lab-two";
+    await el.updateComplete;
+    expect(el.picked).toEqual(["lab/a2"]);
+    el.query = "";
+    el.picked = ["old", "lab/a1", "lab/a2"];
+    await el.updateComplete;
+
+    click(el, ".selbar nsb-button", "Delete");
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+    expect(confirmDialog(el)?.heading).toBe("Delete 3 sandboxes?");
+    expect([...(confirmDialog(el)?.querySelectorAll(".part") ?? [])].map((p) => p.textContent?.trim())).toEqual([
+      "On this computerold is removed with its state.",
+      "In Acme Labweb and lab-two are removed with their state. web has not stopped: what runs in it is ended, and files that are only in it can be lost. Push the work you want to keep first."
+    ]);
+    press(el, "Stop and delete");
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    // The refused one doesn't keep the others.
+    expect(ipc.actions).toEqual([["old", "stop-and-remove"]]);
+    expect(ipc.away).toEqual(["lab/a1 remove", "lab/a2 remove"]);
+    expect([noticeStore.items[0]?.title, noticeStore.items[0]?.detail]).toEqual(["2 sandboxes removed, 1 failed", "lab-two in Acme Lab: Not now."]);
+    ipc.awayFail = "";
+    el.remove();
+  });
+
+  it("deletes_all_that_stopped_here_and_in_a_place", async () => {
+    ipc.actions.length = 0;
+    ipc.away.length = 0;
+    noticeStore.reset();
+    const el = await mount([row("a", "running")]);
+    const button = () => [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".pagehead nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Delete stopped");
+    expect(button()?.disabled).toBe(true);
+    el.places = [lab(away("a1", "up", "running"), away("a2", "lab-two", "stopped"), away("a3", "lab-three", "error"))];
+    await el.updateComplete;
+    expect(button()?.disabled).toBe(false);
+    click(el, ".pagehead nsb-button", "Delete stopped");
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+    expect(confirmDialog(el)?.heading).toBe("Delete 2 stopped sandboxes?");
+    // One that went while it was asked is left alone.
+    el.places = [lab(away("a1", "up", "running"), away("a2", "lab-two", "stopped"))];
+    await el.updateComplete;
+    press(el, "Delete");
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    // Nothing stopped here, so nothing is asked of this computer.
+    expect([ipc.actions, ipc.away]).toEqual([[], ["lab/a2 remove"]]);
+    expect([noticeStore.items[0]?.title, noticeStore.items[0]?.detail]).toEqual(["1 sandbox removed, 1 skipped", "Skipped: lab-three in Acme Lab (already gone)."]);
     el.remove();
   });
 
@@ -456,8 +551,8 @@ describe("nsb-sandboxes", () => {
     // The drawer got the page's usage history for its sparklines.
     expect(drawer?.usage.map((u) => u.cpu)).toEqual([12.4]);
     // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs are
-    // hidden (each needs its capability); Env, Skills and MCP stay.
-    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview", "Env", "Skills", "MCP"]);
+    // hidden (each needs its capability).
+    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview"]);
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
     drawer?.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();

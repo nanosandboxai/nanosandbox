@@ -42,7 +42,7 @@ export const SKILLS_EMPTY = "No skills yet. A skill is a SKILL.md an agent reads
 
 /** "5 skills · 2 default" (page subtitle). */
 export function skillsSummary(skills: readonly SkillEntry[]): string {
-  return `${count(skills.length, SKILL)} · ${skills.filter((s) => s.default).length} default`;
+  return `${count(skills.length, SKILL)}, ${skills.filter((s) => s.default).length} default`;
 }
 
 /** The catalog item an installed catalog skill came from (by name and source). */
@@ -446,7 +446,7 @@ export class NsbSkills extends LitElement {
       >
       <nsb-button class="catalogs" @click=${() => this.openCatalogs()}>Catalogs</nsb-button>
       <nsb-button class="new" @click=${() => this.openNew()}>New skill</nsb-button>
-      <nsb-button class="add" @click=${() => this.openAdd()}
+      <nsb-button class="add" variant="filled" @click=${() => this.openAdd()}
         ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add skills</nsb-button
       >`;
   }
@@ -472,7 +472,7 @@ export class NsbSkills extends LitElement {
             ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => void this.openUpdate(s)}>Update</nsb-chip>`
             : nothing}
           <nsb-icon-button label="Edit ${s.name}" tip="Edit" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("trash")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

@@ -139,7 +139,7 @@ describe("windows key defaults", () => {
     const rows = Object.fromEntries(keymap().map((b) => [b.action, b.keys]));
     expect(rows["Full screen on / off"]).toBe("F11");
     expect(rows["Minimise the window"]).toBe("Win+Down (system)");
-    expect(rows["New sandbox"]).toBe("Ctrl+Shift+N");
+    expect(rows["Launch agent"]).toBe("Ctrl+Shift+N");
     setPlatform("linux");
     const linux = Object.fromEntries(keymap().map((b) => [b.action, b.keys]));
     expect(linux["Full screen on / off"]).toBe("Ctrl+Shift+F");

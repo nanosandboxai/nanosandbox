@@ -14,13 +14,13 @@ import "@nanosandbox/ui/segmented";
 import "./nsb-agent-icon";
 import "./nsb-split-button";
 import {
+  addonAct,
   sandboxAction,
   sandboxStopAndRemove,
   sandboxesUnsavedFiles,
   sandboxesDrawerWidthGet,
   sandboxesDrawerWidthSet,
-  sandboxesProjectWork,
-  sandboxesPruneStopped
+  sandboxesProjectWork
 } from "../ipc/client";
 import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, savingWords, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
@@ -31,6 +31,9 @@ import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxesPatch } from "../ipc/bindings/SandboxesPatch";
+import type { AddOnAct } from "../ipc/bindings/AddOnAct";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import { OPEN_PLACE_EVENT, PLACE_ACT, actFailed, filterPlaceRows, placeDeletable, placeEnded, placeEnds, placeLabel, placeLine, placeLosses, placeRows, placesRunning, removeQuestion, rowActs, stopQuestion, viewOf, type OpenPlaceDetail, type PlaceRow } from "../places";
 import { bytes, cpuTitle, duration, memTitle } from "../format";
 import {
   FILTERS,
@@ -58,10 +61,15 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
 import { askDelete, type DeleteHost } from "./delete-sandbox";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
-import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
+import { bulkNotice, count, keepShown, runBulk, shortList, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 
 const SANDBOX: Noun = ["sandbox", "sandboxes"];
+const STOPPED: Noun = ["stopped sandbox", "stopped sandboxes"];
+/** What a question calls the sandboxes of this computer, beside those of a place. */
+const HERE = "On this computer";
+/** Why one that had stopped when it was asked is left alone. */
+const RESTARTED = "started again";
 /** The robot before a name (24 px) and the gap to it. */
 const NAME_ICON = 36;
 
@@ -135,6 +143,8 @@ export function needsConfirm(action: SandboxAction): boolean {
 export class NsbSandboxes extends LitElement {
   static properties = {
     rows: { attribute: false },
+    places: { attribute: false },
+    placeBusy: { state: true },
     metrics: { attribute: false },
     capabilities: { attribute: false },
     filter: {},
@@ -156,6 +166,10 @@ export class NsbSandboxes extends LitElement {
   };
 
   rows: SandboxRow[] = [];
+  /** The add-on's places: their sandboxes follow this computer's. */
+  places: AddOnPlace[] = [];
+  /** What was asked of a place's sandbox, by row key, until its answer. */
+  placeBusy: Record<string, AddOnAct> = {};
   metrics: Record<string, MetricsEvent> = {};
   capabilities: string[] = [];
   filter: SandboxFilter = "all";
@@ -163,7 +177,7 @@ export class NsbSandboxes extends LitElement {
   selected: string | null = null;
   now = Date.now();
   confirm: Confirm | null = null;
-  /** Names ticked for bulk delete (shown rows only). */
+  /** What is ticked for bulk delete (shown rows only): names here, and the keys of rows in places. */
   picked: string[] = [];
   /** A staying confirm's progress or error (bulk delete). */
   confirmRun: ConfirmRun = CONFIRM_IDLE;
@@ -267,6 +281,24 @@ export class NsbSandboxes extends LitElement {
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .place {
+      flex: none;
+      padding: 1px 7px;
+      border-radius: var(--radius-full);
+      background: var(--bg-app);
+      font-size: var(--fs-xs);
+      color: var(--text-subtle);
+    }
+    tr.away {
+      cursor: default;
+    }
+    .line {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: var(--fs-xs);
+      color: var(--text-muted);
     }
     .mono {
       font: var(--fs-xs) var(--mono);
@@ -466,8 +498,8 @@ export class NsbSandboxes extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     // A removed or filtered-out row is no longer selected (never deleted unseen).
     // Nor is one the app acts on (stopping, being removed): it can't be deleted now.
-    if (changed.has("rows") || changed.has("filter") || changed.has("query") || changed.has("picked")) {
-      this.picked = keepShown(this.picked, this.pickable.map((r) => r.name));
+    if (["rows", "places", "placeBusy", "filter", "query", "picked"].some((k) => changed.has(k))) {
+      this.picked = keepShown(this.picked, [...this.pickable.map((r) => r.name), ...this.pickableAway.map((r) => r.key)]);
     }
     if (changed.has("rows")) {
       this.pruneSamples();
@@ -516,6 +548,28 @@ export class NsbSandboxes extends LitElement {
   /** The shown rows that can be ticked for delete: not those the app acts on. */
   private get pickable(): SandboxRow[] {
     return this.visibleRows.filter((r) => busyReason(r) === null);
+  }
+
+  /** The same of the places' sandboxes: those the add-on can delete now. */
+  private get pickableAway(): PlaceRow[] {
+    return filterPlaceRows(placeRows(this.places), this.filter, this.query).filter((r) => this.awayOff(r) === null);
+  }
+
+  /** Why a place's sandbox can't be deleted now; null: it can. */
+  private awayOff(row: PlaceRow): string | null {
+    const asked = this.placeBusy[row.key];
+    if (asked) return `${PLACE_ACT[asked].doing} ${row.box.name}`;
+    return placeDeletable(row) ? null : `${row.box.name} can't be deleted now`;
+  }
+
+  /** What a bulk delete does with each of `rows`: one that went or is being deleted meanwhile is left alone. */
+  private awayTargets(rows: readonly PlaceRow[]): BulkTarget<PlaceRow>[] {
+    const now = placeRows(this.places);
+    return rows.map((r) => {
+      const is = now.find((x) => x.key === r.key);
+      const asked = this.placeBusy[r.key];
+      return { label: placeLabel(r), item: r, skip: !is ? "already gone" : asked ? PLACE_ACT[asked].doing.toLowerCase() : placeEnded(r) && !placeEnded(is) ? RESTARTED : null };
+    });
   }
 
   /** The core's state for an action arrived: the row shows that now. */
@@ -612,7 +666,8 @@ export class NsbSandboxes extends LitElement {
       const css = getComputedStyle(td);
       const range = document.createRange();
       range.selectNodeContents(b);
-      need = Math.max(need, range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + NAME_ICON + 1);
+      const place = b.closest(".nm")?.querySelector(".place")?.getBoundingClientRect().width;
+      need = Math.max(need, (place ? place + 16 : 0) + range.getBoundingClientRect().width + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight) + NAME_ICON + 1);
     }
     const width = table.getBoundingClientRect().width;
     if (Math.abs(need - this.nameFit.need) > 0.5 || Math.abs(width - this.nameFit.table) > 0.5) this.nameFit = { need, table: width };
@@ -680,22 +735,19 @@ export class NsbSandboxes extends LitElement {
     };
   }
 
-  /** Confirm, then remove every stopped/error sandbox. */
-  requestPrune(): void {
-    const n = this.rows.filter(isStopped).length;
-    if (n === 0) return;
-    this.confirm = {
-      title: "Prune stopped sandboxes?",
-      body: `${n} stopped ${n === 1 ? "sandbox is" : "sandboxes are"} removed. This cannot be undone.`,
-      label: "Prune",
-      run: async () => {
-        const report = await sandboxesPruneStopped();
-        if (report.failed.length > 0) {
-          const detail = report.failed.map((f) => `${f.name} (${errorText(f.error)})`).join("; ");
-          throw { code: "Internal", message: `Removed ${report.removed.length}, failed ${report.failed.length}: ${detail}` };
-        }
-      }
-    };
+  /** Confirm, then remove every stopped/error sandbox, here and in the places. */
+  requestPrune(): Promise<void> {
+    return this.askDelete(this.endedHere, this.endedAway, STOPPED);
+  }
+
+  /** The sandboxes of this computer that "Delete stopped" takes. */
+  private get endedHere(): SandboxRow[] {
+    return this.rows.filter((r) => isStopped(r) && busyReason(r) === null);
+  }
+
+  /** The places' sandboxes that "Delete stopped" takes. */
+  private get endedAway(): PlaceRow[] {
+    return placeRows(this.places).filter((r) => placeEnded(r) && this.awayOff(r) === null);
   }
 
   private readonly setPicked = (next: string[]): void => {
@@ -706,11 +758,20 @@ export class NsbSandboxes extends LitElement {
    * Confirm, then remove every ticked sandbox (running ones are stopped
    * first, as the confirm says) and report the result in one notification.
    */
-  async requestBulkDelete(): Promise<void> {
-    const rows = this.visibleRows.filter((r) => this.picked.includes(r.name));
-    if (rows.length === 0) return;
+  requestBulkDelete(): Promise<void> {
+    return this.askDelete(
+      this.visibleRows.filter((r) => this.picked.includes(r.name)),
+      this.pickableAway.filter((r) => this.picked.includes(r.key)),
+      SANDBOX
+    );
+  }
+
+  /** The question and the delete for `rows` here and `away` in the places, which lose different things. */
+  private async askDelete(rows: readonly SandboxRow[], away: readonly PlaceRow[], noun: Noun): Promise<void> {
+    const total = rows.length + away.length;
+    if (total === 0) return;
     const names = rows.map((r) => r.name);
-    if (!(await askUnsaved(names))) return;
+    if (rows.length > 0 && !(await askUnsaved(names))) return;
     const running = rows.filter((r) => !isStopped(r)).map((r) => r.name);
     const one = rows.length === 1;
     const stops =
@@ -720,30 +781,42 @@ export class NsbSandboxes extends LitElement {
     // A pane's clone or one the sandbox's config names is committed and
     // fetched back before removal. If the core cannot tell, say so anyway
     // (the save runs whenever there is a clone).
-    const [withWork, lost] = await Promise.all([
-      sandboxesProjectWork(names).catch((): string[] => names),
-      sandboxesUnsavedFiles(names).catch((): UnsavedFiles[] => [])
-    ]);
+    const [withWork, lost] =
+      rows.length === 0
+        ? [[], []]
+        : await Promise.all([
+            sandboxesProjectWork(names).catch((): string[] => names),
+            sandboxesUnsavedFiles(names).catch((): UnsavedFiles[] => [])
+          ]);
     const saves = withWork.length > 0 ? " Project work is saved to its branch first." : "";
     const loses = lost.length > 0 ? ` Files only in ${lost.length === 1 ? "this sandbox" : "these sandboxes"} would be deleted: ${lost.map((u) => `${u.sandbox}: ${lossText(u)}`).join("; ")}.` : "";
+    const here = `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves}`;
+    const stopsAny = running.length > 0 || away.some((r) => !placeEnded(r));
     this.confirm = {
-      title: `Delete ${count(rows.length, SANDBOX)}?`,
-      body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.${loses}`,
+      title: `Delete ${count(total, noun)}?`,
+      ...(away.length === 0
+        ? { body: `${here} This cannot be undone.${loses}` }
+        : { parts: [...(rows.length > 0 ? [{ title: HERE, text: `${here}${loses}` }] : []), ...placeLosses(away)], body: "This cannot be undone." }),
       ends: endsWith(...rows),
-      label: running.length > 0 ? "Stop and delete" : "Delete",
+      label: stopsAny ? "Stop and delete" : "Delete",
       // Busy with its progress until every row was tried.
       stay: true,
       run: async (progress) => {
-        this.picked = [];
+        const taken = [...names, ...away.map((r) => r.key)];
+        this.picked = this.picked.filter((id) => !taken.includes(id));
         // The core stops and waits for a running one, saves its project
         // work, and only then removes it (never a bare remove).
-        const report = await runBulk(
-          rows.map((r) => {
-            // Asked for elsewhere while the dialog was open.
-            const now = this.rows.find((x) => x.name === r.name);
-            return { label: r.name, item: r, skip: now ? (busyReason(now)?.slice(r.name.length + 1) ?? null) : null };
-          }),
-          (r) => whileRemoving(r.name, () => sandboxStopAndRemove(r.name)),
+        const report = await runBulk<SandboxRow | PlaceRow>(
+          [
+            ...rows.map((r) => {
+              // Asked for elsewhere while the dialog was open.
+              const now = this.rows.find((x) => x.name === r.name);
+              const busy = now ? (busyReason(now)?.slice(r.name.length + 1) ?? null) : null;
+              return { label: r.name, item: r, skip: busy ?? (now && isStopped(r) && !isStopped(now) ? RESTARTED : null) };
+            }),
+            ...this.awayTargets(away)
+          ],
+          (r) => ("box" in r ? this.askPlace(r, "remove") : whileRemoving(r.name, () => sandboxStopAndRemove(r.name))),
           progress
         );
         notify(bulkNotice(report, SANDBOX, "sandboxes"));
@@ -848,6 +921,97 @@ export class NsbSandboxes extends LitElement {
     </tr>`;
   }
 
+  /** Ask the add-on to do `act`; its row shows it until the answer. */
+  private async askPlace({ place, box, key }: PlaceRow, act: AddOnAct): Promise<void> {
+    this.placeBusy = { ...this.placeBusy, [key]: act };
+    try {
+      await addonAct(place.id, box.id, act);
+    } finally {
+      const { [key]: _done, ...rest } = this.placeBusy;
+      this.placeBusy = rest;
+    }
+  }
+
+  /** Ask the add-on; a stop or a remove only after the app's own confirm. A remove's keeps a refusal. */
+  private requestPlace(row: PlaceRow, act: AddOnAct): void {
+    const { box, key } = row;
+    if (this.placeBusy[key]) return;
+    const view = viewOf(act);
+    if (view) {
+      this.dispatchEvent(new CustomEvent<OpenPlaceDetail>(OPEN_PLACE_EVENT, { detail: { key, view }, bubbles: true, composed: true }));
+      return;
+    }
+    const ask = (): Promise<void> => this.askPlace(row, act);
+    if (act !== "remove") {
+      const run = (): Promise<void> => this.run(actFailed(act, box.name), ask);
+      if (act === "stop") this.confirm = { ...stopQuestion(row), run };
+      else void run();
+      return;
+    }
+    this.confirm = {
+      ...removeQuestion(row),
+      stay: true,
+      run: async (progress) => {
+        progress?.("Removing…");
+        const at = this.rowEls().findIndex((tr) => tr.dataset.name === key);
+        try {
+          await ask();
+        } finally {
+          this.focusAfterConfirm(key, false, at);
+        }
+      }
+    };
+  }
+
+  private renderPlaceRow(row: PlaceRow) {
+    const { place, box, key } = row;
+    const asked = this.placeBusy[key];
+    const spinning = SPINNING[box.state];
+    const line = placeLine(row);
+    const uptime = box.started_ms !== null && (box.state === "running" || box.state === "starting") ? duration(this.now - box.started_ms) : "—";
+    const off = this.awayOff(row);
+    return html`<tr
+      class="away pickable ${this.picked.includes(key) ? "picked" : ""}"
+      tabindex="0"
+      data-name=${key}
+      @keydown=${(e: KeyboardEvent) => off === null && rowKeydown(e, key, this.picked, this.setPicked)}
+    >
+      <td class="pk">${renderRowBox(key, placeLabel(row), this.picked, this.setPicked, off)}</td>
+      <td><span class="nm"><nsb-agent-icon .agent=${box.agent}></nsb-agent-icon><span><b>${box.name}</b></span><span class="place">${place.name}</span></span></td>
+      <td>
+        <span class="mono">${[box.agent, box.project, box.branch].filter(Boolean).join(" · ") || "—"}</span>
+        ${line ? html`<span class="line" title=${line}>${line}</span>` : nothing}
+      </td>
+      <td>${spinning
+        ? html`<span class="st" role="status"><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
+        : html`<span class="st"><span class="dot ${dotClass(box.state)}"></span>${box.state}</span>`}</td>
+      <td class="muted">—</td>
+      <td class="muted">—</td>
+      <td class="muted">—</td>
+      <td class=${uptime === "—" ? "muted" : ""} title=${placeEnds(row, this.now) ?? nothing}>${uptime}</td>
+      <td class="acts">
+        <span class="rowact">
+          ${repeat(rowActs(row), (act) => act, (act) => {
+            const { label, doing, icon } = PLACE_ACT[act];
+            const busy = asked === act;
+            const name = `${busy ? doing : label} ${box.name}`;
+            return html`<button
+              class="ib"
+              data-action=${act}
+              aria-label=${name}
+              aria-busy=${busy ? "true" : nothing}
+              title=${asked ? `${PLACE_ACT[asked].doing} ${box.name}` : name}
+              ?disabled=${asked !== undefined}
+              @click=${() => this.requestPlace(row, act)}
+            >
+              ${busy ? html`<nsb-progress circular plain size="14" aria-hidden="true"></nsb-progress>` : barIcon(icon)}
+            </button>`;
+          })}
+        </span>
+      </td>
+    </tr>`;
+  }
+
   private renderConfirm() {
     return renderConfirmDialog(
       this,
@@ -878,19 +1042,21 @@ export class NsbSandboxes extends LitElement {
   }
 
   render() {
-    const rows = this.visibleRows;
+    const away = placeRows(this.places);
+    const rows = [...this.visibleRows, ...filterPlaceRows(away, this.filter, this.query)];
+    const total = this.rows.length + away.length;
     const shown = this.pages.rows(rows);
-    const ids = this.pickable.filter((r) => shown.includes(r)).map((r) => r.name);
+    const ids = shown.flatMap((r) => ("box" in r ? (this.awayOff(r) === null ? [r.key] : []) : busyReason(r) === null ? [r.name] : []));
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
-    const stopped = this.rows.filter(isStopped).length;
+    const stopped = this.endedHere.length + this.endedAway.length;
     const drawerW = clampSandboxesDrawer(this.dragWidth ?? this.drawerWidth, this.pageWidth);
     return html`
       <div class="pagehead">
         <h2>Sandboxes</h2>
-        <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
+        <span class="sub">${total} total, ${runningCount(this.rows) + placesRunning(away)} running</span>
         <div class="r">
           ${renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = []))}
-          <nsb-button class="prune" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</nsb-button>
+          <nsb-button class="prune" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Delete stopped</nsb-button>
           <nsb-split-button></nsb-split-button>
         </div>
       </div>
@@ -923,12 +1089,12 @@ export class NsbSandboxes extends LitElement {
           ${rows.length === 0
             ? html`<div class="blank">
                 <nsb-agent-icon></nsb-agent-icon>
-                <p>${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</p>
+                <p>${total === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</p>
               </div>`
             : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
                 <colgroup class="pick">${fitName(COLUMN_WIDTHS, this.nameFit.table, this.nameFit.need).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
                 <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}</th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
-                <tbody>${shown.map((r) => this.renderRow(r))}</tbody>
+                <tbody>${shown.map((r) => ("box" in r ? this.renderPlaceRow(r) : this.renderRow(r)))}</tbody>
               </table>`}
         </div>
         ${this.pages.render()}

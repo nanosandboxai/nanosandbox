@@ -34,7 +34,7 @@ const entry = (section: SettingsSection, label: string, ...keywords: string[]): 
 
 /** Every row the filter can find, in page order. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
-  entry("defaults", "New sandbox", "sheet", "prefill", "sandbox defaults", "defaults"),
+  entry("defaults", "Launch agent", "sheet", "prefill", "sandbox defaults", "defaults"),
   entry("defaults", "Default agent", "new sandbox", "claude", "codex", "goose"),
   entry("defaults", "Project", "last used", "ask", "folder"),
   entry("defaults", "Default model", "model", "provider catalog"),
@@ -79,7 +79,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("shortcuts", "Hide the focused pane", "close"),
   entry("shortcuts", "Kill the focused pane's sandbox", "stop"),
   entry("shortcuts", "Command palette", "palette", "commands"),
-  entry("shortcuts", "New sandbox", "create", "add"),
+  entry("shortcuts", "Launch agent", "create", "add"),
   entry("shortcuts", "Open a project folder", "folder", "project"),
   entry("shortcuts", "Minimise the window", "minimize", "window"),
   entry("shortcuts", "Full screen on / off", "fullscreen", "window"),

@@ -1,6 +1,10 @@
 // "What it gets" of the launch form without a DOM: one group for each kind of entry, and
 // what the drawer's checklist does. Where the entries come from is the caller's.
 
+import type { AddOnGets } from "./ipc/bindings/AddOnGets";
+import type { AddOnGetsEntry } from "./ipc/bindings/AddOnGetsEntry";
+import type { PlaceKind } from "./ipc/bindings/PlaceKind";
+
 export type GetsKind = "skills" | "mcp" | "variables" | "artifacts";
 
 /** One entry a sandbox can get. */
@@ -11,8 +15,10 @@ export interface GetsEntry {
   about?: string;
   /** Its value is secret. */
   secret?: boolean;
-  /** Who gets it anyway, such as "given to all sandboxes". */
+  /** Who gets it anyway, such as "given to all projects". */
   given?: string;
+  /** Why it can't be changed here. */
+  held?: string;
   on: boolean;
   /** Of the ones with the same slot only one can be on: the entries that set one variable. */
   slot?: string;
@@ -29,8 +35,8 @@ export interface GetsCan {
   choose?: boolean;
   new?: boolean;
   import?: boolean;
-  /** Files for this sandbox; in the checklist: files for the library. */
-  upload?: boolean;
+  /** Files for this sandbox; in the checklist, or with `library` everywhere: files for the library. */
+  upload?: boolean | "library";
   edit?: boolean;
 }
 
@@ -52,6 +58,21 @@ export type GetsEvent =
   | { do: "new" | "import"; kind: GetsKind }
   /** `library`: from the checklist, so for the library and not only for this sandbox. */
   | { do: "upload"; kind: GetsKind; library: boolean };
+
+/** `groups` as the core or a place answers them. `makes`: the kinds that a new entry can be made of here. */
+export function groupsOf(groups: readonly AddOnGets[], makes: readonly PlaceKind[] = []): GetsGroup[] {
+  const made = (kind: GetsKind): GetsCan => (!makes.includes(kind) ? {} : kind === "artifacts" ? { upload: "library" } : { new: true });
+  const said = (e: AddOnGetsEntry) => ({ about: e.about ?? undefined, given: e.given ?? undefined, slot: e.slot ?? undefined, held: e.held ?? undefined });
+  return groups.map(({ kind, off, entries }) => ({ kind, off: off ?? undefined, can: { choose: entries.length > 0, ...made(kind) }, entries: entries.map((e) => ({ ...e, ...said(e) })) }));
+}
+
+/** What `done` ticks or unticks, only where it is another choice than `groups` have. */
+export function changedBy(groups: readonly AddOnGets[], done: GetsEvent): Record<string, boolean> {
+  if (done.do === "leave") return { [done.id]: false };
+  if (done.do !== "use") return {};
+  const entries = groups.find((g) => g.kind === done.kind)?.entries ?? [];
+  return Object.fromEntries(entries.filter((e) => e.on !== done.ids.includes(e.id)).map((e) => [e.id, !e.on]));
+}
 
 /** The words of a kind. */
 export const GETS_WORDS: Readonly<Record<GetsKind, { name: string; one: string; make: string; bring: string }>> = {

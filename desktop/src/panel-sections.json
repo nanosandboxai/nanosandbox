@@ -1,0 +1,11 @@
+{
+  "details": { "name": "Details", "icon": "sliders", "empty": "" },
+  "sessions": { "name": "Sessions", "icon": "chat", "empty": "No saved sessions yet." },
+  "skills": { "name": "Skills", "icon": "book", "empty": "No skills in this sandbox." },
+  "mcp": { "name": "MCP servers", "icon": "plug", "empty": "No MCP servers in this sandbox." },
+  "secrets": { "name": "Secrets", "icon": "key", "empty": "No secrets in this sandbox." },
+  "variables": { "name": "Variables", "icon": "lines", "empty": "No variables in this sandbox." },
+  "artifacts": { "name": "Artifacts", "icon": "file", "empty": "No artifacts in this sandbox." },
+  "outputs": { "name": "Outputs", "icon": "download", "empty": "No outputs yet." },
+  "changes": { "name": "Changes", "icon": "pr", "empty": "No changes yet." }
+}

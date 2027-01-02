@@ -1449,7 +1449,6 @@ pub async fn sandbox_skills_save_picks(
         let home = home();
         adopt_if_needed(&app, &home, &sandbox)?;
         crate::sandbox_skills::save_picks(&home, &sandbox, &picks, None)?;
-        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Skills, &picks);
         Ok(())
     })
     .await
@@ -1496,7 +1495,6 @@ pub async fn sandbox_skills_apply(
             running,
             now_ms(),
         )?;
-        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Skills, &picks);
         Ok(result)
     })
     .await

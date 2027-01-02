@@ -56,6 +56,8 @@ rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 # The Skills store's `content_hash` (`skill_store.rs`); already in the tree
 # through nanosb-host and sandbox.
 sha2 = "0.11"
+# An add-on's signature (`addon.rs`); already in the tree through the updater.
+minisign-verify = "0.3"
 # The MCP store's Apply merges only the MCP section into an agent's own
 # config (Codex TOML keeps its formatting; Goose YAML) — both already in the
 # tree through the sandbox crate and the build tooling. Its catalog client
@@ -94,3 +96,5 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 
 [dev-dependencies]
 tempfile = "3"
+# Signs the test add-ons (`addon_tests.rs`).
+minisign = "0.11"

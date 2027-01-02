@@ -223,32 +223,6 @@ test("editor_covers_the_panel_on_a_narrow_window", async ({ page }) => {
   await expect(view).toHaveCount(0);
 });
 
-// Narrow panel (< 300 px): the actions bar shows icons only, each named.
-test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
-  await openScreen(page, "ws");
-  const ws = page.locator("nsb-workspace");
-  const split = ws.getByRole("separator", { name: "Resize the sandbox panel" });
-  await split.focus();
-  await page.keyboard.press("Home");
-  await expect(split).toHaveAttribute("aria-valuenow", "260");
-  const bar = ws.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" });
-  for (const name of ["Diff", "Env"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
-  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(2);
-  // At 300 px the labels come back and the buttons still fit the bar.
-  await ws.evaluate((el: HTMLElement & { drawerWidth: number }) => (el.drawerWidth = 300));
-  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(0);
-  const fits = async () => {
-    const box = await bar.boundingBox();
-    const last = await bar.locator("nsb-button").last().boundingBox();
-    return (last?.x ?? 0) + (last?.width ?? 0) <= (box?.x ?? 0) + (box?.width ?? 0);
-  };
-  expect(await fits()).toBe(true);
-  for (const label of ["Diff", "Env"]) {
-    const b = bar.getByRole("button", { name: label, exact: true });
-    expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
-  }
-});
-
 // A pane restored on a sandbox whose VM could not start: what happened in
 // plain words with Start (never a terminal error line or a reconnect loop);
 // Start shows the start's steps one by one, centred, then the terminal.
@@ -283,13 +257,13 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   const after = await steps.boundingBox();
   expect(after?.y).toBe(before?.y);
 
-  // Start: the steps appear one at a time, then the terminal connects.
+  // Start: its steps run one after another, then the terminal connects.
   await view.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(view.locator(".st")).toHaveCount(1);
+  await expect(view.locator(".head")).toHaveText("Starting Codex");
   await expect(view.locator(".st").first()).toContainText("Checking resources");
-  // The stub adds a step every 400 ms; under load a retry can skip a count,
-  // so check that more arrive, still with one running step.
-  await expect.poll(() => view.locator(".st").count()).toBeGreaterThan(1);
+  await expect(view.locator(".st").last()).toContainText("Attaching terminal");
+  // The stub goes a step on every 400 ms.
+  await expect.poll(() => view.locator(".st.done").count()).toBeGreaterThan(1);
   await expect(view.locator(".st.now")).toHaveCount(1);
   await expect(pane.locator(".ph .chip").first()).toHaveText("Starting");
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });

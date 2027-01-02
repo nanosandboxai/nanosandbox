@@ -273,6 +273,10 @@ pub struct McpEntry {
     pub transport: McpTransportSetting,
     /// Every sandbox gets it unless it excludes it.
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     /// When what the agent gets from it, or the default, last changed.
     #[ts(type = "number")]
     pub changed_ms: u64,
@@ -745,6 +749,7 @@ pub fn save(
                     source: source.clone().unwrap_or_default(),
                     transport: transport.clone(),
                     default: input.default,
+                    projects: Vec::new(),
                     changed_ms: now,
                     auth: auth.clone(),
                     check: None,

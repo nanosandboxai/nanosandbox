@@ -68,7 +68,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1, changed_ms: null }],
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
-    paneDiff: async () => "M\tsrc/lib.rs",
     onUpload: async () => () => {}
   };
 });
@@ -553,7 +552,7 @@ describe("nsb-workspace", () => {
   it("shows_the_focused_panes_changed_files_in_the_drawer", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
-    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector<HTMLElement & { count: unknown }>("section.files nsb-disclosure")?.count).toBe(1));
+    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector<HTMLElement & { count: unknown }>("[data-section=changes]")?.count).toBe(1));
     expect(text(el)).toContain("src/lib.rs");
     expect(text(el)).toContain("nanosb/a3f9c1");
     el.remove();
@@ -571,13 +570,8 @@ describe("nsb-workspace", () => {
     expect(drawer.width).toBe(340);
     expect(drawer.metrics).toMatchObject({ name: "sb-1", cpu_pct: 38 });
     expect(drawer.shadowRoot?.querySelector(".summary .name")?.textContent).toBe("claude");
-    const refresh = drawer.shadowRoot?.querySelector<HTMLElement & { label: string }>('section.files nsb-icon-button[slot="actions"]');
-    expect([refresh?.label, refresh?.querySelector("svg.i") !== null]).toEqual(["Refresh changes", true]);
-    const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
-    expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Diff", false],
-      ["Env", false]
-    ]);
+    expect(drawer.shadowRoot?.querySelector('[data-section="changes"] nsb-icon-button[slot="actions"]')).toBeNull();
+    expect(drawer.shadowRoot?.querySelector(".bar")).toBeNull();
     el.remove();
   });
 
@@ -711,7 +705,7 @@ describe("nsb-workspace", () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     const root = bar.shadowRoot;
-    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Workspace Show hidden (1) Tabs Grid All projects New sandbox");
+    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Workspace Show hidden (1) Tabs Grid All projects Launch agent");
     const tabs = [...(root?.querySelectorAll<HTMLButtonElement>(".seg .tab") ?? [])];
     expect(tabs.map((b) => [b.textContent?.trim(), b.getAttribute("aria-pressed")])).toEqual([
       ["Tabs", "false"],
@@ -759,14 +753,14 @@ describe("nsb-workspace", () => {
     await first.updateComplete;
     const root = first.shadowRoot;
     expect(root?.querySelector("h3")?.textContent).toBe("No sandbox running");
-    // The Nanosandbox logo replaces the sketch's ◇ mark.
-    const logo = root?.querySelector<HTMLImageElement>("img.logo");
-    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
-    expect(logo?.alt).toBe("Nanosandbox");
+    // The Nanosandbox logo, our robot, replaces the sketch's ◇ mark.
+    const logo = root?.querySelector<HTMLElement & { agent: string | null; glow: boolean }>("nsb-agent-icon.logo");
+    expect(logo?.agent).toBeNull();
+    expect(logo?.glow).toBe(true);
     expect(root?.querySelector(".mark")).toBeNull();
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      ["New sandbox", false],
+      ["Launch agent", false],
       ["Browse sandboxes", false]
     ]);
     // New sandbox (and a recent project, below) open the sheet via the shell.

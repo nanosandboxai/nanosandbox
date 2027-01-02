@@ -26,7 +26,7 @@ export const STORED_PLACEHOLDER = "Stored — leave empty to keep";
 
 /** "4 MCP servers · 1 default" (page subtitle). */
 export function mcpSummary(servers: readonly McpEntry[]): string {
-  return `${count(servers.length, MCP_SERVER)} · ${servers.filter((s) => s.default).length} default`;
+  return `${count(servers.length, MCP_SERVER)}, ${servers.filter((s) => s.default).length} default`;
 }
 
 /** The Add servers sheet's button: "Add server", "Add 3 servers" ("Add servers", off, at 0). */

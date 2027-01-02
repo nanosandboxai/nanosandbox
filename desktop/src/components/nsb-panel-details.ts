@@ -6,11 +6,10 @@ import { errorText, notifyError } from "../errors";
 import { duration } from "../format";
 import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
-import { projectName, projectOf, repositoriesOf } from "../projects";
+import { projectName, projectOf, repositoriesOf, thisComputer } from "../projects";
 import { boxSizing } from "../styles/shared";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
-import "@nanosandbox/ui/disclosure";
-import "@nanosandbox/ui/icon-button";
+import { barIconStyles, whereIconStyles, whereMark } from "./icons";
+import { factLine as line, factStyles, idLine, panelSection } from "./panel-parts";
 
 /**
  * The sandbox panel's Details section: what the sandbox was made from and
@@ -35,38 +34,13 @@ export class NsbPanelDetails extends LitElement {
   static styles = [
     boxSizing,
     barIconStyles,
+    whereIconStyles,
+    factStyles,
     css`
       :host {
         display: block;
         min-width: 0;
         flex: none;
-      }
-      dl {
-        display: grid;
-        grid-template-columns: 64px minmax(0, 1fr);
-        gap: 6px 10px;
-        align-items: baseline;
-        margin: 0;
-        font-size: var(--fs-sm);
-      }
-      dt,
-      dd {
-        margin: 0;
-        min-width: 0;
-      }
-      dt {
-        color: var(--text-muted);
-      }
-      dd {
-        overflow-wrap: anywhere;
-      }
-      .mono {
-        font: var(--fs-xs) var(--mono);
-      }
-      .id {
-        display: flex;
-        align-items: center;
-        gap: 4px;
       }
     `
   ];
@@ -103,24 +77,25 @@ export class NsbPanelDetails extends LitElement {
     const { row, details: d } = this;
     const home = d?.home ?? null;
     const project = row ? projectOf(row) : null;
-    const line = (name: string, value: unknown) => (value ? html`<dt>${name}</dt><dd>${value}</dd>` : nothing);
     const list = (name: string, values: readonly string[]) => line(name, values.length > 0 ? values.map((v) => html`<div class="mono">${tilde(v, home)}</div>`) : null);
     const ports = d && d.ports.length > 0 ? d.ports : (row?.ports ?? []);
-    return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
-      <dl aria-label="Details">
+    const rows = html`<dl aria-label="Details">
+        ${line("Runs in", whereMark("laptop", thisComputer()))}
         ${line("Project", project ? projectName(project) : null)}
         ${row ? line("Repositories", repositoriesOf(row).join(", ")) : nothing}
-        ${row?.folders.length ? list("Folders", row.folders) : line("Folder", row?.project && !row.branch ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
+        ${row?.folders.length ? list("Folders", row.folders) : line(row?.branch ? "Cloned from" : "Folder", row?.project ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
+        ${line("Branch", row?.branch ? html`<span class="mono">${row.branch}</span>` : null)}
+        ${line("Works in", d?.workdir ? html`<span class="mono">${d.workdir}</span>` : null)}
         ${line("Agent", row?.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : null)}
         ${line("Size", resourcesText(d))}
         ${line("Started", row?.started_at_ms ? `${whenText(row.started_at_ms, Date.now())}${row.state === "running" ? ` · up ${duration(Date.now() - row.started_at_ms)}` : ""}` : null)}
         ${list("Ports", ports)}
         ${list("Volumes", d?.volumes ?? [])}
         ${line("Image", row?.image ? html`<span class="mono">${row.image}</span>` : null)}
-        <dt>ID</dt>
-        <dd class="id"><span class="mono">${this.sandbox}</span><nsb-icon-button size="sm" label="Copy ID" @click=${() => void this.copy()}>${barIcon("copy")}</nsb-icon-button></dd>
-      </dl>
-    </nsb-disclosure>`;
+        ${list("Labels", Object.entries(row?.labels ?? {}).map(([k, v]) => `${k}=${v}`))}
+        ${idLine(this.sandbox, () => void this.copy())}
+      </dl>`;
+    return panelSection("details", { rows });
   }
 }
 

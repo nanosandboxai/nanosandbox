@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   appBootstrap,
@@ -12,6 +13,8 @@ import {
   projectBranches,
   projectAdd,
   projectCurrent,
+  placeProjectBack,
+  placeProjectDelete,
   projectForget,
   projectSelect,
   projectsList,
@@ -38,6 +41,7 @@ import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
 import "./nsb-startup";
 import "./nsb-project-dialog";
+import "./nsb-project-move";
 import "./nsb-title-tooltips";
 import {
   RUNTIME_ACTION_EVENT,
@@ -48,7 +52,7 @@ import {
   setCurrentCanRepair,
   setCurrentRuntimeState
 } from "../runtime-state";
-import { PROJECTS_SOURCE, knowProjects, projectAt, projectName } from "../projects";
+import { PROJECTS_SOURCE, joinProjects, knowProjects, projectAt, projectName, projectOfPlaceRow, thisComputer, type Away, type Project } from "../projects";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -62,7 +66,7 @@ import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
-import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, type ViewKey } from "./nsb-rail";
+import { LIBRARY_ITEMS, PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-titlebar";
@@ -76,6 +80,10 @@ import type { NsbSettings } from "./nsb-settings";
 import type { SettingsSection } from "../settings-search";
 import { OPEN_ABOUT_EVENT, startUpdates } from "../updates";
 import "./nsb-app-toaster";
+import { AddOn } from "../addon";
+import { OPEN_PLACE_EVENT, placeRows, placesRunning, type OpenPlaceDetail } from "../places";
+import "./nsb-addon-box";
+import { renderAddOnDialog } from "./addon-dialog";
 import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, warnBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
 import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
@@ -89,13 +97,15 @@ import type { RecentProject } from "./nsb-first-run";
 
 export { projectName };
 
+const NO_PLACES: AddOnPlace[] = [];
+
 /**
  * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
  * Workspace's tabs (Settings → Keyboard shortcuts), they do not switch views.
  */
-export const GO_TO_VIEWS: readonly GoToView[] = [
-  ...[...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...RAIL_ITEMS.slice(TOP), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
-];
+export function goToViews(): GoToView[] {
+  return [...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...LIBRARY_ITEMS, SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }));
+}
 
 /** How many recent projects the empty Workspace lists (sketch screen 6). */
 const RECENT_SHOWN = 5;
@@ -116,7 +126,7 @@ export function recentList(entries: readonly RecentProjectEntry[], now: number, 
 }
 
 function isView(key: string): key is ViewKey {
-  return GO_TO_VIEWS.some((v) => v.key === key);
+  return goToViews().some((v) => v.key === key);
 }
 
 /** App window: the 34 px strip (own window controls), and under it the floating menu beside the view. */
@@ -137,6 +147,7 @@ export class NsbShell extends LitElement {
     focusProject: { state: true },
     project: { attribute: false },
     projects: { state: true },
+    moving: { state: true },
     projectsError: { state: true },
     adding: { state: true },
     editing: { state: true },
@@ -180,7 +191,11 @@ export class NsbShell extends LitElement {
   /** The focused pane's project (New sandbox's fallback project). */
   focusProject: string | null = null;
   /** The known projects (menu and Projects page), or null before they are read. */
-  projects: ProjectEntry[] | null = null;
+  projects: Project[] | null = null;
+  /** Those of this computer among them, as the core has them. */
+  private here: ProjectEntry[] | null = null;
+  /** The project that is asked about before it moves to a place. */
+  moving: { project: Project; place: AddOnPlace } | null = null;
   /** Why the projects could not be read. */
   projectsError: string | null = null;
   /** The New / Edit project dialog is open. */
@@ -218,6 +233,13 @@ export class NsbShell extends LitElement {
   leaveAsk: { name: string; resolve: (a: UnsavedAnswer) => void } | null = null;
   private focused = true;
   private reported = "";
+  private readonly addon = new AddOn(() => {
+    this.requestUpdate();
+    if (this.here) this.joinPlaces(this.here);
+  });
+  private get places(): AddOnPlace[] {
+    return this.addon.view?.places ?? NO_PLACES;
+  }
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
   private readonly onOpenSettings = (e: Event) => {
     if (e instanceof CustomEvent && (e.detail === "storage" || e.detail === "keys")) void this.openSettings(e.detail);
@@ -233,6 +255,7 @@ export class NsbShell extends LitElement {
     this.focused = document.hasFocus() && document.visibilityState !== "hidden";
     // Files copied in by hand while the app was in the background.
     if (this.focused && !was && this.bootstrap) void this.loadRuntimeFiles();
+    this.addon.focus(this.focused);
     this.reportVisibility();
   };
 
@@ -299,10 +322,12 @@ export class NsbShell extends LitElement {
     void this.subscribe();
     void this.load();
     void noticeStore.start();
+    void this.addon.start(this.focused);
     window.addEventListener(OPEN_ABOUT_EVENT, this.onOpenAbout);
     // Unsaved edits in the editor drawer: asked about before a remove, a
     // close of the window and ⌘Q (quit-guard.ts).
     this.addEventListener("nsb-editor-dirty", this.onEditorDirty);
+    this.addEventListener(OPEN_PLACE_EVENT, this.onOpenPlace);
     setUnsavedAsker(this.askUnsaved);
     void installQuitGuard({ dirty: () => this.workspace()?.hasUnsaved(null) ?? false, ask: () => this.askUnsaved(null), waits: discardsRun, quit: appQuit }).then((un) => {
       if (this.isConnected) this.unlisten.push(un);
@@ -328,6 +353,7 @@ export class NsbShell extends LitElement {
     this.unlisten = [];
     if (this.startupTimer) clearTimeout(this.startupTimer);
     this.startupTimer = null;
+    this.addon.stop();
   }
 
   private async subscribe(): Promise<void> {
@@ -503,11 +529,50 @@ export class NsbShell extends LitElement {
   }
 
   /** The projects as the core has them now; their names follow everywhere. */
-  private keepProjects(projects: ProjectEntry[]): void {
+  private keepProjects(here: ProjectEntry[]): void {
+    this.here = here;
+    this.joinPlaces(here);
+  }
+
+  /** The same with the ones of the add-on's places, after either changed. */
+  private joinPlaces(here: ProjectEntry[]): void {
+    const projects = joinProjects(here, this.places);
+    if (JSON.stringify(projects) === JSON.stringify(this.projects)) return;
+    const away = (list: readonly Project[] | null) => (list ?? []).filter((p) => p.away && !p.moved).map((p) => p.id).sort().join();
+    // The selected one can be in a place that only now says what it has.
+    const others = away(projects) !== away(this.projects);
     knowProjects(projects);
     this.projects = projects;
     this.recentEntries = projects.map((p) => ({ path: p.id, last_used_ms: p.last_used_ms }));
     this.recentProjects = recentList(this.recentEntries, Date.now());
+    if (others) void this.loadProject();
+  }
+
+  /** Before a project of this computer moves to a place. */
+  private askMove({ project, place }: { project: string; place: string }): void {
+    const [it, at] = [projectAt(project), this.places.find((p) => p.id === place)];
+    this.moving = it && at ? { project: it, place: at } : null;
+  }
+
+  private projectMoved({ id, projects }: SavedProject): void {
+    const at = this.moving?.place.name ?? "";
+    this.moving = null;
+    this.keepProjects(projects);
+    void this.loadProject();
+    notify({ tone: "success", title: `${projectName(id)} now runs in ${at}`, detail: "Its folders and its sandboxes on this computer are as they were.", source: PROJECTS_SOURCE });
+  }
+
+  /** Use a project that moved on this computer again. */
+  private async projectBack(id: string): Promise<void> {
+    const name = projectName(id);
+    try {
+      this.keepProjects(await placeProjectBack(id));
+    } catch (err) {
+      notifyError(`Could not bring ${name} back`, err, { source: PROJECTS_SOURCE });
+      return;
+    }
+    void this.loadProject();
+    notify({ tone: "success", title: `${projectName(id)} runs on ${thisComputer().replace("This", "this")} again`, source: PROJECTS_SOURCE });
   }
 
   /** Read the known projects. */
@@ -520,9 +585,11 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** Delete a project; its folders and the copies of its repositories stay. */
+  /** Delete a project; its folders, the copies of its repositories and its sandboxes stay. */
   private async forgetProject(path: string): Promise<void> {
     const name = projectName(path);
+    const away = projectAt(path)?.away;
+    if (away && !away.gone) return this.deleteAway(name, away);
     try {
       this.keepProjects(await projectForget(path));
     } catch (err) {
@@ -532,6 +599,18 @@ export class NsbShell extends LitElement {
     notify({ tone: "success", title: `${name} deleted`, detail: "Its folders and repositories stay on this computer.", source: PROJECTS_SOURCE });
     void this.loadRecent();
     void this.loadProject();
+  }
+
+  /** Delete a project of a place; one of this computer that moved there stays here. */
+  private async deleteAway(name: string, { place, project, revision, name: at }: Away): Promise<void> {
+    try {
+      await placeProjectDelete(place, project, revision ?? "");
+    } catch (err) {
+      const again = toApiError(err).code === "Changed" ? ". Look at it again before you delete it" : "";
+      notifyError(`Could not delete ${name}${again}`, err, { source: PROJECTS_SOURCE });
+      return;
+    }
+    notify({ tone: "success", title: `${name} deleted in ${at}`, source: PROJECTS_SOURCE });
   }
 
   // ── New sandbox sheet & palette ──────────────────────────────────────────
@@ -627,6 +706,23 @@ export class NsbShell extends LitElement {
     this.view = "workspace";
     return false;
   };
+
+  /** Show a sandbox of the add-on's places in the Workspace. */
+  private readonly onOpenPlace = (e: Event) => {
+    const { key, view } = (e as CustomEvent<OpenPlaceDetail>).detail;
+    void this.openPlace(key, view);
+  };
+
+  private async openPlace(key: string, view: OpenPlaceDetail["view"] | null, made: string | null = null): Promise<void> {
+    this.view = "workspace";
+    // One that was made now is listed a moment later: `made` says what it was made in.
+    const row = placeRows(this.places).find((r) => r.key === key);
+    const project = row ? (projectOfPlaceRow(row)?.id ?? null) : made;
+    // The selected project would hide one of another, and a hidden terminal takes no keys.
+    if (this.project && project !== this.project.path) await this.selectProject(project);
+    await this.updateComplete;
+    await this.workspace()?.openPlace(key, view);
+  }
 
   private workspace(): NsbWorkspace | null {
     return this.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace") ?? null;
@@ -728,6 +824,12 @@ export class NsbShell extends LitElement {
           .sandboxes=${this.sandboxes}
           .projects=${this.projects}
           @nsb-project-added=${() => void this.loadProjects()}
+          .places=${this.places}
+          @nsb-created-away=${(e: CustomEvent<{ place: string; sandbox: string | null; project: string | null } | null>) => {
+            this.sheet = null;
+            if (e.detail?.sandbox) void this.openPlace(`${e.detail.place}/${e.detail.sandbox}`, null, e.detail.project);
+            else this.view = "sandboxes";
+          }}
           @nsb-close=${() => (this.sheet = null)}
           @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}
@@ -743,7 +845,7 @@ export class NsbShell extends LitElement {
         <nsb-palette
           .query=${this.palette}
           .sandboxes=${this.sandboxes}
-          .views=${GO_TO_VIEWS}
+          .views=${goToViews()}
           .actions=${appActions(isMac())}
           @nsb-close=${() => (this.palette = null)}
           @nsb-palette-action=${(e: CustomEvent<PaletteAction>) => void this.onPaletteAction(e.detail)}
@@ -942,6 +1044,7 @@ export class NsbShell extends LitElement {
         folders: row?.folders ?? [],
         branch: row?.branch ?? null
       });
+      this.workspace()?.leavePlace();
       this.view = "workspace";
     } catch (err) {
       notifyError(`Could not open ${name}'s terminal`, err, { source: "shell" });
@@ -963,14 +1066,18 @@ export class NsbShell extends LitElement {
         @nsb-edit-project=${(e: CustomEvent<string>) => this.askProject(e.detail)}
         @nsb-open-project=${(e: CustomEvent<string>) => void this.openProject(e.detail)}
         @nsb-forget-project=${(e: CustomEvent<string>) => void this.forgetProject(e.detail)}
+        @nsb-move-project=${(e: CustomEvent<{ project: string; place: string }>) => this.askMove(e.detail)}
+        @nsb-project-back=${(e: CustomEvent<string>) => void this.projectBack(e.detail)}
         @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
       >
         <nsb-rail
           .active=${this.view}
-          .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
+          .badge=${this.bootstrap ? runningCount(this.sandboxes) + placesRunning(placeRows(this.places)) : null}
           .sandboxes=${this.sandboxes}
           .projects=${this.projects ?? []}
           .project=${this.project?.path ?? null}
+          .addon=${this.addon.view}
+          @nsb-addon-choose=${(e: CustomEvent<string>) => this.addon.choose(e.detail)}
           @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
           @nsb-open-pane=${(e: CustomEvent<string>) => void this.openTerminal(e.detail)}
           @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
@@ -987,6 +1094,9 @@ export class NsbShell extends LitElement {
             .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
             .starting=${startingCount(this.sandboxes)}
           ></nsb-statusbar>
+          ${this.addon.view?.foot
+            ? html`<nsb-addon-box slot="foot" ?slim=${this.slim} .box=${this.addon.view.foot} @choose=${(e: CustomEvent<string>) => this.addon.choose(e.detail)}></nsb-addon-box>`
+            : nothing}
         </nsb-rail>
         <main>
           <!-- Always rendered, only hidden on other views, so panes (their
@@ -997,6 +1107,7 @@ export class NsbShell extends LitElement {
             .runtime=${this.bootstrap?.runtime ?? null}
             .recentProjects=${this.recentProjects}
             .sandboxes=${this.sandboxes}
+            .places=${this.places}
             .metrics=${this.metrics}
             .project=${this.project?.path ?? null}
             .pill=${this.project}
@@ -1012,6 +1123,7 @@ export class NsbShell extends LitElement {
           ${renderPage(this.view, {
             capabilities: this.bootstrap?.runtime.capabilities ?? [],
             sandboxes: this.sandboxes,
+            places: this.places,
             projects: this.projects,
             projectsError: this.projectsError,
             metrics: this.metrics,
@@ -1023,6 +1135,7 @@ export class NsbShell extends LitElement {
           })}
         </main>
       </div>
+      ${renderAddOnDialog(this.addon)}
       ${this.startupOpen && this.startup
         ? html`<nsb-startup
             class="startup"
@@ -1038,9 +1151,16 @@ export class NsbShell extends LitElement {
       <nsb-project-dialog
         .open=${this.adding}
         .project=${this.editing}
+        .places=${this.places}
         @nsb-close=${() => (this.adding = false)}
         @nsb-project-saved=${(e: CustomEvent<SavedProject>) => void this.projectSaved(e.detail)}
       ></nsb-project-dialog>
+      <nsb-project-move
+        .project=${this.moving?.project ?? null}
+        .place=${this.moving?.place ?? null}
+        @nsb-close=${() => (this.moving = null)}
+        @nsb-project-moved=${(e: CustomEvent<SavedProject>) => this.projectMoved(e.detail)}
+      ></nsb-project-move>
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
         this.runtimeAsking = false;
         if (action) void this.runtimeAction(action);

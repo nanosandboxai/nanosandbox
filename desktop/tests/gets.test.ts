@@ -1,6 +1,8 @@
 // "What it gets" of the launch form: what is ticked, and what a tick changes (src/gets.ts, src/own-vars.ts).
 import { describe, expect, it } from "vitest";
-import { type GetsEntry, type GetsGroup, chosenIds, findEntries, getsCount, replaces, tickDraft, usePicks } from "../src/gets";
+import type { AddOnGets } from "../src/ipc/bindings/AddOnGets";
+import type { AddOnGetsEntry } from "../src/ipc/bindings/AddOnGetsEntry";
+import { type GetsEntry, type GetsGroup, changedBy, chosenIds, findEntries, getsCount, groupsOf, replaces, tickDraft, usePicks } from "../src/gets";
 import { envLines, filled, rowNameError, rowsError, withPasted } from "../src/own-vars";
 
 const entry = (id: string, on: boolean, over: Partial<GetsEntry> = {}): GetsEntry => ({ id, name: id, on, ...over });
@@ -49,5 +51,27 @@ describe("variables only for one sandbox", () => {
     expect(rowsError([{ name: "A", value: "" }])).toBe("Type a value");
     expect(rowNameError([{ name: "A", value: "1" }, { name: " A ", value: "2" }], 1)).toBe("It is there twice");
     expect(filled([{ name: " A ", value: "1" }, { name: "", value: "" }])).toEqual([{ name: "A", value: "1" }]);
+  });
+});
+
+describe("what a project gets", () => {
+  const entry = (id: string, on: boolean, held: string | null = null): AddOnGetsEntry => ({ id, name: id, about: null, secret: false, given: null, on, slot: null, held });
+  const groups: AddOnGets[] = [{ kind: "skills", off: null, entries: [entry("all", true, "All get it."), entry("one", true), entry("two", false)] }];
+
+  it("says why an entry can't be changed", () => {
+    expect(groupsOf(groups)[0]?.entries.map((e) => e.held)).toEqual(["All get it.", undefined, undefined]);
+    expect(groupsOf([{ kind: "mcp", off: null, entries: [] }])[0]?.can.choose).toBe(false);
+    // A new one is made where the place's library takes it; a file goes to the library.
+    const empty = (kind: "mcp" | "artifacts") => [{ kind, off: null, entries: [] }];
+    expect(groupsOf(empty("mcp"), ["skills"])[0]?.can).toEqual({ choose: false });
+    expect(groupsOf(empty("mcp"), ["mcp"])[0]?.can).toEqual({ choose: false, new: true });
+    expect(groupsOf(empty("artifacts"), ["artifacts"])[0]?.can).toEqual({ choose: false, upload: "library" });
+  });
+
+  it("tells only what is another choice than before", () => {
+    expect(changedBy(groups, { do: "use", kind: "skills", ids: ["all", "two"] })).toEqual({ one: false, two: true });
+    expect(changedBy(groups, { do: "use", kind: "skills", ids: ["all", "one"] })).toEqual({});
+    expect(changedBy(groups, { do: "leave", kind: "skills", id: "one" })).toEqual({ one: false });
+    expect(changedBy(groups, { do: "new", kind: "skills" })).toEqual({});
   });
 });

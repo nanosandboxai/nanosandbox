@@ -179,7 +179,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 640 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-    await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
+    await drawer.getByRole("button", { name: "Choose variables" }).click();
     // As sketch 1d: a pick saved (pending), the other OPENAI_API_KEY replaced.
     const picker = drawer.locator("nsb-entry-picker");
     await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
@@ -215,8 +215,8 @@ test.describe("parity", () => {
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     const section = drawer.locator("nsb-sandbox-skills");
     await section.getByRole("button", { name: "Remove release-notes from claude-a3f9c1", exact: true }).click();
-    await panelAdd(section, "Add skills", "nsb-skill-add-sheet", "sql-conventions");
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await panelAdd(section, "Choose skills", "nsb-skill-add-sheet", "sql-conventions");
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     if (apply) {
       await drawer.locator(".changes.unapplied").getByRole("button", { name: "Apply" }).click();
       await page.getByRole("dialog", { name: /^Restart claude-a3f9c1/ }).waitFor();
@@ -241,11 +241,11 @@ test.describe("parity", () => {
     for (const [sel, name] of [
       ["nsb-sandbox-skills", /^Skills/],
       ["nsb-sandbox-mcp", /^MCP servers/],
-      ["section.files.chgs", /^Changes/]
+      ["[data-section=changes]", /^Changes/]
     ] as const)
-      await drawer.locator(`${sel} nsb-disclosure`).getByRole("button", { name }).first().click();
+      await drawer.locator(sel).getByRole("button", { name }).first().click();
     await sessions.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
-    await page.getByRole("alertdialog", { name: "Delete this conversation?" }).waitFor();
+    await page.getByRole("alertdialog", { name: "Delete this session?" }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/panel-sessions-app.png" });
   });
@@ -473,7 +473,7 @@ test.describe("parity", () => {
     const pane = page.locator('nsb-pane[aria-label^="claude"]').first();
     await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
     await pane.getByRole("button", { name: "More", exact: true }).click();
-    await pane.getByRole("menuitem", { name: "Conversations" }).click();
+    await pane.getByRole("menuitem", { name: "Sessions" }).click();
     await expect(pane.locator("nsb-conversations nsb-row")).toHaveCount(4);
     await page.waitForTimeout(400);
     await page.screenshot({ path: "design/parity/conversations-app.png" });
@@ -573,7 +573,7 @@ test.describe("parity", () => {
     await page.getByRole("alertdialog", { name: `Recreate ${name}?` }).waitFor();
     const recreate = view.locator("nsb-dialog.confirm");
     await expect(recreate).toContainText("refs/nanosb/a1b2c3d4 (commit 0123456789ab)");
-    await expect(recreate).toContainText("conversations and sign-ins stay");
+    await expect(recreate).toContainText("sessions and sign-ins stay");
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/recreate-own-disk-app.png" });
     await page.getByRole("button", { name: "Cancel" }).click();
@@ -612,7 +612,7 @@ test.describe("parity", () => {
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+    await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
@@ -633,7 +633,7 @@ test.describe("parity", () => {
   test("parity_new_volumes_and_custom_image_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 900 });
     await openScreen(page, "ws-grid");
-    await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+    await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("combobox", { name: "Extra volume" }).click();
     await sheet.getByRole("option", { name: "scratch", exact: true }).click();
@@ -867,8 +867,8 @@ test.describe("parity", () => {
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     // As sketch 3h: Skills open and empty, Changes folded, one MCP server staged.
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     // sentry's check came back: its row ends in Connect.
     await drawer.getByRole("button", { name: "Connect sentry" }).waitFor();
@@ -893,8 +893,8 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Connect sentry" }).click();
     await drawer.getByRole("button", { name: "Cancel connecting sentry" }).waitFor();
@@ -917,8 +917,8 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator("nsb-sandbox-skills .empty").waitFor();
-    await drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ }).click();
-    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Add servers", "nsb-mcp-add-sheet", "postgres");
+    await drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ }).click();
+    await panelAdd(drawer.locator("nsb-sandbox-mcp"), "Choose servers", "nsb-mcp-add-sheet", "postgres");
     await drawer.locator(".changes.unapplied").waitFor();
     await drawer.getByRole("button", { name: "Try refreshing sentry again" }).waitFor();
     await page.mouse.move(0, 0);
@@ -1149,7 +1149,7 @@ test.describe("parity", () => {
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /pg-test/ }).waitFor();
     await view.getByRole("row", { name: new RegExp(name) }).click();
-    await page.locator("nsb-sandbox-drawer h3", { hasText: name }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: name }).waitFor();
   }
 
   // 2c: a stopped sandbox (opencode-91aa4e): Start, Last run, the file's log lines.
@@ -1190,7 +1190,7 @@ test.describe("parity", () => {
     // Stopping, past its grace: every action off but Kill.
     await setStates(page, { "codex-7be210": "stopping" }, true);
     await page.locator("nsb-sandboxes").evaluate((el) => ((el as HTMLElementTagNameMap["nsb-sandboxes"]).selected = "codex-7be210"));
-    await page.locator("nsb-sandbox-drawer h3", { hasText: "codex-7be210" }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: "codex-7be210" }).waitFor();
     await page.waitForTimeout(600);
     await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-stopping-app.png" });
     const long = "opencode-91aa4e-feature-branch";
@@ -1199,7 +1199,7 @@ test.describe("parity", () => {
       shell.sandboxes = shell.sandboxes.map((r) => (r.name === "claude-a3f9c1" ? { ...r, name: n } : r));
     }, long);
     await page.locator("nsb-sandboxes").evaluate((el, n) => ((el as HTMLElementTagNameMap["nsb-sandboxes"]).selected = n), long);
-    await page.locator("nsb-sandbox-drawer h3", { hasText: long }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: long }).waitFor();
     await page.waitForTimeout(600);
     await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-long-app.png" });
   });

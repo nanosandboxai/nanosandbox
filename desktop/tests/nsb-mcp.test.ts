@@ -323,7 +323,7 @@ describe("nsb-mcp", () => {
     sw.dispatchEvent(new Event("change"));
     await settle(el);
     expect(calls.find(([c]) => c === "mcp_set_default")![1]).toEqual({ id: "d2", on: true });
-    expect(text(el)).toContain("2 MCP servers · 2 default");
+    expect(text(el)).toContain("2 MCP servers, 2 default");
   });
 
   it("an_oauth_server_shows_connected_and_disconnects", async () => {

@@ -6,12 +6,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { boxSizing } from "../styles/shared";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import type { UpdateInfo } from "../ipc/bindings/UpdateInfo";
+import { addonTrial } from "../ipc/client";
 import { patchSettings } from "../settings";
 import { checkForUpdates, checkedText, onUpdateInfo, restartToUpdate, updateInfo, updateRow } from "../updates";
 import { barIcon, barIconStyles } from "./icons";
 import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
-import logoUrl from "../assets/logo.svg";
+import "./nsb-agent-icon";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/switch";
@@ -28,12 +29,15 @@ export class NsbSettingsAbout extends LitElement {
     query: {},
     snap: { attribute: false },
     info: { state: true },
+    trial: { state: true },
     now: { state: true }
   };
 
   query = "";
   snap: SettingsSnapshot | null = null;
   info: UpdateInfo | null = updateInfo();
+  /** A trial build (docs/desktop-addons.md). */
+  trial = false;
   now = Date.now();
   private unsubscribe: (() => void) | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -47,6 +51,9 @@ export class NsbSettingsAbout extends LitElement {
         display: flex;
         gap: 14px;
         align-items: center;
+      }
+      .brand .logo {
+        --agent-icon: 44px;
       }
       .brand .name {
         font-size: var(--fs-lg);
@@ -85,6 +92,11 @@ export class NsbSettingsAbout extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.info = updateInfo();
+    // (Only a note: without an answer it is left out.)
+    addonTrial().then(
+      (trial) => (this.trial = trial),
+      () => {}
+    );
     this.unsubscribe = onUpdateInfo((info) => (this.info = info));
     // "Checked 2m ago" moves on while the page is open.
     this.timer = setInterval(() => (this.now = Date.now()), 30_000);
@@ -199,8 +211,8 @@ export class NsbSettingsAbout extends LitElement {
     return html`<nsb-section heading="About" sub="Nanosandbox runs AI coding agents in hardware-isolated microVMs.">
       <nsb-card role="region" aria-label="Nanosandbox">
         <div class="brand">
-          <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
-          <div><div class="name">Nanosandbox</div><div class="muted">${s ? `Version ${s.app_version}` : ""}</div></div>
+          <nsb-agent-icon class="logo" glow></nsb-agent-icon>
+          <div><div class="name">Nanosandbox</div><div class="muted">${s ? `Version ${s.app_version}` : ""}${this.trial ? " · Trial build, takes test add-ons" : ""}</div></div>
         </div>
       </nsb-card>
       ${this.renderUpdates()}

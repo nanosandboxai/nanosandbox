@@ -367,7 +367,7 @@ export class NsbMcp extends LitElement {
       >
       <nsb-button class="catalogs" @click=${() => this.openCatalogs()}>Catalogs</nsb-button>
       <nsb-button class="new" @click=${() => this.openNew()}>New server</nsb-button>
-      <nsb-button class="add" @click=${() => this.openAdd()}
+      <nsb-button class="add" variant="filled" @click=${() => this.openAdd()}
         ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add servers</nsb-button
       >`;
   }
@@ -404,7 +404,7 @@ export class NsbMcp extends LitElement {
       <td>
         <span class="rowact">
           <nsb-icon-button label="Edit ${s.name}" tip="Edit" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" tip="Delete" @click=${() => void this.requestDelete(s)}>${barIcon("trash")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

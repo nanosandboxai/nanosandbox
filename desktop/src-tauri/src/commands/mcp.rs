@@ -279,7 +279,6 @@ pub async fn sandbox_mcp_save_picks(
         let home = home();
         refuse_unmanaged(&app, &home, &sandbox)?;
         crate::sandbox_mcp::save_picks(&home, &sandbox, &picks, None)?;
-        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Mcp, &picks);
         Ok(())
     })
     .await
@@ -328,7 +327,6 @@ pub async fn sandbox_mcp_apply(
             running,
             now_ms(),
         )?;
-        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Mcp, &picks);
         Ok(result)
     })
     .await

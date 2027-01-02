@@ -1078,7 +1078,7 @@ impl Workspace {
             _ => Err(ApiError::new(
                 ApiErrorCode::Conflict,
                 format!(
-                    "{}'s request is no longer known (the app was restarted): create it again from New sandbox",
+                    "{}'s request is no longer known (the app was restarted): create it again from Launch agent",
                     p.sandbox
                 ),
             )),
@@ -2776,11 +2776,6 @@ pub fn pane_look_now(app: AppHandle, id: u32) {
     if let Ok(info) = clone_of(&app.state::<Workspace>(), id) {
         sandbox::looks::no_wait(&info.clone);
     }
-}
-
-#[tauri::command]
-pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
-    blocking(move || diff(&app.state::<Workspace>(), id, false)).await
 }
 
 #[tauri::command]

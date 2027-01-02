@@ -17,7 +17,7 @@ import { barIcon, barIconStyles } from "./icons";
 /** A group of the picker: one store. */
 const GROUPS: { kind: StoreKind; title: string; add: string; empty: string }[] = [
   { kind: "secret", title: "Secrets", add: "New secret", empty: "No secrets yet." },
-  { kind: "env", title: "Environment", add: "New variable", empty: "No variables yet." }
+  { kind: "env", title: "Variables", add: "New variable", empty: "No variables yet." }
 ];
 
 /**

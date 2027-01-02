@@ -1,8 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
-import { ProjectNames, projectName } from "../projects";
+import { ProjectNames, projectAt, projectName } from "../projects";
 import { boxSizing, buttonStyles } from "../styles/shared";
 import { KeyHints } from "../key-hints";
-import logoUrl from "../assets/logo.svg";
+import "./nsb-agent-icon";
 import type { ViewKey } from "./nsb-rail";
 import { barIcon, barIconStyles } from "./icons";
 
@@ -57,10 +57,8 @@ export class NsbFirstRun extends LitElement {
       overflow: auto;
     }
     .logo {
-      display: block;
-      width: 96px;
-      height: 96px;
-      margin: 0 auto;
+      --agent-icon: 80px;
+      margin: 8px auto;
     }
     h3 {
       color: var(--text);
@@ -147,9 +145,10 @@ export class NsbFirstRun extends LitElement {
     return html`<div class="label">Recent projects</div>
       <div class="list">
         ${this.recent.map((p) => {
-          const [, dir] = splitPath(p.path);
+          const away = projectAt(p.path)?.away?.name;
+          const dir = away ?? splitPath(p.path)[1];
           const detail = [dir, p.detail].filter((v): v is string => !!v).join(" · ");
-          return html`<button class="it" title=${`New sandbox in ${p.path}`} @click=${() => this.newAgent(p.path)}>
+          return html`<button class="it" title=${`Launch agent in ${away ? projectName(p.path) : p.path}`} @click=${() => this.newAgent(p.path)}>
             <code>${projectName(p.path)}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
           </button>`;
         })}
@@ -158,11 +157,11 @@ export class NsbFirstRun extends LitElement {
 
   render() {
     return html`<div>
-      <img class="logo" src=${logoUrl} alt="Nanosandbox" width="96" height="96" />
+      <nsb-agent-icon class="logo" glow></nsb-agent-icon>
       <h3>No sandbox running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}Launch agent</button>
         <button class="btn" @click=${() => this.browse()}>Browse sandboxes</button>
       </div>
       <div class="more">

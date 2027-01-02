@@ -16,6 +16,8 @@ export interface SelectOption {
   /** Right-aligned mono detail (a model id, "no key", …). */
   meta?: string;
   disabled?: boolean;
+  /** Stands above the first of the options that have it. */
+  group?: string;
 }
 
 /**
@@ -374,8 +376,7 @@ export class NsbSelect extends FormElement {
             >
               ${this.heading ? html`<div class="group" role="presentation">${this.heading}</div>` : nothing}
               ${this.options.map(
-                (o, i) =>
-                  html`<div
+                (o, i) => html`${o.group && o.group !== this.options[i - 1]?.group ? html`<div class="group" role="presentation">${o.group}</div>` : nothing}<div
                     id=${this.optId(i)}
                     class="option ${i === this.active ? "active" : ""}"
                     role="option"

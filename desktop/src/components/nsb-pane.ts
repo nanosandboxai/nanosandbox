@@ -21,6 +21,7 @@ import {
   canOpenTerminal,
   asksHome,
   createFailed,
+  failureCause,
   isAttaching,
   isRestarting,
   isStopped,
@@ -32,7 +33,6 @@ import {
   loadingSteps,
   paneStatusDetail,
   paneStatusText,
-  pullPercent,
   shortId,
   showsPaused,
   showsHeld,
@@ -40,11 +40,12 @@ import {
   showsStateView,
   stateHeadline,
   statusDot,
-  stepTime,
   visibleSteps,
   WAITING_STEP as WAITING
 } from "../panes";
-import { barIcon, barIconStyles, iconButtonStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles, kitIcon, whereMark } from "./icons";
+import { followStep, launchSays, renderLaunchHead, renderSteps, startingTitle, stepListStyles } from "./step-list";
+import { paneHeadStyles } from "./pane-head.styles";
 import type { AgentStateDetail, NsbTerminal } from "./nsb-terminal";
 import { agentWaitSteps, type AgentWait } from "../agent-ready";
 import type { NsbLogView } from "./nsb-log-view";
@@ -57,6 +58,7 @@ import "./nsb-conversations";
 import type { ConversationChoice } from "./nsb-conversations";
 import { conversationChanged } from "../conversations";
 import { PANE_VIEWS, SHELL_KEY, type PaneView } from "../pane-views";
+import { thisComputer } from "../projects";
 import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
@@ -218,206 +220,9 @@ export class NsbPane extends LitElement {
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
-    :host {
-      container: pane / inline-size;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      min-width: 0;
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      background: var(--bg-term);
-      overflow: hidden;
-      position: relative;
-    }
-    :host([focused]) {
-      border-color: rgba(var(--accent-rgb), 0.65);
-    }
-    /* Tabs: the pane fills the window under the tabs, and its actions sit at the end of their line. */
-    :host([tabbed]) {
-      border: 0;
-      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-      overflow: visible;
-    }
-    :host([tabbed]) .ph {
-      position: absolute;
-      z-index: 4;
-      top: -48px;
-      right: 0;
-      height: 47px;
-      padding: 0 8px 0 10px;
-      border: 0;
-      border-radius: 0 var(--radius-lg) 0 0;
-    }
-    :host([tabbed]) .ph .act {
-      padding-left: 8px;
-      border-left: 1px solid var(--border);
-    }
-    /* The panel says these. */
-    :host([tabbed]) .ph .chip:not(.state, .e) {
-      display: none;
-    }
-    .ph {
-      height: 44px;
-      flex: none;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 8px 0 14px;
-      background: var(--bg-surface);
-      border-bottom: 1px solid var(--border-subtle);
-      font-size: var(--fs-md);
-      min-width: 0;
-    }
-    .dot {
-      width: 8px;
-      height: 8px;
-      flex: none;
-      border-radius: 50%;
-      background: var(--ok);
-    }
-    .dot.w {
-      background: var(--warn);
-    }
-    .dot.i {
-      background: var(--idle);
-    }
-    .dot.e {
-      background: var(--err);
-    }
-    .n {
-      flex: 0 1 auto;
-      min-width: 24px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .m {
-      color: var(--text-muted);
-      font: var(--fs-xs) var(--mono);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .chip {
-      font: var(--fs-micro) var(--mono);
-      padding: 2px 8px;
-      border-radius: var(--radius-full);
-      border: 1px solid var(--border);
-      color: var(--text-subtle);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 160px;
-    }
-    .chip.br {
-      color: var(--text-muted);
-    }
-    .chip.e {
-      color: var(--err);
-    }
-    /* The state chip's short words never shrink; the branch and model chips do. */
-    .chip.state {
-      flex: none;
-      max-width: none;
-    }
-    .views {
-      margin-left: auto;
-      display: flex;
-      flex: none;
-      gap: 2px;
-    }
-    .vw {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      height: 30px;
-      min-width: 30px;
-      padding: 0 7px;
-      border: 0;
-      border-radius: var(--radius-sm);
-      background: transparent;
-      color: var(--text-muted);
-      font: var(--fs-sm) var(--sans);
-      cursor: pointer;
-    }
-    .vw:hover {
-      color: var(--text);
-      background: rgba(var(--text-rgb), 0.08);
-    }
-    .vw:focus-visible {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: 1px;
-    }
-    .vw[aria-pressed="true"] {
-      color: var(--text);
-      background: rgba(var(--accent-rgb), 0.16);
-    }
-    .views + .act {
-      margin-left: 0;
-      padding-left: 6px;
-      border-left: 1px solid var(--border-subtle);
-    }
-    /* Icons alone, and no branch or model (the side panel has them), when the panel is narrow. */
-    @container pane (max-width: 859px) {
-      .vw .w {
-        display: none;
-      }
-    }
-    @container pane (max-width: 519px) {
-      .ph .chip:not(.state, .e) {
-        display: none;
-      }
-    }
-    .act {
-      flex: none;
-      margin-left: auto;
-      display: flex;
-      align-items: center;
-      gap: 2px;
-      color: var(--text-muted);
-      position: relative;
-    }
-    .act button {
-      border: 0;
-      background: transparent;
-      color: inherit;
-      cursor: pointer;
-      font: var(--fs-sm) var(--sans);
-      padding: 0;
-    }
-    .act button:hover {
-      color: var(--text);
-    }
-    ${iconButtonStyles}
+    ${paneHeadStyles}
     ${dropStyles}
     ${dropNoteStyles}
-    /* The header's icon actions. */
-    .act button.ib {
-      width: 30px;
-      height: 30px;
-    }
-    @container pane (max-width: 379px) {
-      .ph {
-        gap: 6px;
-        padding-left: 10px;
-      }
-      .vw,
-      .act button.ib {
-        min-width: 26px;
-        width: 26px;
-        padding: 0;
-      }
-      .views,
-      .act {
-        gap: 0;
-      }
-      .ph .m {
-        display: none;
-      }
-    }
     /* The views move into the More menu before they would squeeze the name; a state's words need room too. */
     .menu .nv {
       display: none;
@@ -522,33 +327,6 @@ export class NsbPane extends LitElement {
     .page > * {
       min-width: 0;
     }
-    .loading {
-      position: absolute;
-      inset: 0;
-      display: grid;
-      /* A definite row, so a long step list scrolls inside the pane. */
-      grid-template-rows: minmax(0, 1fr);
-      place-items: center;
-      padding: 8px 10px;
-      background: var(--bg-term);
-      color: var(--text-muted);
-      font-family: var(--sans);
-    }
-    /*
-     * The start-up and state view: the steps sit in the middle row, the
-     * same height above and below them, so they stay centred whether the
-     * log (in the bottom row, scrolling) is shown or not.
-     */
-    .loading.centred {
-      grid-template-rows: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
-      /* One column the pane's width: a long log line scrolls, never widens it. */
-      grid-template-columns: minmax(0, 1fr);
-      place-items: initial;
-      justify-items: center;
-    }
-    .centred > .startup {
-      grid-row: 2;
-    }
     /* The log opens below the block in a centred column at most 560 px wide. */
     .logrow {
       grid-row: 3;
@@ -559,117 +337,7 @@ export class NsbPane extends LitElement {
       display: flex;
       flex-direction: column;
     }
-    .steps {
-      font-size: var(--fs-sm);
-      line-height: 2;
-    }
-    .steps > div {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .steps svg.i,
-    .steps nsb-progress {
-      flex: none;
-    }
-    .steps .done {
-      color: var(--ok);
-    }
-    .steps .now,
-    .steps .now nsb-progress {
-      color: var(--warn);
-    }
-    .steps .fail {
-      color: var(--err);
-    }
-    /* Start-up steps: icon · label · time, the running step's detail and pull bar under it. */
-    /* The list scrolls when the pane is short; the error, Show log and the log stay in view. */
-    /* With steps: a column as wide as its content (at most 560 px), centred, the steps left-aligned in it. */
-    .startup {
-      width: fit-content;
-      min-width: min(320px, 100%);
-      max-width: min(560px, 100%);
-      max-height: 100%;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      line-height: 18px;
-    }
-    .startup .list {
-      display: block;
-      flex: 0 1 auto;
-      min-height: 40px;
-      overflow: auto;
-    }
-    .startup .msg,
-    .startup .foot {
-      flex: none;
-    }
-    /* No steps (a stopped sandbox, a start that failed before any step): heading, reason and actions centred. */
-    .startup.bare {
-      width: min(560px, 100%);
-      text-align: center;
-    }
-    .startup.bare .foot {
-      justify-content: center;
-    }
-    .startup .st {
-      display: grid;
-      grid-template-columns: 16px minmax(0, 1fr) auto;
-      column-gap: 8px;
-      align-items: center;
-    }
-    .startup .t {
-      color: var(--text-muted);
-      font: var(--fs-xs) var(--mono);
-      font-variant-numeric: tabular-nums;
-      text-align: right;
-    }
-    .startup .det {
-      grid-column: 2 / 4;
-      /* A running step's detail changes as it runs: it never widens the column. */
-      contain: inline-size;
-      color: var(--text-muted);
-      font: var(--fs-xs)/16px var(--mono);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .startup .st nsb-progress.bar {
-      grid-column: 2 / 4;
-      margin: 3px 0 4px;
-      color: var(--accent);
-    }
-    /* The state word, a heading (not a step): no step icon. */
-    .startup .head {
-      display: block;
-      margin-bottom: 4px;
-      color: var(--text);
-      font-weight: 600;
-      font-size: var(--fs-md);
-    }
-    .startup .head.fail {
-      color: var(--err);
-    }
-    /* A block, not a .steps > div flex row: its text then follows the column's text-align (centred when bare). */
-    .startup .msg {
-      display: block;
-      margin: 6px 0 0;
-      color: var(--err);
-      font-size: var(--fs-sm);
-      line-height: 16px;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-    .startup .msg.plain {
-      color: var(--text-muted);
-    }
-    .startup .foot {
-      margin: 8px 0 0;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    ${stepListStyles}
     /* Start and its menu (sketch 1f): one split button, a hairline apart. */
     .split {
       display: inline-flex;
@@ -729,6 +397,12 @@ export class NsbPane extends LitElement {
   private headingName(): string {
     const p = this.pane;
     return this.agentLabel ?? p?.display_name ?? p?.agent ?? p?.sandbox ?? "";
+  }
+
+  /** The start this pane shows, a restart included: its heading, over the steps; null while nothing starts. */
+  private launchTitle(pane: Pane): string | null {
+    if (isRestarting(pane.status) || (this.transitionHeading && pane.status.kind !== "Stopping")) return this.transitionHeading;
+    return this.agentLabel && pane.agent ? `Starting ${this.agentLabel}` : startingTitle(pane.agent);
   }
 
   /**
@@ -804,6 +478,7 @@ export class NsbPane extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    followStep(this.renderRoot);
     const pane = this.pane;
     if (changed.has("pane")) {
       // The pane is a named region: in the Tabs layout its header doesn't
@@ -1083,7 +758,7 @@ export class NsbPane extends LitElement {
     try {
       await paneNewConversation(pane.id);
     } catch (err) {
-      notifyError("Could not start a new conversation", err, { source: "pane" });
+      notifyError("Could not start a new session", err, { source: "pane" });
       return;
     }
     this.view = "agent";
@@ -1134,7 +809,7 @@ export class NsbPane extends LitElement {
       this.view = "agent";
       await this.reconnect({ fresh: true, agent: true });
     } catch (err) {
-      notifyError("Could not open the conversation", err, { source: "pane" });
+      notifyError("Could not open the session", err, { source: "pane" });
     } finally {
       conversationChanged(pane.id);
     }
@@ -1143,9 +818,9 @@ export class NsbPane extends LitElement {
   /** The stopped pane's Start menu: what Start does, a new conversation, or one to choose. */
   private startItems(): MenuItem[] {
     return [
-      { value: "continue", label: "Continue last conversation", icon: kitIcon("play") },
-      { value: "new", label: "New conversation", icon: kitIcon("plus") },
-      { value: "choose", label: "Choose conversation", icon: kitIcon("chat") }
+      { value: "continue", label: "Continue last session", icon: kitIcon("play") },
+      { value: "new", label: "New session", icon: kitIcon("plus") },
+      { value: "choose", label: "Choose session", icon: kitIcon("chat") }
     ];
   }
 
@@ -1306,21 +981,21 @@ export class NsbPane extends LitElement {
                 void this.reconnect();
               }}>${barIcon("refresh")}Reconnect</button>
               ${pane !== null && continuesConversation(pane)
-                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New conversation</button>
-                    <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Conversations</button>`
+                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New session</button>
+                    <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Sessions</button>`
                 : nothing}`}
       ${this.view === "files" ? nothing : html`<button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>`}
       <button role="menuitem" class="danger" ?disabled=${noKill !== null} title=${noKill ?? nothing} @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>
     </div>`;
   }
 
-  /** The views of its sandbox, at the end of the bar (words when there is room, their icons else). */
+  /** The views of its sandbox, at the end of the bar: icons, each with its tooltip. */
   private renderViews() {
     const views = this.views();
     if (views.length < 2) return nothing;
     return html`<span class="views" role="group" aria-label="View">
       ${views.map(
-        (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}<span class="w">${v.label}</span></button>`
+        (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}</button>`
       )}
     </span>`;
   }
@@ -1397,31 +1072,6 @@ export class NsbPane extends LitElement {
     `;
   }
 
-  private renderStartupStep(step: StartupStep) {
-    const icon =
-      step.state === "done"
-        ? barIcon("check")
-        : step.state === "active"
-          ? html`<nsb-progress circular plain size="16" label="In progress"></nsb-progress>`
-          : step.state === "failed"
-            ? barIcon("x")
-            : barIcon("ring");
-    const cls = step.state === "done" ? "done" : step.state === "active" ? "now" : step.state === "failed" ? "fail" : "";
-    const pct = step.state === "active" ? pullPercent(step) : null;
-    return html`<div class="st ${cls}" data-step=${step.id}>
-      ${icon}<span>${step.label}</span><span class="t">${stepTime(step, this.now)}</span>
-      ${step.detail ? this.renderDetail(step) : nothing}
-      ${pct !== null ? html`<nsb-progress class="bar" value=${pct} label="Pulling image"></nsb-progress>` : nothing}
-    </div>`;
-  }
-
-  /** A step's detail; a failed step's (the runtime's `code: message`) in plain words, the raw text in the tooltip. */
-  private renderDetail(step: StartupStep) {
-    const detail = step.detail ?? "";
-    const shown = step.state === "failed" ? plainFailure(detail) : detail;
-    return html`<span class="det" title=${detail}>${shown}</span>`;
-  }
-
   /** What a stopped pane says under its headline: the reason in plain words, else how it stopped. */
   private renderStoppedMsg(pane: Pane) {
     if (pane.status.kind !== "Stopped") return nothing;
@@ -1495,9 +1145,26 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
+  /** The agent's robot, `heading` and the sandbox's name, over the steps of a start. */
+  private launchHead(pane: Pane, heading: string, failed = false) {
+    return renderLaunchHead(pane.agent, heading, pane.sandbox, failed);
+  }
+
+  /** What a screen reader hears while it starts, or when that failed. The time and the pull's bytes never count as news. */
+  private says(pane: Pane): string {
+    if (this.view === "logs" || this.held || showsPaused(pane, this.row) || asksHome(pane) || (pane.mode === "Headless" && isAttaching(pane.status))) return "";
+    if (pane.status.kind === "Stopping") return launchSays(this.transitionHeading ?? "", pane.stopping?.steps ?? []);
+    if (isRestarting(pane.status)) return launchSays(this.launchTitle(pane) ?? "", pane.stopping?.steps ?? []);
+    if (this.waitingForAgent()) return launchSays(this.launchTitle(pane) ?? "", this.agentWait ? agentWaitSteps(this.stepsBefore, this.agentWait) : this.stepsBefore);
+    if (pane.status.kind === "Loading" && (pane.startup || this.keptStartup)) return launchSays(this.launchTitle(pane) ?? "", pane.startup?.steps ?? this.stepsBefore);
+    if (!showsStateView(pane)) return "";
+    const why = failureCause(pane);
+    return launchSays(stateHeadline(pane), pane.startup?.steps ?? [], why ? plainFailure(why) : null);
+  }
+
   /**
-   * The start-up steps (done ones, the running one; steps still to come are
-   * not listed) and, for a failed create or a stopped sandbox, what
+   * The start-up steps (every one of a start, those to come muted; those
+   * reached once it failed) and, for a failed create or a stopped sandbox, what
    * happened with its actions. Centred: with steps, a column as wide as its
    * content (≤ 560 px) with the steps left-aligned in it; without steps, the
    * heading, reason and actions centred on the line. The log opens below
@@ -1506,16 +1173,19 @@ export class NsbPane extends LitElement {
   private renderStartup(pane: Pane) {
     const home = asksHome(pane);
     if (home) return this.renderHomeQuestion(pane, home);
-    const steps = visibleSteps(pane.startup?.steps ?? []);
+    const starts = pane.status.kind === "Loading";
+    const steps = starts ? (pane.startup?.steps ?? []) : visibleSteps(pane.startup?.steps ?? []);
     const log = this.bootLog;
     const stateView = showsStateView(pane);
     const failed = createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed);
-    return html`<div class="loading centred" role="status">
+    return html`<div class="loading centred">
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
-        ${stateView
+        ${starts || steps.length > 0
+          ? this.launchHead(pane, starts ? (this.launchTitle(pane) ?? "") : stateHeadline(pane), failed)
+          : stateView
           ? html`<div class="head ${failed ? "fail" : ""}" role="heading" aria-level="3">${stateHeadline(pane)}</div>`
           : nothing}
-        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
+        ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
         ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : this.renderStoppedMsg(pane)}
         ${this.renderActions(pane)}
       </div>
@@ -1540,18 +1210,22 @@ export class NsbPane extends LitElement {
    * then "Starting <agent>" with its latest line, and *Show terminal* (once
    * that step shows; an agent ready within 300 ms never shows it).
    */
-  private renderAgentWait(wait: AgentWait) {
-    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show, this.transitionHeading);
+  private renderAgentWait(pane: Pane, wait: AgentWait) {
+    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show, this.startHead(pane));
+  }
+
+  private startHead(pane: Pane) {
+    return this.launchHead(pane, this.launchTitle(pane) ?? "");
   }
 
   /** A list of start-up steps, centred (the start-up view's layout); `showTerminal`: with *Show terminal*. */
-  private renderStepList(steps: StartupStep[], showTerminal: boolean, heading: string | null = null, log = false) {
+  private renderStepList(steps: StartupStep[], showTerminal: boolean, head: unknown, log = false) {
     const bootLog = this.bootLog;
     // A click on the view focuses the pane and its terminal (the agent gets the keys).
-    return html`<div class="loading centred agent-wait" role="status" @click=${() => this.focusFromView()}>
+    return html`<div class="loading centred agent-wait" @click=${() => this.focusFromView()}>
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
-        ${heading ? html`<div class="head" role="heading" aria-level="3">${heading}</div>` : nothing}
-        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
+        ${head}
+        ${steps.length > 0 ? renderSteps(steps, this.now) : nothing}
         ${showTerminal || log
           ? html`<div class="foot">
               ${showTerminal
@@ -1576,9 +1250,12 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
-  /** A stop or restart under way: its heading, its steps as the core reports them, Show log. */
+  /** A stop or restart under way: its heading, its steps as the core reports them (all of a restart, which is a start too), Show log. */
   private renderTransition(pane: Pane) {
-    return this.renderStepList(visibleSteps(pane.stopping?.steps ?? []), false, this.transitionHeading, true);
+    const steps = pane.stopping?.steps ?? [];
+    if (isRestarting(pane.status)) return this.renderStepList(steps, false, this.startHead(pane), true);
+    const heading = this.transitionHeading;
+    return this.renderStepList(visibleSteps(steps), false, heading ? html`<div class="head" role="heading" aria-level="3">${heading}</div>` : nothing, true);
   }
 
   private focusFromView(): void {
@@ -1621,11 +1298,11 @@ export class NsbPane extends LitElement {
     if (this.held) return this.renderSnapshot(pane);
     if (showsPaused(pane, this.row)) return this.renderPaused(pane);
     if (inTransition(pane.status)) return this.renderTransition(pane);
-    if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
+    if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(pane, this.agentWait);
     // Connected, the open not answered yet (an agent pane): the steps it has, as they are.
-    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
+    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false, this.startHead(pane));
     // Attaching after pty_open dropped the start-up list: the list it had, its attach step running.
-    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
+    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false, this.startHead(pane));
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
@@ -1652,6 +1329,7 @@ export class NsbPane extends LitElement {
           ? nothing
           : html`<span class="dot ${paused || this.held || asksHome(pane) ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
+              ${whereMark("laptop", thisComputer())}
               <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)} ${this.renderViews()}
         <span class="act">
@@ -1664,6 +1342,7 @@ export class NsbPane extends LitElement {
         </span>
       </div>
       <div class="body">
+        <div class="sr" role="status">${this.says(pane)}</div>
         ${pane.mode === "Headless"
           ? html`<nsb-log-view class=${classMap({ off: this.view !== "agent" })} .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !createFailed(pane) && !this.hidden}></nsb-log-view>`
           : html`<nsb-terminal

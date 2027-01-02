@@ -151,7 +151,7 @@ export class NsbDrawerSnapshots extends LitElement {
                         Restore
                       </button>
                       <button ?disabled=${this.busy} title="Fork into a new sandbox" @click=${() => this.fork(s)}>Fork</button>
-                      <button ?disabled=${this.busy} aria-label="Delete snapshot ${s.id}" title="Delete" class="ib" @click=${() => this.removeSnapshot(s)}>${barIcon("x")}</button>
+                      <button ?disabled=${this.busy} aria-label="Delete snapshot ${s.id}" title="Delete" class="ib" @click=${() => this.removeSnapshot(s)}>${barIcon("trash")}</button>
                     </span>
                   </td>
                 </tr>`

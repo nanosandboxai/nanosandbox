@@ -931,7 +931,7 @@ fn open_saved(
         Ok(opened) => opened,
         Err(why) if *conv == Conversation::Continue => {
             eprintln!(
-                "nanosb-desktop: {}: its agent starts a new conversation, the saved ones \
+                "nanosb-desktop: {}: its agent starts a new session, the saved ones \
                  could not be read: {why}",
                 sandbox_dir.display()
             );
@@ -1554,19 +1554,19 @@ pub fn session_delete(
     if [list.current.as_deref(), started].contains(&Some(session_id)) {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "That conversation is open in this pane. Switch to another one first.",
+            "That session is open in this pane. Switch to another one first.",
         ));
     }
     if running.and_then(|r| r.opening.as_deref()) == Some(session_id) {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "This pane is about to open that conversation.",
+            "This pane is about to open that session.",
         ));
     }
     if list.in_use.iter().any(|id| id == session_id) {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "The agent in this pane is writing to that conversation. Stop the pane or switch it first.",
+            "The agent in this pane is writing to that session. Stop the pane or switch it first.",
         ));
     }
     let clone = crate::resume::clone_dir(sandbox_dir);

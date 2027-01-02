@@ -60,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
@@ -87,7 +87,7 @@ pub const TITLE_CHARS: usize = 80;
 pub const UNTITLED: &str = "Untitled";
 
 /// One saved conversation of a pane's agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct AgentSession {
     /// The agent's own id for it (what resume by id passes).
@@ -594,14 +594,14 @@ impl DeleteRefused {
     pub fn message(&self) -> String {
         match self {
             DeleteRefused::Unsupported => {
-                "This agent's saved conversations can't be deleted from the app.".into()
+                "This agent's saved sessions can't be deleted from the app.".into()
             }
-            DeleteRefused::NotListed => "That conversation is no longer saved.".into(),
-            DeleteRefused::Unreadable => "Couldn't read the agent's saved conversations.".into(),
+            DeleteRefused::NotListed => "That session is no longer saved.".into(),
+            DeleteRefused::Unreadable => "Couldn't read the agent's saved sessions.".into(),
             DeleteRefused::Outside => {
-                "That conversation's file is outside the sandbox: not deleted.".into()
+                "That session's file is outside the sandbox: not deleted.".into()
             }
-            DeleteRefused::Link => "That conversation's file is behind a link: not deleted.".into(),
+            DeleteRefused::Link => "That session's file is behind a link: not deleted.".into(),
             DeleteRefused::Failed(e) => format!("Couldn't delete the conversation: {e}"),
         }
     }

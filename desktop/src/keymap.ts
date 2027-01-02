@@ -189,7 +189,7 @@ export const SHORTCUT_ROWS: readonly ShortcutRow[] = [
   { label: "Hide the focused pane", ids: ["hide"], help: "It keeps running" },
   { label: "Kill the focused pane's sandbox", ids: ["kill"], help: "Asks first" },
   { label: "Command palette", ids: ["palette"] },
-  { label: "New sandbox", ids: ["new-sandbox"] },
+  { label: "Launch agent", ids: ["new-sandbox"] },
   { label: "Open a project folder", ids: ["open-folder"] },
   { label: "Minimise the window", ids: ["minimize"] },
   { label: "Full screen on / off", ids: ["fullscreen"] }
@@ -343,7 +343,7 @@ export function keymap(mac: boolean = isMac(), win: boolean = !mac && isWindows(
     { keys: k("W"), action: "Hide the focused pane (it keeps running)" },
     { keys: k("K", true), action: "Kill the focused pane's sandbox (asks first)" },
     { keys: paletteShortcut(mac), action: "Command palette" },
-    { keys: k("N"), action: "New sandbox" },
+    { keys: k("N"), action: "Launch agent" },
     { keys: k("O"), action: "Open a project folder" },
     // macOS: the app menu's items (Window → Minimize, View → Toggle Full Screen).
     // Windows: minimise is the system's Win+Down, full screen is F11.

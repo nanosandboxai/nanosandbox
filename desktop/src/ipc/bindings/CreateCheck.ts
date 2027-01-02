@@ -19,4 +19,8 @@ home?: HomeCheck,
 /**
  * The home volume that is made with the sandbox, when the project has none yet.
  */
-new_home?: string, };
+new_home?: string, 
+/**
+ * The project's own home volume, once it has one, whichever was chosen.
+ */
+own_home?: string, };

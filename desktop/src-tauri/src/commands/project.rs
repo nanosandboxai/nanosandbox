@@ -18,6 +18,8 @@ use ts_rs::TS;
 use super::projects_cmd::{add_project, forget, now_ms, ProjectStores};
 use super::sandboxes::blocking;
 use super::workspace::Workspace;
+use crate::addon_form::{AddOnGets, Picks};
+use crate::addon_run::Runner;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::git_project::{self, CopiedProject, CopyProgress};
 use crate::new_agent::expand_home;
@@ -26,6 +28,7 @@ use crate::project_list::{self, ProjectEntry, ProjectFolder, ProjectForm};
 use crate::pull_request::Tools;
 use crate::repo_list::{self, RepoChoice};
 use crate::repo_look::{self, RepositoryLook};
+use crate::settings_store::SettingsStore;
 
 /// The switcher's project: `◇ <name> · <branch>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -98,7 +101,20 @@ pub fn pills(home: &Path, stores: &ProjectStores, ids: &[String]) -> Vec<Project
     ids.iter().take(MAX_PILLS).map(&mut of).collect()
 }
 
-fn pill(id: &str) -> Option<ProjectPill> {
+/// `None` for one that isn't known (any more). `app`: its add-on knows those of its places.
+fn pill(app: &AppHandle, id: &str) -> Option<ProjectPill> {
+    if let Some(p) = app
+        .state::<Runner>()
+        .view()
+        .as_ref()
+        .and_then(|v| v.project(id))
+    {
+        return Some(ProjectPill {
+            path: id.into(),
+            name: p.name.clone(),
+            branch: None,
+        });
+    }
     let stores = ProjectStores::default_paths();
     let project = project_list::project(&nanosb_home(), &stores, id);
     project.ok().map(pill_of)
@@ -130,7 +146,7 @@ pub async fn project_current(app: AppHandle) -> Result<Option<ProjectPill>, ApiE
         Ok(app
             .state::<Workspace>()
             .selected_project()
-            .and_then(|p| pill(&p)))
+            .and_then(|p| pill(&app, &p)))
     })
     .await
 }
@@ -156,13 +172,15 @@ pub async fn project_select(
 ) -> Result<Option<ProjectPill>, ApiError> {
     blocking(move || {
         if let Some(id) = &path {
-            project_list::project(&nanosb_home(), &ProjectStores::default_paths(), id)?;
+            if pill(&app, id).is_none() {
+                project_list::project(&nanosb_home(), &ProjectStores::default_paths(), id)?;
+            }
         }
         app.state::<Workspace>().select_project(path.clone());
         if let Some(persister) = app.try_state::<Persister>() {
             persister.touch();
         }
-        Ok(path.as_deref().and_then(pill))
+        Ok(path.as_deref().and_then(|id| pill(&app, id)))
     })
     .await
 }
@@ -196,6 +214,29 @@ pub async fn project_add(path: String) -> Result<Vec<ProjectEntry>, ApiError> {
 pub struct SavedProject {
     pub id: String,
     pub projects: Vec<ProjectEntry>,
+}
+
+/// What the new sandboxes of `project` can get, and what they get now; `None`: a new project.
+#[tauri::command]
+pub async fn project_gets(
+    app: AppHandle,
+    project: Option<String>,
+) -> Result<Vec<AddOnGets>, ApiError> {
+    blocking(move || {
+        let settings = app.state::<SettingsStore>().get();
+        Ok(crate::project_gets::sheet(&settings, project.as_deref()))
+    })
+    .await
+}
+
+/// Give entries to `project`, or take them away.
+#[tauri::command]
+pub async fn project_give(app: AppHandle, project: String, picks: Picks) -> Result<(), ApiError> {
+    blocking(move || {
+        let settings = app.state::<SettingsStore>();
+        crate::project_gets::give(&settings, &project, &picks)
+    })
+    .await
 }
 
 /// Make a project, or change one ([`project_list::save`]).
@@ -288,27 +329,28 @@ pub async fn project_repository_look(address: String) -> Result<RepositoryLook, 
     .await
 }
 
-/// Take the project `path` off the list (its folders and the app's copies stay as they
-/// are), and stop showing only it when it is the selected one.
+/// Take the project `path` off the list (its folders, the app's copies and its sandboxes
+/// stay as they are), and stop showing only it when it is the selected one.
 #[tauri::command]
 pub async fn project_forget(app: AppHandle, path: String) -> Result<Vec<ProjectEntry>, ApiError> {
     blocking(move || {
         let stores = ProjectStores::default_paths();
         let ws = app.state::<Workspace>();
-        if ws
-            .panes()
-            .iter()
-            .any(|p| p.project_id.as_deref() == Some(&path))
-        {
+        // Those of the app's own project go on without one. A folder that is a project by its
+        // path would be there again: its sandboxes name it.
+        let of = |p: &crate::store::Pane| p.project_id.as_deref() == Some(&path);
+        if project_list::is_here(&path) && ws.panes().iter().any(of) {
             return Err(ApiError::new(
                 ApiErrorCode::Conflict,
-                "The project still has sandboxes. Remove them first",
+                "Its sandboxes work in this folder. Remove them first",
             ));
         }
         for p in project_list::known(&stores, &path) {
             forget(&stores, &p)?;
         }
         project_list::forget(&stores, &path)?;
+        crate::project_gets::forget(&app.state::<SettingsStore>(), &path)?;
+        crate::addon_place_project::set(&project_list::desktop_of(&stores), &path, None)?;
         if ws.selected_project().is_some_and(|p| p == path) {
             ws.select_project(None);
             if let Some(persister) = app.try_state::<Persister>() {

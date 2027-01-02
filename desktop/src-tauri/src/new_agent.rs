@@ -26,7 +26,7 @@ use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::extra_volumes::{self, ExtraVolume};
 use crate::git_project;
-use crate::home_volume::{HomeCheck, HomeChoice, HomeFound, HomeInUse};
+use crate::home_volume::{HomeCheck, HomeChoice, HomeFound, HomeInUse, OtherHome};
 use crate::settings_store::CustomKey;
 use crate::sources::{self, Sources};
 use crate::startup::StartupProgress;
@@ -108,6 +108,10 @@ pub struct NewAgentReq {
     /// as the project. Not expressible in `/add`.
     #[serde(default)]
     pub home_name: Option<String>,
+    /// Another volume that is its home instead of the project's own, which stays as it is.
+    /// Not expressible in `/add`.
+    #[serde(default)]
+    pub home_other: Option<OtherHome>,
     /// Not expressible in `/add`.
     #[serde(default)]
     pub extra_volumes: Vec<ExtraVolume>,
@@ -242,6 +246,7 @@ impl NewAgentReq {
             run_as_root,
             home_volume: HomeChoice::Copy,
             home_name: None,
+            home_other: None,
             extra_volumes: Vec::new(),
             sources: None,
         })
@@ -849,6 +854,10 @@ pub struct CreateCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub new_home: Option<String>,
+    /// The project's own home volume, once it has one, whichever was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_home: Option<String>,
 }
 
 /// What running sandboxes leave of the admission budget (`None`: not
@@ -936,8 +945,26 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
     let extras = extra_volumes::problems(&req.extra_volumes, project.as_deref(), ctx.volumes);
     let extras = extras.into_iter().map(|m| msg(CheckField::Volumes, m));
     out.errors.extend(extras);
+    if req.home_other.is_some() {
+        let mut own = base_config(
+            &NewAgentReq {
+                home_other: None,
+                ..req.clone()
+            },
+            &name,
+        );
+        let found = crate::home_volume::check(&mut own, &dir, ctx.volumes, ctx.panes);
+        if let Ok(HomeFound::Kept(home)) = found {
+            out.own_home = Some(home.volume);
+        }
+    }
     match crate::home_volume::check(&mut config, &dir, ctx.volumes, ctx.panes) {
-        Ok(HomeFound::Kept(home)) => out.home = Some(home),
+        Ok(HomeFound::Kept(home)) => {
+            if req.home_other.is_none() {
+                out.own_home = Some(home.volume.clone());
+            }
+            out.home = Some(home);
+        }
         Ok(HomeFound::New(volume)) => {
             // The name that was asked for is not free: it would get another one.
             let asked = home_name(req).filter(|_| req.home_volume != HomeChoice::Off);
@@ -950,6 +977,10 @@ pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
             out.new_home = Some(volume);
         }
         Ok(HomeFound::None) => {}
+        Err(_) if req.home_other.is_some() && req.home_volume != HomeChoice::Off => {
+            let why = "This volume is not there any more.".into();
+            out.errors.push(msg(CheckField::Home, why));
+        }
         // Create says it.
         Err(e) => eprintln!("nanosb-desktop: the home volume could not be checked: {e:#}"),
     }
@@ -1202,10 +1233,16 @@ fn home_name(req: &NewAgentReq) -> Option<&str> {
 /// Whose home it gets: the project's, whichever of its folders it works in; without a
 /// project that of the folder or the repository itself.
 fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
+    let other = req.home_other.clone().map(Into::into);
     let Some(id) = req.sources.as_ref().and_then(|s| s.project.as_ref()) else {
+        if home_name(req).is_none() && other.is_none() {
+            return None;
+        }
+        let id: String = expand_home(req.project.as_ref()?).to_string_lossy().into();
         return Some(sandbox::HomeOwner {
-            id: expand_home(req.project.as_ref()?).to_string_lossy().into(),
-            name: home_name(req)?.into(),
+            name: home_name(req).unwrap_or(&id).into(),
+            id,
+            other,
         });
     };
     let (home, stores) = (
@@ -1217,6 +1254,7 @@ fn home_owner(req: &NewAgentReq) -> Option<sandbox::HomeOwner> {
     Some(sandbox::HomeOwner {
         id: id.clone(),
         name: home_name(req).map_or(name, Into::into),
+        other,
     })
 }
 

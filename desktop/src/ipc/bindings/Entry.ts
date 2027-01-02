@@ -26,6 +26,10 @@ value: string | null,
  */
 default: boolean, 
 /**
+ * The projects whose new sandboxes get it ([`crate::project_gets`]).
+ */
+projects?: Array<string>, 
+/**
  * When the value, variable or default last changed (ms since the epoch).
  */
 changed_ms: number, };

@@ -57,7 +57,7 @@ for (const width of [1180, 560]) {
   test(`new_sandbox_sheet_is_aligned_at_${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1600 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+    await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
@@ -85,13 +85,14 @@ for (const width of [1180, 560]) {
     }
     all(b.boxButtons, "Choose").forEach((btn, i) => near(btn.mid, boxTitles[i].mid, "Choose vs its title, centre"));
 
-    // Hours and minutes, and a variable's name and value, share one height and fill the column.
+    // Hours and minutes, and a variable's name and value, share one height. The variable fills the column.
     for (const [first, second] of [["hours", "minutes"], ["name", "value"]] as const) {
       const [one1, two] = [one(b[first], first), one(b[second], second)];
       near(two.top, one1.top, `${second} vs ${first}, top`);
       near(two.height, one1.height, `${second} vs ${first}, height`);
       near(one1.left, model.left, `${first}, left edge`);
-      near(two.right, right, `${second}, right edge`);
+      if (first === "name") near(two.right, right, `${second}, right edge`);
+      else near(two.right - two.left, one1.right - one1.left, `${second} vs ${first}, width`);
     }
     // Every group title and label on one left edge.
     for (const t of [...all(b.titles, "group titles"), ...all(b.labels, "labels")]) near(t.left, left, "title / label, left edge");
@@ -101,7 +102,7 @@ for (const width of [1180, 560]) {
     await page.setViewportSize({ width, height: 900 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-ws-drawer");
-    await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
+    await drawer.getByRole("button", { name: "Choose variables" }).click();
     const picker = drawer.locator("nsb-entry-picker");
     await expect(picker.getByRole("button", { name: "New secret" })).toBeVisible();
     const b = await picker.evaluate((el) => {

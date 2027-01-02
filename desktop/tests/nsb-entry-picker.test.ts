@@ -113,7 +113,7 @@ describe("nsb-entry-picker", () => {
     const { el } = await mount();
     expect(ticked(el)).toEqual(["s1", "e1"]);
     const heads = [...(el.shadowRoot?.querySelectorAll(".gh") ?? [])].map((h) => text(h.querySelector("h4")));
-    expect(heads).toEqual(["Secrets 1 of 4", "Environment 1 of 2"]);
+    expect(heads).toEqual(["Secrets 1 of 4", "Variables 1 of 2"]);
     const secret = el.shadowRoot?.querySelector('tr[data-id="s1"]');
     expect(text(secret)).toContain("default");
     expect(text(secret?.querySelector("td.value"))).toBe("••••••••");

@@ -19,7 +19,6 @@ import { requestConfirm } from "./confirm-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/dialog";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/sheet";
@@ -27,6 +26,8 @@ import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "./nsb-artifact-dialog";
 import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { PANEL_SECTIONS } from "../panel-sections";
+import { panelSection } from "./panel-parts";
 
 /** `nsb-type-paths` (bubbling, composed): type guest paths into the sandbox's terminal, without an Enter. The Workspace sets `typed`. */
 export interface TypePathsDetail {
@@ -438,19 +439,20 @@ export class NsbSandboxArtifacts extends LitElement {
     const off = this.blocked !== null || this.upload !== null;
     // The dialogs stay outside the folding body: a hidden parent keeps a modal from showing.
     return html`<section aria-label="Artifacts">
-      <nsb-disclosure quiet heading="Artifacts" .count=${files?.length ?? 0} persist="panel.artifacts">
-        ${kitIcon("file", "icon")}
+      ${panelSection("artifacts", {
+        count: files?.length ?? 0,
+        actions: html`
         <nsb-button class="choose" slot="actions" size="sm" variant="ghost" label="Choose artifacts" ?icon-only=${this.narrow} title=${this.blocked ?? (this.narrow ? "Choose artifacts" : nothing)} ?disabled=${off} @click=${() => void this.openChoose()}>${this.narrow ? kitIcon("plus", "icon") : "Choose"}</nsb-button>
-        <nsb-button class="upload" slot="actions" size="sm" variant="ghost" label="Upload files for the agent" ?icon-only=${this.narrow} title=${this.blocked ?? (this.narrow ? "Upload files for the agent" : nothing)} ?disabled=${off} @click=${() => void this.pickFiles()}>${this.narrow ? kitIcon("upload", "icon") : "Upload"}</nsb-button>
-        ${this.error ? html`<p class="note" role="alert">${this.error}</p>` : nothing} ${this.renderUpload()}
+        <nsb-button class="upload" slot="actions" size="sm" variant="ghost" label="Upload files for the agent" ?icon-only=${this.narrow} title=${this.blocked ?? (this.narrow ? "Upload files for the agent" : nothing)} ?disabled=${off} @click=${() => void this.pickFiles()}>${this.narrow ? kitIcon("upload", "icon") : "Upload"}</nsb-button>`,
+        rows: html`${this.error ? html`<p class="note" role="alert">${this.error}</p>` : nothing} ${this.renderUpload()}
         ${files === null
           ? nothing
           : files.length > 0
             ? html`<div class="list">${files.map((f) => this.renderRow(f))}</div>`
             : this.error || this.upload
               ? nothing
-              : html`<p class="note">Nothing yet. Upload files for the agent${this.prompt ? ", or drop them on its terminal" : ""}.</p>`}
-      </nsb-disclosure>
+              : html`<p class="note">${PANEL_SECTIONS.artifacts.empty} Upload files for the agent${this.prompt ? ", or drop them on its terminal" : ""}.</p>`}`
+      })}
       ${this.renderChoose()} ${this.renderFile()}
       <nsb-artifact-dialog></nsb-artifact-dialog>
     </section>`;

@@ -1,10 +1,9 @@
 // Pure helpers for the sandbox detail drawer's tabs and the Volumes view.
-import type { ChangedFile } from "./ipc/bindings/ChangedFile";
 import type { LogLineDto } from "./ipc/bindings/LogLineDto";
 import type { VolumeRow } from "./ipc/bindings/VolumeRow";
 import { ago, bytes } from "./format";
 
-export type DrawerTab = "overview" | "logs" | "files" | "snapshots" | "env" | "skills" | "mcp";
+export type DrawerTab = "overview" | "logs" | "files" | "snapshots";
 
 export interface TabDef {
   key: DrawerTab;
@@ -18,13 +17,7 @@ export const DRAWER_TABS: readonly TabDef[] = [
   { key: "overview", label: "Overview", cap: null },
   { key: "logs", label: "Logs", cap: "logs" },
   { key: "files", label: "Files", cap: "fs" },
-  { key: "snapshots", label: "Snapshots", cap: "snapshots" },
-  // The app's own list (the stores and the sandbox's picks): no runtime capability.
-  { key: "env", label: "Env", cap: null },
-  // The app's Skills store and the sandbox's picks (nsb-sandbox-skills): no runtime capability.
-  { key: "skills", label: "Skills", cap: null },
-  // The app's MCP store and the sandbox's picks (nsb-sandbox-mcp): no runtime capability.
-  { key: "mcp", label: "MCP", cap: null }
+  { key: "snapshots", label: "Snapshots", cap: "snapshots" }
 ];
 
 /** The tabs the runtime supports. */
@@ -120,18 +113,10 @@ export function lastSaved(v: VolumeRow, now: number): string | null {
 /** The Volumes head's subtitle: `3 volumes · 2.1 GB` (`1 volume · 12 MB`). */
 export function volumeSummary(rows: readonly VolumeRow[]): string {
   const n = rows.length;
-  return `${n} volume${n === 1 ? "" : "s"} · ${size(rows.reduce((t, v) => t + v.used_bytes, 0))}`;
+  return `${n} volume${n === 1 ? "" : "s"}, ${size(rows.reduce((t, v) => t + v.used_bytes, 0))}`;
 }
 
 /** Upload progress as a percentage (0–100). */
 export function percent(sent: number, total: number): number {
   return total <= 0 ? 100 : Math.min(100, Math.round((100 * sent) / total));
-}
-
-/** "+18 −2" parts of a changed file (zero sides left out; nothing for a binary). */
-export function deltaParts(f: ChangedFile): { add: string | null; del: string | null } {
-  return {
-    add: f.added !== null && f.added > 0 ? `+${f.added}` : null,
-    del: f.removed !== null && f.removed > 0 ? `−${f.removed}` : null
-  };
 }

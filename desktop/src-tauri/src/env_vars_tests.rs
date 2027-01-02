@@ -2250,3 +2250,16 @@ fn own_variables_that_cannot_be_used_are_refused() {
         assert!(check_own(&bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn a_form_gets_each_variable_of_a_file_or_a_reason_without_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".env");
+    std::fs::write(&path, "# mine\nexport A=1\nB=\"two words\"\nA=3\n").unwrap();
+    let found = file_vars(&path).unwrap();
+    let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert_eq!(found, [pair("B", "two words"), pair("A", "3")]);
+    std::fs::write(&path, "A=1\nhush-hush\n").unwrap();
+    let why = file_vars(&path).unwrap_err().message;
+    assert!(why.contains("line 2") && !why.contains("hush"), "{why}");
+}

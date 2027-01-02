@@ -17,7 +17,7 @@ export function pageOf(total: number, size: number, wanted: number): { page: num
 /** Which rows are on screen, in words. */
 export function rangeText(start: number, end: number, total: number): string {
   if (total === 0) return "No rows";
-  return `${end - start > 1 ? `${start + 1} to ` : ""}${end} of ${total}`;
+  return `${end - start > 1 ? `${start + 1}–` : ""}${end} of ${total}`;
 }
 
 function savedSize(name: string): number {

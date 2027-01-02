@@ -28,7 +28,10 @@ import {
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
+import "./nsb-library";
 import "./nsb-registries";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
+import { libraryPlaces } from "../place-library";
 import type { Confirm } from "./confirm-dialog";
 import { bulkNotice, count, keepShown, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
@@ -78,6 +81,7 @@ interface ImageConfirm extends Confirm {
 export class NsbImages extends LitElement {
   static properties = {
     capabilities: { attribute: false },
+    places: { attribute: false },
     rows: { state: true },
     error: { state: true },
     pulling: { state: true },
@@ -95,6 +99,8 @@ export class NsbImages extends LitElement {
   };
 
   capabilities: string[] = [];
+  /** The places of the add-on: those with registries of their own show them beside this computer's. */
+  places: AddOnPlace[] = [];
   rows: ImageRow[] = [];
   /** A page-level error (the list, a pull started from a row). */
   error: string | null = null;
@@ -509,7 +515,7 @@ export class NsbImages extends LitElement {
                 <nsb-icon-button label="Pull ${r.reference} again" tip="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
                   >${barIcon("refresh")}</nsb-icon-button
                 >
-                <nsb-icon-button label="Remove ${r.reference}" tip="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
+                <nsb-icon-button label="Remove ${r.reference}" tip="Remove" @click=${() => this.requestRemove(r)}>${barIcon("trash")}</nsb-icon-button>
               </span>
             </td>`}
           </tr>`;
@@ -587,15 +593,21 @@ export class NsbImages extends LitElement {
   }
 
   private renderRegistries() {
+    const add = html`<nsb-button @click=${() => this.renderRoot.querySelector("nsb-registries")?.edit()}>Add registry</nsb-button>`;
+    const here = html`<nsb-registries @nsb-try-registry=${(e: CustomEvent<string>) => this.openPull(`${e.detail}/`)}></nsb-registries>`;
+    // (With a place, "Add registry" stands beside the list that it adds to.)
+    const alone = libraryPlaces(this.places, "registries").length === 0;
     return html`
       <div class="pagehead">
         <h2>Images</h2>
-        <div class="r">
-          ${this.renderViews()}
-          <nsb-button @click=${() => this.renderRoot.querySelector("nsb-registries")?.edit()}>Add registry</nsb-button>
-        </div>
+        <div class="r">${this.renderViews()} ${alone ? add : nothing}</div>
       </div>
-      <nsb-registries @nsb-try-registry=${(e: CustomEvent<string>) => this.openPull(`${e.detail}/`)}></nsb-registries>
+      ${alone
+        ? here
+        : html`<nsb-library kind="registries" .places=${this.places}>
+            <div class="pagehead"><h2>Registries</h2><div class="r">${add}</div></div>
+            ${here}
+          </nsb-library>`}
       ${this.renderPullDialog()}
     `;
   }

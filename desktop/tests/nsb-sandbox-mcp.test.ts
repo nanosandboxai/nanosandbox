@@ -123,11 +123,9 @@ async function settle(el: HTMLElement & { updateComplete: Promise<unknown> }): P
   }
 }
 
-/** The flow tests use the drawer's checklist; the panel's list has its own tests below. */
-async function mount(variant: "panel" | "drawer" = "drawer"): Promise<El> {
+async function mount(): Promise<El> {
   const el = document.createElement("nsb-sandbox-mcp") as El;
   el.sandbox = "claude-a3f9c1";
-  el.variant = variant;
   document.body.append(el);
   await settle(el);
   return el;
@@ -137,15 +135,17 @@ const q = <T extends Element>(el: Element, sel: string) => el.shadowRoot?.queryS
 const text = (n: Element | null | undefined) => (n?.shadowRoot?.textContent ?? n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const light = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const picker = (el: El) => q<HTMLElement & { updateComplete: Promise<unknown> }>(el, "nsb-mcp-picker")!;
-const box = (el: El, id: string) => q<NsbCheckbox>(picker(el), `.it[data-id="${id}"] nsb-checkbox`);
-const ticked = (el: El) =>
-  [...(picker(el).shadowRoot?.querySelectorAll<NsbCheckbox>(".it[data-id] nsb-checkbox") ?? [])].filter((b) => b.checked).map((b) => (b.closest(".it") as HTMLElement).dataset.id);
+const ticked = (el: El) => [...(picker(el).shadowRoot?.querySelectorAll<HTMLElement>(".it[data-id]") ?? [])].map((r) => r.dataset.id);
 
+/** Add or remove an entry, as the picker says it. */
 async function toggle(el: El, id: string): Promise<void> {
-  const b = box(el, id);
-  if (!b) throw new Error(`no checkbox ${id}`);
-  b.checked = !b.checked;
-  b.dispatchEvent(new CustomEvent("change", { detail: { checked: b.checked }, bubbles: true, composed: true }));
+  const { picked, excluded } = el.staged;
+  const without = (ids: readonly string[]) => ids.filter((i) => i !== id);
+  const on = ticked(el).includes(id);
+  const detail = on
+    ? picked.includes(id) ? { picked: without(picked), excluded } : { picked, excluded: [...excluded, id] }
+    : excluded.includes(id) ? { picked, excluded: without(excluded) } : { picked: [...picked, id], excluded };
+  picker(el).dispatchEvent(new CustomEvent("change", { detail, bubbles: true, composed: true }));
   await settle(el);
 }
 
@@ -201,25 +201,23 @@ describe("nsb-sandbox-mcp", () => {
   });
 
   it("shows_sandbox_yml_rows_read_only_and_refuses_a_taken_name", async () => {
-    stub({ view: view({ yml: [{ name: "fs", summary: "mcp-fs /w", remote: false, enabled: true }], conflict_ids: ["d"] }) });
+    stub({ view: view({ yml: [{ name: "fs", summary: "mcp-fs /w", remote: false, enabled: true }], conflict_ids: ["d"], picks: { picked: ["d"], excluded: [] } }) });
     const el = await mount();
     const yml = q(picker(el), ".it.yml");
     expect(text(yml)).toContain("fs");
     expect(text(yml)).toContain("sandbox.yml");
-    expect(q<NsbCheckbox>(picker(el), ".it.yml nsb-checkbox")!.hasAttribute("disabled")).toBe(true);
-    const taken = q(picker(el), ".it[data-id=d]");
-    expect(text(taken)).toContain("set by sandbox.yml");
-    expect(q<NsbCheckbox>(picker(el), ".it[data-id=d] nsb-checkbox")!.hasAttribute("disabled")).toBe(true);
+    expect(yml!.querySelector(".rm")).toBeNull();
+    expect(q(picker(el), ".it[data-id=d] nsb-tooltip.row-warn")!.getAttribute("text")).toContain("set by sandbox.yml");
   });
 
   it("says_which_rows_the_agent_skips", async () => {
-    stub({ view: view({ agent: "codex", skipped_ids: ["c"] }) });
+    stub({ view: view({ agent: "codex", skipped_ids: ["c"], picks: { picked: ["c"], excluded: [] } }) });
     const el = await mount();
-    expect(text(q(picker(el), ".it[data-id=c]"))).toContain("Codex can't use SSE servers");
+    expect(q(picker(el), ".it[data-id=c] nsb-tooltip.row-warn")!.getAttribute("text")).toContain("Codex can't use SSE servers");
   });
 
   it("a_rows_problem_is_a_warning_icon_whose_tooltip_says_why", async () => {
-    stub({ view: view({ agent: "codex", skipped_ids: ["c"], conflict_ids: ["d"] }) });
+    stub({ view: view({ agent: "codex", skipped_ids: ["c"], conflict_ids: ["d"], picks: { picked: ["c", "d"], excluded: [] } }) });
     const el = await mount();
     const skipped = q(picker(el), ".it[data-id=c]")!;
     expect(skipped.querySelector(".why")).toBeNull();
@@ -233,11 +231,11 @@ describe("nsb-sandbox-mcp", () => {
     expect(q(picker(el), ".it[data-id=a] nsb-tooltip.row-warn")).toBeNull();
   });
 
-  it("an_agent_without_mcp_says_so_and_turns_the_boxes_off", async () => {
+  it("an_agent_without_mcp_says_so_and_nothing_can_be_changed", async () => {
     stub({ view: view({ agent: "aider", supported: false }) });
     const el = await mount();
     expect(text(q(picker(el), ".note"))).toBe("This agent can't use MCP servers.");
-    expect(box(el, "a")!.hasAttribute("disabled")).toBe(true);
+    expect(q(picker(el), ".it[data-id=a] .rm")!.hasAttribute("disabled")).toBe(true);
   });
 
   it("apply_on_a_stopped_sandbox_notifies_without_a_dialog", async () => {
@@ -396,7 +394,7 @@ describe("cancelling a sign-in from the sandbox panel", () => {
 
   it("connecting_shows_cancel_in_panel_and_page", async () => {
     const calls = stub({ view: USES, servers: OAUTH, auth: [status("signing_in")] });
-    const el = await mount("panel");
+    const el = await mount();
     expect(light(end(el))).toContain("Connecting");
     const cancel = btn(el, "Cancel connecting notion")!;
     expect(cancel.textContent?.trim()).toBe("Cancel");
@@ -410,7 +408,7 @@ describe("cancelling a sign-in from the sandbox panel", () => {
 
   it("removing_a_row_that_started_a_sign_in_cancels_it", async () => {
     const calls = stub({ view: USES, servers: OAUTH, auth: [status("signed_out")], signIn: waiting });
-    const el = await mount("panel");
+    const el = await mount();
     btn(el, "Connect notion")!.click();
     await settle(el);
     expect(btn(el, "Cancel connecting notion")).not.toBeNull();
@@ -421,7 +419,7 @@ describe("cancelling a sign-in from the sandbox panel", () => {
   it("removing_a_row_does_not_cancel_a_page_started_sign_in", async () => {
     const calls = stub({ view: USES, servers: OAUTH, auth: [status("signed_out")], signIn: waiting });
     const { signIn } = await import("../src/mcp-auth");
-    const el = await mount("panel");
+    const el = await mount();
     void signIn("e", "notion", "page");
     await settle(el);
     expect(btn(el, "Cancel connecting notion")).not.toBeNull();
@@ -433,16 +431,16 @@ describe("cancelling a sign-in from the sandbox panel", () => {
 describe("nsb-mcp-picker descriptions", () => {
   afterEach(() => document.body.replaceChildren());
 
-  async function picker(variant: "panel" | "form") {
+  async function picker() {
     const el = document.createElement("nsb-mcp-picker");
-    Object.assign(el, { servers: SERVERS, picks: { picked: ["b"], excluded: [] }, variant, yml: [{ name: "local-fs", summary: "mcp-fs /workspace", remote: false, enabled: true }] });
+    Object.assign(el, { servers: SERVERS, picks: { picked: ["b"], excluded: [] }, yml: [{ name: "local-fs", summary: "mcp-fs /workspace", remote: false, enabled: true }] });
     document.body.append(el);
     await el.updateComplete;
     return el;
   }
 
   it("the_panel_shows_each_description_as_the_names_tooltip_only", async () => {
-    const el = await picker("panel");
+    const el = await picker();
     const row = el.shadowRoot!.querySelector('.it[data-id="b"]')!;
     expect(row.querySelector(".d")).toBeNull();
     expect(row.querySelector(".nm")!.getAttribute("title")).toBe("linear server");
@@ -451,14 +449,9 @@ describe("nsb-mcp-picker descriptions", () => {
     expect(yml.querySelector(".nm")!.getAttribute("title")).toBe("mcp-fs /workspace");
   });
 
-  it("the_form_keeps_the_description_line", async () => {
-    const el = await picker("form");
-    expect(el.shadowRoot!.querySelector('.it[data-id="b"] .d')!.textContent).toBe("linear server");
-    expect(el.shadowRoot!.querySelector('.it.yml[data-yml="local-fs"] .d')!.textContent).toBe("mcp-fs /workspace");
-  });
 });
 
-describe("the sandbox panel's MCP servers section (variant panel)", () => {
+describe("the sandbox panel's MCP servers section", () => {
   const rows = (el: El) => [...(picker(el).shadowRoot?.querySelectorAll<HTMLElement>(".it[data-id]") ?? [])].map((r) => r.dataset.id);
   const removeBtn = (el: El, id: string) => q<HTMLElement & { disabled: boolean }>(picker(el), `.it[data-id="${id}"] nsb-icon-button.rm`);
   /**
@@ -478,7 +471,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("panel_lists_only_the_sandboxs_items", async () => {
     stub({ view: view({ picks: { picked: ["b"], excluded: [] } }) });
-    const el = await mount("panel");
+    const el = await mount();
     expect(rows(el)).toEqual(["a", "b"]);
     expect(picker(el).shadowRoot!.querySelectorAll("nsb-checkbox").length).toBe(0);
     expect(text(q(picker(el), ".it[data-id=b]"))).toContain("Remote");
@@ -491,13 +484,13 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("remove_stages_an_unpick_and_discard_restores_it", async () => {
     const calls = stub({ view: view({ picks: { picked: ["b"], excluded: [] } }) });
-    const el = await mount("panel");
+    const el = await mount();
     await remove(el, "a");
     await remove(el, "b");
     expect(el.staged).toEqual({ picked: [], excluded: ["a"] });
     expect(rows(el)).toEqual([]);
     expect(text(q(picker(el), ".empty"))).toBe("No MCP servers in this sandbox.");
-    expect(button(picker(el).shadowRoot, "Add servers")).not.toBeNull();
+    expect(button(picker(el).shadowRoot, "Choose")).not.toBeNull();
     expect(text(q(el, ".unapplied"))).toContain("2 changes not applied");
     expect(calls.map(([c]) => c)).not.toContain("sandbox_mcp_apply");
     button(el.shadowRoot!.querySelector(".unapplied"), "Discard")!.click();
@@ -508,11 +501,11 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("removed_item_can_be_added_back_from_the_add_sheet", async () => {
     const calls = stub({ view: view() });
-    const el = await mount("panel");
+    const el = await mount();
     await remove(el, "a");
     expect(rows(el)).toEqual([]);
     const p = picker(el);
-    button(p.shadowRoot, "Add servers")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     const sheet = q<HTMLElement & { tab: string; updateComplete: Promise<unknown> }>(p, "nsb-mcp-add-sheet")!;
     await settle(sheet);
@@ -528,7 +521,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     expect(rows(el)).toEqual(["a"]);
     expect(q(el, ".unapplied")).toBeNull();
     // Opened again, the server it has again says so.
-    button(p.shadowRoot, "Add servers")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     await settle(sheet);
     expect(boxOf("a").disabled).toBe(true);
@@ -537,7 +530,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("removing_then_apply_asks_to_restart_a_running_sandbox", async () => {
     const calls = stub({ view: view({ picks: { picked: ["b"], excluded: [] } }), running: true });
-    const el = await mount("panel");
+    const el = await mount();
     await remove(el, "b");
     button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
     await settle(el);
@@ -553,7 +546,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("removing_from_a_stopped_sandbox_applies_without_restart_prompt", async () => {
     const calls = stub({ view: view() });
-    const el = await mount("panel");
+    const el = await mount();
     await remove(el, "a");
     button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
     await settle(el);
@@ -565,7 +558,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("a_conflicting_server_is_not_counted_or_marked_in_this_sandbox", async () => {
     stub({ view: view({ picks: { picked: ["d"], excluded: [] }, yml: [{ name: "fs", summary: "mcp-fs", remote: false, enabled: true }], conflict_ids: ["d"] }) });
-    const el = await mount("panel");
+    const el = await mount();
     expect(rows(el)).toEqual(["a", "d"]);
     // github + the sandbox.yml's fs; the store's fs (d) is listed with its warning only.
     expect(q<HTMLElement & { count: number }>(picker(el), "nsb-disclosure")!.count).toBe(2);
@@ -576,20 +569,20 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
 
   it("remove_moves_focus_to_the_next_row_then_add", async () => {
     stub({ view: view({ picks: { picked: ["b"], excluded: [] } }) });
-    const el = await mount("panel");
+    const el = await mount();
     const focused = () => {
       const a = picker(el).shadowRoot!.activeElement as HTMLElement | null;
-      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("add") ? "add" : null;
+      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("choose") ? "choose" : null;
     };
     await remove(el, "a", true);
     expect(focused()).toBe("b");
     await remove(el, "b", true);
-    expect(focused()).toBe("add");
+    expect(focused()).toBe("choose");
   });
 
   it("yml_rows_have_no_remove", async () => {
     stub({ view: view({ yml: [{ name: "fs", summary: "mcp-fs /w", remote: false, enabled: true }, { name: "old", summary: "mcp-old", remote: true, enabled: false }] }) });
-    const el = await mount("panel");
+    const el = await mount();
     const yml = q(picker(el), '.it.yml[data-yml="fs"]')!;
     expect(text(yml)).toContain("sandbox.yml");
     expect(yml.querySelector("nsb-icon-button.rm")).toBeNull();
@@ -602,7 +595,7 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
   it("an_oauth_row_ends_in_connect_then_its_menu_then_remove", async () => {
     const oauth: McpEntry = { ...server("e", "notion", false, "http"), auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] }, check: { result: "oauth", checked_ms: Date.now(), detail: null } };
     stub({ view: view({ picks: { picked: ["e"], excluded: [] } }), servers: [...SERVERS, oauth], auth: [{ id: "e", state: "signed_out", expires_ms: null, error: null }] });
-    const el = await mount("panel");
+    const el = await mount();
     const row = q(picker(el), ".it[data-id=e]")!;
     expect(row.querySelector("nsb-tooltip.row-warn")).toBeNull();
     const end = [...row.querySelector(".end")!.children].map((c) => c.tagName.toLowerCase() + (c.classList.length ? `.${[...c.classList].join(".")}` : ""));

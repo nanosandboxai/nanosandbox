@@ -20,24 +20,19 @@ import type { SandboxMcpView } from "../ipc/bindings/SandboxMcpView";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxSkillsView } from "../ipc/bindings/SandboxSkillsView";
 import { visibleTabs, type DrawerTab } from "../drawer";
-import { authStatus, onAuthChanged } from "../mcp-auth";
-import { onCheckChanged } from "../mcp-check";
 import { MCP_CHANGED_EVENT, type McpChangedDetail } from "../mcp-sync";
 import { SKILLS_CHANGED_EVENT, type SkillsChangedDetail } from "../skills-sync";
-import { mcpTab, skillsTab, type MenuAction, type TabStatus, type UsageSample } from "../sandbox-drawer";
+import { type MenuAction, type UsageSample } from "../sandbox-drawer";
 import { requestConfirm } from "./confirm-dialog";
 import { drawerStyles } from "./drawer.styles";
 import { type BarIconName } from "./icons";
 import { headerStyles, renderHeader } from "./sandbox-drawer-header";
 import "./sandbox-drawer-overview";
 import { shortId } from "./nsb-drawer-snapshots";
-import "./nsb-drawer-env";
 import "./nsb-drawer-files";
 import "./nsb-drawer-logs";
 import type { NsbDrawerLogs } from "./nsb-drawer-logs";
 import "./nsb-drawer-snapshots";
-import "./nsb-sandbox-mcp";
-import "./nsb-sandbox-skills";
 
 /** Detail of `nsb-open-terminal`: the sandbox to open a terminal in. */
 export interface OpenTerminalDetail {
@@ -161,13 +156,13 @@ export function rowActions(row: SandboxRow, capabilities: readonly string[]): Ac
 
 /** The icon a table row shows for an action (sketch `.rowact`, icons.ts). */
 export const ACTION_ICON: Record<SandboxAction | "open", BarIconName> = {
-  open: "chevRight",
+  open: "term",
   stop: "stop",
   pause: "pause",
   resume: "play",
   restart: "refresh",
   kill: "x",
-  remove: "x"
+  remove: "trash"
 };
 
 const SOURCE = "sandbox-drawer";
@@ -178,10 +173,9 @@ export const PHASE_POLL_MS = 1000;
 /**
  * The Sandboxes detail drawer (sketch 2c / 2c′ / 2c″ / 2c‴): the header
  * (sandbox-drawer-header.ts: name, the state's actions, •••, ×; the status
- * line), the kit tabs (Overview · Logs · Files · Snapshots · Env · Skills ·
- * MCP; a tab the runtime or the agent can't serve is hidden; Skills and MCP
- * carry their count and a dot) and the shown tab. Overview is
- * `nsb-sandbox-overview`. No action bar: every action is in the header.
+ * line), the kit tabs (Overview · Logs · Files · Snapshots; one the runtime
+ * can't serve is hidden) and the shown tab. Overview is
+ * `nsb-sandbox-overview`, with the same sections as the Workspace's panel. No action bar: every action is in the header.
  * Esc closes it (`nsb-close`), ⌘. opens •••. Fires `nsb-action`,
  * `nsb-open-terminal`, `nsb-close`; tabs and Recreate fire `nsb-confirm`.
  */
@@ -199,7 +193,6 @@ export class NsbSandboxDrawer extends LitElement {
     lastRun: { state: true },
     skillsView: { state: true },
     mcpView: { state: true },
-    statusTick: { state: true },
     bootPhase: { state: true }
   };
 
@@ -220,8 +213,6 @@ export class NsbSandboxDrawer extends LitElement {
   lastRun: LastRun | null = null;
   skillsView: SandboxSkillsView | null = null;
   mcpView: SandboxMcpView | null = null;
-  /** Bumped when a server's sign-in or check changes (the MCP dot reads them). */
-  statusTick = 0;
   /** A starting sandbox's boot phase label (`sandbox_boot_phase`, read every second while it starts). */
   bootPhase: string | null = null;
   private phaseTimer: ReturnType<typeof setInterval> | null = null;
@@ -231,7 +222,6 @@ export class NsbSandboxDrawer extends LitElement {
 
   /** The sandbox (and state) the views and last run were read for. */
   private readFor = "";
-  private readonly cleanup: (() => void)[] = [];
 
   static styles = css`
     ${boxSizing}
@@ -291,7 +281,6 @@ export class NsbSandboxDrawer extends LitElement {
     super.connectedCallback();
     window.addEventListener(SKILLS_CHANGED_EVENT, this.onSkills);
     window.addEventListener(MCP_CHANGED_EVENT, this.onMcp);
-    this.cleanup.push(onAuthChanged(() => this.statusTick++), onCheckChanged(() => this.statusTick++));
     this.addEventListener("keydown", this.onKey);
   }
 
@@ -299,7 +288,6 @@ export class NsbSandboxDrawer extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener(SKILLS_CHANGED_EVENT, this.onSkills);
     window.removeEventListener(MCP_CHANGED_EVENT, this.onMcp);
-    this.cleanup.splice(0).forEach((f) => f());
     this.removeEventListener("keydown", this.onKey);
     this.readFor = "";
     this.stopPhase();
@@ -401,20 +389,9 @@ export class NsbSandboxDrawer extends LitElement {
     }
   }
 
-  /** The Skills and MCP tabs' count, dot and visibility. */
-  tabStatus(): { skills: TabStatus; mcp: TabStatus } {
-    void this.statusTick;
-    return { skills: skillsTab(this.skillsView), mcp: mcpTab(this.mcpView, authStatus) };
-  }
-
-  /** The tabs shown: the runtime's capabilities, then the agent's (Skills, MCP). */
+  /** The tabs the runtime can serve. */
   private tabs(): TabItem[] {
-    const st = this.tabStatus();
-    return visibleTabs(this.capabilities).flatMap((t): TabItem[] => {
-      const s = t.key === "skills" ? st.skills : t.key === "mcp" ? st.mcp : null;
-      if (s?.hidden) return [];
-      return [{ value: t.key, label: t.label, ...(s && s.count !== undefined ? { count: s.count } : {}), ...(s?.dot ? { dot: true, dotLabel: s.dotLabel } : {}) }];
-    });
+    return visibleTabs(this.capabilities).map((t) => ({ value: t.key, label: t.label }));
   }
 
   /** `/logs n`: show the Logs tab, starting with the last `tail` lines. */
@@ -542,6 +519,11 @@ export class NsbSandboxDrawer extends LitElement {
     return this.skillsView?.can_recreate === true || this.mcpView?.can_recreate === true;
   }
 
+  /** Why its files can't be reached now. */
+  private filesOff(row: SandboxRow): string | null {
+    return row.state === "paused" || row.state === "held" || busyReason(row) ? blocked("guest", row) : null;
+  }
+
   private renderTab(row: SandboxRow) {
     switch (this.tab) {
       case "overview":
@@ -552,20 +534,16 @@ export class NsbSandboxDrawer extends LitElement {
           .lastRun=${this.lastRun}
           .now=${this.now}
           .logsTab=${this.has("logs")}
+          .openOff=${blocked("open", row)}
+          .filesOff=${this.filesOff(row)}
           @nsb-open-logs=${() => (this.tab = "logs")}
         ></nsb-sandbox-overview>`;
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
-        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || row.state === "held" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
+        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${this.filesOff(row)}></nsb-drawer-files>`;
       case "snapshots":
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
-      case "env":
-        return html`<nsb-drawer-env .sandbox=${row.name}></nsb-drawer-env>`;
-      case "skills":
-        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${busyReason(row)}></nsb-sandbox-skills>`;
-      case "mcp":
-        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${busyReason(row)}></nsb-sandbox-mcp>`;
     }
   }
 

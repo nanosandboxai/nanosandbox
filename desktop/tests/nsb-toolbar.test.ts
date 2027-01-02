@@ -165,13 +165,13 @@ describe("toolbar", () => {
     const root = split.shadowRoot;
     root?.querySelector<HTMLButtonElement>(".btn.main")?.click();
     const main = root?.querySelector(".btn.main");
-    expect(main?.textContent?.trim()).toBe("New sandbox");
+    expect(main?.textContent?.trim()).toBe("Launch agent");
     expect(main?.querySelector("svg")).not.toBeNull();
     const more = root?.querySelector<HTMLButtonElement>(".btn.more");
     more?.click();
     await vi.waitFor(() => expect(root?.querySelector('[role="menu"]')).not.toBeNull());
     const items = () => [...(root?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    expect(items().map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["New sandbox", "Import sandbox.yml"]);
+    expect(items().map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Launch agent", "Import sandbox.yml"]);
     expect(more?.getAttribute("aria-expanded")).toBe("true");
     // Keyboard: focus starts on the first item, ↓ moves, Enter (a click) picks.
     await vi.waitFor(() => expect(root?.activeElement).toBe(items()[0]));

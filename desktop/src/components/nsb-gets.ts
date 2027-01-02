@@ -29,6 +29,7 @@ export class NsbGets extends LitElement {
   static properties = {
     groups: { attribute: false },
     disabled: { type: Boolean },
+    whose: {},
     choosing: { state: true },
     draft: { state: true },
     query: { state: true }
@@ -36,6 +37,8 @@ export class NsbGets extends LitElement {
 
   groups: readonly GetsGroup[] = [];
   disabled = false;
+  /** Who gets it, in the drawer's words: "this sandbox" or "this project". */
+  whose = "this sandbox";
   /** The kind whose checklist is open. */
   choosing: GetsKind | null = null;
   draft: Draft = {};
@@ -107,6 +110,9 @@ export class NsbGets extends LitElement {
       .tags li.own {
         border: 1px dashed var(--accent);
         background: none;
+      }
+      .tags li.held {
+        padding-right: 11px;
       }
       .tags li.bad {
         border-color: var(--err);
@@ -235,8 +241,8 @@ export class NsbGets extends LitElement {
   private renderTag(group: GetsGroup, e: GetsEntry) {
     const { kind } = group;
     const mono = kind === "variables" ? "" : "mono";
-    const title = e.problem ?? (e.about ? `${e.name}: ${e.about}` : e.name);
-    return html`<li class="${e.own ? "own" : ""} ${e.problem ? "bad" : ""}" data-id=${e.id}>
+    const title = e.problem ?? e.held ?? (e.about ? `${e.name}: ${e.about}` : e.name);
+    return html`<li class="${e.own ? "own" : ""} ${e.problem ? "bad" : ""} ${e.held ? "held" : ""}" data-id=${e.id}>
       ${group.can.edit && !e.own
         ? html`<button class="nm ${mono}" aria-label="Edit ${e.name}" title=${title} ?disabled=${this.disabled} @click=${() => this.fire({ do: "edit", kind, id: e.id })}>${e.name}</button>`
         : html`<span class="nm ${mono}" title=${title}>${e.name}</span>`}
@@ -245,7 +251,9 @@ export class NsbGets extends LitElement {
       ${e.needs
         ? html`<button class="mark needs" aria-label="${e.needs.label} ${e.name}" title=${e.needs.off ?? nothing} ?disabled=${this.disabled || e.needs.busy || e.needs.off !== undefined} @click=${() => this.fire({ do: "act", kind, id: e.id })}>${e.needs.label}</button>`
         : nothing}
-      <nsb-icon-button size="sm" label="Leave out ${e.name}" tip="Leave out" ?disabled=${this.disabled} @click=${() => this.fire({ do: "leave", kind, id: e.id })}>${barIcon("x")}</nsb-icon-button>
+      ${e.held
+        ? nothing
+        : html`<nsb-icon-button size="sm" label="Leave out ${e.name}" tip="Leave out" ?disabled=${this.disabled} @click=${() => this.fire({ do: "leave", kind, id: e.id })}>${barIcon("x")}</nsb-icon-button>`}
     </li>`;
   }
 
@@ -256,7 +264,7 @@ export class NsbGets extends LitElement {
     return html`${can.choose && any
       ? html`<nsb-button class="choose" size="sm" label="Choose ${name}" ?disabled=${this.disabled} @click=${() => this.open(kind)}>${barIcon("lines")}Choose</nsb-button>`
       : nothing}
-    ${can.upload ? html`<nsb-button class="upload" size="sm" label="Upload files for this sandbox" ?disabled=${this.disabled} @click=${() => this.fire({ do: "upload", kind, library: false })}>${barIcon("upload")}Upload</nsb-button>` : nothing}
+    ${can.upload ? html`<nsb-button class="upload" size="sm" label=${can.upload === "library" ? "Upload to library" : "Upload files for this sandbox"} ?disabled=${this.disabled} @click=${() => this.fire({ do: "upload", kind, library: can.upload === "library" })}>${barIcon("upload")}Upload</nsb-button>` : nothing}
     ${can.new ? html`<nsb-button class="new" size="sm" label="New ${one} for ${name}" ?disabled=${this.disabled} @click=${() => this.fire({ do: "new", kind })}>${barIcon("plus")}New</nsb-button>` : nothing}
     ${can.import && !any ? html`<nsb-button class="import" size="sm" label="Import ${name}" ?disabled=${this.disabled} @click=${() => this.fire({ do: "import", kind })}>${barIcon("upload")}Import</nsb-button>` : nothing}`;
   }
@@ -278,7 +286,7 @@ export class NsbGets extends LitElement {
   private renderChoice(group: GetsGroup, e: GetsEntry) {
     const on = isOn(e, this.draft);
     const other = replaces(group.entries, this.draft, e);
-    const off = e.problem !== undefined && !on;
+    const off = e.held !== undefined || (e.problem !== undefined && !on);
     const tick = (to: boolean) => (this.draft = tickDraft(group.entries, this.draft, e.id, to));
     return html`<li data-id=${e.id}>
       <nsb-checkbox label="Use ${e.name}" .checked=${live(on)} ?disabled=${off} @change=${(ev: Event) => tick((ev.currentTarget as NsbCheckbox).checked)}></nsb-checkbox>
@@ -286,8 +294,8 @@ export class NsbGets extends LitElement {
         <b><span class="nm">${e.name}</span>${e.secret ? html`<nsb-chip>secret</nsb-chip>` : nothing}</b>
         ${e.about ? html`<small class=${group.kind === "variables" ? "mono" : ""}>${e.about}</small>` : nothing}
         ${e.problem ? html`<p class="err">${e.problem}</p>` : nothing}
-        ${e.given ? html`<small>${e.given}</small>` : nothing}
-        ${other ? html`<small>replaces ${other.name} in this sandbox</small>` : nothing}
+        ${(e.held ?? e.given) ? html`<small>${e.held ?? e.given}</small>` : nothing}
+        ${other ? html`<small>replaces ${other.name} in ${this.whose}</small>` : nothing}
       </span>
       ${e.needs && on
         ? html`<nsb-button class="act" size="sm" variant="text" label="${e.needs.label} ${e.name}" title=${e.needs.off ?? nothing} ?loading=${e.needs.busy} ?disabled=${e.needs.busy || e.needs.off !== undefined} @click=${() => this.fire({ do: "act", kind: group.kind, id: e.id })}>${e.needs.label}</nsb-button>`
@@ -305,7 +313,7 @@ export class NsbGets extends LitElement {
     const words = GETS_WORDS[kind];
     const all = group.entries.filter((e) => !e.own);
     const found = findEntries(group, this.query);
-    return html`<nsb-sheet heading="${words.name} for this sandbox" .open=${open !== undefined} @close=${() => (this.choosing = null)} @change=${(e: Event) => e.stopPropagation()}>
+    return html`<nsb-sheet heading="${words.name} for ${this.whose}" .open=${open !== undefined} @close=${() => (this.choosing = null)} @change=${(e: Event) => e.stopPropagation()}>
       ${kitIcon(ICONS[kind], "meta")}
       <div class="top">
         ${can.import ? html`<nsb-button class="import" @click=${() => this.fire({ do: "import", kind })}>${barIcon("upload")}${words.bring}</nsb-button>` : nothing}

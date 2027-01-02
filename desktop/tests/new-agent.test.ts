@@ -62,8 +62,9 @@ describe("new sandbox sheet wording and units", () => {
   });
 
   it("says_what_is_kept", () => {
-    expect(keepHelp(true)).toContain("The next sandbox can go on");
-    expect(keepHelp(false)).toContain("are deleted with the sandbox");
+    expect(keepHelp(true, "claude")).toContain("The next sandbox can go on");
+    expect(keepHelp(true, "opencode")).toContain("The sessions of this agent don't");
+    expect(keepHelp(false, "opencode")).toContain("are deleted with the sandbox");
   });
 
   it("names_branches_and_headless_in_plain_words", () => {
@@ -147,8 +148,8 @@ describe("palette groups", () => {
     ]);
     expect(paletteGroups("grid", [], [], [], [], now, appActions(false))[0].rows.map((r) => r.label)).toEqual(["Layout: Grid"]);
     expect(appActions(false).map((a) => a.shortcut)).toEqual(["Ctrl+Shift+N", undefined, "Ctrl+Tab", "Ctrl+Shift+Tab", undefined, undefined]);
-    expect(paletteGroups("new", [], [], [], [], now, appActions(true))).toEqual([
-      { title: "Actions", rows: [{ label: "New sandbox", detail: "⌘N", action: { kind: "app", action: "newSandbox" } }] }
+    expect(paletteGroups("launch", [], [], [], [], now, appActions(true))).toEqual([
+      { title: "Actions", rows: [{ label: "Launch agent", detail: "⌘N", action: { kind: "app", action: "newSandbox" } }] }
     ]);
     // Import sandbox.yml is a palette action too (the Sandboxes page has no button).
     expect(paletteGroups("import", [], [], [], [], now, appActions(true))).toEqual([

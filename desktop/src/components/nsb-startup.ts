@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/step";
-import logoUrl from "../assets/logo.svg";
+import "./nsb-agent-icon";
 import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
 import type { LaunchStep } from "../ipc/bindings/LaunchStep";
 import { notify } from "../notices";
@@ -67,6 +67,9 @@ export class NsbStartup extends LitElement {
         display: flex;
         gap: 14px;
         align-items: center;
+      }
+      .logo {
+        --agent-icon: 38px;
       }
       h1 {
         margin: 0;
@@ -173,7 +176,7 @@ export class NsbStartup extends LitElement {
     const failed = c.phase === "failed";
     return html`<div class="col" role="status" aria-live="polite">
       <header>
-        <img src=${logoUrl} alt="" width="40" height="40" />
+        <nsb-agent-icon class="logo" glow></nsb-agent-icon>
         <div>
           <h1>${startupTitle(c)}</h1>
           <div class="sub">${startupSubtitle(c)}</div>

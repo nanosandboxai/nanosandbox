@@ -133,15 +133,17 @@ fn a_project_that_is_one_repository_is_one_group() {
 }
 
 #[test]
-fn each_repository_with_changes_is_a_group_and_the_other_files_come_last() {
+fn each_repository_is_a_group_and_the_other_files_come_last() {
     let c = Case::several();
-    assert_eq!(c.changes(), vec![]);
+    let all = c.changes();
+    let keys: Vec<_> = all.iter().map(|g| (&*g.repo, g.files.len())).collect();
+    assert_eq!(keys, [("api", 0), ("web", 0)], "also without changes");
     write(&c.clone, "web/a.txt", "new\nsame\n");
     let all = c.changes();
-    assert_eq!(all.len(), 1, "the one that changed");
-    assert_eq!((&*all[0].repo, all[0].kind), ("web", RepoKind::Repository));
+    assert_eq!(all.len(), 2, "no other files");
+    assert_eq!((&*all[1].repo, all[1].kind), ("web", RepoKind::Repository));
     assert_eq!(
-        (all[0].added, all[0].removed, all[0].uncommitted),
+        (all[1].added, all[1].removed, all[1].uncommitted),
         (1, 1, 1)
     );
 
@@ -376,7 +378,10 @@ fn a_temp_file_of_a_save_is_never_a_change() {
     assert!(c.changes()[0].files.is_empty());
     let s = Case::several();
     write(&s.clone, ".nsb-save-0123456789abcdef", "x");
-    assert_eq!(s.changes(), vec![]);
+    assert!(s
+        .changes()
+        .iter()
+        .all(|g| g.repo != OTHER_FILES && g.files.is_empty()));
 }
 
 /// Outputs (a folder's files, a sandbox's) keep the newest when the list is

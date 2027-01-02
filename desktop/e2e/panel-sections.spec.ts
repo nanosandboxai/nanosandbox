@@ -21,24 +21,24 @@ async function openPanel(page: Page) {
 test("sections_come_in_order_fold_and_stay_folded", async ({ page }) => {
   const drawer = await openPanel(page);
   const tops = await Promise.all(
-    ["nsb-sandbox-sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "section.files.outs", "section.files.chgs"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
+    ["nsb-sandbox-sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "[data-section=secrets]", "[data-section=variables]", "[data-section=outputs]", "[data-section=changes]"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
   );
   expect([...tops].sort((a, b) => a - b)).toEqual(tops);
   // No count chips, no Shell.
   await expect(drawer.locator(".counts")).toHaveCount(0);
   await expect(drawer.locator(".bar").getByRole("button", { name: "Shell" })).toHaveCount(0);
-  // Fold Skills: its rows go, its Add skills stays on the line.
+  // Fold Skills: its rows go, its Choose stays on the line.
   const skills = drawer.locator("nsb-sandbox-skills nsb-disclosure");
   const skillsHead = skills.getByRole("button", { name: /^Skills/ });
   await expect(skillsHead).toHaveAttribute("aria-expanded", "true");
   await skillsHead.click();
   await expect(skillsHead).toHaveAttribute("aria-expanded", "false");
   await expect(rm(drawer.locator("nsb-sandbox-skills"), "code-review")).toBeHidden();
-  await expect(drawer.locator("nsb-sandbox-skills").getByRole("button", { name: "Add skills" })).toBeVisible();
+  await expect(drawer.locator("nsb-sandbox-skills").getByRole("button", { name: "Choose skills" })).toBeVisible();
   // Remembered: a reload opens it folded.
   await page.reload();
   await expect(drawerOf(page).locator("nsb-sandbox-skills nsb-disclosure").getByRole("button", { name: /^Skills/ })).toHaveAttribute("aria-expanded", "false");
-  await expect(drawerOf(page).locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(drawerOf(page).locator("[data-section=changes]").getByRole("button", { name: /^Changes/ })).toHaveAttribute("aria-expanded", "true");
 });
 
 test("a_folded_section_with_changes_shows_its_dot", async ({ page }) => {
@@ -101,12 +101,12 @@ test("the_sections_and_the_bar_are_aligned", async ({ page }) => {
     [
       drawer.locator("nsb-sandbox-skills nsb-disclosure").getByRole("button", { name: /^Skills/ }),
       drawer.locator("nsb-sandbox-mcp nsb-disclosure").getByRole("button", { name: /^MCP servers/ }),
-      drawer.locator("section.files.chgs nsb-disclosure").getByRole("button", { name: /^Changes/ })
+      drawer.locator("[data-section=changes]").getByRole("button", { name: /^Changes/ })
     ].map(async (l) => (await l.boundingBox())!.x)
   );
   expect(Math.max(...heads) - Math.min(...heads)).toBeLessThan(1);
   const row = (await drawer.locator("nsb-sandbox-skills nsb-skill-picker .it").first().boundingBox())!;
-  for (const name of ["Add skills", "Add servers"]) {
+  for (const name of ["Choose skills", "Choose servers"]) {
     const b = (await drawer.getByRole("button", { name }).boundingBox())!;
     expect(Math.abs(b.x + b.width - (row.x + row.width))).toBeLessThan(1);
   }

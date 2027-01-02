@@ -7,7 +7,7 @@ import { navIndex, toolbarStyles } from "./toolbar.styles";
 
 /** The chevron menu's items: what each fires. */
 export const SPLIT_ITEMS = [
-  { event: "nsb-new-agent", label: "New sandbox" },
+  { event: "nsb-new-agent", label: "Launch agent" },
   { event: "nsb-import", label: "Import sandbox.yml" }
 ] as const;
 
@@ -102,7 +102,7 @@ export class NsbSplitButton extends LitElement {
   private renderMenu() {
     if (!this.open) return nothing;
     return html`<div class="backdrop" @click=${() => (this.open = false)}></div>
-      <div class="menu" role="menu" aria-label="New sandbox" @keydown=${(e: KeyboardEvent) => this.onKey(e)}>
+      <div class="menu" role="menu" aria-label="Launch agent" @keydown=${(e: KeyboardEvent) => this.onKey(e)}>
         ${SPLIT_ITEMS.map((i) => {
           return html`<button role="menuitem" class="it" @click=${() => this.choose(i.event)}>
             ${i.label}
@@ -114,11 +114,11 @@ export class NsbSplitButton extends LitElement {
   render() {
     return html`<button
         class="btn primary main"
-        title=${withHint("New sandbox", keyHint("new-sandbox", shortcut("N")))}
-        aria-label="New sandbox"
+        title=${withHint("Launch agent", keyHint("new-sandbox", shortcut("N")))}
+        aria-label="Launch agent"
         @click=${() => this.fire("nsb-new-agent")}
       >
-        ${barIcon("plus")}New sandbox</button
+        ${barIcon("plus")}Launch agent</button
       ><button
         class="btn primary more"
         title="More"

@@ -58,6 +58,8 @@ export interface SourceFacts {
   branches: readonly string[];
   start: string | null;
   problem: string | null;
+  /** The person can give access to it. */
+  give?: boolean;
 }
 
 /** The user's repositories on GitHub: read once for every list, again after an error. */
@@ -74,11 +76,6 @@ function myRepositories(): Promise<RepoChoice[]> {
   return mine;
 }
 
-/** For tests: ask for them again. */
-export function forgetRepositories(): void {
-  mine = null;
-}
-
 /**
  * The folders or the Git repositories (`kind`) of a project, or the ones that a launch offers.
  * With `pick` each has a tick, and only the ones added for this sandbox can be taken out again;
@@ -89,7 +86,7 @@ export function forgetRepositories(): void {
  * (detail: its value) and `nsb-source-tick` (detail: a {@link SourceTick}). With `facts` by address
  * a ticked repository has the branch it starts from at its right end (`nsb-source-start`, detail:
  * a {@link SourceStart}), or says what is wrong with it and can be checked again
- * (`nsb-source-again`, detail: its value). None of the events leaves the element that holds the list.
+ * (`nsb-source-again`, detail: its value), and with `give` be given access (`nsb-source-give`, the same). None of the events leaves the element that holds the list.
  */
 export class NsbSourceList extends LitElement {
   static properties = {
@@ -410,6 +407,7 @@ export class NsbSourceList extends LitElement {
             }}
           ></nsb-select>`
         : nothing}
+      ${wrong && this.facts[s.value]?.give ? html`<nsb-button size="sm" label="Give login for ${s.name}" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-give", s.value)}>Give login</nsb-button>` : nothing}
       ${wrong ? html`<nsb-button class="look-again" variant="text" size="sm" label="Check ${s.name} again" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-again", s.value)}>Check again</nsb-button>` : nothing}
       ${s.own ? html`<nsb-button class="drop" variant="text" size="sm" label="Remove ${s.name}" ?disabled=${this.disabled} @click=${() => this.fire("nsb-source-drop", s.value)}>Remove</nsb-button>` : nothing}
     </span>`;

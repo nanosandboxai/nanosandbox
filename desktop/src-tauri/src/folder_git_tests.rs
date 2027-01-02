@@ -272,7 +272,12 @@ fn a_folder_with_two_repositories_and_other_files() {
         }
         write(at, "all/Makefile", "all:\n");
     });
-    assert_eq!(c.changes(), vec![]);
+    let none: Vec<_> = c
+        .changes()
+        .iter()
+        .map(|g| (g.repo.clone(), g.files.len()))
+        .collect();
+    assert_eq!(none, [("api".to_string(), 0), ("web".to_string(), 0)]);
     write(&c.folder, "api/a.txt", "one\n");
     write(&c.folder, "web/a.txt", "two\n");
     write(&c.folder, "notes/a.txt", "loose\n");

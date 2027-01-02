@@ -1,5 +1,6 @@
 //! Thin `#[tauri::command]` layer: validate → call the core → return a DTO.
 
+pub mod addon;
 pub mod agents;
 pub mod app;
 pub mod artifacts;

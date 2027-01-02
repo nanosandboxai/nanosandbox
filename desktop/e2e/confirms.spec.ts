@@ -38,12 +38,13 @@ test("sandboxes_kill_and_prune_confirm_in_the_kit_dialog", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(kill.dialog).toBeHidden();
 
-  const prune = confirm(page, view, "Prune stopped sandboxes?");
-  const askPrune = () => view.getByRole("button", { name: "Prune stopped" }).click();
+  await expect(view.getByRole("row", { name: /claude-a3f9c1/ })).toContainText("exited 137");
+  const prune = confirm(page, view, "Delete 2 stopped sandboxes?");
+  const askPrune = () => view.getByRole("button", { name: "Delete stopped" }).click();
   await cancels(page, askPrune, prune);
   await askPrune();
   await expect(prune.host).toContainText("This cannot be undone.");
-  await prune.host.getByRole("button", { name: "Prune" }).click();
+  await prune.host.getByRole("button", { name: "Delete" }).click();
   await expect(prune.dialog).toBeHidden();
 });
 

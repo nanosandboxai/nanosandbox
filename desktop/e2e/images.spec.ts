@@ -5,7 +5,7 @@ test("images_lists_the_cache_like_the_sketch", async ({ page }) => {
   await openScreen(page, "img");
   const view = page.locator("nsb-images");
   await expect(view.getByRole("heading", { name: "Images" })).toBeVisible();
-  await expect(view.locator(".sub")).toHaveText("7 cached · 6.4 GB");
+  await expect(view.locator(".sub")).toHaveText("7 cached, 6.4 GB");
   await expect(view.locator(".banner")).toHaveCount(0);
   await expect(view.getByRole("row", { name: /ghcr\.io\/nanosandboxai\/claude/ })).toContainText("1.2 GB");
   await expect(view.getByRole("row", { name: /ubuntu/ })).toContainText("unused");

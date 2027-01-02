@@ -52,6 +52,16 @@ describe("nsb-disclosure", () => {
     expect(toggleOf(d).querySelector(".dot")).toBeNull();
   });
 
+  it("keeps the ones with the same key in step", async () => {
+    const one = await mount("nsb-disclosure", (el) => (el.persist = "panel.step"));
+    const same = await mount("nsb-disclosure", (el) => (el.persist = "panel.step"));
+    const other = await mount("nsb-disclosure", (el) => (el.persist = "panel.else"));
+    one.toggle();
+    expect([one.open, same.open, other.open]).toEqual([false, false, true]);
+    same.toggle();
+    expect([one.open, same.open]).toEqual([true, true]);
+  });
+
   it("remembers its open state under persist", async () => {
     const d = await mount("nsb-disclosure", (el) => {
       el.heading = "Skills";

@@ -806,9 +806,9 @@ describe("the agent is ready before its terminal shows", () => {
       el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
       await el.updateComplete;
       await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
-      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation");
+      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last session");
       feed(enc.encode("Starting background server...\r\n"));
-      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation · Starting background server..."));
+      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last session · Starting background server..."));
       feed(enc.encode("\x1b[?1049h"));
       await vi.waitFor(() => expect(overlay(el)).toBeNull());
     } finally {
@@ -828,13 +828,13 @@ describe("the agent is ready before its terminal shows", () => {
       el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
       await el.updateComplete;
       const paneId = el.pane!.id;
-      feed(enc.encode("No conversation found to continue\r\n"));
+      feed(enc.encode("No session found to continue\r\n"));
       // The core opens the requested new conversation fresh (`resumed` false).
       ipc.resumed = false;
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 35, stopped: false });
       await vi.waitFor(() => expect(opensOf("codex-fallback")).toBe(2));
       expect(ipc.newConversations).toEqual([paneId]);
-      expect(noticeStore.items.map((n) => n.title)).toEqual(["Codex exited (code 1) while continuing the last conversation"]);
+      expect(noticeStore.items.map((n) => n.title)).toEqual(["Codex exited (code 1) while continuing the last session"]);
       expect(noticeStore.items[0].detail).toBe("Started a new one.");
       // The fresh session fails too: no second fallback (never a loop).
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
@@ -859,7 +859,7 @@ describe("the agent is ready before its terminal shows", () => {
       await vi.waitFor(() => expect(opensOf("codex-chosen")).toBe(1));
       el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
       await el.updateComplete;
-      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Opening the chosen conversation"), { timeout: 2000 });
+      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Opening the chosen session"), { timeout: 2000 });
       const paneId = el.pane!.id;
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
       await vi.waitFor(() => expect(noticeStore.items.length).toBe(1));
@@ -867,9 +867,9 @@ describe("the agent is ready before its terminal shows", () => {
       expect(opensOf("codex-chosen")).toBe(1);
       expect(ipc.newConversations).toEqual([]);
       const notice = noticeStore.items[0];
-      expect(notice.title).toBe("Codex exited (code 1) while opening the chosen conversation");
+      expect(notice.title).toBe("Codex exited (code 1) while opening the chosen session");
       expect(notice.tone).toBe("warning");
-      expect(notice.action?.label).toBe("Start new conversation");
+      expect(notice.action?.label).toBe("Start new session");
     } finally {
       ipc.resumed = false;
       ipc.byId = false;
@@ -894,7 +894,7 @@ describe("the agent is ready before its terminal shows", () => {
       await vi.waitFor(() => expect(noticeStore.items.length).toBe(1));
       expect(opensOf("codex-later")).toBe(1);
       const notice = noticeStore.items[0];
-      expect(notice.action?.label).toBe("Start new conversation");
+      expect(notice.action?.label).toBe("Start new session");
       notice.action?.run();
       await vi.waitFor(() => expect(opensOf("codex-later")).toBe(2));
       expect(ipc.newConversations).toEqual([paneId]);
@@ -958,7 +958,7 @@ describe("the agent is ready before its terminal shows", () => {
     try {
       const { el, paneId } = await resumedSession("goose-maybe");
       await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
-      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation if there is one");
+      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last session if there is one");
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
       await new Promise((r) => setTimeout(r, 30));
       expect(opensOf("goose-maybe")).toBe(1);
@@ -1272,7 +1272,8 @@ describe("a stopping or restarting pane shows its steps", () => {
     expect(labels(el)).toEqual([
       ["Stopping the VM", "done"],
       ["Cleaning up", "done"],
-      ["Checking resources", "now"]
+      ["Checking resources", "now"],
+      ["Attaching terminal", "?"]
     ]);
     // Back: Attaching terminal (the core sends no steps then); the list stays, with its heading.
     el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, stopping: null };
@@ -1319,7 +1320,7 @@ describe("a stopping or restarting pane shows its steps", () => {
     // A later reconnect waits for its agent without the restart's heading.
     await el.reconnect();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.st[data-step="agent-ready"]')).not.toBeNull(), { timeout: 2000 });
-    expect(head(el)).toBeNull();
+    expect(head(el)).toBe("Starting Codex");
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });

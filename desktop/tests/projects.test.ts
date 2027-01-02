@@ -6,7 +6,9 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import { menuProjects } from "../src/menu";
 import type { ProjectFolder } from "../src/ipc/bindings/ProjectFolder";
 import { add, choiceFrom, choiceOf, drop, requestOf, tick, ticked } from "../src/launch-sources";
-import { keptBy, knowProjects, projectName, projectOf, projectRows, repositoryName, sameRepository } from "../src/projects";
+import { projectOptions } from "../src/new-agent";
+import type { AddOnPlace } from "../src/ipc/bindings/AddOnPlace";
+import { idHere, joinProjects, deleteText, fixedBy, keptBy, knowProjects, projectName, projectOf, projectOfPlaceRow, projectRows, repositoryName, sameRepository, uncategorized } from "../src/projects";
 import type { NsbMenu } from "@nanosandbox/ui/menu";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 
@@ -70,7 +72,22 @@ describe("project lists", () => {
       ["api", [], true],
       ["x", ["c"], false]
     ]);
-    expect(rows.map(keptBy)).toEqual(["web has 2 sandboxes. Remove them first.", null, "x has a sandbox. Remove it first."]);
+    expect(rows.map(keptBy)).toEqual(["2 sandboxes work in this folder. Remove them first.", null, "A sandbox works in this folder. Remove that sandbox first."]);
+  });
+
+  it("the_sandboxes_of_a_deleted_project_go_on_without_one", () => {
+    const shop = entry("shop", { id: "p-1" });
+    const [one, two] = [box("a", "/code/web", "p-1"), box("b", "/code/web", "p-2")];
+    // p-2 was deleted: its sandbox is not put under the project of its folder either.
+    const all = [shop, entry("web")];
+    expect([projectOf(one, all), projectOf(two, all)]).toEqual(["p-1", null]);
+    expect(projectRows(all, [one, two]).map((r) => [r.name, r.sandboxes])).toEqual([["shop", ["a"]], ["web", []]]);
+    expect(uncategorized([one, two], [], all)).toEqual(["b"]);
+    // While the projects aren't read, it isn't known.
+    expect(projectOf(two, null)).toBe("p-2");
+    const [row] = projectRows(all, [one]);
+    expect(keptBy(row)).toBeNull();
+    expect(deleteText(row)).toContain("Its sandbox goes on, under Uncategorized.");
   });
 
   it("the_menu_lists_projects_with_sandboxes_the_selected_one_and_the_last_used", () => {
@@ -190,7 +207,7 @@ describe("the menu", () => {
     button("New project").click();
     button("Projects").click();
     button("/code/p2").click();
-    root.querySelector<HTMLButtonElement>('button[aria-label="New sandbox in p2"]')!.click();
+    root.querySelector<HTMLButtonElement>('button[aria-label="Launch agent in p2"]')!.click();
     expect([add, page, open, create]).toEqual([[null], ["projects"], ["/code/p2"], [{ project: "/code/p2" }]]);
     expect(root.querySelectorAll(".sandbox")).toHaveLength(1);
     root.querySelector<HTMLButtonElement>('button[aria-label="Sandboxes of p1"]')!.click();
@@ -218,5 +235,63 @@ describe("the menu", () => {
     expect(el.slim).toBe(false);
     expect(el.shadowRoot!.activeElement?.tagName).toBe("NSB-TEXT-FIELD");
     expect(localStorage.getItem("menu.slim")).toBeNull();
+  });
+});
+
+describe("projects of a place", () => {
+  const shop = "https://github.com/acme/shop";
+  const lab = (p: Partial<AddOnPlace> = {}): AddOnPlace => ({
+    id: "lab", name: "Acme Lab", icon: "cloud", off: null, sandboxes: [],
+    projects: [{ id: "p-1", name: "shop", revision: "3", agent: "codex", repositories: [{ address: shop, branch: "main" }], last_used_ms: 5 }],
+    ...p
+  });
+  const its = (project_id?: string) => ({ key: "lab/a1", place: lab(), box: { id: "a1", name: "one", agent: "claude", state: "running" as const, project: "shop", project_id, branch: null, started_ms: null, ends_ms: null, note: null, paused: false, steps: [], problem: null, facts: [], can: [] } });
+
+  it("a_project_of_a_place_can_be_changed_when_the_place_says_which_state_it_shows", () => {
+    const [now] = projectRows(joinProjects([], [lab()]), []);
+    expect([fixedBy(now), keptBy(now)]).toEqual([null, null]);
+    expect(deleteText(now)).toBe("It is deleted in Acme Lab, for all your devices. This can't be undone.");
+    const [old] = projectRows(joinProjects([], [lab({ projects: [{ ...lab().projects![0], revision: null }] })]), []);
+    expect([fixedBy(old), keptBy(old)]).toEqual(["Change it in Acme Lab's web app", "Change it in Acme Lab's web app"]);
+    const [away] = projectRows(joinProjects([], [lab({ projects_old: "Can't reach the lab" })]), []);
+    expect(fixedBy(away)).toBe(away.away!.off);
+    expect(fixedBy(away)).not.toBeNull();
+  });
+
+  it("a_sandbox_of_a_place_is_of_the_project_that_the_place_keeps_and_no_other", () => {
+    // This computer has one with the same name and the same repository.
+    const all = joinProjects([entry("shop", { repositories: [repository(shop)], last_used_ms: 9 })], [lab()]);
+    expect(all.map((p) => p.id)).toEqual(["/code/shop", "lab/p-1"]);
+    expect(projectOfPlaceRow(its("p-1"), all)?.id).toBe("lab/p-1");
+    // Without one, and with one that isn't known, it is under Uncategorized.
+    for (const id of [undefined, "p-9", "/code/shop"]) {
+      expect(projectOfPlaceRow(its(id), all)).toBeUndefined();
+      expect(uncategorized([], [its(id)], all)).toEqual(["one"]);
+      expect(projectRows(all, [], [its(id)]).flatMap((r) => r.boxes)).toEqual([]);
+    }
+    // One of another place with the same id isn't it.
+    expect(projectOfPlaceRow({ ...its("p-1"), place: { ...lab(), id: "other" } }, all)).toBeUndefined();
+  });
+
+  it("a_moved_project_is_listed_once_and_says_when_it_cant_be_used", () => {
+    const own = entry("web", { moved: { place: "lab", project: "p-1" }, last_used_ms: 1 });
+    const at = (...places: AddOnPlace[]) => joinProjects([own], places);
+    expect(at(lab()).map((p) => [p.id, p.name, p.away?.off, p.away?.gone])).toEqual([["/code/web", "shop", null, false]]);
+    expect(at(lab({ projects: [] }))[0].away).toMatchObject({ gone: true, off: "Acme Lab doesn't have this project any more." });
+    expect(at(lab({ off: "Sign in first.", projects: [] }))[0].away).toMatchObject({ gone: false, off: "Sign in first." });
+    expect(at(lab({ projects: undefined }))[0].away).toMatchObject({ gone: false, off: "The projects in Acme Lab aren't read yet." });
+    expect(at()[0].away).toMatchObject({ gone: false });
+    expect(at(lab({ projects_old: "Offline" }))[0].away?.off).toBe("Offline");
+    // Its sandboxes there are still under it.
+    expect(projectOfPlaceRow(its("p-1"), at(lab()))?.id).toBe("/code/web");
+  });
+
+  it("a_launch_in_a_place_sends_no_id_of_it_to_this_computer", () => {
+    const [project] = joinProjects([], [lab()]);
+    const choice = choiceOf(project);
+    expect(ticked(choice).map((s) => s.value)).toEqual([shop]);
+    expect(requestOf(choice).project).toBeNull();
+    expect([idHere("lab/p-1"), idHere("/code/shop"), idHere("web-shop"), idHere(null)]).toEqual([null, "/code/shop", "web-shop", null]);
+    expect(projectOptions(joinProjects([entry("shop")], [lab()]), true).map((o) => o.group ?? "")).toEqual(["", "", expect.stringMatching(/^On this /), "In Acme Lab"]);
   });
 });

@@ -3,9 +3,9 @@ import type { ImagePullEvent } from "./ipc/bindings/ImagePullEvent";
 import type { ImageRow } from "./ipc/bindings/ImageRow";
 import { size } from "./drawer";
 
-/** The head's subtitle: `7 cached · 6.4 GB`. */
+/** The head's subtitle: `7 cached, 6.4 GB`. */
 export function imageSummary(rows: readonly ImageRow[]): string {
-  return `${rows.length} cached · ${size(rows.reduce((n, r) => n + r.size_bytes, 0))}`;
+  return `${rows.length} cached, ${size(rows.reduce((n, r) => n + r.size_bytes, 0))}`;
 }
 
 /**

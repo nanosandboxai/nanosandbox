@@ -189,11 +189,11 @@ export interface AgentWait {
 }
 
 /** The detail of "Starting <agent>" when the agent continues its last conversation. */
-export const CONTINUING = "Continuing the last conversation";
+export const CONTINUING = "Continuing the last session";
 /** The same when it only may continue (Goose). */
-export const MAY_CONTINUE = "Continuing the last conversation if there is one";
+export const MAY_CONTINUE = "Continuing the last session if there is one";
 /** The same when it opens a conversation chosen in *Conversations*. */
-export const OPENING_CHOSEN = "Opening the chosen conversation";
+export const OPENING_CHOSEN = "Opening the chosen session";
 
 /** The agent step's detail: its latest line, after what it continues. */
 function continuingDetail(wait: AgentWait): string | null {

@@ -11,7 +11,7 @@ const setHome = (page: Page, by: string | null) =>
 async function openSheet(page: Page, by: string | null) {
   await openScreen(page, "ws-grid");
   await setHome(page, by);
-  await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+  await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("button", { name: /Launch/ })).toBeEnabled();
   return sheet;
@@ -20,10 +20,10 @@ async function openSheet(page: Page, by: string | null) {
 test("the_files_are_kept_unless_the_user_says_no_and_a_copy_is_used_while_they_are_in_use", async ({ page }) => {
   const sheet = await openSheet(page, "claude-a3f9c1");
   await expect(sheet).not.toContainText(/\bhome\b/i);
-  await sheet.getByRole("button", { name: "Launch", exact: true }).click();
+  await sheet.getByRole("button", { name: "Launch with a copy", exact: true }).click();
   await expect(sheet).toBeHidden();
   expect(await page.evaluate(() => window.__NSB_CREATE_REQS__?.[0]?.home_volume)).toBe("copy");
-  await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+  await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
   const keep = sheet.getByRole("radiogroup", { name: "Keep the files?" });
   await expect(keep.getByRole("radio", { name: "Yes, for the next sandbox" })).toBeChecked();
   await keep.getByRole("radio", { name: "No", exact: true }).click();

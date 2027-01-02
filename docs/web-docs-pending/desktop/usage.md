@@ -213,9 +213,11 @@ tab):
   ask first); a stopped one has Start and Delete. Point at an icon for its
   name, or for why it is off.
   **More** (the ⋯ button) offers *Kill* (asks first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Seven sections, top to bottom. Click a section's title to fold it or open
+- Eight sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
+- **Details** — where the sandbox runs (a laptop icon: this computer), and
+  what it is made of.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
   first, with a + for a new one and *Current* on the one the agent has open (the newest 10, then
   *Show all*). The list follows the agent by itself: a conversation shows a
@@ -498,8 +500,9 @@ again, in the app's stores, your provider keys and its env file, for the names i
 had. If one has no value any more, nothing is started and the message names it:
 set it again, or recreate the sandbox.
 
-While the sandbox starts, its new pane lists what happens, one step at a
-time as each starts: Cloning project (Git repo only), Preparing sandbox,
+While the sandbox starts, its new pane shows the agent's icon, *Starting
+<agent>*, the sandbox's name and every step, those still to come in grey:
+Cloning project (Git repo only), Preparing sandbox,
 Checking resources, Image (`cached`, or the pull's progress in MB with a
 bar), Root filesystem, Network, Starting microVM, Guest boot, Starting agent
 and Attaching terminal, each with how long it took. The list stays centred
@@ -683,13 +686,13 @@ unused** ask first. Removal is refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
 **Volumes** lists, creates, removes and browses the host's volumes
-(`$NANOSB_HOME/volumes`); no sandbox needs to be running. **Create volume**
+(`$NANOSB_HOME/volumes`); no sandbox needs to be running. **New volume**
 opens a dialog: a name (letters, digits, `.`, `_`, `-`) and the backing —
 *Shared* (a disk with saved versions; you choose its size),
 *Managed* (the runtime keeps the folder) or *My folder* (pick a folder
 with **Choose folder**; removing the volume leaves that folder in place).
 Quotas are not supported yet. Removing a volume a running sandbox mounts is
-refused, and the reason shows in the Remove dialog: stop that sandbox first.
+refused, and the reason shows in the Delete dialog: stop that sandbox first.
 If the app reuses an older runtime helper, the page shows a warning asking you
 to restart the helper.
 
@@ -732,7 +735,7 @@ The **Environment** page (the braces icon in the rail, after Secrets) is the
 same kind of store for plain variables: Name, Variable, the value (shown),
 *Default* and *Used by*, with *Edit* and *Delete* on each row. Variable names
 are letters, digits and `_` (names such as `PATH`, `HOME` or `NANOSB_*` are
-refused) and values up to 32 KiB. *Import .env file* (on both pages) reads a
+refused) and values up to 32 KiB. *Import .env* (on both pages) reads a
 `.env` file (`KEY=VALUE`, `export KEY=…`, comments, quotes; up to 256 KiB)
 and shows what it found first: a variable whose name looks secret (it
 contains KEY, TOKEN, SECRET, PASS…) goes to Secrets unless you switch it to

@@ -1106,13 +1106,13 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
     if next.env.vars != current.env.vars {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "env.vars is only read to move it into the Secrets and Environment stores, not changed by settings_set",
+            "env.vars is only read to move it into the Secrets and Variables stores, not changed by settings_set",
         ));
     }
     if next.env.entries != current.env.entries || next.secrets.entries != current.secrets.entries {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "store entries change through the Secrets and Environment pages, not settings_set",
+            "store entries change through the Secrets and Variables pages, not settings_set",
         ));
     }
     if next.skills.entries != current.skills.entries

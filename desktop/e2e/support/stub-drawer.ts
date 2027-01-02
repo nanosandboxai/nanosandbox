@@ -238,7 +238,7 @@ type Send = (channelId: number, index: number, message: unknown) => void;
 
 const DAY = 86_400_000;
 
-/** Screen 5's images (plus opencode, which the stub's opencode-91aa4e uses): 7 cached · 6.4 GB. */
+/** Screen 5's images (plus opencode, which the stub's opencode-91aa4e uses): 7 cached, 6.4 GB. */
 function images(now: number): ImageRow[] {
   const row = (reference: string, name: string, tag: string, bytes: number, used_by: string[], days: number): ImageRow => ({
     reference,

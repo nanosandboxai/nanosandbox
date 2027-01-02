@@ -41,9 +41,10 @@ import { METRICS_EVENT, PANE_FILES_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, S
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
-import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
+import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull, VOLUMES } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
+import { AddOnStub } from "./stub-addon";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { DISK_SAVED, SettingsStub } from "./stub-settings";
@@ -250,7 +251,7 @@ const SCREENS: readonly StubScreen[] = [
   "import"
 ];
 
-const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env", "skills", "mcp"];
+const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots"];
 
 /** The drawer tab asked for on the `sb` screen (overview by default). */
 export function stubTab(value: string | null): DrawerTab {
@@ -958,6 +959,7 @@ class StubBackend {
   /** The rows' revision (watchers.rs `SandboxList`). */
   private revision = 1;
   private nextId = 6;
+  private readonly addon = new AddOnStub();
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
@@ -1083,12 +1085,20 @@ class StubBackend {
       if (why) errors.push({ field: "volumes", message: `${v.name}: ${why}` });
     }
     if (req.agent === "custom") return answer;
-    if (!used && req.project !== null) {
+    const other = req.home_other;
+    if (used) answer.own_home = "nanosandbox";
+    if (other !== null && other !== "new") {
+      const row = VOLUMES.find((v) => v.name === other.volume);
+      if (row) answer.home = { volume: row.name, in_use: row.written_by !== null, by: row.written_by, has_pane: false };
+      else errors.push({ field: "home", message: "This volume is not there any more." });
+      return answer;
+    }
+    if ((!used || other === "new") && req.project !== null) {
       const typed = (req.home_name ?? "").trim();
       if (typed === "scratch") errors.push({ field: "home", message: "Another volume has this name." });
       answer.new_home = typed === "" ? "nanosandbox-2" : typed === "scratch" ? "scratch-2" : typed;
     }
-    if (used) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
+    if (used && other === null) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
     return answer;
   }
 
@@ -1195,13 +1205,13 @@ class StubBackend {
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
     if (!canContinue(p) || !canDeleteSessions(p.agent))
-      throw { code: "Unsupported", message: "This agent's saved conversations can't be deleted from the app." } satisfies ApiError;
+      throw { code: "Unsupported", message: "This agent's saved sessions can't be deleted from the app." } satisfies ApiError;
     const before = await this.sessions(id);
-    if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved." } satisfies ApiError;
+    if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That session is no longer saved." } satisfies ApiError;
     if (p.status.kind === "Connected" && before.current === sid)
-      throw { code: "Conflict", message: "That conversation is open in this pane. Switch to another one first." } satisfies ApiError;
+      throw { code: "Conflict", message: "That session is open in this pane. Switch to another one first." } satisfies ApiError;
     if (before.in_use.includes(sid))
-      throw { code: "Conflict", message: "The agent in this pane is writing to that conversation. Stop the pane or switch it first." } satisfies ApiError;
+      throw { code: "Conflict", message: "The agent in this pane is writing to that session. Stop the pane or switch it first." } satisfies ApiError;
     (window.__NSB_SESSION_DELETES__ ??= []).push({ paneId: id, sessionId: sid });
     const gone = this.deleted.get(id) ?? new Set<string>();
     gone.add(sid);
@@ -1212,7 +1222,7 @@ class StubBackend {
   /** `pane_resume_session` (and `pane_start` `sessionId`): the id must be one the stub lists. */
   private chooseSession(id: number, sessionId: unknown): void {
     const sid = String(sessionId);
-    if (!stubSessions(0).some((s) => s.id === sid) || this.deleted.get(id)?.has(sid)) throw { code: "NotFound", message: "That conversation is no longer saved in this sandbox." } satisfies ApiError;
+    if (!stubSessions(0).some((s) => s.id === sid) || this.deleted.get(id)?.has(sid)) throw { code: "NotFound", message: "That session is no longer saved in this sandbox." } satisfies ApiError;
     this.fresh.delete(id);
     this.chosen.set(id, sid);
   }
@@ -1644,8 +1654,6 @@ class StubBackend {
         return null;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
-      case "pane_diff":
-        return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_branch_changes":
         return BRANCH_CHANGES;
       case "pane_earlier_files":
@@ -1721,8 +1729,6 @@ class StubBackend {
         // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
         // its stop's steps (with Saving project work for a clone), then goes away.
         return this.killPane(id, args.keepClone === true);
-      case "sandboxes_prune_stopped":
-        return { removed: [], failed: [] };
       case "command_run": {
         // `/add --name <a pane's sandbox>`: refused as the core refuses it.
         const taken = /^\/add\b.*\s--name\s+(\S+)/.exec(String(args.input))?.[1];
@@ -1748,9 +1754,9 @@ class StubBackend {
       case "project_status":
         return projectStatus(String(args.project));
       case "project_setup_get":
-        // Web shop's last sandbox worked in one of its folders, used sql-conventions and left out the default release-notes.
+        // Web shop's last sandbox worked in one of its folders.
         return args.project === "web-shop"
-          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
+          ? { sandbox: "claude-77c2e0", sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
           : null;
       case "agent_check":
         return this.check(args.req as NewAgentReq);
@@ -1765,6 +1771,8 @@ class StubBackend {
         if (runtime !== undefined) return runtime;
         const update = this.updates.handle(cmd);
         if (update !== undefined) return update;
+        const addon = this.addon.handle(cmd, args);
+        if (addon !== undefined) return addon;
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const volume = this.volumes.handle(cmd, args);

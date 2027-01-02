@@ -33,6 +33,11 @@ export function storeImportPreview(path: string): Promise<EnvImportPreview> {
   return call<EnvImportPreview>("store_import_preview", { path });
 }
 
+/** The variables of a `.env` file, name and value, for a form that takes them like typed ones. */
+export function envFileVars(path: string): Promise<[string, string][]> {
+  return call<[string, string][]>("env_file_vars", { path });
+}
+
 /** Import the picked rows of `path`, each into its store (the file is read again in Rust). */
 export function storeImportApply(path: string, picks: EnvImportPick[]): Promise<EnvImportResult> {
   return call<EnvImportResult>("store_import_apply", { path, picks });

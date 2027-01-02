@@ -11,7 +11,7 @@ test("secrets_store_lists_entries_and_adds_one_in_a_dialog", async ({ page }) =>
   await openScreen(page, "secrets");
   const view = page.locator("nsb-secrets");
   await expect(view.getByRole("heading", { name: "Secrets" })).toBeVisible();
-  await expect(view.locator(".sub")).toHaveText("3 secrets · 1 default");
+  await expect(view.locator(".sub")).toHaveText("3 secrets, 1 default");
   await expect(rows(view)).toHaveCount(3);
   await expect(row(view, "GITHUB_TOKEN")).toContainText("••••••••");
   await expect(row(view, "personal-openai")).toContainText("Value missing");
@@ -68,14 +68,14 @@ test("default_switch_saves_and_a_second_default_is_refused", async ({ page }) =>
   await openScreen(page, "secrets");
   const view = page.locator("nsb-secrets");
   await view.getByRole("switch", { name: "Default for work-openai" }).click();
-  await expect(view.locator(".sub")).toHaveText("3 secrets · 2 default");
+  await expect(view.locator(".sub")).toHaveText("3 secrets, 2 default");
   await expect(view.getByRole("switch", { name: "Default for work-openai" })).toBeChecked();
   // personal-openai sets the same variable: refused, notified, switched back.
   const other = view.getByRole("switch", { name: "Default for personal-openai" });
   await other.click();
   await expect(page.locator("nsb-app-toaster")).toContainText("Could not make personal-openai a default");
   await expect(other).not.toBeChecked();
-  await expect(view.locator(".sub")).toHaveText("3 secrets · 2 default");
+  await expect(view.locator(".sub")).toHaveText("3 secrets, 2 default");
 });
 
 test("delete_in_use_confirm_names_sandboxes", async ({ page }) => {

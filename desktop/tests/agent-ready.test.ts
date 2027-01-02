@@ -190,12 +190,12 @@ describe("agentWaitSteps", () => {
 
   it("says_when_the_agent_continues_its_last_conversation", () => {
     const wait = { agent: "Claude Code", startedMs: 0, show: true, resumed: true };
-    expect(agentWaitSteps([], { ...wait, detail: "" })[0]).toMatchObject({ label: "Starting Claude Code", detail: "Continuing the last conversation" });
-    expect(agentWaitSteps([], { ...wait, detail: "Loading" })[0].detail).toBe("Continuing the last conversation · Loading");
+    expect(agentWaitSteps([], { ...wait, detail: "" })[0]).toMatchObject({ label: "Starting Claude Code", detail: "Continuing the last session" });
+    expect(agentWaitSteps([], { ...wait, detail: "Loading" })[0].detail).toBe("Continuing the last session · Loading");
     expect(agentWaitSteps([], { ...wait, resumed: false, detail: "Loading" })[0].detail).toBe("Loading");
     // Goose only may continue.
-    expect(agentWaitSteps([], { ...wait, uncertain: true, detail: "" })[0].detail).toBe("Continuing the last conversation if there is one");
-    expect(agentWaitSteps([], { ...wait, uncertain: true, detail: "Loading" })[0].detail).toBe("Continuing the last conversation if there is one · Loading");
+    expect(agentWaitSteps([], { ...wait, uncertain: true, detail: "" })[0].detail).toBe("Continuing the last session if there is one");
+    expect(agentWaitSteps([], { ...wait, uncertain: true, detail: "Loading" })[0].detail).toBe("Continuing the last session if there is one · Loading");
   });
 
   it("leaves_the_agent_step_out_until_it_shows", () => {

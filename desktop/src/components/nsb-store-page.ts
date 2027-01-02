@@ -42,7 +42,7 @@ export function storeEmpty(kind: StoreKind): string {
 
 /** "3 secrets · 1 default" (page subtitle). */
 export function storeSummary(kind: StoreKind, entries: readonly StoreEntry[]): string {
-  return `${count(entries.length, nounOf(kind))} · ${entries.filter((e) => e.default).length} default`;
+  return `${count(entries.length, nounOf(kind))}, ${entries.filter((e) => e.default).length} default`;
 }
 
 /** Every sandbox using any of `entries`, in order, once. */
@@ -69,7 +69,7 @@ export function deleteBody(kind: StoreKind, entries: readonly StoreEntry[], stor
 export function importTitle(picks: readonly EnvImportPick[]): string {
   const s = picks.filter((p) => p.kind === "secret").length;
   const e = picks.length - s;
-  const parts = [...(s > 0 ? [`${count(s, SECRET)} to Secrets`] : []), ...(e > 0 ? [`${count(e, VARIABLE)} to Environment`] : [])];
+  const parts = [...(s > 0 ? [`${count(s, SECRET)} to Secrets`] : []), ...(e > 0 ? [`${count(e, VARIABLE)} to Variables`] : [])];
   return `Imported ${parts.join(" and ")}`;
 }
 
@@ -79,7 +79,7 @@ export function importTitle(picks: readonly EnvImportPick[]): string {
  * Secrets: the mask, or *Value missing*; never a secret's value), Default
  * (a switch that saves at once; a refusal is notified and the switch goes
  * back), Used by (a count, the sandboxes in its tooltip), Edit and Delete —
- * with bulk delete, **Import .env file** (`nsb-env-editor`'s preview) and
+ * with bulk delete, **Import .env** (`nsb-env-editor`'s preview) and
  * **Add secret** / **Add variable** (`nsb-store-dialog`). Delete and bulk
  * delete ask first in the kit's danger dialog, naming the sandboxes that
  * use what goes. Every result is a notification.
@@ -316,8 +316,8 @@ export class NsbStorePage extends LitElement {
   }
 
   private renderActions() {
-    return html`<nsb-button @click=${() => void this.importFile()}>Import .env file</nsb-button>
-      <nsb-button @click=${() => this.openAdd()}
+    return html`<nsb-button @click=${() => void this.importFile()}>Import .env</nsb-button>
+      <nsb-button variant="filled" @click=${() => this.openAdd()}
         ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add ${nounOf(this.kind)[0]}</nsb-button
       >`;
   }
@@ -341,7 +341,7 @@ export class NsbStorePage extends LitElement {
       <td>
         <span class="rowact">
           <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${() => this.openEdit(e)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("trash")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;
@@ -373,7 +373,7 @@ export class NsbStorePage extends LitElement {
   render() {
     const read = this.loaded && this.error === null;
     const entries = this.entries();
-    const title = this.kind === "secret" ? "Secrets" : "Environment";
+    const title = this.kind === "secret" ? "Secrets" : "Variables";
     return html`
       <div class="pagehead">
         <h2>${title}</h2>

@@ -3,6 +3,7 @@ import { boxSizing, buttonStyles, pageStyles } from "../styles/shared";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
+import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import { EMPTY_SNAPSHOT } from "../workspace";
@@ -30,6 +31,7 @@ export class NsbWsBar extends LitElement {
     pill: { attribute: false },
     recent: { attribute: false },
     sandboxes: { attribute: false },
+    places: { attribute: false },
     showHidden: { state: true }
   };
 
@@ -43,6 +45,7 @@ export class NsbWsBar extends LitElement {
   recent: RecentProject[] = [];
   /** Every sandbox (the project menu's counts). */
   sandboxes: SandboxRow[] = [];
+  places: AddOnPlace[] = [];
   showHidden = false;
 
   static styles = [
@@ -157,7 +160,7 @@ export class NsbWsBar extends LitElement {
     const drawerLabel = this.drawer ? "Hide panel" : "Show panel";
     return html`<header class="pagehead">
       <h2>Workspace</h2>
-      <nsb-project-switch .pill=${this.pill} .recent=${this.recent} .sandboxes=${this.sandboxes}></nsb-project-switch>
+      <nsb-project-switch .pill=${this.pill} .recent=${this.recent} .sandboxes=${this.sandboxes} .places=${this.places}></nsb-project-switch>
       <div class="r">
       ${this.empty
         ? nothing

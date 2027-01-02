@@ -51,9 +51,9 @@ test("attach_switches_the_pane_to_that_conversation", async ({ page }) => {
 test("delete_asks_then_removes_and_notifies", async ({ page }) => {
   const section = await sessionsOf(page);
   await section.getByRole("button", { name: "Delete Add a dark theme toggle" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Delete this conversation?" });
+  const dialog = page.getByRole("alertdialog", { name: "Delete this session?" });
   await expect(dialog).toBeVisible();
-  await expect(section.locator("nsb-dialog.confirm")).toContainText("“Add a dark theme toggle”. It is removed from Claude's saved conversations and can't be restored.");
+  await expect(section.locator("nsb-dialog.confirm")).toContainText("“Add a dark theme toggle”. It is removed from Claude's saved sessions and can't be restored.");
   await section.locator("nsb-dialog.confirm").getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   expect(await deletes(page)).toEqual([]);
@@ -62,7 +62,7 @@ test("delete_asks_then_removes_and_notifies", async ({ page }) => {
   await expect(section.locator(".it")).toHaveCount(3);
   await expect(section.locator(".t")).toHaveText(["Parser refactor and tests", "Fix the flaky upload test", "Untitled"]);
   expect(await deletes(page)).toEqual([{ paneId: 1, sessionId: "s-theme" }]);
-  await expect(page.locator("nsb-app-toaster nsb-toast").filter({ hasText: "Conversation deleted" })).toBeVisible();
+  await expect(page.locator("nsb-app-toaster nsb-toast").filter({ hasText: "Session deleted" })).toBeVisible();
 });
 
 test("many_conversations_show_the_newest_ten_then_show_all", async ({ page }) => {
@@ -85,11 +85,11 @@ test("a_new_sandbox_shows_the_open_conversation_then_the_saved_one_with_no_click
   const rows = section.locator(".it");
   // Open, nothing sent: the agent has saved nothing.
   await expect(rows).toHaveCount(1);
-  await expect(rows.locator(".t")).toHaveText("New conversation");
+  await expect(rows.locator(".t")).toHaveText("New session");
   await expect(rows.locator("nsb-chip")).toHaveText("Current");
   await expect(rows.locator(".m")).toHaveText("Saved after your first message");
   await expect(rows.locator("nsb-icon-button")).toHaveCount(0);
-  await expect(section.getByText("No saved conversations yet.")).toHaveCount(0);
+  await expect(section.getByText("No saved sessions yet.")).toHaveCount(0);
   await expect(section.locator("nsb-disclosure").getByRole("button", { name: /^Sessions/ })).toContainText("0");
   // The agent saves it; then a /clear inside the agent saves another one.
   await page.evaluate(() => window.__NSB_SAVE_CONVERSATION__!(1, "Add a health check"));
@@ -112,7 +112,7 @@ test("a_live_change_keeps_the_delete_confirm_open_and_show_all", async ({ page }
   await expect(section.locator(".it")).toHaveCount(10);
   await section.getByRole("button", { name: "Show all" }).click();
   await section.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "Delete this conversation?" });
+  const dialog = page.getByRole("alertdialog", { name: "Delete this session?" });
   await expect(dialog).toBeVisible();
   await page.evaluate(() => window.__NSB_SAVE_CONVERSATION__!(1, "Write the changelog"));
   await expect(section.locator(".it")).toHaveCount(13);
@@ -165,7 +165,7 @@ test("the_section_folds_and_stays_folded", async ({ page }) => {
   await head.click();
   await expect(head).toHaveAttribute("aria-expanded", "false");
   await expect(section.locator(".it").first()).toBeHidden();
-  await expect(section.getByRole("button", { name: "Refresh conversations" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "New session" })).toBeVisible();
   await page.reload();
   await expect(page.locator("nsb-workspace nsb-ws-drawer nsb-sandbox-sessions nsb-disclosure").getByRole("button", { name: /^Sessions/ })).toHaveAttribute("aria-expanded", "false");
 });
@@ -180,6 +180,6 @@ test("a_stopped_pane_with_nothing_saved_says_so", async ({ page }) => {
   await page.locator('nsb-pane[aria-label^="codex"]').click({ position: { x: 60, y: 12 } });
   await expect(page.locator("nsb-workspace nsb-ws-drawer section.summary")).toContainText("codex");
   const section = page.locator("nsb-workspace nsb-ws-drawer nsb-sandbox-sessions");
-  await expect(section.getByText("No saved conversations yet.")).toBeVisible();
+  await expect(section.getByText("No saved sessions yet.")).toBeVisible();
   await expect(section.locator(".it")).toHaveCount(0);
 });

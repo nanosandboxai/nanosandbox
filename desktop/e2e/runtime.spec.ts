@@ -141,7 +141,7 @@ test("missing_runtime_files_show_a_banner_and_new_sandbox_waits", async ({ page 
   await expect(banner.locator("pre")).toContainText(fix);
   await expect(banner.getByRole("button", { name: "Open runtime settings" })).toBeVisible();
 
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
   const create = sheet.getByRole("button", { name: /Launch/ });

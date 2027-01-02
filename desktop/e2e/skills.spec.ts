@@ -135,9 +135,9 @@ test("delete_then_restart_later_marks_sandboxes_pending", async ({ page }) => {
 test("the_default_switch_saves_at_once", async ({ page }) => {
   await openScreen(page, "skills");
   const view = page.locator("nsb-skills");
-  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills · 2 default");
+  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills, 2 default");
   await view.getByRole("switch", { name: "Default for k8s-debug" }).click();
-  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills · 3 default");
+  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills, 3 default");
 });
 
 test("add_catalog_checks_the_url_and_reports_its_skills", async ({ page }) => {

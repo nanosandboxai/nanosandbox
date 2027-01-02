@@ -48,7 +48,7 @@ export interface ActionItem {
 /** The app actions (New sandbox, Import sandbox.yml, the Workspace's tabs and layout), with the platform's shortcuts. */
 export function appActions(mac: boolean): ActionItem[] {
   return [
-    { title: "New sandbox", shortcut: keyHint("new-sandbox", mac ? "⌘N" : "Ctrl+Shift+N", mac) || undefined, action: "newSandbox" },
+    { title: "Launch agent", shortcut: keyHint("new-sandbox", mac ? "⌘N" : "Ctrl+Shift+N", mac) || undefined, action: "newSandbox" },
     { title: "Import sandbox.yml", action: "importSandbox" },
     { title: "Next tab", shortcut: keyHint("next-tab", mac ? "⌘⇧]" : "Ctrl+Tab", mac) || undefined, action: "nextTab" },
     { title: "Previous tab", shortcut: keyHint("prev-tab", mac ? "⌘⇧[" : "Ctrl+Shift+Tab", mac) || undefined, action: "prevTab" },

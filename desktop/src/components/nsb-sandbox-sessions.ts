@@ -12,26 +12,23 @@ import {
   CANT_READ,
   CONVERSATION_CHANGED_EVENT,
   DELETE_TITLE,
-  NO_SESSIONS,
   PANEL_SESSIONS,
   UNSAVED_HELP,
   UNSAVED_TITLE,
   cantDeleteOpenTip,
   deleteBody,
-  deleteLabel,
   inUseTip,
   openInTip,
-  sessionMeta,
   shownSessions,
-  switchLabel,
   type ConversationChangedDetail
 } from "../conversations";
 import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles } from "./icons";
+import { PANEL_SECTIONS } from "../panel-sections";
+import { panelSection, rowStyles, sessionRow } from "./panel-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/skeleton";
 
@@ -76,7 +73,7 @@ export interface PanelConversationDetail {
  * row). Nothing saved while the pane loads: the skeleton. The
  * list follows the agent ({@link SessionsReader}: `app://pane-sessions`,
  * read only while `active`, the rows, Show all, an open confirm and the
- * focus kept); it is also read again on Refresh, on
+ * focus kept); it is also read again on
  * `CONVERSATION_CHANGED_EVENT`, when `status` changes and when the view
  * shows again. Titles are user text: shown, never logged.
  */
@@ -122,7 +119,7 @@ export class NsbSandboxSessions extends LitElement {
     },
     failed: (err) => {
       this.failed = true;
-      console.info(`nanosb: conversations of pane ${this.paneId} not read: ${errorText(err)}`);
+      console.info(`nanosb: sessions of pane ${this.paneId} not read: ${errorText(err)}`);
     }
   });
   /** The row button focused before this render. */
@@ -131,6 +128,7 @@ export class NsbSandboxSessions extends LitElement {
   static styles = [
     boxSizing,
     barIconStyles,
+    rowStyles,
     css`
       :host {
         display: flex;
@@ -139,54 +137,6 @@ export class NsbSandboxSessions extends LitElement {
       }
       :host([hidden]) {
         display: none;
-      }
-      .rows {
-        display: flex;
-        flex-direction: column;
-      }
-      .it {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        min-width: 0;
-        padding: 5px 0;
-        border-top: 1px solid var(--border-subtle);
-      }
-      .it:first-child {
-        border-top: 0;
-      }
-      .lab {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-      }
-      .tl {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-      }
-      .t {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--fs-sm);
-        color: var(--text);
-      }
-      .why {
-        display: inline-flex;
-        flex: none;
-      }
-      .tl nsb-chip {
-        flex: none;
-      }
-      .m {
-        font-size: var(--fs-xs);
-        color: var(--text-muted);
-        white-space: nowrap;
       }
       .note {
         margin: 0;
@@ -239,7 +189,7 @@ export class NsbSandboxSessions extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    restoreRowFocus(this.shadowRoot, this.focusBefore, "nsb-icon-button.refresh");
+    restoreRowFocus(this.shadowRoot, this.focusBefore, "nsb-icon-button.new");
     this.focusBefore = null;
     const shownAgain = changed.has("active") && this.active && changed.get("active") === false;
     if (changed.has("paneId") || (changed.has("status") && changed.get("status") !== undefined) || shownAgain) void this.load();
@@ -282,9 +232,9 @@ export class NsbSandboxSessions extends LitElement {
             this.failed = false;
             if (list.partial) void this.load();
           }
-          notify({ tone: "success", title: "Conversation deleted", detail: s.title, source: SOURCE });
+          notify({ tone: "success", title: "Session deleted", detail: s.title, source: SOURCE });
         } catch (err) {
-          notifyError("Could not delete the conversation", err, { source: SOURCE });
+          notifyError("Could not delete the session", err, { source: SOURCE });
           if (paneId === this.paneId) void this.load();
         }
       }
@@ -302,25 +252,15 @@ export class NsbSandboxSessions extends LitElement {
     // Written since the pane's session opened: the agent may be on it (a /clear or /resume inside it).
     const busy = !isCurrent && inUse.includes(s.id);
     const pane = this.paneName;
-    const deleteTip = isCurrent ? cantDeleteOpenTip(pane) : busy ? inUseTip(agentName(this.agent)) : null;
-    return html`<div class="it" data-session=${s.id}>
-      <span class="lab">
-        <span class="tl"><span class="t" title=${s.title}>${s.title}</span>${isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : busy ? html`<nsb-chip class="in-use">In use</nsb-chip>` : nothing}</span>
-        <span class="m">${sessionMeta(s, now)}</span>
-      </span>
-      <span class="why" title=${isCurrent ? openInTip(pane) : nothing}
-        ><nsb-icon-button class="attach" size="sm" label=${switchLabel(pane, s.title)} tip="Continue" ?disabled=${isCurrent} @click=${() => this.attach(s.id)}
-          >${barIcon("attach")}</nsb-icon-button
-        ></span
-      >
-      ${canDelete
-        ? html`<span class="why" title=${deleteTip ?? nothing}
-            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} tip="Delete" ?disabled=${deleteTip !== null} @click=${() => this.askDelete(s)}
-              >${barIcon("trash")}</nsb-icon-button
-            ></span
-          >`
-        : nothing}
-    </div>`;
+    return sessionRow({
+      pane,
+      session: s,
+      now,
+      chip: isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : busy ? html`<nsb-chip class="in-use">In use</nsb-chip>` : nothing,
+      open: isCurrent ? openInTip(pane) : null,
+      attach: () => this.attach(s.id),
+      remove: canDelete ? { off: isCurrent ? cantDeleteOpenTip(pane) : busy ? inUseTip(agentName(this.agent)) : null, run: () => this.askDelete(s) } : null
+    });
   }
 
   private renderBody() {
@@ -333,13 +273,13 @@ export class NsbSandboxSessions extends LitElement {
     // While the sandbox starts or the terminal attaches, nothing saved is no answer yet.
     const opening = this.status === "Loading" && list !== null && list.supported && list.sessions.length === 0 && !list.unsaved;
     if (list === null || opening)
-      return html`<div class="sk" aria-busy="true" aria-label="Loading conversations">
+      return html`<div class="sk" aria-busy="true" aria-label="Loading sessions">
         <nsb-skeleton style="width:60%"></nsb-skeleton><nsb-skeleton style="width:30%"></nsb-skeleton>
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
     // A stopped pane runs no conversation (as the Conversations sheet).
     const unsaved = list.unsaved && !this.stopped;
-    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">${NO_SESSIONS}</p>`;
+    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">${PANEL_SECTIONS.sessions.empty}</p>`;
     const now = Date.now();
     const current = this.stopped ? null : list.current;
     const inUse = this.stopped ? [] : list.in_use;
@@ -368,13 +308,11 @@ export class NsbSandboxSessions extends LitElement {
 
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
-    return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
-        ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New conversation" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-        <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => this.refresh()}
-          >${barIcon("refresh")}</nsb-icon-button
-        >
-        ${this.renderBody()}
-      </nsb-disclosure>
+    return html`${panelSection("sessions", {
+        count,
+        actions: this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing,
+        rows: this.renderBody()
+      })}
       ${renderConfirmDialog(this, this.confirm, (ok) => this.confirmClosed(ok))}`;
   }
 }

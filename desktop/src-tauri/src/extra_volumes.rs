@@ -143,7 +143,7 @@ mod tests {
     fn volumes() -> (tempfile::TempDir, VolumeRegistry) {
         let tmp = tempfile::tempdir().unwrap();
         let all = VolumeRegistry::with_root(tmp.path().join("volumes"));
-        all.create_home("data", "/code/x", 64 << 20).unwrap();
+        all.create_home("data", Some("/code/x"), 64 << 20).unwrap();
         let docs = tmp.path().join("docs");
         std::fs::create_dir(&docs).unwrap();
         let spec = nanosb_protocol::VolumeSpec {

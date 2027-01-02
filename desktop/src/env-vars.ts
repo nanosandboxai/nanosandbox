@@ -36,7 +36,7 @@ export function recreateBody(keeps: RecreateKeeps | null, variables = false): st
     if (keeps.disk === "New") parts.push("Installed packages and other files outside the project are lost too.");
     if (keeps.disk === "Replaced") parts.push("Its damaged disk is replaced: installed packages and files outside the project are lost too.");
     if (keeps.disk === "SetAside") parts.push(SET_ASIDE);
-    parts.push("The agent's conversations and sign-ins stay.");
+    parts.push("The agent's sessions and sign-ins stay.");
     if (keeps.headless) parts.push("It runs its saved prompt again.");
     return parts.join(" ");
   }
@@ -45,10 +45,10 @@ export function recreateBody(keeps: RecreateKeeps | null, variables = false): st
     parts.push("Its project work is committed to its branches first. Files git ignores, such as .env and node_modules, and loose files outside the repositories are not kept.");
   if (keeps?.work === "Folder") parts.push("Its project folder stays as it is.");
   if (keeps?.disk === "Kept") parts.push("Installed packages and other files on its disk stay.");
-  if (keeps?.disk === "New") parts.push("Installed packages and other files outside the project are lost. The agent's conversations and sign-ins stay.");
+  if (keeps?.disk === "New") parts.push("Installed packages and other files outside the project are lost. The agent's sessions and sign-ins stay.");
   if (keeps?.disk === "Replaced")
-    parts.push("Its damaged disk is replaced: installed packages and files outside the project and the agent's own data are lost. The agent's conversations and sign-ins stay.");
-  if (keeps?.disk === "SetAside") parts.push(`${SET_ASIDE} The agent's conversations and sign-ins stay.`);
+    parts.push("Its damaged disk is replaced: installed packages and files outside the project and the agent's own data are lost. The agent's sessions and sign-ins stay.");
+  if (keeps?.disk === "SetAside") parts.push(`${SET_ASIDE} The agent's sessions and sign-ins stay.`);
   if (keeps?.headless) parts.push("It runs its saved prompt again.");
   return parts.join(" ");
 }

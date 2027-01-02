@@ -5,6 +5,16 @@
 
 pub mod acting;
 pub mod activity;
+pub mod addon;
+pub mod addon_form;
+pub mod addon_images;
+pub mod addon_library;
+pub mod addon_look;
+pub mod addon_place_project;
+pub mod addon_pr;
+pub mod addon_project;
+pub mod addon_run;
+pub mod addon_terminal;
 pub mod agents;
 pub mod artifact_store;
 pub mod backoff;
@@ -45,6 +55,7 @@ pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
 pub mod preflight;
+pub mod project_gets;
 pub mod project_list;
 pub mod project_setup;
 pub mod pty_bridge;
@@ -142,6 +153,8 @@ pub fn run() {
         .manage(watchers::Watchers::default())
         .manage(quit::UnsavedEdits::default())
         .manage(commands::pty::PtyPanes::default())
+        .manage(addon_run::Runner::default())
+        .manage(addon_terminal::Terminals::default())
         .manage(workspace)
         .manage(settings)
         .manage(key_resolver)
@@ -214,6 +227,7 @@ pub fn run() {
             sessions_watch::spawn_asking(app.handle().clone())?;
             // The MCP sign-in proxy (127.0.0.1, `mcp.broker.port`).
             commands::mcp_auth::start(app.handle(), home.clone());
+            commands::addon::spawn(app.handle(), &home)?;
             persist::start(app.handle(), home, load_warning)?;
             Ok(())
         })
@@ -236,7 +250,6 @@ pub fn run() {
             commands::sandboxes::sandbox_stop_and_remove,
             commands::sandboxes::sandbox_save_work,
             commands::sandboxes::sandboxes_project_work,
-            commands::sandboxes::sandboxes_prune_stopped,
             commands::sandboxes::metrics_subscribe,
             commands::sandboxes::view_visibility,
             commands::pty::pty_open,
@@ -263,7 +276,6 @@ pub fn run() {
             commands::workflow::command_confirm,
             commands::workspace::pane_changed_files,
             commands::workspace::pane_look_now,
-            commands::workspace::pane_diff,
             commands::branch::pane_repos,
             commands::branch::pane_branch_changes,
             commands::branch::pane_earlier_files,
@@ -406,6 +418,7 @@ pub fn run() {
             commands::env::store_save,
             commands::env::store_delete,
             commands::env::store_import_preview,
+            commands::env::env_file_vars,
             commands::env::store_import_apply,
             commands::env::sandbox_env_get,
             commands::env::sandbox_picks_set,
@@ -415,8 +428,27 @@ pub fn run() {
             commands::project::project_select,
             commands::project::project_pills,
             commands::project::projects_list,
+            commands::addon::place_project_new,
+            commands::addon::place_project_form,
+            commands::addon::place_project_change,
+            commands::addon::place_project_delete,
+            commands::addon::place_project_back,
+            commands::addon::project_left,
+            commands::addon::place_home,
+            commands::addon::place_library,
+            commands::addon::place_library_entry,
+            commands::addon::place_library_save,
+            commands::addon::place_library_asked,
+            commands::addon::place_library_again,
+            commands::addon::place_library_cancel,
+            commands::addon::place_library_delete,
+            commands::addon::place_library_sign_in,
+            commands::addon::place_library_sign_out,
+            commands::addon::place_image_check,
             commands::project::project_add,
             commands::project::project_save,
+            commands::project::project_gets,
+            commands::project::project_give,
             commands::project::project_folder_look,
             commands::project::project_copy,
             commands::project::project_copy_cancel,
@@ -424,6 +456,21 @@ pub fn run() {
             commands::project::project_repository_look,
             commands::project::project_forget,
             commands::project::project_reveal,
+            commands::addon::addon_view,
+            commands::addon::addon_choose,
+            commands::addon::addon_focus,
+            commands::addon::addon_trial,
+            commands::addon::addon_act,
+            commands::addon::addon_forget,
+            commands::addon::addon_look,
+            commands::addon::addon_pull_request,
+            commands::addon::addon_terminal_open,
+            commands::addon::addon_terminal_input,
+            commands::addon::addon_terminal_resize,
+            commands::addon::addon_terminal_drawn,
+            commands::addon::addon_terminal_close,
+            commands::addon::addon_form,
+            commands::addon::addon_create,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

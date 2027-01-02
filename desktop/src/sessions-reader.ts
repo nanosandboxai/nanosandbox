@@ -57,7 +57,7 @@ export class SessionsReader {
       else un();
     } catch (err) {
       // Refresh still reads it.
-      console.warn(`nanosb: live conversations unavailable: ${toApiError(err).message}`);
+      console.warn(`nanosb: live sessions unavailable: ${toApiError(err).message}`);
     }
   }
 

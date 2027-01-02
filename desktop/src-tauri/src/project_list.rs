@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::addon_place_project::{Moves, ProjectMoved};
 use crate::commands::project::{current_branch_of_project, project_name, MAX_PILLS};
 use crate::commands::projects_cmd::{list_projects, ProjectStores};
 use crate::error::{ApiError, ApiErrorCode};
@@ -43,6 +44,9 @@ pub struct Own {
     /// The known folders that it stands for ([`list_projects`]).
     #[serde(default)]
     pub known: Vec<String>,
+    /// The image that its launches start with, instead of one of the agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// Unix epoch ms of its last launch.
     #[serde(default)]
     pub last_used_ms: u64,
@@ -82,13 +86,27 @@ pub struct ProjectEntry {
     pub name: String,
     pub folders: Vec<ProjectFolder>,
     pub repositories: Vec<ProjectRepository>,
+    /// The image that its launches start with, instead of one of the agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image: Option<String>,
     /// Unix epoch ms (0 = unknown).
     #[ts(type = "number")]
     pub last_used_ms: u64,
+    /// Its new sandboxes run in a place of the add-on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved: Option<ProjectMoved>,
 }
 
 fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
+}
+
+/// The folder of the app's own files.
+pub fn desktop_of(stores: &ProjectStores) -> PathBuf {
+    let file = file_of(stores);
+    file.parent().unwrap_or_else(|| Path::new(".")).to_owned()
 }
 
 fn file_of(stores: &ProjectStores) -> PathBuf {
@@ -219,6 +237,7 @@ fn of_known(home: &Path, path: &str, last_used_ms: u64) -> Own {
         folders: if copied { vec![] } else { vec![path.into()] },
         repositories,
         known: vec![path.to_string()],
+        image: None,
         last_used_ms,
     }
 }
@@ -240,11 +259,12 @@ fn records(home: &Path, stores: &ProjectStores) -> Vec<Own> {
 pub fn entries(home: &Path, stores: &ProjectStores) -> Vec<ProjectEntry> {
     let copies = git_project::copies(home);
     let all = records(home, stores).into_iter().enumerate();
-    all.map(|(i, own)| entry(own, &copies, i < MAX_PILLS))
+    let moves = Moves::of(&desktop_of(stores));
+    all.map(|(i, own)| entry(own, &copies, &moves, i < MAX_PILLS))
         .collect()
 }
 
-fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry {
+fn entry(own: Own, copies: &[(String, PathBuf)], moves: &Moves, branches: bool) -> ProjectEntry {
     let repository = |a: &String| ProjectRepository {
         address: without_secrets(a),
         name: repository_name(&without_secrets(a)),
@@ -253,8 +273,10 @@ fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry
     ProjectEntry {
         folders: own.folders.iter().map(|f| look(f, branches)).collect(),
         repositories: own.repositories.iter().map(repository).collect(),
+        moved: moves.get(&own.id),
         id: own.id,
         name: own.name,
+        image: own.image,
         last_used_ms: own.last_used_ms,
     }
 }
@@ -263,7 +285,8 @@ fn entry(own: Own, copies: &[(String, PathBuf)], branches: bool) -> ProjectEntry
 pub fn project(home: &Path, stores: &ProjectStores, id: &str) -> Result<ProjectEntry, ApiError> {
     let all = records(home, stores);
     let own = find(&all, id)?.clone();
-    Ok(entry(own, &git_project::copies(home), true))
+    let moves = Moves::of(&desktop_of(stores));
+    Ok(entry(own, &git_project::copies(home), &moves, true))
 }
 
 fn find<'a>(all: &'a [Own], id: &str) -> Result<&'a Own, ApiError> {
@@ -284,6 +307,9 @@ pub struct ProjectForm {
     pub name: String,
     pub folders: Vec<String>,
     pub repositories: Vec<String>,
+    /// See [`ProjectEntry::image`].
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 /// The real path of `folder`, as the lists have it.
@@ -377,6 +403,10 @@ pub fn save(home: &Path, stores: &ProjectStores, form: &ProjectForm) -> Result<S
         folders: check_folders(&form.folders, &before.folders)?,
         repositories: check_repositories(&form.repositories, &before.repositories)?,
         known: before.known.clone(),
+        image: match form.image.as_deref().map(crate::addon_images::image_name) {
+            Some(Err(why)) => return Err(conflict(format!("Image: {why}"))),
+            image => image.and_then(Result::ok).map(String::from),
+        },
         last_used_ms: match had {
             Some(p) => p.last_used_ms,
             None => crate::commands::projects_cmd::now_ms(),

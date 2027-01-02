@@ -80,7 +80,7 @@ test("a_full_disk_says_so_plainly_and_opens_storage", async ({ page }) => {
 
 test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // A provider/model the stub fails with a full disk (a model passes the Model rule).
   await typeModel(sheet, "stub/full-disk");
@@ -94,8 +94,8 @@ test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ pag
 test("a_toast_raised_over_an_open_dialog_is_above_it_and_clickable", async ({ page }) => {
   await openScreen(page, "vol");
   const view = page.locator("nsb-volumes");
-  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
-  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  await view.locator(".pagehead").getByRole("button", { name: "New volume" }).click();
+  await expect(view.getByRole("dialog", { name: "New volume" })).toBeVisible();
   await page.evaluate(async (url) => {
     const { notify }: typeof import("../src/notices") = await import(url);
     notify({ tone: "error", title: "Something failed", action: { label: "Retry", run: () => document.body.setAttribute("data-retried", "yes") } });
@@ -106,7 +106,7 @@ test("a_toast_raised_over_an_open_dialog_is_above_it_and_clickable", async ({ pa
   await toast.getByRole("button", { name: "Retry" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-retried", "yes");
   await expect(toast).toHaveCount(0);
-  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  await expect(view.getByRole("dialog", { name: "New volume" })).toBeVisible();
 });
 
 test("a_toast_shown_before_a_dialog_opens_moves_above_it", async ({ page }) => {
@@ -119,13 +119,13 @@ test("a_toast_shown_before_a_dialog_opens_moves_above_it", async ({ page }) => {
   }, "/src/notices.ts");
   const toast = page.locator("nsb-toaster nsb-toast");
   await expect(toast).toContainText("Heads up");
-  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
-  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  await view.locator(".pagehead").getByRole("button", { name: "New volume" }).click();
+  await expect(view.getByRole("dialog", { name: "New volume" })).toBeVisible();
   await toast.getByRole("button", { name: "Got it" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-ack", "yes");
   // Closing the dialog brings the stack home; a new toast shows there.
   await page.keyboard.press("Escape");
-  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeHidden();
+  await expect(view.getByRole("dialog", { name: "New volume" })).toBeHidden();
   await page.evaluate(async (url) => {
     const { notify }: typeof import("../src/notices") = await import(url);
     notify({ tone: "error", title: "Back home" });

@@ -8,9 +8,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::acting::{with_activity, with_stop, StopTaken, TellingOps};
 use crate::activity::Activity;
-use crate::dto::{
-    LastRun, PruneFailure, PruneReport, SandboxAction, SandboxDetails, SandboxRow, SandboxRowState,
-};
+use crate::dto::{LastRun, SandboxAction, SandboxDetails, SandboxRow};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::runtime_mgr::{RuntimeMonitor, RuntimeStatus};
 use crate::watchers::{rows_from_infos, SandboxList, Watchers};
@@ -46,30 +44,6 @@ pub fn require_cap(capabilities: &[String], cap: &str) -> Result<(), ApiError> {
             format!("the runtime does not advertise the `{cap}` capability"),
         ))
     }
-}
-
-/// Names `prune` removes: every sandbox that is stopped or in error.
-pub fn prune_candidates(rows: &[SandboxRow]) -> Vec<String> {
-    rows.iter()
-        .filter(|r| matches!(r.state, SandboxRowState::Stopped | SandboxRowState::Error))
-        .map(|r| r.name.clone())
-        .collect()
-}
-
-/// Remove each name in order, collecting failures instead of stopping at the
-/// first.
-pub fn prune_with(
-    names: Vec<String>,
-    mut remove: impl FnMut(&str) -> Result<(), ApiError>,
-) -> PruneReport {
-    let mut report = PruneReport::default();
-    for name in names {
-        match remove(&name) {
-            Ok(()) => report.removed.push(name),
-            Err(error) => report.failed.push(PruneFailure { name, error }),
-        }
-    }
-    report
 }
 
 /// Status of the connected helper: the cached one, else ensure it.
@@ -1089,25 +1063,6 @@ pub async fn sandbox_stop_and_remove(
     .await
 }
 
-/// Remove every stopped/error sandbox, one after another, reporting each
-/// failure rather than stopping at the first. Each goes through
-/// [`remove_sandbox`] (never a bare remove): its pane clone and the clones
-/// its saved config names are saved first, with its `nanosb.branch` label,
-/// before the config goes; its panes close and its env is forgotten.
-#[tauri::command]
-pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiError> {
-    blocking(move || {
-        let (client, _) = connect(&app)?;
-        // As the page shows them: not one being removed or started already.
-        let rows = rows_from_infos(&client.list(true)?);
-        let names = prune_candidates(&app.state::<Watchers>().overlay(&rows));
-        let report = prune_with(names, |n| remove_sandbox(&app, &client, n, false));
-        app.state::<Watchers>().nudge();
-        Ok(report)
-    })
-    .await
-}
-
 /// Replace the set of sandboxes whose live metrics the visible rows show.
 #[tauri::command]
 pub fn metrics_subscribe(watchers: State<'_, Watchers>, names: Vec<String>) {
@@ -1132,7 +1087,6 @@ pub fn view_visibility(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use super::*;
 
@@ -1308,27 +1262,6 @@ mod tests {
         assert!(boot_phase(root.path(), "../x").is_err());
     }
 
-    fn row(name: &str, state: SandboxRowState) -> SandboxRow {
-        SandboxRow {
-            project_id: None,
-            folders: Vec::new(),
-            name: name.into(),
-            image: "img".into(),
-            agent: None,
-            model: None,
-            state,
-            overdue: false,
-            saving_bytes: None,
-            ends_with_run: None,
-            exit_code: None,
-            ports: Vec::new(),
-            project: None,
-            branch: None,
-            started_at_ms: None,
-            labels: BTreeMap::new(),
-        }
-    }
-
     fn caps(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -1356,40 +1289,6 @@ mod tests {
         assert!(check_capability(&full, SandboxAction::Resume).is_ok());
         assert!(check_capability(&full, SandboxAction::Restart).is_ok());
         assert!(check_capability(&caps(&["pause"]), SandboxAction::Restart).is_err());
-    }
-
-    #[test]
-    fn prune_targets_only_stopped_and_error() {
-        let rows = [
-            row("a", SandboxRowState::Running),
-            row("b", SandboxRowState::Stopped),
-            row("c", SandboxRowState::Error),
-            row("d", SandboxRowState::Starting),
-            row("e", SandboxRowState::Paused),
-            // Under way: a Start and a Remove of a stopped one, a stop.
-            row("f", SandboxRowState::Restarting),
-            row("g", SandboxRowState::Removing),
-            row("h", SandboxRowState::Stopping),
-        ];
-        assert_eq!(prune_candidates(&rows), vec!["b", "c"]);
-    }
-
-    #[test]
-    fn prune_continues_past_failures_in_order() {
-        let mut seen = Vec::new();
-        let report = prune_with(vec!["a".into(), "b".into(), "c".into()], |n| {
-            seen.push(n.to_string());
-            if n == "b" {
-                Err(ApiError::new(ApiErrorCode::Conflict, "busy"))
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(seen, vec!["a", "b", "c"], "sequential, none skipped");
-        assert_eq!(report.removed, vec!["a", "c"]);
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].name, "b");
-        assert_eq!(report.failed[0].error.code, ApiErrorCode::Conflict);
     }
 
     #[test]

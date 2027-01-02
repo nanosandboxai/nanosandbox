@@ -27,7 +27,7 @@ async function openAt(page: Page, width = 420): Promise<void> {
 async function select(page: Page, name: string): Promise<void> {
   await page.locator("nsb-sandbox-drawer").getByRole("button", { name: "Close" }).click();
   await page.locator("nsb-sandboxes").getByRole("row", { name: new RegExp(name) }).click();
-  await expect(page.locator("nsb-sandbox-drawer h3")).toHaveText(name);
+  await expect(page.locator("nsb-sandbox-drawer h3[title]")).toHaveText(name);
 }
 
 /** The header's line-1 boxes: the name, every action, ••• and ×. */
@@ -60,7 +60,7 @@ test("long_name_truncates_and_buttons_keep_place_at_420", async ({ page }) => {
   }, long);
   await page.locator("nsb-sandboxes").evaluate((el, name) => ((el as HTMLElement & { selected: string | null }).selected = name), long);
   const drawer = page.locator("nsb-sandbox-drawer");
-  await expect(drawer.locator("h3")).toHaveAttribute("title", "opencode-91aa4e-feature-branch-with-a-long-name");
+  await expect(drawer.locator("h3[title]")).toHaveAttribute("title", "opencode-91aa4e-feature-branch-with-a-long-name");
   await settled(page);
   const after = await headerBoxes(page);
   // Cut with an ellipsis on one line; Open terminal, Restart, Stop, ••• and × keep their size and place.
@@ -73,18 +73,12 @@ test("long_name_truncates_and_buttons_keep_place_at_420", async ({ page }) => {
   for (const b of after.buttons) expect(Math.abs(b.top + b.height / 2 - mid)).toBeLessThanOrEqual(2);
 });
 
-test("seven_tabs_with_counts_fit_on_one_line_at_420", async ({ page }) => {
-  // As the sketch: claude-a3f9c1 also uses sentry, which needs Connect (the MCP tab's dot).
-  await page.addInitScript(() => (window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02"], excluded: [] }));
+test("the_sections_fit_at_420", async ({ page }) => {
   await openAt(page);
   const drawer = page.locator("nsb-sandbox-drawer");
-  await expect(drawer.getByRole("tab")).toHaveCount(7);
-  await expect(drawer.getByRole("tab", { name: /MCP/ }).locator(".dot")).toHaveAttribute("aria-label", "1 server needs Connect");
-  const fit = await drawer.evaluate((d) => {
-    const list = d.shadowRoot!.querySelector("nsb-tabs")!.shadowRoot!.querySelector<HTMLElement>('[role="tablist"]')!;
-    return { scroll: list.scrollWidth, client: list.clientWidth };
-  });
-  expect(fit.scroll).toBeLessThanOrEqual(fit.client);
+  await expect(drawer.getByRole("tab")).toHaveText(["Overview", "Logs", "Files", "Snapshots"]);
+  await expect(drawer.locator("nsb-sandbox-overview [data-section]")).toHaveCount(9);
+  expect(await drawer.locator(".dbody").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test("header_primary_follows_state_at_420", async ({ page }) => {
@@ -146,7 +140,7 @@ test("menu_keys_and_items_at_420", async ({ page }) => {
   await openAt(page);
   const drawer = page.locator("nsb-sandbox-drawer");
   // ⌘. (Ctrl+Shift+. off macOS) opens ••• from anywhere in the drawer.
-  await drawer.locator("h3").click();
+  await drawer.locator("h3[title]").click();
   await drawer.getByRole("tab", { name: "Overview" }).focus();
   await page.keyboard.press(await withMod(page, "Period"));
   const menu = page.getByRole("menu", { name: "Actions for claude-a3f9c1" });
@@ -155,7 +149,7 @@ test("menu_keys_and_items_at_420", async ({ page }) => {
   // Esc closes the menu first, the drawer on a second Esc.
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
-  await expect(drawer.locator("h3")).toBeVisible();
+  await expect(drawer.locator("h3[title]")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator("nsb-sandbox-drawer")).toHaveCount(0);
   await expect(page.locator("nsb-sandboxes").getByRole("row", { name: /claude-a3f9c1/ })).toBeFocused();

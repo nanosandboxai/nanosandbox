@@ -51,7 +51,7 @@ describe("nsb-artifacts", () => {
     const el = await mount("nsb-artifacts");
     const rows = [...el.shadowRoot!.querySelectorAll("tbody tr")].map(text);
     expect(rows[0]).toContain("style-guide.md");
-    expect(rows[0]).toContain("All sandboxes 2");
+    expect(rows[0]).toContain("All projects 2");
     expect(rows[1]).toContain("Only when picked —");
     expect(text(el.shadowRoot!.querySelector(".pagehead .sub"))).toContain("2 files");
   });

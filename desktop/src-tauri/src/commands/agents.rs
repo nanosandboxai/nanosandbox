@@ -71,9 +71,9 @@ pub fn agent_label(name: &str) -> String {
         "aider" => "Aider",
         "gemini" => "Gemini CLI",
         "crush" => "Crush",
-        "oh-my-openagent" => "Oh My OpenAgent",
-        "oh-my-codex" => "Oh My Codex",
-        "oh-my-claude" => "Oh My Claude",
+        "oh-my-openagent" => "Oh-My-OpenAgent",
+        "oh-my-codex" => "Oh-My-Codex",
+        "oh-my-claude" => "Oh-My-Claude",
         other => other,
     }
     .to_string()
@@ -132,46 +132,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-/// The project of `sandbox`: its pane's, else its saved request's. One from before is of
-/// the project of its folder.
-fn project_of(app: &AppHandle, sandbox: &str) -> Option<PathBuf> {
-    let (id, folder) = match app.state::<Workspace>().pane_of(sandbox) {
-        Some(p) if p.project_id.is_some() || p.project.is_some() => {
-            (p.project_id, p.project.map(PathBuf::from))
-        }
-        _ => {
-            let saved = app.state::<env_vars::SandboxEnvStore>().load(sandbox);
-            let req = saved.ok()?.request?;
-            (req.project_id(), req.project)
-        }
-    };
-    match id {
-        Some(id) => (!id.is_empty()).then(|| PathBuf::from(id)),
-        None => folder,
-    }
-}
-
-/// Keep `picks` as one part of the setup of `sandbox`'s project
-/// ([`crate::project_setup::update`]): the next sandbox of the project
-/// starts with them. A failure is only logged (the sandbox has them).
-pub(crate) fn remember_setup(
-    app: &AppHandle,
-    sandbox: &str,
-    part: crate::project_setup::Part,
-    picks: &crate::entry_store::EntryPicks,
-) {
-    let Some(project) = project_of(app, sandbox) else {
-        return;
-    };
-    let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
-    if let Err(e) = crate::project_setup::update(&desktop, &project, sandbox, part, picks, now_ms())
-    {
-        eprintln!("nanosb-desktop: warning: {}", e.message);
-    }
-}
-
-/// The setup saved for `project` (what its last sandbox used), if any:
-/// the New sandbox sheet starts its pickers with it.
+/// The folders or repositories that the last sandbox of `project` worked with, if it is known.
 #[tauri::command]
 pub async fn project_setup_get(
     project: String,
@@ -1061,7 +1022,7 @@ mod tests {
         ws.forget_request(id);
         let err = ws.retry_request(id).unwrap_err();
         assert!(
-            err.message.contains("create it again from New sandbox"),
+            err.message.contains("create it again from Launch agent"),
             "{}",
             err.message
         );

@@ -19,7 +19,7 @@ pub struct RegistryLogin {
     pub username: String,
 }
 
-fn failed(e: Error) -> ApiError {
+pub fn failed(e: Error) -> ApiError {
     let code = match e {
         Error::Invalid(_) => ApiErrorCode::InvalidInput,
         Error::Unreadable(_) => ApiErrorCode::Conflict,

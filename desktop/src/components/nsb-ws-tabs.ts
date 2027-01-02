@@ -6,10 +6,12 @@ import { KeyHints, keyHint, withHint } from "../key-hints";
 import type { Pane } from "../ipc/bindings/Pane";
 import { asksHome, isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
-import { barIcon, barIconStyles } from "./icons";
+import { placeState, type PlaceRow } from "../places";
+import { onThisComputer, thisComputer } from "../projects";
+import { barIcon, barIconStyles, whereIconStyles, whereMark } from "./icons";
 
-/** What a tab asks the workspace to do: show its pane, or hide it (its x, same as ⌘W). */
-export type TabAction = { kind: "select"; id: number } | { kind: "hide"; id: number };
+/** What a tab asks the workspace to do: show its pane, or hide it (its x, same as ⌘W); `place` and `leave` for a sandbox of an add-on's place. */
+export type TabAction = { kind: "select"; id: number } | { kind: "hide"; id: number } | { kind: "place" | "leave"; key: string };
 
 /** One tab: a visible pane and its index among all panes (`/kill <n>`, the TUI's `[n]`). */
 export interface TabItem {
@@ -21,7 +23,7 @@ export interface TabItem {
 
 /**
  * The Workspace tab strip (the TUI's `render_agent_tabs`): one tab per visible pane (status dot, name, mono short id), the
- * active one washed in the accent. When
+ * active one washed in the accent. An icon says where it runs. When
  * two tabs share a name every tab shows its pane index. Hide (x) on hover hides the
  * pane. Overflow scrolls horizontally (fading at the edges); tabs never
  * wrap. Fires `nsb-tab` (detail: TabAction).
@@ -32,17 +34,23 @@ export class NsbWsTabs extends LitElement {
 
   static properties = {
     tabs: { attribute: false },
-    active: { attribute: false }
+    active: { attribute: false },
+    places: { attribute: false },
+    activePlace: { attribute: false }
   };
 
   tabs: TabItem[] = [];
   active: number | null = null;
+  /** The open sandboxes of the add-on's places, after this computer's. */
+  places: PlaceRow[] = [];
+  activePlace: string | null = null;
 
   private observer: ResizeObserver | null = null;
 
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
+    ${whereIconStyles}
     :host {
       display: block;
       position: relative;
@@ -50,14 +58,13 @@ export class NsbWsTabs extends LitElement {
       height: 48px;
       /* The shown pane's actions sit at this line's end (nsb-pane, tabbed). */
       padding: 0 8px;
-      container-type: inline-size;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border);
       border-radius: var(--radius-lg) var(--radius-lg) 0 0;
       font-size: var(--fs-md);
     }
     .strip {
-      /* The pane's views (as words when there is room, nsb-pane) and actions. */
+      /* The pane's views (nsb-pane) and actions. */
       margin-right: 246px;
       display: flex;
       align-items: center;
@@ -66,11 +73,6 @@ export class NsbWsTabs extends LitElement {
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: none;
-    }
-    @container (min-width: 860px) {
-      .strip {
-        margin-right: 400px;
-      }
     }
     .strip::-webkit-scrollbar {
       display: none;
@@ -181,7 +183,7 @@ export class NsbWsTabs extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has("active") || changed.has("tabs")) {
+    if (["active", "tabs", "places", "activePlace"].some((p) => changed.has(p))) {
       const on = this.renderRoot.querySelector<HTMLElement>('.tab[aria-selected="true"]');
       if (on && typeof on.scrollIntoView === "function") on.scrollIntoView({ block: "nearest", inline: "nearest" });
       this.measure();
@@ -202,6 +204,35 @@ export class NsbWsTabs extends LitElement {
     this.dispatchEvent(new CustomEvent<TabAction>("nsb-tab", { detail, bubbles: true, composed: true }));
   }
 
+  private renderPlace(row: PlaceRow) {
+    const { key, box, place } = row;
+    const on = key === this.activePlace;
+    const { text, dot } = placeState(row);
+    return html`<div
+      class="tab"
+      role="tab"
+      tabindex=${on ? 0 : -1}
+      aria-selected=${on}
+      data-key=${key}
+      title=${`${box.name} in ${place.name} · ${text}`}
+      @click=${() => this.emit({ kind: "place", key })}
+      @keydown=${(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && this.emit({ kind: "place", key })}
+    >
+      <span class="dot ${dot}"></span><span class="n">${box.name}</span>${whereMark("cloud", place.name, false)}
+      <button
+        class="x"
+        aria-label="Close ${box.name}"
+        title=${withHint("Close (the sandbox goes on)", keyHint("hide", shortcut("W")))}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          this.emit({ kind: "leave", key });
+        }}
+      >
+        ${barIcon("x")}
+      </button>
+    </div>`;
+  }
+
   render() {
     const withIndex = duplicateNames(this.tabs.map((t) => t.pane));
     return html`<div class="strip" role="tablist" aria-label="Panes" @scroll=${() => this.measure()}>
@@ -217,11 +248,11 @@ export class NsbWsTabs extends LitElement {
             tabindex=${on ? 0 : -1}
             aria-selected=${on}
             data-id=${pane.id}
-            title=${paused ? `${pane.sandbox} · paused` : pane.sandbox}
+            title=${`${pane.sandbox} ${onThisComputer()}${paused ? " · paused" : ""}`}
             @click=${() => this.emit({ kind: "select", id: pane.id })}
             @keydown=${(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && this.emit({ kind: "select", id: pane.id })}
           >
-            <span class="dot ${dot}"></span><span class="n">${tabName(pane)}</span><span class="m">${shortId(pane)}</span>
+            <span class="dot ${dot}"></span><span class="n">${tabName(pane)}</span>${whereMark("laptop", thisComputer(), false)}<span class="m">${shortId(pane)}</span>
             ${withIndex ? html`<span class="ix">[${index}]</span>` : nothing}
             <button
               class="x"
@@ -237,6 +268,7 @@ export class NsbWsTabs extends LitElement {
           </div>`;
         }
       )}
+      ${repeat(this.places, (row) => row.key, (row) => this.renderPlace(row))}
     </div>`;
   }
 }

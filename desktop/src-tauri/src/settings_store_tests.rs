@@ -564,7 +564,7 @@ fn a_generic_patch_cannot_change_store_entries() {
         let err = generic_patch(&cur, &patch).unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict, "{patch}");
         assert!(
-            err.message.contains("Secrets and Environment"),
+            err.message.contains("Secrets and Variables"),
             "{}",
             err.message
         );

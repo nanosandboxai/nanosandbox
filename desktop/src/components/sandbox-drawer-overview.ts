@@ -1,16 +1,18 @@
 import { LitElement, css, html, nothing } from "lit";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/card";
-import "@nanosandbox/ui/chip";
-import "@nanosandbox/ui/disclosure";
+import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/skeleton";
 import "@nanosandbox/ui/sparkline";
-import "@nanosandbox/ui/tooltip";
-import { notify } from "../notices";
-import { errorText, notifyError } from "../errors";
-import { projectName, projectOf, repositoriesOf } from "../projects";
+import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { logsRecent, sandboxDetails } from "../ipc/client";
+import { busyReason } from "../sandboxes";
+import { panelSections, worksWithGit } from "../changed-files";
+import { PANEL_SECTIONS, inOrder } from "../panel-sections";
+import { logsRecent, paneSessions, sandboxDetails, workspaceSnapshot } from "../ipc/client";
+import { paneRepos } from "../ipc/branch";
+import { sandboxEnvGet, storeList } from "../ipc/env";
+import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import type { LastRun } from "../ipc/bindings/LastRun";
 import type { LogLineDto } from "../ipc/bindings/LogLineDto";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -23,20 +25,36 @@ import {
   RECENT_REFRESH_MS,
   SKELETON_AFTER_MS,
   recentLine,
-  resourcesText,
   span,
-  tilde,
   whenText,
   type UsageSample
 } from "../sandbox-drawer";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { entriesSection, entryRow, failedNote, panelSection, rowStyles } from "./panel-parts";
+import type { EnvChangedDetail } from "./nsb-panel-env";
+import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
+import "./nsb-panel-details";
+import "./nsb-panel-env";
+import "./nsb-sandbox-artifacts";
+import "./nsb-sandbox-mcp";
+import "./nsb-sandbox-skills";
 
-const SOURCE = "sandbox-drawer";
+/** As many names as a section shows here. */
+const WORK_SHOWN = 8;
+
+type Names = { id: string; name: string }[] | null;
+interface Work {
+  sessions: Names;
+  outputs: Names;
+  changes: Names;
+  /** It works with a Git repository. */
+  git: boolean;
+}
 
 /**
  * The Sandboxes drawer's Overview (sketch 2c / 2c′ / 2c‴): live usage with
- * sparklines while running, a Last run card when stopped, the details list
- * (Image, Project with click-to-copy, Resources, Ports, folded Labels) and
+ * sparklines while running, a Last run card when stopped, the same sections as
+ * the Workspace's panel (`panel-sections.json`), and
  * the last {@link RECENT_LINES} log lines (re-read every 5 s while it runs;
  * from the log file when no supervisor answers), with Open Logs tab under
  * them. Fires `nsb-open-logs` (bubbling, composed) for that button.
@@ -53,7 +71,14 @@ export class NsbSandboxOverview extends LitElement {
     recent: { state: true },
     recentError: { state: true },
     fromFile: { state: true },
-    slow: { state: true }
+    slow: { state: true },
+    openOff: { attribute: false },
+    filesOff: { attribute: false },
+    env: { state: true },
+    envError: { state: true },
+    store: { state: true },
+    choosing: { state: true },
+    work: { state: true }
   };
 
   row: SandboxRow | null = null;
@@ -74,6 +99,17 @@ export class NsbSandboxOverview extends LitElement {
   fromFile = false;
   /** The first read takes longer than {@link SKELETON_AFTER_MS}. */
   slow = false;
+  /** Why it can't be opened in the Workspace, or why its files can't be reached. */
+  openOff: string | null = null;
+  filesOff: string | null = null;
+  env: SandboxEnv | null = null;
+  envError: string | null = null;
+  /** Where secret values go. */
+  store = "encrypted secret store";
+  /** The Secrets & variables sheet is open. */
+  choosing = false;
+  /** Names of its sessions and files (null for what could not be read); null without a pane, undefined until read. */
+  work: Work | null | undefined = undefined;
 
   /** The sandbox (and state) the facts were read for. */
   private loadedFor = "";
@@ -81,7 +117,7 @@ export class NsbSandboxOverview extends LitElement {
   /** Reads under way are for this generation (a newer one drops older answers). */
   private gen = 0;
 
-  static styles = css`
+  static styles = [rowStyles, css`
     ${boxSizing}
     ${barIconStyles}
     :host {
@@ -160,90 +196,16 @@ export class NsbSandboxOverview extends LitElement {
     .why.plain .i {
       color: var(--text-muted);
     }
-    dl {
-      display: grid;
-      grid-template-columns: 76px minmax(0, 1fr);
-      gap: 5px 10px;
-      align-items: baseline;
-      margin: 0;
-    }
-    dt {
-      margin: 0;
-    }
-    dd {
-      margin: 0;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    dd.proj {
-      overflow: visible;
-    }
-    .mono {
-      font: var(--fs-xs) var(--mono);
-    }
-    .cpy {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      max-width: 100%;
-      margin-left: -4px;
-      padding: 0 4px;
-      border: 0;
-      border-radius: var(--radius-xs);
-      background: transparent;
-      color: inherit;
-      cursor: pointer;
-    }
-    .cpy .mono {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-    .cpy .i {
-      opacity: 0;
-      flex: none;
-    }
-    .cpy:hover,
-    .cpy:focus-visible {
-      background: var(--bg-elevated);
-      outline: none;
-    }
-    .cpy:hover .i,
-    .cpy:focus-visible .i {
-      opacity: 1;
-    }
-    nsb-tooltip.cpt {
-      display: block;
-      max-width: 100%;
-    }
-    .pl2 {
+    .sections {
       display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-top: 4px;
+      flex-direction: column;
+      gap: 2px;
       min-width: 0;
     }
-    .pl2 .m {
+    .note {
+      margin: 0;
+      font-size: var(--fs-sm);
       color: var(--text-muted);
-    }
-    .pl2 .mono {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .labels {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: 3px 10px;
-      font: var(--fs-xs) var(--mono);
-    }
-    .labels span:nth-child(odd) {
-      color: var(--text-muted);
-    }
-    .labels span:nth-child(even) {
       overflow-wrap: anywhere;
     }
     .lgh {
@@ -291,7 +253,7 @@ export class NsbSandboxOverview extends LitElement {
       margin: 2px 0 0 -6px;
       align-self: flex-start;
     }
-  `;
+  `];
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -321,8 +283,14 @@ export class NsbSandboxOverview extends LitElement {
       this.recent = null;
       this.recentError = null;
       this.slow = false;
+      this.env = null;
+      this.envError = null;
+      this.work = undefined;
+      this.choosing = false;
       void this.loadDetails(row.name, gen);
+      void this.loadEnv();
     }
+    void this.loadWork();
     void this.loadRecent(gen);
   }
 
@@ -357,13 +325,49 @@ export class NsbSandboxOverview extends LitElement {
     }
   }
 
-  private async copyPath(path: string): Promise<void> {
+  /** The Secrets and Variables it uses. */
+  async loadEnv(): Promise<void> {
+    const name = this.row?.name;
+    if (!name) return;
     try {
-      await navigator.clipboard.writeText(path);
-      notify({ tone: "success", title: "Path copied", source: SOURCE });
+      const [env, secrets] = await Promise.all([sandboxEnvGet(name), storeList("secret").catch(() => null)]);
+      if (this.row?.name !== name) return;
+      this.env = env;
+      this.envError = null;
+      if (secrets) this.store = secrets.store;
     } catch (err) {
-      notifyError("Could not copy the path", err, { source: SOURCE });
+      if (this.row?.name === name) this.envError = errorText(err);
     }
+  }
+
+  /** Its sessions, outputs and changed files: the app reads them by the sandbox's pane in the Workspace. */
+  async loadWork(): Promise<void> {
+    const name = this.row?.name;
+    if (!name) return;
+    const read = async <T>(what: string, ask: () => Promise<T>): Promise<T | null> => {
+      try {
+        return await ask();
+      } catch (err) {
+        console.info(`nanosb: ${what} of ${name} not read: ${errorText(err)}`);
+        return null;
+      }
+    };
+    const snap = await read("the pane", workspaceSnapshot);
+    const pane = snap?.panes.find((p) => p.sandbox === name);
+    if (this.row?.name !== name) return;
+    if (!pane) {
+      this.work = null;
+      return;
+    }
+    const [sessions, groups] = await Promise.all([pane.agent ? read("sessions", () => paneSessions(pane.id)) : null, read("changed files", () => paneRepos(pane.id))]);
+    if (this.row?.name !== name) return;
+    const files = groups && panelSections(groups);
+    this.work = {
+      git: worksWithGit(groups, pane.branch),
+      sessions: sessions && sessions.sessions.map((s) => ({ id: s.id, name: s.title })),
+      outputs: files && files.outputs.map((f) => ({ id: `${f.repo}/${f.path}`, name: f.path })),
+      changes: files && files.changes.flatMap((r) => r.files.map((f) => ({ id: `${r.repo}/${f.path}`, name: files.changes.length > 1 ? `${r.name}/${f.path}` : f.path })))
+    };
   }
 
   private renderUsage(row: SandboxRow) {
@@ -398,57 +402,44 @@ export class NsbSandboxOverview extends LitElement {
     </section>`;
   }
 
-  /** The project's name, then the folders it works in, or the one it was cloned from. */
-  private renderProject(row: SandboxRow) {
-    const project = projectOf(row);
-    const folders = row.folders.length > 0 ? row.folders : row.project ? [row.project] : [];
-    const workdir = this.details?.workdir ?? null;
-    const several = repositoriesOf(row);
-    if (several.length > 0)
-      return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
-        <dt class="cap">Repositories</dt>
-        <dd class="proj">
-          ${several.map((name) => html`<div>${name}</div>`)}
-          ${row.branch ? html`<div class="pl2"><nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip></div>` : nothing}
-        </dd>`;
-    return html`${project ? html`<dt class="cap">Project</dt><dd>${projectName(project)}</dd>` : nothing}
-      ${folders.length > 0
-        ? html`<dt class="cap">${folders.length > 1 ? "Folders" : "Folder"}</dt>
-            <dd class="proj">
-              ${folders.map(
-                (path) => html`<nsb-tooltip class="cpt" text="${path} · Click to copy" wrap>
-                  <button class="cpy" aria-label="Copy ${path}" @click=${() => void this.copyPath(path)}>
-                    <span class="mono">${tilde(path, this.details?.home ?? null)}</span>${barIcon("copy")}
-                  </button>
-                </nsb-tooltip>`
-              )}
-              ${row.branch || workdir
-                ? html`<div class="pl2">
-                    ${row.branch ? html`<nsb-chip tone="info" title=${row.branch}>⎇ ${row.branch}</nsb-chip>` : nothing}
-                    ${workdir ? html`<span class="m">mounted at</span><span class="mono" title=${workdir}>${workdir}</span>` : nothing}
-                  </div>`
-                : nothing}
-            </dd>`
-        : nothing}`;
+  /** Something of the sandbox that is worked with in the Workspace: its names here, and the way there. */
+  private workSection(key: "sessions" | "outputs" | "changes", names: { id: string; name: string }[] | null) {
+    const w = this.work;
+    const open = () => this.row && this.dispatchEvent(new CustomEvent<OpenTerminalDetail>("nsb-open-terminal", { detail: { name: this.row.name }, bubbles: true, composed: true }));
+    const note = w === undefined
+      ? html`<p class="note" role="status">Loading…</p>`
+      : w === null
+        ? html`<p class="note">Open it in the Workspace to see them.</p>`
+        : names === null
+          ? failedNote("Couldn't read them.", () => void this.loadWork())
+          : null;
+    const { name } = PANEL_SECTIONS[key];
+    return panelSection(key, {
+      count: names?.length ?? "",
+      actions: html`<nsb-button class="go" slot="actions" size="sm" variant="ghost" label="Open ${name} in the Workspace" ?disabled=${this.openOff !== null} title=${this.openOff ?? nothing} @click=${open}>Open</nsb-button>`,
+      note,
+      rows: names && names.length > 0 ? html`<div class="rows">${names.slice(0, WORK_SHOWN).map((n) => entryRow({ ...n, about: n.name, state: null }))}</div>${names.length > WORK_SHOWN ? html`<p class="note">${names.length - WORK_SHOWN} more in the Workspace</p>` : nothing}` : null
+    });
   }
 
-  private renderDetails(row: SandboxRow) {
-    const ports = this.details && this.details.ports.length > 0 ? this.details.ports : row.ports;
-    const labels = Object.entries(row.labels);
-    return html`<dl aria-label="Details">
-        <dt class="cap">Image</dt>
-        <dd class="mono" title=${row.image}>${row.image}</dd>
-        ${this.renderProject(row)}
-        <dt class="cap">Resources</dt>
-        <dd>${resourcesText(this.details) ?? "—"}</dd>
-        <dt class="cap">Ports</dt>
-        <dd title=${ports.join(", ")}>${ports.length > 0 ? ports.join(", ") : "None published"}</dd>
-      </dl>
-      ${labels.length > 0
-        ? html`<nsb-disclosure heading="Labels" .count=${labels.length} .open=${false} persist="sandboxes.labels">
-            <div class="labels">${labels.map(([k, v]) => html`<span>${k}</span><span>${v}</span>`)}</div>
-          </nsb-disclosure>`
-        : nothing}`;
+  private renderSections(row: SandboxRow) {
+    const acting = busyReason(row);
+    const w = this.work;
+    const entries = (kind: "secret" | "env") => entriesSection(kind, { env: this.env, error: this.envError, again: () => void this.loadEnv(), choose: () => (this.choosing = true) });
+    return html`<div class="sections">${inOrder({
+      details: () => html`<nsb-panel-details .sandbox=${row.name} .row=${row}></nsb-panel-details>`,
+      sessions: () => (row.agent ? this.workSection("sessions", w?.sessions ?? null) : nothing),
+      skills: () => html`<nsb-sandbox-skills .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${acting}></nsb-sandbox-skills>`,
+      mcp: () => html`<nsb-sandbox-mcp .sandbox=${row.name} .status=${row.state} .ends=${row.ends_with_run} .acting=${acting}></nsb-sandbox-mcp>`,
+      secrets: () => entries("secret"),
+      variables: () => entries("env"),
+      artifacts: () => html`<nsb-sandbox-artifacts .sandbox=${row.name} .blocked=${this.filesOff}></nsb-sandbox-artifacts>`,
+      outputs: () => this.workSection("outputs", w?.outputs ?? null),
+      changes: () => ((w ? w.git : row.branch !== null) ? this.workSection("changes", w?.changes ?? null) : nothing)
+    })}</div>
+    <nsb-sheet class="env" heading="Secrets & variables" sub="${row.name} · saved changes apply when the sandbox is recreated" .open=${this.choosing} @close=${() => (this.choosing = false)}>
+      ${this.choosing && this.env ? html`<nsb-panel-env .sandbox=${row.name} .env=${this.env} .store=${this.store} .acting=${acting} .row=${row} @nsb-env-changed=${(e: CustomEvent<EnvChangedDetail>) => (this.env = e.detail)}></nsb-panel-env>` : nothing}
+    </nsb-sheet>`;
   }
 
   private renderLogLines(lines: LogLineDto[]) {
@@ -494,7 +485,7 @@ export class NsbSandboxOverview extends LitElement {
     return html`
       ${row.state === "running" ? this.renderUsage(row) : nothing}
       ${row.state === "stopped" || row.state === "error" ? this.renderLastRun() : nothing}
-      ${this.renderDetails(row)}
+      ${this.renderSections(row)}
       ${this.renderRecent()}
     `;
   }

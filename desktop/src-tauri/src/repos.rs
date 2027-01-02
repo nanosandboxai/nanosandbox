@@ -721,7 +721,9 @@ impl RepoChanges {
 /// The open pull request of a target's branch, if it is known.
 pub type OpenPrOf<'a> = dyn Fn(&BranchTarget, &str) -> Option<OpenPr> + 'a;
 
-/// All of `groups`; of several, those with something to show.
+/// All of `groups`: every repository, also one with nothing changed (the panel has
+/// its Changes section for a sandbox with one), and of several groups the other
+/// files only with something to show.
 pub fn changes(groups: &[Group], open_pr: &OpenPrOf<'_>) -> Vec<RepoChanges> {
     let all = groups.iter().map(|g| match g {
         Group::Repo(t) => t.changes(open_pr),
@@ -729,7 +731,9 @@ pub fn changes(groups: &[Group], open_pr: &OpenPrOf<'_>) -> Vec<RepoChanges> {
     });
     match groups.len() {
         1 => all.collect(),
-        _ => all.filter(RepoChanges::says_something).collect(),
+        _ => all
+            .filter(|g| g.kind != RepoKind::Files || g.says_something())
+            .collect(),
     }
 }
 

@@ -74,11 +74,9 @@ async function settle(el: HTMLElement & { updateComplete: Promise<unknown> }): P
   }
 }
 
-/** The flow tests use the drawer's checklist; the panel's list has its own tests below. */
-async function mount(sandbox = "claude-a3f9c1", variant: "panel" | "drawer" = "drawer"): Promise<El> {
+async function mount(sandbox = "claude-a3f9c1"): Promise<El> {
   const el = document.createElement("nsb-sandbox-skills") as El;
   el.sandbox = sandbox;
-  el.variant = variant;
   document.body.append(el);
   await settle(el);
   return el;
@@ -89,15 +87,17 @@ const text = (n: Element | null | undefined) => (n?.shadowRoot?.textContent ?? n
 /** Text slotted into a kit host (its light DOM). */
 const light = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const picker = (el: El) => q<HTMLElement & { updateComplete: Promise<unknown> }>(el, "nsb-skill-picker")!;
-const box = (el: El, id: string) => q<NsbCheckbox>(picker(el), `.it[data-id="${id}"] nsb-checkbox`);
-const ticked = (el: El) =>
-  [...(picker(el).shadowRoot?.querySelectorAll<NsbCheckbox>(".it[data-id] nsb-checkbox") ?? [])].filter((b) => b.checked).map((b) => (b.closest(".it") as HTMLElement).dataset.id);
+const ticked = (el: El) => [...(picker(el).shadowRoot?.querySelectorAll<HTMLElement>(".it[data-id]") ?? [])].map((r) => r.dataset.id);
 
+/** Add or remove an entry, as the picker says it. */
 async function toggle(el: El, id: string): Promise<void> {
-  const b = box(el, id);
-  if (!b) throw new Error(`no checkbox ${id}`);
-  b.checked = !b.checked;
-  b.dispatchEvent(new CustomEvent("change", { detail: { checked: b.checked }, bubbles: true, composed: true }));
+  const { picked, excluded } = el.staged;
+  const without = (ids: readonly string[]) => ids.filter((i) => i !== id);
+  const on = ticked(el).includes(id);
+  const detail = on
+    ? picked.includes(id) ? { picked: without(picked), excluded } : { picked, excluded: [...excluded, id] }
+    : excluded.includes(id) ? { picked, excluded: without(excluded) } : { picked: [...picked, id], excluded };
+  picker(el).dispatchEvent(new CustomEvent("change", { detail, bubbles: true, composed: true }));
   await settle(el);
 }
 
@@ -168,7 +168,7 @@ describe("nsb-sandbox-skills", () => {
     const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.restart")!;
     expect(dialog.open).toBe(true);
     expect(dialog.getAttribute("heading")).toBe("Restart claude-a3f9c1 to load 2 skill changes?");
-    expect(light(dialog)).toContain("The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.");
+    expect(light(dialog)).toContain("The agent restarts and continues your last session. Text typed in the terminal and not sent is lost.");
     dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "restart" } }));
     await settle(el);
     expect(calls.find(([c]) => c === "sandbox_action")?.[1]).toEqual({ name: "claude-a3f9c1", action: "restart" });
@@ -290,7 +290,7 @@ describe("nsb-sandbox-skills", () => {
     el.sandbox = "codex-7be210";
     await settle(el);
     expect(el.busy).toBe(false);
-    expect(box(el, "a")!.disabled).toBe(false);
+    expect(q(picker(el), ".it[data-id=a] .rm")!.hasAttribute("disabled")).toBe(false);
   });
 
   it("an_apply_elsewhere_reloads_this_copy_and_drops_its_staged_ticks", async () => {
@@ -348,11 +348,11 @@ describe("nsb-sandbox-skills", () => {
     expect(text(q(el, ".unapplied"))).toContain("1 change not applied");
   });
 
-  it("an_agent_without_skill_files_says_so_and_turns_the_boxes_off", async () => {
+  it("an_agent_without_skill_files_says_so_and_nothing_can_be_changed", async () => {
     stub({ view: view({ supported: false }) });
     const el = await mount();
     expect(text(picker(el))).toContain("This agent can't use skills yet");
-    expect(box(el, "a")!.disabled).toBe(true);
+    expect(q(picker(el), ".it[data-id=a] .rm")!.hasAttribute("disabled")).toBe(true);
   });
 
   it("a_sandbox_from_sandbox_yml_lists_its_skill_files_read_only", async () => {
@@ -374,10 +374,8 @@ describe("nsb-sandbox-skills", () => {
     await p.updateComplete;
     expect(p.shadowRoot!.querySelectorAll(".it.yml").length).toBe(2);
     expect(text(q(p, '.it.yml[data-yml="lint"]'))).toContain("sandbox.yml");
-    // Add skills is there; a store skill named like one of its files can't be ticked.
-    expect(text(p)).toContain("Add skills");
-    expect(box(el, "c")!.disabled).toBe(true);
-    expect(box(el, "d")!.disabled).toBe(false);
+    // Others can be chosen beside them.
+    expect(button(p.shadowRoot, "Choose")).not.toBeNull();
   });
 
   it("an_unmanaged_sandbox_without_skill_files_shows_only_the_header", async () => {
@@ -424,9 +422,11 @@ describe("nsb-skill-add-sheet in sandbox mode", () => {
     );
     const el = await mount();
     const p = picker(el);
-    button(p.shadowRoot, "Add skills")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
-    const sheet = q<HTMLElement & { updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")!;
+    const sheet = q<HTMLElement & { updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")! as HTMLElement & { tab: string; updateComplete: Promise<unknown> };
+    sheet.tab = "catalog";
+    await settle(sheet);
     for (const key of ["catalog:public/docx", "catalog:public/brainstorming"]) {
       const row = sheet.shadowRoot!.querySelector<NsbCheckbox>(`.item[data-key="${key}"] nsb-checkbox`)!;
       row.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
@@ -452,7 +452,7 @@ describe("nsb-skill-add-sheet in sandbox mode", () => {
     );
     const el = await mount();
     const p = picker(el);
-    button(p.shadowRoot, "Add skills")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     const sheet = q<HTMLElement & { mode: string; tab: string; updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")!;
     expect(sheet.mode).toBe("sandbox");
@@ -472,28 +472,24 @@ describe("nsb-skill-add-sheet in sandbox mode", () => {
 describe("nsb-skill-picker descriptions", () => {
   afterEach(() => document.body.replaceChildren());
 
-  async function skillPicker(variant: "panel" | "form") {
+  async function skillPicker() {
     const el = document.createElement("nsb-skill-picker");
-    Object.assign(el, { skills: SKILLS, picks: { picked: ["c"], excluded: [] }, variant });
+    Object.assign(el, { skills: SKILLS, picks: { picked: ["c"], excluded: [] } });
     document.body.append(el);
     await el.updateComplete;
     return el;
   }
 
   it("the_panel_shows_each_description_as_the_names_tooltip_only", async () => {
-    const el = await skillPicker("panel");
+    const el = await skillPicker();
     const row = el.shadowRoot!.querySelector('.it[data-id="c"]')!;
     expect(row.querySelector(".d")).toBeNull();
     expect(row.querySelector(".nm")!.getAttribute("title")).toBe("pdf skill");
   });
 
-  it("the_form_keeps_the_description_line", async () => {
-    const el = await skillPicker("form");
-    expect(el.shadowRoot!.querySelector('.it[data-id="c"] .d')!.textContent).toBe("pdf skill");
-  });
 
   it("a_skill_whose_name_sandbox_yml_uses_shows_a_warning_icon_with_the_reason", async () => {
-    const el = await skillPicker("panel");
+    const el = await skillPicker();
     const name = SKILLS.find((s) => s.id === "c")!.name;
     Object.assign(el, { yml: [name] });
     await el.updateComplete;
@@ -504,7 +500,7 @@ describe("nsb-skill-picker descriptions", () => {
   });
 });
 
-describe("the sandbox panel's Skills section (variant panel)", () => {
+describe("the sandbox panel's Skills section", () => {
   /** The panel's rows (ids), in order. */
   const rows = (el: El) => [...(picker(el).shadowRoot?.querySelectorAll<HTMLElement>(".it[data-id]") ?? [])].map((r) => r.dataset.id);
   const removeBtn = (el: El, id: string) => q<HTMLElement & { disabled: boolean }>(picker(el), `.it[data-id="${id}"] nsb-icon-button.rm`);
@@ -523,7 +519,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("panel_lists_only_the_sandboxs_items", async () => {
     stub({ view: view({ picks: { picked: ["c"], excluded: ["b"] } }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     // code-review (a default), pdf (picked); release-notes is excluded, sql-style not picked.
     expect(rows(el)).toEqual(["a", "c"]);
     // No checkboxes in the panel: each row ends in its remove button.
@@ -540,7 +536,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("remove_stages_an_unpick_and_discard_restores_it", async () => {
     const calls = stub({ view: view({ picks: { picked: ["c"], excluded: [] } }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     expect(rows(el)).toEqual(["a", "b", "c"]);
     // A default is removed by excluding it, a pick by dropping it.
     await remove(el, "a");
@@ -557,10 +553,10 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("an_empty_section_says_so_and_keeps_add_skills", async () => {
     stub({ view: view({ picks: { picked: [], excluded: ["a", "b"] } }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     expect(rows(el)).toEqual([]);
     expect(text(q(picker(el), ".empty"))).toBe("No skills in this sandbox.");
-    expect(button(picker(el).shadowRoot, "Add skills")).not.toBeNull();
+    expect(button(picker(el).shadowRoot, "Choose")).not.toBeNull();
   });
 
   it("removed_item_can_be_added_back_from_the_add_sheet", async () => {
@@ -572,11 +568,11 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
         skills_add: (a) => (a.items as { kind: string; id: string }[]).map((i) => ({ key: `installed:${i.id}`, ok: SKILLS.find((s) => s.id === i.id) ?? null, error: null, added: false }))
       }
     );
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     await remove(el, "a");
     expect(rows(el)).toEqual(["b"]);
     const p = picker(el);
-    button(p.shadowRoot, "Add skills")!.click();
+    button(p.shadowRoot, "Choose")!.click();
     await settle(el);
     const sheet = q<HTMLElement & { tab: string; updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")!;
     await settle(sheet);
@@ -599,7 +595,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("yml_rows_have_no_remove", async () => {
     stub({ view: view({ readonly_files: ["tdd"] }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     const yml = q(picker(el), '.it.yml[data-yml="tdd"]')!;
     expect(text(yml)).toContain("sandbox.yml");
     expect(yml.querySelector("nsb-icon-button.rm")).toBeNull();
@@ -610,7 +606,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("removing_then_apply_asks_to_restart_a_running_sandbox", async () => {
     const calls = stub({ view: view({ picks: { picked: ["c"], excluded: [] } }), running: true });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     await remove(el, "c");
     button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
     await settle(el);
@@ -627,7 +623,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("removing_from_a_stopped_sandbox_applies_without_restart_prompt", async () => {
     const calls = stub({ view: view({ picks: { picked: ["c"], excluded: [] } }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     await remove(el, "a");
     button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
     await settle(el);
@@ -639,10 +635,10 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("remove_moves_focus_to_the_next_row_then_the_previous_then_add", async () => {
     stub({ view: view({ picks: { picked: ["c"], excluded: [] } }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     const focused = () => {
       const a = picker(el).shadowRoot!.activeElement as HTMLElement | null;
-      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("add") ? "add" : null;
+      return a?.classList.contains("rm") ? (a.closest(".it") as HTMLElement).dataset.id : a?.classList.contains("choose") ? "choose" : null;
     };
     // a, b, c: removing a moves to b; removing c (the last) to b; removing b to Add.
     await remove(el, "a", true);
@@ -650,12 +646,12 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
     await remove(el, "c", true);
     expect(focused()).toBe("b");
     await remove(el, "b", true);
-    expect(focused()).toBe("add");
+    expect(focused()).toBe("choose");
   });
 
   it("a_skill_named_like_its_own_file_is_not_counted_or_marked_in_this_sandbox", async () => {
     stub({ view: view({ readonly_files: ["code-review"] }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     // code-review (a default) is listed with its warning but not counted: b + the file.
     expect(rows(el)).toEqual(["a", "b"]);
     expect(q(picker(el), ".it[data-id=a] nsb-tooltip.row-warn")).not.toBeNull();
@@ -667,7 +663,7 @@ describe("the sandbox panel's Skills section (variant panel)", () => {
 
   it("an_agent_without_skill_files_turns_remove_off", async () => {
     stub({ view: view({ supported: false }) });
-    const el = await mount("claude-a3f9c1", "panel");
+    const el = await mount();
     expect(text(picker(el))).toContain("This agent can't use skills yet");
     expect(removeBtn(el, "a")!.disabled).toBe(true);
     expect(q(picker(el), ".empty")).toBeNull();

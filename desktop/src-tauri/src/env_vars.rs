@@ -64,7 +64,7 @@ pub const NOT_CREATED_IN_APP: &str =
 /// A change to a sandbox whose version 1 file still holds its own variables
 /// (`vars`) while the one-time move ([`crate::entry_migrate`]) has not run:
 /// writing the file would lose them.
-pub const NOT_MOVED_YET: &str = "Your variables haven't been moved to the new Secrets and Environment pages yet. Restart the app to move them.";
+pub const NOT_MOVED_YET: &str = "Your variables haven't been moved to the new Secrets and Variables pages yet. Restart the app to move them.";
 
 /// What the panel, the drawer and `/env` say for a sandbox the app did not
 /// create.
@@ -409,6 +409,15 @@ pub fn read_env_file(path: &Path) -> Result<ParsedEnv, ApiError> {
     read_with(path, ENV_FILE_MAX, true)
 }
 
+/// Each variable of a `.env` file with its value, once every line of it reads.
+pub fn file_vars(path: &Path) -> Result<Vec<(String, String)>, ApiError> {
+    let parsed = read_dotenv(path)?;
+    match unreadable_lines(path, &parsed) {
+        Some(why) => Err(ApiError::new(ApiErrorCode::Conflict, why)),
+        None => Ok(parsed.vars.into_iter().map(|(_, n, v)| (n, v)).collect()),
+    }
+}
+
 /// `parsed`'s lines that are not valid assignments, as one plain sentence
 /// (line numbers and reasons, never values); `None` when every line reads.
 /// A name set again is not an error (the later line wins).
@@ -602,6 +611,10 @@ pub struct PickRow {
     pub value: Option<String>,
     /// A default for all sandboxes.
     pub default: bool,
+    /// The projects whose new sandboxes get it ([`crate::project_gets`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub projects: Vec<String>,
     /// The sandbox uses it ([`crate::entry_store::effective`]).
     pub ticked: bool,
     /// A Secret entry whose value the secret store does not have.
@@ -1451,6 +1464,7 @@ impl SandboxEnvStore {
                 StoreKind::Secret => None,
             },
             default: e.default,
+            projects: e.projects.clone(),
             ticked: used.iter().any(|u| u.id == e.id),
             missing: kind == StoreKind::Secret
                 && present

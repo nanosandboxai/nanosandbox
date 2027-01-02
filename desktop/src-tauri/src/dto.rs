@@ -272,22 +272,6 @@ pub enum SandboxAction {
     Remove,
 }
 
-/// One sandbox `sandboxes_prune_stopped` could not remove.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct PruneFailure {
-    pub name: String,
-    pub error: ApiError,
-}
-
-/// Outcome of `sandboxes_prune_stopped`: every candidate is attempted.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct PruneReport {
-    pub removed: Vec<String>,
-    pub failed: Vec<PruneFailure>,
-}
-
 /// Host resources from `nanosb_host::capacity` (every field best-effort).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]

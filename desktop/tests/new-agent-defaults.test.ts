@@ -65,6 +65,9 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     agent_check: () => (hang ? new Promise(() => {}) : check),
     project_repository_look: () => ({ access: "public", branches: ["main"], base: "main", problem: null }),
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
+    skills_list: () => [],
+    mcp_list: () => [],
+    artifacts_list: () => [],
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
       created.own = args.own;
@@ -302,15 +305,21 @@ describe("what it gets", () => {
       const gets = () => el.shadowRoot?.querySelector("nsb-launch-library")?.shadowRoot?.querySelector<NsbGets>("nsb-gets");
       const group = () => gets()?.groups.find((g) => g.kind === "variables");
       await vi.waitFor(() => expect(group()?.entries.length).toBe(4));
-      // Defaults are chosen; nothing is picked yet.
-      expect(el.req.picks).toEqual({ picked: [], excluded: [] });
-      expect(group()?.entries.filter((e) => e.on).map((e) => e.id)).toEqual(["s1", "e1"]);
-      // Pick work-openai and leave NODE_ENV out.
+      // Nothing is chosen yet, and the defaults stand first.
+      expect(group()?.entries.map((e) => [e.id, e.on])).toEqual([["s1", false], ["e1", false], ["s2", false], ["e2", false]]);
       gets()?.dispatchEvent(new CustomEvent("nsb-gets", { detail: { do: "use", kind: "variables", ids: ["s1", "s2"] } }));
-      expect(el.req.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
+      await vi.waitFor(() => expect(group()?.entries.filter((e) => e.on).map((e) => e.id)).toEqual(["s1", "s2"]));
+      await vi.waitFor(() => expect(el.checking).toBe(false));
+      // A new default that the form didn't show doesn't go along unseen.
+      stores.env.push(entry("e3", "LATE", "LATE", "1", true));
+      await el.submit();
+      expect(created.req).toBeNull();
+      expect(el.error).toContain("something new for this launch: LATE");
+      await vi.waitFor(() => expect(group()?.entries.length).toBe(5));
       await vi.waitFor(() => expect(el.checking).toBe(false));
       await el.submit();
-      expect(created.req?.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
+      // What isn't ticked is left out, also where sandboxes get it by default.
+      expect(created.req?.picks).toEqual({ picked: ["s1", "s2"], excluded: ["e1", "e3"] });
       // Ids only: no `env` list and no value crosses to Rust.
       expect(created.req).not.toHaveProperty("env");
       expect(JSON.stringify(created.req)).not.toContain("development");
@@ -389,7 +398,11 @@ describe("checks before create", () => {
     await vi.waitFor(() => expect(el.fieldErrors()).toContain("Branch: Branch feat/y is used by sandbox claude-1"));
     await el.updateComplete;
     expect(field<NsbTextField>(el, "nsb-text-field#branch")?.error).toBe("Branch feat/y is used by sandbox claude-1");
-    expect(create(el)?.disabled).toBe(true);
+    // Launch says it, and launches nothing.
+    expect(el.shadowRoot?.querySelector("footer small.err")).toBeNull();
+    create(el)?.click();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector("footer small.err")?.textContent).toBe("Branch: Branch feat/y is used by sandbox claude-1"));
+    expect(el.busy).toBe(false);
     check = { errors: [], notes: [{ field: "branch", message: "Exists — the sandbox will use feat/x-2" }] };
     const ok = await mount(defaults(), { project: "/code/app", branch: "feat/x" });
     await vi.waitFor(() => expect(field<NsbTextField>(ok, "nsb-text-field#branch")?.help).toBe("Exists — the sandbox will use feat/x-2"));
@@ -485,7 +498,8 @@ describe("sheet behaviour (phase 1)", () => {
     await vi.waitFor(() => expect(el.fieldErrors()).toContain("Name: A sandbox named review already exists"));
     await el.updateComplete;
     expect(q<NsbTextField>(el, "nsb-text-field#name")?.error).toBe("A sandbox named review already exists");
-    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    q<HTMLButtonElement>(el, "footer .btn.primary")?.click();
+    await vi.waitFor(() => expect(q(el, "footer small.err")?.textContent).toBe("Name: A sandbox named review already exists"));
     // Blank again: automatic, nothing to check.
     check = { errors: [], notes: [] };
     await type(el, "nsb-text-field#name", "");
@@ -508,7 +522,7 @@ describe("sheet behaviour (phase 1)", () => {
     expect(el.req.timeout_secs).toBe(9000);
     await type(el, ".time .hours", "");
     await type(el, ".time .minutes", "");
-    expect(el.fieldErrors()).toContain("Lands after: Type hours, minutes, or both");
+    expect(el.fieldErrors()).toContain("Ends after: Type hours, minutes, or both");
     await pick("never");
     expect([el.req.timeout_secs, el.fieldErrors()]).toEqual([null, []]);
     // A saved default that is none of the times shows as an own one.
@@ -636,7 +650,7 @@ describe("layout in titled groups (phase 3)", () => {
     expect(titles).toEqual(["What it gets", "Only for this sandbox"]);
     // The fields, in the web app's order.
     const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
-    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+    expect(labels).toEqual(["Project", "Name", "Works with", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Ends after"]);
     const boxes = q(el, "nsb-launch-library")?.shadowRoot?.querySelector("nsb-gets")?.shadowRoot?.querySelectorAll("section > header b") ?? [];
     expect([...boxes].map((b) => b.textContent)).toEqual(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
     expect(q(el, "section.grp.gets")?.getAttribute("aria-labelledby")).toBe("sec-gets");
@@ -646,7 +660,7 @@ describe("layout in titled groups (phase 3)", () => {
   it("resources_are_a_size_and_a_timeout_without_numbers", async () => {
     const el = await mount(defaults());
     const res = q(el, "section.grp.resources")!;
-    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Lands after"]);
+    expect([...res.querySelectorAll(".form > label")].map((l) => l.textContent?.trim())).toEqual(["Size", "Ends after"]);
     expect(q<NsbSegmented>(el, "#size")?.value).toBe("Small");
     expect(q(el, ".help.size")?.textContent).toBe("Quick fixes and scripts.");
     expect(res.textContent).not.toMatch(/vCPU|GB/);

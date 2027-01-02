@@ -23,7 +23,7 @@ test("slash_k_lists_kill", async ({ page }) => {
 test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
   await openScreen(page, "ws");
   // The shell is mounted (fonts load first).
-  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Launch agent", exact: true })).toBeVisible();
   await pressAction(page, "palette");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("textbox").fill("sandb");
@@ -34,7 +34,7 @@ test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
 
 test("add_with_a_name_in_use_is_refused_and_says_so", async ({ page }) => {
   await openScreen(page, "ws");
-  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Launch agent", exact: true })).toBeVisible();
   await pressAction(page, "palette");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const field = palette.getByRole("textbox");

@@ -1,4 +1,4 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -11,9 +11,11 @@ import type { EarlierWork } from "../ipc/bindings/EarlierWork";
 import type { FileTarget } from "./nsb-editor-view";
 import type { OpenFileDetail } from "./nsb-ws-drawer";
 import { barIcon, kitIcon } from "./icons";
+import { changesStyles } from "./changes.styles";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { counts, statusName } from "../changed-files";
 import { shortPath } from "../path-parts";
+import { failedNote } from "./panel-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -34,6 +36,9 @@ export function countsLine(s: BranchSummary): string {
   return parts.join(" · ");
 }
 
+/** How often the files are read again while they show, next to what the app reports. */
+export const FILES_EVERY_MS = 30_000;
+
 /** "just now", "5 min ago", "3 hours ago", "2 days ago", "last week", "4 weeks ago". */
 export function ago(ms: number, now: number): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -52,18 +57,20 @@ export function ago(ms: number, now: number): string {
  * The sandbox panel's Changes screen (sketch 3i): everything on a Git repo
  * pane's branch against the commit it started from (`pane_branch_changes`:
  * commits and uncommitted work together, new files counted). Head: back
- * (`nsb-back`, also Esc), Changes, Refresh, Create PR (`nsb-create-pr`).
+ * (`nsb-back`, also Esc), Changes, Create PR (`nsb-create-pr`).
  * Files: a click opens the file in the editor drawer beside the panel (`nsb-open-file`, sketch
  * 3s / 3t), a second closes it; Open in editor and More (Copy path, Show in
  * Finder). `repo`: which repository of the project. Earlier work: the project's branches kept from killed sandboxes
  * (`refs/nanosb/*`); a click lists that branch's files the same way
- * (read-only), with a way back. Follows the clone live (`app://pane-files`).
+ * (read-only), with a way back. Follows the clone live (`app://pane-files`),
+ * and looks again now and then while `active`, for a host that reports no changes.
  */
 export class NsbBranchChanges extends LitElement {
   static properties = {
     paneId: { type: Number },
     repo: {},
     openFile: { attribute: false },
+    active: { type: Boolean },
     data: { state: true },
     error: { state: true },
     viewing: { state: true },
@@ -74,12 +81,15 @@ export class NsbBranchChanges extends LitElement {
   repo = "";
   /** The file the editor drawer shows: its row is marked. */
   openFile: FileTarget | null = null;
+  /** It is on screen. */
+  active = true;
   data: BranchChanges | null = null;
   error: string | null = null;
   /** The earlier branch whose files show, or null for the pane's own. */
   viewing: EarlierWork | null = null;
   earlierFiles: ChangedFile[] | null = null;
   private gen = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
   private unlisten: UnlistenFn | null = null;
   private readonly onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("nsb-dialog[open], nsb-sheet[open]")) this.back();
@@ -87,140 +97,7 @@ export class NsbBranchChanges extends LitElement {
 
   static styles = [
     wsDrawerStyles,
-    css`
-      :host {
-        border-left: 0;
-        flex: 1;
-      }
-      .head {
-        flex: none;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 8px 10px 8px 6px;
-        border-bottom: 1px solid var(--border-subtle);
-      }
-      .head h3 {
-        margin: 0;
-        font-size: var(--fs-md);
-        font-weight: 600;
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .sum {
-        flex: none;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 10px 12px 4px;
-        font-size: var(--fs-sm);
-        color: var(--text-muted);
-      }
-      .sum .l {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
-        min-width: 0;
-      }
-      .sum .add,
-      .row .add {
-        color: var(--ok);
-      }
-      .sum .del,
-      .row .del {
-        color: var(--err);
-      }
-      .sum .tot {
-        font: var(--fs-xs) var(--mono);
-      }
-      .body {
-        flex: 1;
-        min-height: 0;
-        overflow: auto;
-        padding: 6px 12px 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      /* A file's row (sketch 3i); moved here from ws-drawer.styles.ts with the panel's file list. */
-      button.file {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        margin: 0;
-        padding: 6px;
-        border: 0;
-        border-top: 1px solid var(--border-subtle);
-        border-radius: 0;
-        background: transparent;
-        color: var(--text-subtle);
-        font: var(--fs-sm) var(--sans);
-        text-align: left;
-        cursor: pointer;
-        min-width: 0;
-      }
-      button.file:first-child {
-        border-top: 0;
-      }
-      button.file:hover {
-        background: rgba(var(--accent-rgb), 0.05);
-      }
-      button.file.on {
-        background: rgba(var(--accent-rgb), 0.1);
-        border-radius: var(--radius-sm);
-        border-top-color: transparent;
-        color: var(--text);
-      }
-      button.file.on + button.file {
-        border-top-color: transparent;
-      }
-      button.file:focus-visible {
-        outline: 1px solid var(--border-focus);
-        outline-offset: -1px;
-        border-radius: var(--radius-sm);
-      }
-      .row {
-        display: flex;
-        align-items: center;
-        min-width: 0;
-        border-top: 1px solid var(--border-subtle);
-      }
-      .row:first-child {
-        border-top: 0;
-      }
-      .row button.file {
-        border-top: 0;
-        flex: 1;
-      }
-      .row .ra {
-        display: none;
-        flex: none;
-        align-items: center;
-      }
-      .row:hover .ra,
-      .row:focus-within .ra,
-      .row.on .ra {
-        display: inline-flex;
-      }
-      .when {
-        flex: none;
-        font-size: var(--fs-xs);
-        color: var(--text-muted);
-        white-space: nowrap;
-      }
-      .viewing {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: var(--fs-sm);
-        color: var(--text-muted);
-      }
-    `
+    changesStyles
   ];
 
   private following = false;
@@ -229,6 +106,9 @@ export class NsbBranchChanges extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey);
+    this.timer = setInterval(() => {
+      if (this.active && this.viewing === null && document.visibilityState !== "hidden") void this.follow();
+    }, FILES_EVERY_MS);
     void onPaneFiles((id) => {
       if (id === this.paneId && this.viewing === null) void this.follow();
     })
@@ -242,6 +122,8 @@ export class NsbBranchChanges extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey);
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
     this.unlisten?.();
     this.unlisten = null;
   }
@@ -404,7 +286,6 @@ export class NsbBranchChanges extends LitElement {
           >${barIcon("back")}</nsb-icon-button
         >
         <h3>${v ? v.name : "Changes"}</h3>
-        <nsb-icon-button label="Refresh changes" title="Refresh changes" @click=${() => void (v ? this.openEarlier(v) : this.load(false))}>${barIcon("refresh")}</nsb-icon-button>
         ${v
           ? nothing
           : html`<nsb-button size="sm" variant="filled" ?disabled=${!d} @click=${() => this.dispatchEvent(new CustomEvent("nsb-create-pr", { bubbles: true, composed: true }))}
@@ -412,7 +293,7 @@ export class NsbBranchChanges extends LitElement {
             >`}
       </div>
       ${this.error
-        ? html`<div class="body"><p class="note" role="alert">${this.error}</p></div>`
+        ? html`<div class="body">${failedNote(this.error, () => void this.load(false))}</div>`
         : !d
           ? html`<div class="body"><p class="note" role="status">Reading the branch…</p></div>`
           : v

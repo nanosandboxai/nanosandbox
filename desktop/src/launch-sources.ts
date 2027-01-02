@@ -1,11 +1,10 @@
 // What a new sandbox starts with: folders or Git repositories, ticked from the ones of
 // its project, or added only for it. Pure (no DOM, no IPC); the rules are `sources.rs`'s.
 import type { NewAgentReq } from "./ipc/bindings/NewAgentReq";
-import type { ProjectEntry } from "./ipc/bindings/ProjectEntry";
 import type { ProjectFolder } from "./ipc/bindings/ProjectFolder";
 import type { ProjectRepository } from "./ipc/bindings/ProjectRepository";
 import type { Sources } from "./ipc/bindings/Sources";
-import { folderName, isHere, projectAt, repositoryName } from "./projects";
+import { folderName, idHere, isHere, projectAt, repositoryName, type Project } from "./projects";
 
 export type SourceKind = "folders" | "repositories";
 
@@ -43,22 +42,27 @@ export function repositorySource(r: Pick<ProjectRepository, "address" | "copy">,
 
 /**
  * What the form starts with in `project`: what its last sandbox had (`last`), else the one
- * folder or repository it has. What was added only for this sandbox stays (`before`).
+ * folder or repository it has. One in a place starts with all its repositories. What was added only for this sandbox stays (`before`).
  */
-export function choiceOf(project: ProjectEntry | undefined, last: Sources | null = null, before: Choice = NO_CHOICE): Choice {
+export function choiceOf(project: Project | undefined, last: Sources | null = null, before: Choice = NO_CHOICE): Choice {
   const own = (list: readonly Source[]) => list.filter((s) => s.own);
   if (!project) return { ...before, project: null, folders: own(before.folders), repositories: own(before.repositories) };
+  const added = (its: Source[], mine: readonly Source[]) => [...its, ...mine.filter((s) => !its.some((i) => i.value === s.value))];
+  if (project.away) {
+    // (A folder of this computer is nowhere else.)
+    const its = project.repositories.map((r) => repositorySource(r, !last || last.repositories.some((x) => x.address === r.address)));
+    return { project: project.id, kind: "repositories", folders: own(before.folders), repositories: added(its, own(before.repositories)) };
+  }
   const { folders, repositories } = project;
   const lastFolders = folders.filter((f) => last?.folders.includes(f.path));
   const lastRepositories = repositories.filter((r) => last?.repositories.some((x) => x.address === r.address));
   const started = (all: readonly unknown[], used: readonly unknown[], one: unknown) => (used.length > 0 ? used.includes(one) : all.length === 1);
   const kind: SourceKind = lastRepositories.length > 0 ? "repositories" : lastFolders.length > 0 ? "folders" : folders.length === 0 && repositories.length > 0 ? "repositories" : "folders";
-  const joined = (its: Source[], added: readonly Source[]) => [...its, ...added.filter((s) => !its.some((i) => i.value === s.value))];
   return {
     project: project.id,
     kind,
-    folders: joined(folders.map((f) => folderSource(f, started(folders, lastFolders, f))), own(before.folders)),
-    repositories: joined(repositories.map((r) => repositorySource(r, started(repositories, lastRepositories, r))), own(before.repositories))
+    folders: added(folders.map((f) => folderSource(f, started(folders, lastFolders, f))), own(before.folders)),
+    repositories: added(repositories.map((r) => repositorySource(r, started(repositories, lastRepositories, r))), own(before.repositories))
   };
 }
 
@@ -96,7 +100,8 @@ export function requestOf(choice: Choice, starts: Starts = {}): Pick<NewAgentReq
     project: one,
     project_mode: git ? "git" : "folder",
     sources: {
-      project: choice.project,
+      // (The core knows only those of this computer.)
+      project: idHere(choice.project),
       folders: git ? [] : chosen.map((s) => s.value),
       repositories: git ? chosen.map((s) => ({ address: s.value, branch: starts[s.value] ?? null })) : []
     }
@@ -120,7 +125,7 @@ export function helpOf(kind: SourceKind): string {
  * What a form opened with `initial` starts with: its `sources` as they were, else its
  * `project`: one of `projects`, or a folder in none. A `branch` means a copy of its repository.
  */
-export function choiceFrom(initial: Partial<NewAgentReq>, projects: readonly ProjectEntry[]): Choice {
+export function choiceFrom(initial: Partial<NewAgentReq>, projects: readonly Project[]): Choice {
   const { sources, project } = initial;
   if (sources) {
     const base = choiceOf(projectAt(sources.project, projects), sources);
@@ -132,6 +137,8 @@ export function choiceFrom(initial: Partial<NewAgentReq>, projects: readonly Pro
   }
   const known = projectAt(project, projects);
   const git = initial.project_mode === "git" || !!initial.branch;
+  // One of a place that isn't read yet is no folder.
+  if (!known && project && idHere(project) === null) return NO_CHOICE;
   if (!project || (known && !git)) return choiceOf(known);
   const base: Choice = { ...choiceOf(known), kind: git ? "repositories" : "folders" };
   // An id that is no path says only the project.

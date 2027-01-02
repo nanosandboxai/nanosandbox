@@ -4,7 +4,7 @@ import { ARTIFACTS_SOURCE, effectiveArtifacts, noArtifacts, startsWith, tickArti
 import { ARTIFACTS_CHANGED_EVENT } from "../artifacts-sync";
 import { listNames } from "../bulk";
 import { fileSize } from "../drawer";
-import { NO_PICKS, effectiveIds, pickRow, tick } from "../entry-picks";
+import { NO_PICKS, effectiveIds, pickRow, rowsFromStores, tick } from "../entry-picks";
 import { errorText, notifyError } from "../errors";
 import { type GetsEntry, type GetsEvent, type GetsGroup, usePicks } from "../gets";
 import { artifactsCheck, artifactsList } from "../ipc/artifacts";
@@ -15,7 +15,10 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { PickRow } from "../ipc/bindings/PickRow";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
-import { storeImportApply, storeImportPreview } from "../ipc/env";
+import { storeImportApply, storeImportPreview, storeList } from "../ipc/env";
+import { mcpList } from "../ipc/mcp";
+import { skillsList } from "../ipc/skills";
+import { GIVEN_ALL, GIVEN_PROJECT, nearestFirst, newInLibrary, onlyPicked, onlyPickedFiles, unseen, unticked, untickedFiles } from "../launch-picks";
 import { NO_MCP_TEXT, agentHasMcp } from "../mcp";
 import { authStatus, cancelSignIn, followMcpAuth, onAuthChanged, proxyIsDown, retryAuth, signIn, signInOrigin } from "../mcp-auth";
 import { type RowAction, checkFailure, ensureChecked, isChecking, onCheckChanged, rowAction } from "../mcp-check";
@@ -141,7 +144,7 @@ export class NsbLaunchLibrary extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     // The servers it gets are checked when they are first seen here; nothing waits for that.
     if (agentHasMcp(this.agent) && (changed.has("servers") || changed.has("picked") || changed.has("agent"))) {
-      const used = effectiveMcpIds([...this.servers], this.picked.mcp);
+      const used = effectiveMcpIds(unticked(this.servers), this.picked.mcp);
       const chosen = this.servers.filter((s) => used.has(s.id));
       queueMicrotask(() => ensureChecked(chosen));
     }
@@ -178,6 +181,35 @@ export class NsbLaunchLibrary extends LitElement {
     return bad.length === 0 ? "" : `Leave out ${listNames(bad)} under Artifacts: ${bad.length === 1 ? "it" : "they"} can't be put into a sandbox.`;
   }
 
+  /**
+   * What the launch sends: what is ticked, and every other default left out. It reads the stores
+   * once more, and fails when something would go along that the form did not show.
+   */
+  async settled(): Promise<LibraryPicks> {
+    const [skills, servers, secrets, env, files] = await Promise.all([skillsList(), mcpList(), storeList("secret"), storeList("env"), artifactsList()]);
+    const rows = rowsFromStores(secrets.entries, env.entries, NO_PICKS);
+    const artifacts = files.map((r) => r.entry);
+    const { picked } = this;
+    const byDefault = (e: { default: boolean }) => e.default;
+    const more = [
+      ...(skillsSupported(this.agent) ? unseen(this.skills, skills, byDefault) : []),
+      ...(agentHasMcp(this.agent) ? unseen(this.servers, servers, byDefault) : []),
+      ...unseen(this.rows, rows, byDefault),
+      ...unseen(this.artifacts, artifacts, (a) => startsWith(a.given, this.project))
+    ];
+    if (more.length > 0) {
+      (["skills", "mcp", "variables"] as const).forEach((store) => this.stale(store));
+      this.artifacts = artifacts;
+      throw new Error(newInLibrary(more.map((e) => e.name)));
+    }
+    return {
+      skills: onlyPicked(skills, picked.skills),
+      mcp: onlyPicked(servers, picked.mcp),
+      picks: onlyPicked(rows, picked.picks),
+      artifacts: onlyPickedFiles(artifacts, picked.artifacts, this.project)
+    };
+  }
+
   private pick(part: Partial<LibraryPicks>): void {
     this.picked = { ...this.picked, ...part };
     this.dispatchEvent(new CustomEvent<Partial<LibraryPicks>>("nsb-library-pick", { detail: part }));
@@ -196,50 +228,51 @@ export class NsbLaunchLibrary extends LitElement {
   private groups(): GetsGroup[] {
     const { picked } = this;
     const all = { choose: true, new: true, import: true, edit: true };
-    const given = (is: boolean) => (is ? { given: "given to all sandboxes" } : {});
-    const skills = effectiveSkillIds(this.skills, picked.skills);
-    const servers = effectiveMcpIds([...this.servers], picked.mcp);
-    const rows = effectiveIds(this.rows, picked.picks);
-    const files = effectiveArtifacts(this.artifacts, picked.artifacts, this.project);
+    const mine = (projects: readonly string[] | undefined) => this.project !== null && (projects ?? []).includes(this.project);
+    const given = (e: { default: boolean; projects?: readonly string[] | null }) => (e.default ? { given: GIVEN_ALL } : mine(e.projects ?? []) ? { given: GIVEN_PROJECT } : {});
+    const skills = effectiveSkillIds(unticked(this.skills), picked.skills);
+    const servers = effectiveMcpIds(unticked(this.servers), picked.mcp);
+    const rows = effectiveIds(unticked(this.rows), picked.picks);
+    const files = effectiveArtifacts(untickedFiles(this.artifacts), picked.artifacts, this.project);
     return [
       {
         kind: "skills",
         can: all,
         ...(skillsSupported(this.agent) ? {} : { off: UNSUPPORTED_AGENT }),
-        entries: this.skills.map((s) => ({ id: s.id, name: s.name, about: s.description, on: skills.has(s.id), ...given(s.default) }))
+        entries: nearestFirst(this.skills.map((s) => ({ id: s.id, name: s.name, about: s.description, on: skills.has(s.id), ...given(s) })))
       },
       {
         kind: "mcp",
         can: all,
         ...(agentHasMcp(this.agent) ? {} : { off: NO_MCP_TEXT }),
-        entries: this.servers.map((s) => ({ id: s.id, name: s.name, about: s.description, on: servers.has(s.id), ...given(s.default), ...(servers.has(s.id) ? { needs: needsOf(this.actionOf(s)) } : {}) }))
+        entries: nearestFirst(this.servers.map((s) => ({ id: s.id, name: s.name, about: s.description, on: servers.has(s.id), ...given(s), ...(servers.has(s.id) ? { needs: needsOf(this.actionOf(s)) } : {}) })))
       },
       {
         kind: "variables",
         can: all,
-        entries: this.rows.map((r) => ({
+        entries: nearestFirst(this.rows.map((r) => ({
           id: r.id,
           name: r.name,
           about: r.variable,
           secret: r.kind === "secret",
           slot: r.variable,
           on: rows.has(r.id),
-          ...given(r.default),
+          ...given(r),
           ...(r.missing ? { problem: "It has no value any more. Edit it to set one." } : {})
-        }))
+        })))
       },
       {
         kind: "artifacts",
         can: { choose: true, upload: true, edit: true },
         note: this.alone ? "They are put into ~/.uploads. The agent starts at once, so it may begin before they are there." : "They are in ~/.uploads before the agent starts.",
         entries: [
-          ...this.artifacts.map((a) => ({
+          ...nearestFirst(this.artifacts.map((a) => ({
             id: a.id,
             name: a.name,
             about: fileSize(a.size),
             on: files.has(a.id),
-            ...(startsWith(a.given, this.project) ? { given: a.given.to === "all" ? "given to all sandboxes" : "given to this project" } : {})
-          })),
+            ...(startsWith(a.given, this.project) ? { given: a.given.to === "all" ? GIVEN_ALL : GIVEN_PROJECT } : {})
+          }))),
           ...picked.artifacts.files.flatMap((path) => {
             const f = this.own.get(path);
             return f ? [{ id: path, name: f.name, about: path, on: true, own: true, ...(f.problem === null ? {} : { problem: f.problem }) }] : [];
@@ -290,16 +323,16 @@ export class NsbLaunchLibrary extends LitElement {
     );
     switch (kind) {
       case "skills":
-        return this.pick({ skills: usePicks(before, ids, picked.skills, (p, id, on) => tickSkill(this.skills, p, id, on)) });
+        return this.pick({ skills: usePicks(before, ids, picked.skills, (p, id, on) => tickSkill(unticked(this.skills), p, id, on)) });
       case "mcp":
         for (const id of before) if (!ids.includes(id)) this.stopSignIn(id);
-        return this.pick({ mcp: usePicks(before, ids, picked.mcp, (p, id, on) => tickMcp([...this.servers], p, id, on)) });
+        return this.pick({ mcp: usePicks(before, ids, picked.mcp, (p, id, on) => tickMcp(unticked(this.servers), p, id, on)) });
       case "variables":
-        return this.pick({ picks: usePicks(before, ids, picked.picks, (p, id, on) => tick(this.rows, p, id, on)) });
+        return this.pick({ picks: usePicks(before, ids, picked.picks, (p, id, on) => tick(unticked(this.rows), p, id, on)) });
       case "artifacts":
         return this.pick({
           artifacts: usePicks(before, ids, picked.artifacts, (p, id, on) => {
-            const entry = this.artifacts.find((a) => a.id === id);
+            const entry = untickedFiles(this.artifacts).find((a) => a.id === id);
             return entry ? tickArtifact(p, entry, this.project, on) : p;
           })
         });
@@ -361,21 +394,21 @@ export class NsbLaunchLibrary extends LitElement {
     const fresh = entries.filter((e) => !this.skills.some((s) => s.id === e.id));
     const all = [...this.skills, ...fresh];
     this.skills = all;
-    this.pick({ skills: entries.reduce((p, e) => tickSkill(all, p, e.id, true), this.picked.skills) });
+    this.pick({ skills: entries.reduce((p, e) => tickSkill(unticked(all), p, e.id, true), this.picked.skills) });
     this.stale("skills");
   }
 
   private gotServers(entries: readonly McpEntry[]): void {
     const all = [...this.servers.map((s) => entries.find((e) => e.id === s.id) ?? s), ...entries.filter((e) => !this.servers.some((s) => s.id === e.id))];
     this.servers = all;
-    this.pick({ mcp: entries.reduce((p, e) => tickMcp(all, p, e.id, true), this.picked.mcp) });
+    this.pick({ mcp: entries.reduce((p, e) => tickMcp(unticked(all), p, e.id, true), this.picked.mcp) });
     this.stale("mcp");
   }
 
   private gotVariables(rows: readonly PickRow[]): void {
     const all = [...this.rows, ...rows];
     this.rows = all;
-    this.pick({ picks: rows.reduce((p, r) => tick(all, p, r.id, true), this.picked.picks) });
+    this.pick({ picks: rows.reduce((p, r) => tick(unticked(all), p, r.id, true), this.picked.picks) });
     this.stale("variables");
   }
 
@@ -402,7 +435,7 @@ export class NsbLaunchLibrary extends LitElement {
     const before = new Set(this.artifacts.map((a) => a.id));
     await this.loadArtifacts();
     const fresh = this.artifacts.filter((a) => !before.has(a.id));
-    if (fresh.length > 0) this.pick({ artifacts: fresh.reduce((p, a) => tickArtifact(p, a, this.project, true), this.picked.artifacts) });
+    if (fresh.length > 0) this.pick({ artifacts: untickedFiles(fresh).reduce((p, a) => tickArtifact(p, a, this.project, true), this.picked.artifacts) });
   }
 
   private async importEnv(): Promise<void> {
@@ -440,7 +473,7 @@ export class NsbLaunchLibrary extends LitElement {
       <nsb-skill-dialog @nsb-skill-saved=${this.onSkillSaved}></nsb-skill-dialog>
       <nsb-skill-add-sheet
         mode="sandbox"
-        .inSandbox=${[...effectiveSkillIds(this.skills, this.picked.skills)]}
+        .inSandbox=${[...effectiveSkillIds(unticked(this.skills), this.picked.skills)]}
         @nsb-skills-added=${(e: CustomEvent<SkillsAddedDetail>) => {
           stop(e);
           this.gotSkills(e.detail.entries);
@@ -449,7 +482,7 @@ export class NsbLaunchLibrary extends LitElement {
       <nsb-mcp-dialog @nsb-mcp-saved=${this.onServerSaved}></nsb-mcp-dialog>
       <nsb-mcp-add-sheet
         mode="sandbox"
-        .inSandbox=${[...effectiveMcpIds([...this.servers], this.picked.mcp)]}
+        .inSandbox=${[...effectiveMcpIds(unticked(this.servers), this.picked.mcp)]}
         @nsb-mcp-added=${(e: CustomEvent<McpAddedDetail>) => {
           stop(e);
           this.gotServers(e.detail.entries);

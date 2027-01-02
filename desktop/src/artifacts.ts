@@ -23,14 +23,14 @@ export function noArtifacts(): ArtifactPicks {
 
 /** The choices of "Given to" (a file's form). */
 export const GIVEN_OPTIONS: { value: Given["to"]; label: string }[] = [
-  { value: "all", label: "All sandboxes" },
+  { value: "all", label: "All projects" },
   { value: "projects", label: "Chosen projects" },
   { value: "picked", label: "Only when picked" }
 ];
 
 /** Who gets a file, for its table cell. */
 export function givenText(g: Given): string {
-  if (g.to === "all") return "All sandboxes";
+  if (g.to === "all") return "All projects";
   if (g.to === "picked") return "Only when picked";
   return listNames(g.paths.map(projectName));
 }

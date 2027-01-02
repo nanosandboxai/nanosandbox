@@ -1,21 +1,15 @@
 // Pure helpers for the Sandboxes drawer (sketch 2c–2c‴): its header's
-// actions and status line, the ••• menu, the tab counts and dots, the
+// actions and status line, the ••• menu, the
 // Overview's usage history, details and recent log lines, and its width.
 import type { LastRun } from "./ipc/bindings/LastRun";
 import type { LogLineDto } from "./ipc/bindings/LogLineDto";
-import type { McpAuthStatus } from "./ipc/bindings/McpAuthStatus";
 import type { MetricsEvent } from "./ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "./ipc/bindings/SandboxAction";
 import type { SandboxDetails } from "./ipc/bindings/SandboxDetails";
-import type { SandboxMcpView } from "./ipc/bindings/SandboxMcpView";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
-import type { SandboxSkillsView } from "./ipc/bindings/SandboxSkillsView";
-import { count } from "./bulk";
 import { logTime } from "./drawer";
-import { needsAction } from "./mcp-check";
 import { blocked, busyReason, exitCode, snapshotted } from "./sandboxes";
 import { CUSTOM, sizeName } from "./sizes";
-import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
 
@@ -253,51 +247,6 @@ export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate
     { separator: true },
     { value: "remove", label: "Delete", icon: "trash", danger: true }
   ];
-}
-
-// ── tabs ─────────────────────────────────────────────────────────────────
-
-/** A tab's count, dot and whether it is hidden (its agent can't use it). */
-export interface TabStatus {
-  count?: number;
-  dot: boolean;
-  dotLabel: string;
-  hidden: boolean;
-}
-
-const NONE: TabStatus = { dot: false, dotLabel: "", hidden: false };
-
-/** The Skills tab: the sandbox's skills, a dot for changes not applied; hidden for an agent with no skills. */
-export function skillsTab(view: SandboxSkillsView | null): TabStatus {
-  if (!view) return NONE;
-  if (!view.supported) return { ...NONE, hidden: true };
-  const n = view.pending_changes;
-  return { count: view.effective.length + view.readonly_files.length, dot: n > 0, dotLabel: n > 0 ? unappliedText(n) : "", hidden: false };
-}
-
-/**
- * The MCP tab: the sandbox's servers, a dot when one needs Connect or a
- * token ("1 server needs Connect") or changes are not applied; hidden for
- * an agent with no MCP (Aider, the oh-my agents).
- */
-export function mcpTab(view: SandboxMcpView | null, status: (id: string) => McpAuthStatus | undefined, proxyDown = false): TabStatus {
-  if (!view) return NONE;
-  if (!view.supported) return { ...NONE, hidden: true };
-  let connect = 0;
-  let token = 0;
-  for (const e of view.effective) {
-    if (view.skipped_ids.includes(e.id)) continue;
-    const need = needsAction(e, status(e.id), proxyDown);
-    if (need === "connect") connect++;
-    else if (need === "token") token++;
-  }
-  const server = (n: number, what: string) => `${count(n, ["server", "servers"])} ${n === 1 ? "needs" : "need"} ${what}`;
-  const parts = [
-    ...(connect > 0 ? [server(connect, "Connect")] : []),
-    ...(token > 0 ? [server(token, "a token")] : []),
-    ...(view.pending_changes > 0 ? [unappliedText(view.pending_changes)] : [])
-  ];
-  return { count: view.effective.length + view.yml.length, dot: parts.length > 0, dotLabel: parts.join(", "), hidden: false };
 }
 
 // ── Overview ─────────────────────────────────────────────────────────────

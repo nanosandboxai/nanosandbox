@@ -1,12 +1,13 @@
 import { css } from "lit";
 import { boxSizing, buttonStyles } from "../styles/shared";
-import { barIconStyles } from "./icons";
+import { barIconStyles, whereIconStyles } from "./icons";
 
 /** The New sandbox sheet's styles (sketch screen 3 `#new`). */
 export const newAgentStyles = css`
   ${boxSizing}
   ${buttonStyles}
   ${barIconStyles}
+  ${whereIconStyles}
   /*
    * At most the scrim's height (less a margin): the fields scroll inside, the
    * header, errors and buttons stay in view. Never shorter than
@@ -146,6 +147,12 @@ export const newAgentStyles = css`
   .form > nsb-launch-volumes {
     margin-top: 14px;
   }
+  .form > .at {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
   .form > .help {
     margin: 0;
     font-size: var(--fs-sm);
@@ -163,13 +170,28 @@ export const newAgentStyles = css`
     color: var(--text-muted);
   }
   /* Own time: hours and minutes beside each other. */
-  .time,
+  .time {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .ev {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
-  .time nsb-text-field,
+  .time nsb-text-field {
+    width: 144px;
+  }
+  .help .more {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .ev nsb-text-field {
     width: 100%;
     min-width: 0;
@@ -191,6 +213,13 @@ export const newAgentStyles = css`
   }
   .file code {
     font-family: var(--mono);
+  }
+  .links {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 24px 0;
   }
   /* What is being done, above the buttons. */
   .doing {

@@ -7,4 +7,8 @@ export type ProjectForm = {
 /**
  * `None`: a new one.
  */
-id: string | null, name: string, folders: Array<string>, repositories: Array<string>, };
+id: string | null, name: string, folders: Array<string>, repositories: Array<string>, 
+/**
+ * See [`ProjectEntry::image`].
+ */
+image: string | null, };

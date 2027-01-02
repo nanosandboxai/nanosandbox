@@ -154,13 +154,13 @@ export class NsbConversations extends LitElement {
     const list = this.list;
     const opening = this.loading && list !== null && list.supported && list.readable && list.sessions.length === 0 && !list.unsaved;
     if (list === null || opening)
-      return html`<div aria-busy="true" aria-label="Loading conversations">
+      return html`<div aria-busy="true" aria-label="Loading sessions">
         ${[60, 45, 52].map((w) => html`<div class="sk"><nsb-skeleton style="width:${w}%"></nsb-skeleton><nsb-skeleton style="width:25%"></nsb-skeleton></div>`)}
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
-    if (!list.readable) return html`<p class="note" role="alert">${list.why ?? "Couldn't read the agent's saved conversations. Try again."}</p>`;
+    if (!list.readable) return html`<p class="note" role="alert">${list.why ?? "Couldn't read the agent's saved sessions. Try again."}</p>`;
     const unsaved = list.unsaved && !this.stopped;
-    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">No saved conversations in this sandbox yet.</p>`;
+    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">No saved sessions in this sandbox yet.</p>`;
     const now = Date.now();
     const current = this.stopped ? null : list.current;
     const saved = (s: AgentSession) => {
@@ -180,9 +180,9 @@ export class NsbConversations extends LitElement {
   }
 
   render() {
-    return html`<nsb-sheet heading="Conversations" sub=${this.stopped ? START_NOTE : SWITCH_NOTE} .open=${this.open} @close=${() => this.close()}>
+    return html`<nsb-sheet heading="Sessions" sub=${this.stopped ? START_NOTE : SWITCH_NOTE} .open=${this.open} @close=${() => this.close()}>
       <span slot="meta" class="meta"
-        ><nsb-button size="sm" @click=${() => this.choose(null)}><span slot="icon">${barIcon("plus")}</span>New conversation</nsb-button></span
+        ><nsb-button size="sm" @click=${() => this.choose(null)}><span slot="icon">${barIcon("plus")}</span>New session</nsb-button></span
       >
       ${this.open ? this.renderBody() : nothing}
     </nsb-sheet>`;

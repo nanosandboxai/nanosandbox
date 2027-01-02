@@ -17,10 +17,10 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { SandboxMcpView } from "../ipc/bindings/SandboxMcpView";
 import "@nanosandbox/ui/button";
-import "@nanosandbox/ui/disclosure";
 import { noPending, type SectionPending } from "../panel-changes";
 import "@nanosandbox/ui/dialog";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles } from "./icons";
+import { panelSection } from "./panel-parts";
 import "./nsb-mcp-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
 
@@ -43,12 +43,11 @@ interface Failure {
 }
 
 /**
- * One sandbox's MCP servers (sketch 3h): the sandbox panel's section below
- * Skills (`variant="panel"`, it replaces the read-only "from sandbox.yml"
- * sheet) and the Sandboxes drawer's MCP tab (`variant="drawer"`), around
+ * One sandbox's MCP servers (sketch 3h): the MCP servers section of the
+ * Workspace's panel and of the Sandboxes drawer's Overview, around
  * the shared picker (`nsb-mcp-picker`). The same flow as
- * `nsb-sandbox-skills` (the panel lists only the sandbox's servers, each
- * with a remove button; the drawer a checklist): ticks and removes are
+ * `nsb-sandbox-skills` (only the sandbox's servers are listed, each
+ * with a remove button): ticks and removes are
  * staged; the bar "N changes not applied"
  * has **Discard** and **Apply** (`sandbox_mcp_apply`: only the MCP section
  * of the agent's own config is changed). Applied to a running sandbox, a
@@ -69,7 +68,6 @@ interface Failure {
 export class NsbSandboxMcp extends LitElement {
   static properties = {
     sandbox: {},
-    variant: {},
     sharedBar: { type: Boolean, attribute: "shared-bar" },
     status: {},
     active: { type: Boolean },
@@ -85,7 +83,6 @@ export class NsbSandboxMcp extends LitElement {
   };
 
   sandbox = "";
-  variant: "panel" | "drawer" = "panel";
   /** The sandbox panel draws one changes bar for Skills and MCP servers: no bar or restart dialog here; it reports `nsb-pending`. */
   sharedBar = false;
   status = "";
@@ -146,26 +143,10 @@ export class NsbSandboxMcp extends LitElement {
         color: var(--text-muted);
         overflow-wrap: anywhere;
       }
-      h4 {
-        margin: 0;
-        font-size: var(--fs-sm);
-        font-weight: 600;
-        color: var(--text-subtle);
-      }
       .cap {
         font-size: var(--fs-micro);
         color: var(--text-muted);
         font-weight: 600;
-      }
-      .head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 26px;
-      }
-      .head .n {
-        font: var(--fs-xs) var(--mono);
-        color: var(--text-muted);
       }
       .ro {
         display: flex;
@@ -373,7 +354,7 @@ export class NsbSandboxMcp extends LitElement {
 
   private renderReadOnly(view: SandboxMcpView) {
     // Each sandbox.yml row carries its own sandbox.yml chip: no extra note.
-    return html`<nsb-mcp-picker .servers=${[]} .yml=${view.yml} variant=${this.variant === "panel" ? "panel" : "form"} disabled></nsb-mcp-picker>`;
+    return html`<nsb-mcp-picker .servers=${[]} .yml=${view.yml} disabled></nsb-mcp-picker>`;
   }
 
   private renderDialogs() {
@@ -412,9 +393,7 @@ export class NsbSandboxMcp extends LitElement {
 
   render() {
     if (this.loadError) {
-      return this.variant === "panel"
-        ? html`<nsb-disclosure quiet heading="MCP servers" persist="panel.mcp">${kitIcon("plug", "icon")}<p class="note">${this.loadError}</p></nsb-disclosure>`
-        : html`<p class="note">${this.loadError}</p>`;
+      return panelSection("mcp", { note: html`<p class="note">${this.loadError}</p>` });
     }
     const view = this.view;
     if (!view) return nothing;
@@ -428,7 +407,6 @@ export class NsbSandboxMcp extends LitElement {
         .skipped=${view.skipped_ids}
         .conflicts=${view.conflict_ids}
         agent=${view.agent ?? ""}
-        variant=${this.variant === "panel" ? "panel" : "form"}
         .note=${view.supported ? "" : NO_MCP_TEXT}
         ?disabled=${!view.supported || this.busy}
         ?pending=${bar.show && view.supported}

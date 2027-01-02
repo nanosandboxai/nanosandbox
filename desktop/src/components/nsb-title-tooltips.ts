@@ -65,6 +65,8 @@ export class NsbTitleTooltips extends NsbTooltip {
   };
   /** The focus after a key: Tab and the arrows show the tooltip of what they reach. */
   private readonly onKey = (e: KeyboardEvent) => {
+    // (Let go after Shift+Tab, it must not hide what that has just shown.)
+    if (e.key === "Shift") return;
     if (e.key !== "Tab" && !e.key.startsWith("Arrow")) {
       this.onPress();
       return;
