@@ -11,6 +11,7 @@ import { newRequest } from "../place-form";
 import { folderName, repositoryName, shortAddress, type Project } from "../projects";
 import { RULES, fieldRules, problem } from "../validation";
 import { nameTaken } from "./nsb-project-dialog";
+import "./nsb-give-access";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
@@ -146,13 +147,17 @@ export class NsbProjectMove extends LitElement {
     return [...new Set([...(this.left?.repositories ?? []), ...folders])];
   }
 
+  private going(): string[] {
+    return this.addresses().filter((a) => !this.without.includes(a));
+  }
+
   private async submit(): Promise<void> {
     const { project, place, left } = this;
     if (this.busy || !project || !place || !left || this.wrongName() !== "") return;
     this.busy = true;
     this.error = "";
     try {
-      const repositories = this.addresses().filter((a) => !this.without.includes(a)).map((address) => ({ address, branch: null }));
+      const repositories = this.going().map((address) => ({ address, branch: null }));
       this.fire<SavedProject>("nsb-project-moved", await placeProjectNew({ place: place.id, id: this.request, name: this.name.trim(), repositories, agent: null, values: {}, picks: {}, from: project.id, home_volume: this.along && this.home ? this.home.volume : null }));
     } catch (err) {
       this.error = errorText(err);
@@ -244,6 +249,7 @@ export class NsbProjectMove extends LitElement {
             </div>`
           : nothing}
         ${this.error !== "" ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+        ${this.error !== "" && this.place && this.left ? html`<nsb-give-access .place=${this.place.id} .addresses=${this.going()}></nsb-give-access>` : nothing}
       </div>
       <nsb-button slot="actions" ?disabled=${this.busy} @click=${() => this.fire("nsb-close", null)}>Cancel</nsb-button>
       <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${off} @click=${() => void this.submit()}>Switch to ${at}</nsb-button>

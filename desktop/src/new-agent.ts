@@ -48,7 +48,10 @@ export const KEEP_OPTIONS = [
   { value: "no", label: "No" },
   { value: "yes", label: "Yes, for the next sandbox" }
 ];
-export function keepHelp(keep: boolean): string {
+/** Agents whose conversations are never in a volume (`Conversations::Outside` in `sandbox::deploy::agent_files`). */
+export const LOSES_CONVERSATIONS: readonly string[] = ["opencode", "crush", "aider"];
+export function keepHelp(keep: boolean, agent: string): string {
+  if (keep && LOSES_CONVERSATIONS.includes(agent)) return "Tools stay in a volume, for the next sandbox. The conversations of this agent don't.";
   return keep ? "Tools and conversations stay in a volume. The next sandbox can go on with them." : "It starts clean, and its tools and conversations are deleted with the sandbox.";
 }
 
@@ -129,6 +132,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     // The project's home, or a copy of it while another sandbox uses it.
     home_volume: "copy",
     home_name: null,
+    home_other: null,
     extra_volumes: []
   };
 }

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use runtime_config::{Mount, SandboxConfig, GUEST_HOME};
-use sandbox::{HomeOwner, HomeVolume};
+use sandbox::{HomeOwner, HomeVolume, OtherHome};
 
 use crate::mounts::running_mounts_of;
 use crate::volumes::{VolumeError, VolumeRegistry};
@@ -39,7 +39,10 @@ pub struct Home {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Make {
     Nothing,
-    New { project: String },
+    /// `None`: it belongs to no project.
+    New {
+        project: Option<String>,
+    },
     CopyOf(String),
 }
 
@@ -228,19 +231,19 @@ fn claimed(file: &Path) -> std::io::Result<Option<Option<String>>> {
 #[derive(Debug)]
 pub struct Claim {
     _lock: Option<File>,
-    /// The copy that was made for this start: the folder of the volumes, and its name.
-    copy: Option<(PathBuf, String)>,
+    /// What was made for this start alone: the folder of the volumes, and its name.
+    made: Option<(PathBuf, String)>,
 }
 
 impl Claim {
-    /// The sandbox did not start: a copy that was made for it goes. The project's own
-    /// home stays, for the next one.
+    /// The sandbox did not start: a copy or another volume that was made for it goes. The
+    /// project's own home stays, for the next one.
     pub fn give_up(self) {
-        let Some((root, name)) = &self.copy else {
+        let Some((root, name)) = &self.made else {
             return;
         };
         if let Err(e) = VolumeRegistry::with_root(root.clone()).remove(name) {
-            eprintln!("nanosb: the unused copy '{name}' of a home volume stays: {e}");
+            eprintln!("nanosb: the unused home volume '{name}' stays: {e}");
         }
     }
 }
@@ -276,19 +279,35 @@ pub fn plan(
         let name = Iterator::find(&mut names, |n| !taken(n));
         name.expect("there are more names than volumes")
     };
-    let home = all.iter().find(|v| v.home_of.as_deref() == Some(&*folder));
+    let other = owner.and_then(|o| o.other.as_ref());
+    let home = match other {
+        None => all.iter().find(|v| v.home_of.as_deref() == Some(&*folder)),
+        Some(OtherHome::New) => None,
+        Some(OtherHome::Volume(name)) => {
+            let there = all.iter().find(|v| v.managed && v.name == *name);
+            Some(there.ok_or_else(|| VolumeError::NotFound(name.clone()))?)
+        }
+    };
     let (name, make) = match home {
         Some(home) => (home.name.clone(), Make::Nothing),
         None => {
             let place = runtime_config::project_mount_point(&name);
             let base = place.rsplit('/').next().unwrap_or("project").to_string();
             let more = (2..).map(|n| format!("{base}-{n}"));
-            let project = folder.to_string();
+            let project = other.is_none().then(|| folder.to_string());
             let name = free(&mut std::iter::once(base.clone()).chain(more));
             (name, Make::New { project })
         }
     };
-    let claim = claim_file(volumes, &folder);
+    // One that somebody chose is claimed as its own project does, if it has one.
+    let claim = claim_file(
+        volumes,
+        &match (other, home.and_then(|v| v.home_of.clone())) {
+            (None, _) => folder.to_string(),
+            (Some(_), Some(project)) => project,
+            (Some(_), None) => format!("volume {}", name.to_lowercase()),
+        },
+    );
     let writer = match home.and_then(|_| writer(volumes, sandboxes, &name)) {
         None => claimed(&claim)?,
         writes => writes,
@@ -402,7 +421,7 @@ impl Home {
         let Some(file) = &self.claim else {
             return Ok(Claim {
                 _lock: None,
-                copy: None,
+                made: None,
             });
         };
         std::fs::create_dir_all(volumes.root().join(".homes"))?;
@@ -413,7 +432,7 @@ impl Home {
         File::create(file.with_extension("by"))?.write_all(self.sandbox.as_bytes())?;
         Ok(Claim {
             _lock: Some(lock),
-            copy: None,
+            made: None,
         })
     }
 
@@ -428,13 +447,17 @@ impl Home {
             Make::Nothing => Ok(()),
             // A restart goes on in the one it made.
             _ if volumes.shared(&self.volume).is_ok() => Ok(()),
-            Make::New { project } => volumes
-                .create_home(&self.volume, project, HOME_BYTES)
-                .map(|_| ()),
+            Make::New { project } => {
+                volumes.create_home(&self.volume, project.as_deref(), HOME_BYTES)?;
+                if project.is_none() {
+                    claim.made = Some((volumes.root().into(), self.volume.clone()));
+                }
+                Ok(())
+            }
             Make::CopyOf(name) => {
                 let disk = volumes.shared(name)?.disk();
                 volumes.copy_or_saved(name, &self.volume, &|| flush(&disk))?;
-                claim.copy = Some((volumes.root().into(), self.volume.clone()));
+                claim.made = Some((volumes.root().into(), self.volume.clone()));
                 Ok(())
             }
         }
@@ -541,6 +564,7 @@ mod tests {
         let owner = HomeOwner {
             id: "p-1".into(),
             name: "Web shop".into(),
+            other: None,
         };
         let plan = |folder: &str| {
             let c = config(&h.project.with_file_name(folder));
@@ -557,6 +581,63 @@ mod tests {
         assert_eq!(plan("two").volume, "Web-shop", "another folder, one home");
         let alone = h.plan(&config(&h.project), HomeVolume::Auto).unwrap();
         assert_eq!(alone.unwrap().volume, "My-App");
+    }
+
+    #[test]
+    fn a_sandbox_can_have_another_volume_than_the_projects() {
+        let h = host();
+        let c = config(&h.project);
+        h.made(&c, HomeVolume::Auto);
+        h.volumes
+            .create_home("tools", Some("/code/api"), 64 << 20)
+            .unwrap();
+        let with = |choice, other| {
+            let owner = HomeOwner {
+                id: h.project.to_string_lossy().into(),
+                name: "My App".into(),
+                other: Some(other),
+            };
+            plan(&c, choice, Some(&owner), &h.volumes, &h.sandboxes)
+        };
+        let tools = || OtherHome::Volume("tools".into());
+
+        let home = with(HomeVolume::Auto, tools()).unwrap().unwrap();
+        assert_eq!(
+            (home.volume.as_str(), &home.make),
+            ("tools", &Make::Nothing)
+        );
+        // Its own project and this one do not get it at the same moment.
+        let claim = home.make(&h.volumes, &|_| None).unwrap();
+        let api = HomeOwner {
+            id: "/code/api".into(),
+            name: "api".into(),
+            other: None,
+        };
+        let own = plan(&c, HomeVolume::Auto, Some(&api), &h.volumes, &h.sandboxes);
+        assert_eq!(
+            own.unwrap_err().downcast::<InUse>().unwrap().volume,
+            "tools"
+        );
+        let copy = with(HomeVolume::Copy, tools()).unwrap().unwrap();
+        assert_eq!(copy.volume, "tools (copy 1)");
+        claim.give_up();
+        assert!(h.volumes.get("tools").is_ok(), "it was there before");
+
+        // A new one is nobody's: the project goes on with its own.
+        let new = with(HomeVolume::Copy, OtherHome::New).unwrap().unwrap();
+        assert_eq!(new.volume, "My-App-2");
+        new.make(&h.volumes, &|_| None).unwrap().give_up();
+        assert!(
+            h.volumes.get("My-App-2").is_err(),
+            "nothing started with it"
+        );
+        drop(new.make(&h.volumes, &|_| None).unwrap());
+        assert_eq!(h.volumes.get("My-App-2").unwrap().home_of, None);
+        let next = h.plan(&c, HomeVolume::Auto).unwrap().unwrap();
+        assert_eq!(next.volume, "My-App");
+
+        let gone = with(HomeVolume::Auto, OtherHome::Volume("old".into()));
+        assert!(gone.unwrap_err().to_string().contains("old"));
     }
 
     #[test]

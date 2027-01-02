@@ -37,6 +37,16 @@ export function placeLibraryCancel(of: PlaceLibrary, asked: string): Promise<voi
   return call<void>("place_library_cancel", { of, asked });
 }
 
+/** Open the place's page where the person signs in to an MCP server. */
+export function placeLibrarySignIn(of: PlaceLibrary, id: string): Promise<void> {
+  return call<void>("place_library_sign_in", { of, id });
+}
+
+/** End the sign-in to an MCP server. */
+export function placeLibrarySignOut(of: PlaceLibrary, id: string): Promise<void> {
+  return call<void>("place_library_sign_out", { of, id });
+}
+
 /** Delete an entry that the person saw as `revision`; "Changed" when it isn't that any more. */
 export function placeLibraryDelete(of: PlaceLibrary, id: string, revision: string): Promise<void> {
   return call<void>("place_library_delete", { of, id, revision });

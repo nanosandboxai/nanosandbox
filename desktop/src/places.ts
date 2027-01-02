@@ -65,18 +65,18 @@ export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: P
   artifacts: { label: "Show artifacts of", doing: "Reading the artifacts of", icon: "file" },
   gets: { label: "Show what is given to", doing: "Reading what is given to", icon: "file" },
   usage: { label: "Show the usage of", doing: "Reading the usage of", icon: "lines" },
+  pull_request: { label: "Create a pull request of", doing: "Creating a pull request of", icon: "diff" },
   page: { label: "Open on the web:", doing: "Opening on the web:", icon: "open" }
 };
 
 /** What a Workspace pane shows of a sandbox in a place. */
-export type PlaceView = "agent" | "shell" | "files" | "logs" | "changes";
+export type PlaceView = "agent" | "shell" | "files" | "logs";
 
 export const PLACE_VIEWS: readonly { value: PlaceView; label: string; icon: BarIconName; act: AddOnAct }[] = [
   { value: "agent", label: "Agent", icon: "chat", act: "terminal" },
   { value: "shell", label: "Shell", icon: "term", act: "shell" },
   { value: "files", label: "Files", icon: "folder", act: "files" },
-  { value: "logs", label: "Logs", icon: "lines", act: "logs" },
-  { value: "changes", label: "Changes", icon: "diff", act: "changes" }
+  { value: "logs", label: "Logs", icon: "lines", act: "logs" }
 ];
 
 /** The view that `act` opens in the Workspace; null when it is something to do. */
@@ -147,11 +147,25 @@ export interface PlaceActDetail {
   act: AddOnAct;
 }
 
-/** The panel wants a view of the pane shown (`nsb-place-open`), and in it a file or a diff. */
+/** The panel wants a view of the pane shown (`nsb-place-open`), and in it a file. */
 export interface PlaceOpenDetail {
   row: PlaceRow;
   view: PlaceView;
   file: { title: string; look: AddOnLook } | null;
+}
+
+/** A changed file of one of its repositories. */
+export interface PlaceChange {
+  repository: string;
+  file: string;
+}
+
+/** The diff of a changed file is wanted beside the panel, or null: closed (`nsb-place-diff`). */
+export interface PlaceDiffDetail {
+  row: PlaceRow;
+  change: PlaceChange | null;
+  /** The keyboard goes back to the file's row in the panel. */
+  refocus: boolean;
 }
 
 /** The panel wants the agent to go on with a saved conversation, or null: with a new one (`nsb-place-conversation`). */

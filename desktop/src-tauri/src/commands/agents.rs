@@ -71,9 +71,9 @@ pub fn agent_label(name: &str) -> String {
         "aider" => "Aider",
         "gemini" => "Gemini CLI",
         "crush" => "Crush",
-        "oh-my-openagent" => "Oh My OpenAgent",
-        "oh-my-codex" => "Oh My Codex",
-        "oh-my-claude" => "Oh My Claude",
+        "oh-my-openagent" => "Oh-My-OpenAgent",
+        "oh-my-codex" => "Oh-My-Codex",
+        "oh-my-claude" => "Oh-My-Claude",
         other => other,
     }
     .to_string()

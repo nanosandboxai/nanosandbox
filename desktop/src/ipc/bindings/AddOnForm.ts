@@ -30,6 +30,10 @@ most: number,
  */
 cost: string | null, 
 /**
+ * It starts with a copy of the home volume that is chosen, as that is in use.
+ */
+copies: boolean, 
+/**
  * It takes variables only for this sandbox.
  */
 variables: boolean, 

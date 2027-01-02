@@ -3,6 +3,7 @@ import { ago } from "./format";
 import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { CreateCheck } from "./ipc/bindings/CreateCheck";
 import type { ExtraVolume } from "./ipc/bindings/ExtraVolume";
+import type { OtherHome } from "./ipc/bindings/OtherHome";
 import type { VolumeRow } from "./ipc/bindings/VolumeRow";
 
 /** A volume that can be added. */
@@ -16,6 +17,31 @@ export interface VolumeChoice {
 /** Where the first extra volume is, unless another path is typed. */
 const FIRST_PATH = "/data";
 
+function volumeLabel({ name, written_by: by }: VolumeRow): string {
+  return by === null ? name : `${name} (used by the sandbox ${by})`;
+}
+
+/** The Volume choices that name no volume. (A name has no slash.) */
+const OWN = "/own";
+const NEW = "/new";
+
+/**
+ * Where the files can be kept: in the project's own volume (a new one until it has `own`), another
+ * new one, or any other shared volume that is not an extra one of this sandbox.
+ */
+export function homeChoices(rows: readonly VolumeRow[], own: string | undefined, extras: readonly ExtraVolume[]): { value: string; label: string }[] {
+  const mine = rows.find((v) => v.name === own);
+  const others = rows.filter((v) => v.kind === "shared" && v !== mine && !extras.some((e) => e.name === v.name));
+  const fresh = { value: own === undefined ? OWN : NEW, label: "A new volume" };
+  return [...(own === undefined ? [] : [{ value: OWN, label: mine ? volumeLabel(mine) : own }]), fresh, ...others.map((v) => ({ value: v.name, label: volumeLabel(v) }))];
+}
+export function homeChoice(other: OtherHome | null): string {
+  return other === null ? OWN : other === "new" ? NEW : other.volume;
+}
+export function homeOther(value: string): OtherHome | null {
+  return value === OWN ? null : value === NEW ? "new" : { volume: value };
+}
+
 /** What of this computer can be an extra volume: a disk image and the home of a project can't. */
 export function volumeChoices(rows: readonly VolumeRow[], now: number): VolumeChoice[] {
   return rows
@@ -25,7 +51,7 @@ export function volumeChoices(rows: readonly VolumeRow[], now: number): VolumeCh
       const saved = v.saved_at_ms === null ? "" : `, as saved ${ago(v.saved_at_ms, now) ?? "just now"}`;
       return {
         value: v.name,
-        label: by === null ? v.name : `${v.name} (used by the sandbox ${by})`,
+        label: volumeLabel(v),
         held: by === null ? null : `It is in use by the sandbox ${by}, so this agent can only read it${saved}.`
       };
     });
@@ -54,7 +80,7 @@ export function extraProblems(errors: readonly CheckMessage[], extras: readonly 
 }
 
 /** What the volume that keeps the files is, of the last check that said so. */
-export type KeptIn = Pick<CreateCheck, "home" | "new_home">;
+export type KeptIn = Pick<CreateCheck, "home" | "new_home" | "own_home">;
 
 /** What becomes of a volume that is there already; "" when a new one is made. */
 export function keptInHelp({ home }: KeptIn): string {

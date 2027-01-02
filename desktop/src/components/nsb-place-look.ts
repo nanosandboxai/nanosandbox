@@ -2,8 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { errorText } from "../errors";
 import { crumbs, fileSize } from "../drawer";
-import type { PlaceRow } from "../places";
-import type { AddOnChangedFile } from "../ipc/bindings/AddOnChangedFile";
+import type { PlaceChange, PlaceDiffDetail, PlaceRow } from "../places";
 import type { AddOnEntry } from "../ipc/bindings/AddOnEntry";
 import type { AddOnLook } from "../ipc/bindings/AddOnLook";
 import type { AddOnSeen } from "../ipc/bindings/AddOnSeen";
@@ -35,19 +34,18 @@ export function lineClass(line: string): "" | "add" | "del" | "at" {
   return "";
 }
 
-const MARK = { added: "A", changed: "M", deleted: "D" } as const;
-const WORD = { added: "Added", changed: "Changed", deleted: "Deleted" } as const;
-
 /**
- * The files, logs or changes of a sandbox in one of the add-on's places
- * (docs/desktop-addons.md), read when they are shown and never written. The
- * logs are read again while they are shown.
+ * The files or logs of a sandbox in one of the add-on's places, or the diff of
+ * its `change` (docs/desktop-addons.md), read when they are shown and never
+ * written. The logs are read again while they are shown. Back from the diff
+ * asks for its end (`nsb-place-diff`).
  */
 export class NsbPlaceLook extends LitElement {
   static properties = {
     row: { attribute: false },
     view: {},
     active: { type: Boolean },
+    change: { attribute: false },
     path: { state: true },
     main: { state: true },
     file: { state: true },
@@ -57,9 +55,11 @@ export class NsbPlaceLook extends LitElement {
   };
 
   row: PlaceRow | null = null;
-  view: "files" | "logs" | "changes" = "logs";
+  view: "files" | "logs" | "diff" = "logs";
   /** It is on screen. */
   active = false;
+  /** The file whose diff the view `diff` shows. */
+  change: PlaceChange | null = null;
   /** The folder shown, below the home (`""`). */
   path = "";
   main: AddOnSeen | null = null;
@@ -147,9 +147,6 @@ export class NsbPlaceLook extends LitElement {
       .at {
         color: var(--text-muted);
       }
-      h4 {
-        margin: 10px 0 4px;
-      }
       .title {
         min-width: 0;
         overflow: hidden;
@@ -165,7 +162,18 @@ export class NsbPlaceLook extends LitElement {
     this.follow(false);
   }
 
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (this.view !== "diff" || !changed.has("change")) return;
+    this.file = this.change && { title: this.change.file, look: { do: "diff", ...this.change } };
+    this.one = null;
+    this.error = null;
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (this.view === "diff") {
+      if (this.active && this.change && (changed.has("active") || changed.has("change"))) void this.read();
+      return;
+    }
     if (changed.has("active")) {
       this.follow(this.active && this.view === "logs");
       // Shown again: what is there may be old.
@@ -189,7 +197,7 @@ export class NsbPlaceLook extends LitElement {
   private look(): AddOnLook {
     if (this.file) return this.file.look;
     if (this.view === "files") return { do: "folder", path: asked(this.path) };
-    return { do: this.view };
+    return { do: "logs" };
   }
 
   /** Read what is shown (again). */
@@ -219,7 +227,7 @@ export class NsbPlaceLook extends LitElement {
     void this.read();
   }
 
-  /** Show a file or a diff. */
+  /** Show a file. */
   open(title: string, look: AddOnLook): void {
     this.file = { title, look };
     this.one = null;
@@ -228,6 +236,10 @@ export class NsbPlaceLook extends LitElement {
   }
 
   private back(): void {
+    if (this.view === "diff") {
+      if (this.row) this.dispatchEvent(new CustomEvent<PlaceDiffDetail>("nsb-place-diff", { detail: { row: this.row, change: null, refocus: true }, bubbles: true, composed: true }));
+      return;
+    }
     this.turn++;
     this.busy = false;
     this.file = null;
@@ -243,7 +255,7 @@ export class NsbPlaceLook extends LitElement {
         ? html`<nav class="crumbs" aria-label="Path">
             ${crumbs(this.path).map(([label, to], i) => html`<button @click=${() => this.go(to.slice(1))}>${i === 0 ? "Home" : `/ ${label}`}</button>`)}
           </nav>`
-        : html`<span>${this.view === "logs" ? "The last lines of its main program" : "Changes since the work began"}</span>`;
+        : html`<span>The last lines of its main program</span>`;
     return html`<div class="bar">
       ${where}
       <span class="r">
@@ -273,25 +285,6 @@ export class NsbPlaceLook extends LitElement {
       ${seen.more ? html`<p class="note">There are more than are shown here.</p>` : nothing}`;
   }
 
-  private renderChanged(repository: string, f: AddOnChangedFile) {
-    return html`<tr>
-      <td class="mono">
-        <span class="muted" title=${WORD[f.status]}>${MARK[f.status]}</span>
-        <button class="open" @click=${() => this.open(f.path, { do: "diff", repository, file: f.path })}>${f.path}</button>
-      </td>
-      <td class="r">${f.added ? html`<span class="add">+${f.added}</span>` : nothing} ${f.removed ? html`<span class="del">−${f.removed}</span>` : nothing}</td>
-    </tr>`;
-  }
-
-  private renderChanges(seen: Seen<"changes">) {
-    if (seen.repositories.length === 0) return html`<div class="empty">There is no Git repository in it.</div>`;
-    return seen.repositories.map(
-      (r) => html`<h4>${r.path}${r.branch ? html` <span class="mono">${r.branch}</span>` : nothing}</h4>
-        ${r.files.length === 0 ? html`<p class="note">No changes.</p>` : html`<table><tbody>${r.files.map((f) => this.renderChanged(r.path, f))}</tbody></table>`}
-        ${r.more ? html`<p class="note">There are more than are shown here.</p>` : nothing}`
-    );
-  }
-
   private renderDiff(seen: Seen<"diff">) {
     if (seen.binary) return html`<div class="empty">No preview for binary files.</div>`;
     const lines = seen.text.replace(/\n$/, "").split("\n");
@@ -308,8 +301,6 @@ export class NsbPlaceLook extends LitElement {
       case "file":
         if (seen.text !== null) return html`<pre class="wrap">${seen.text}</pre>`;
         return html`<div class="empty">${seen.too_long ? "This file is too long to show here." : "No preview for binary files."}</div>`;
-      case "changes":
-        return this.renderChanges(seen);
       case "diff":
         return this.renderDiff(seen);
       default:

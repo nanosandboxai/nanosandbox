@@ -213,9 +213,11 @@ tab):
   ask first); a stopped one has Start and Delete. Point at an icon for its
   name, or for why it is off.
   **More** (the ⋯ button) offers *Kill* (asks first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Seven sections, top to bottom. Click a section's title to fold it or open
+- Eight sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
+- **Details** — where the sandbox runs (a laptop icon: this computer), and
+  what it is made of.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
   first, with a + for a new one and *Current* on the one the agent has open (the newest 10, then
   *Show all*). The list follows the agent by itself: a conversation shows a

@@ -2,7 +2,7 @@
 //! [`crate::addon`] takes it, and the two talk in JSON lines. It sends what to
 //! show, as data; the app draws it and sends back what the person chose.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
@@ -46,6 +46,8 @@ const MAX_PROJECTS: usize = 500;
 const MAX_REPOSITORIES: usize = 50;
 const MAX_STEPS: usize = 20;
 const MAX_FACTS: usize = 12;
+/// Links of answers that are kept: each repository of a form can have one.
+const MAX_LINKS: usize = 200;
 /// How long the add-on has for an answer.
 pub const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
@@ -244,6 +246,8 @@ pub enum AddOnAct {
     Gets,
     /// What it uses of its processors and memory.
     Usage,
+    /// Its new commits go to the repository, with a pull request.
+    PullRequest,
     /// Its page in the person's browser.
     Page,
 }
@@ -258,6 +262,7 @@ impl AddOnAct {
             Self::Extend | Self::Page => true,
             Self::Terminal | Self::Shell | Self::Logs | Self::Files | Self::Changes => false,
             Self::Sessions | Self::Outputs | Self::Artifacts | Self::Gets | Self::Usage => false,
+            Self::PullRequest => false,
         }
     }
 }
@@ -693,6 +698,8 @@ struct Now {
     asked: HashMap<u64, Sender<Said>>,
     last_id: u64,
     focused: bool,
+    /// The links of the last answers, which the person can choose as well.
+    links: VecDeque<String>,
 }
 
 impl Now {
@@ -718,7 +725,8 @@ impl Runner {
     pub fn choose(&self, id: &str) -> bool {
         let mut now = self.lock();
         let Some(view) = &now.view else { return true };
-        let (offered, closes) = (view.offers(id), view.closes_with(id));
+        let linked = now.links.iter().any(|l| l == id);
+        let (offered, closes) = (view.offers(id) || linked, view.closes_with(id));
         if !offered && !closes {
             return true;
         }
@@ -726,6 +734,17 @@ impl Runner {
         // Closing a dialog asks for no page.
         now.chosen = (taken && offered).then(Instant::now);
         taken
+    }
+
+    /// An answer that is shown has these links.
+    pub fn link(&self, items: impl IntoIterator<Item = String>) {
+        let links = &mut self.lock().links;
+        for item in items {
+            links.retain(|l| *l != item);
+            links.push_back(item);
+        }
+        let old = links.len().saturating_sub(MAX_LINKS);
+        links.drain(..old);
     }
 
     /// Ask the add-on what `line` says, if it is `offered` now, and wait for the

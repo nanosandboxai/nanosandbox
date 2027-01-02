@@ -1172,6 +1172,7 @@ export class NsbWsDrawer extends LitElement {
         : nothing}
       <!-- Hidden, not removed, on the Changes screen: staged ticks in Skills and MCP servers stay. -->
       <div class="body" ?hidden=${this.screen !== "panel"} @nsb-pending=${(e: CustomEvent<SectionPending>) => this.onPending(e)}>
+        ${createFailed(pane) ? nothing : html`<nsb-panel-details class="details" .sandbox=${pane.sandbox} .row=${this.row} .active=${this.active && this.screen === "panel"}></nsb-panel-details>`}
         ${createFailed(pane) || pane.agent === null || pane.mode === "Headless"
           ? nothing
           : html`<nsb-sandbox-sessions
@@ -1199,7 +1200,6 @@ export class NsbWsDrawer extends LitElement {
               @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
             ></nsb-sandbox-artifacts>`}
         ${this.renderFiles()}
-        ${createFailed(pane) ? nothing : html`<nsb-panel-details class="details" .sandbox=${pane.sandbox} .row=${this.row} .active=${this.active && this.screen === "panel"}></nsb-panel-details>`}
       </div>
       ${this.renderChanges(pane)} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
       ${this.renderRestart()} ${this.renderReplace()}

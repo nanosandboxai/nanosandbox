@@ -63,7 +63,7 @@ import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
-import { conversationQuestion, placeRows, removeQuestion, restartQuestion, stopQuestion, type PlaceActDetail, type PlaceConversationDetail, type PlaceOpenDetail, type PlaceRow, type PlaceView } from "../places";
+import { conversationQuestion, placeRows, removeQuestion, restartQuestion, stopQuestion, type PlaceActDetail, type PlaceChange, type PlaceConversationDetail, type PlaceDiffDetail, type PlaceOpenDetail, type PlaceRow, type PlaceView } from "../places";
 import type { NsbPlacePane, PlacePaneAction } from "./nsb-place-pane";
 import "./nsb-place-pane";
 import "./nsb-place-panel";
@@ -202,6 +202,7 @@ export class NsbWorkspace extends LitElement {
     placeOn: { state: true },
     placeZoom: { state: true },
     placeBusy: { state: true },
+    placeDiff: { state: true },
     metrics: { attribute: false },
     project: { attribute: false },
     pill: { attribute: false },
@@ -265,6 +266,8 @@ export class NsbWorkspace extends LitElement {
   placeZoom = false;
   /** What was asked of a place's sandbox, by row key, until its answer. */
   placeBusy: Record<string, AddOnAct> = {};
+  /** The changed file of a place's sandbox (its row key) whose diff its pane shows. */
+  placeDiff: { key: string; change: PlaceChange } | null = null;
   /** Latest live metrics by sandbox name (from the shell), for the panel's meters. */
   metrics: Record<string, MetricsEvent> = {};
   /** The title line's selected project path; null = all projects. */
@@ -430,6 +433,17 @@ export class NsbWorkspace extends LitElement {
     return [...this.renderRoot.querySelectorAll("nsb-place-pane")].find((p) => p.row?.key === key) ?? null;
   }
 
+  /** The file of a place's sandbox whose diff shows, while the place offers it. */
+  private changeOf({ key, box }: PlaceRow): PlaceChange | null {
+    return this.placeDiff?.key === key && box.can.includes("changes") ? this.placeDiff.change : null;
+  }
+
+  private showPlaceDiff({ row, change, refocus }: PlaceDiffDetail): void {
+    const was = this.placeDiff?.key === row.key ? this.placeDiff.change : null;
+    this.placeDiff = change && { key: row.key, change };
+    if (refocus && was) void this.updateComplete.then(() => this.renderRoot.querySelector("nsb-place-panel")?.focusFile(was));
+  }
+
   /** Show a sandbox of a place, with the keyboard in its terminal. */
   async openPlace(key: string, view: PlaceView | null = null): Promise<void> {
     if (!this.openPlaces.includes(key)) this.openPlaces = [...this.openPlaces, key];
@@ -450,6 +464,7 @@ export class NsbWorkspace extends LitElement {
     const at = this.openPlaces.indexOf(key);
     const current = this.currentPlace()?.key === key;
     this.openPlaces = this.openPlaces.filter((k) => k !== key);
+    if (this.placeDiff?.key === key) this.placeDiff = null;
     if (!current) return;
     this.leavePlace();
     this.placeOn = this.openPlaces[at] ?? this.openPlaces[at - 1] ?? null;
@@ -942,6 +957,7 @@ export class NsbWorkspace extends LitElement {
           .busy=${this.placeBusy[away.key] ?? null}
           .width=${width}
           .active=${this.active}
+          .change=${this.changeOf(away)}
           @nsb-place-open=${(e: CustomEvent<PlaceOpenDetail>) => void this.lookPlace(e.detail)}
           @nsb-place-conversation=${(e: CustomEvent<PlaceConversationDetail>) => this.conversePlace(e.detail)}
         ></nsb-place-panel>` : nothing}
@@ -1111,6 +1127,7 @@ export class NsbWorkspace extends LitElement {
         (r) => html`<nsb-place-pane
           .row=${r}
           .busy=${this.placeBusy[r.key] ?? null}
+          .change=${this.changeOf(r)}
           ?active=${this.active}
           ?focused=${r.key === away?.key}
           ?zoomed=${alone && !tabs}
@@ -1198,7 +1215,7 @@ export class NsbWorkspace extends LitElement {
     const drawerW = clampDrawer(this.dragWidth ?? this.drawerWidth, this.wsWidth);
     return html`
       ${this.renderBar()}
-      <div class="ws ${this.drawer ? "" : "nodrawer"}" @nsb-place-act=${(e: CustomEvent<PlaceActDetail>) => this.actPlace(e.detail)} style=${`--drawer-w: ${drawerW}px`}>
+      <div class="ws ${this.drawer ? "" : "nodrawer"}" @nsb-place-act=${(e: CustomEvent<PlaceActDetail>) => this.actPlace(e.detail)} @nsb-place-diff=${(e: CustomEvent<PlaceDiffDetail>) => this.showPlaceDiff(e.detail)} style=${`--drawer-w: ${drawerW}px`}>
         <div class="col ${this.view().layout === "tabs" ? "tabbed" : ""}">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>

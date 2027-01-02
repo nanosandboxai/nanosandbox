@@ -35,7 +35,9 @@ describe("places", () => {
     expect(acts("remove", "logs", "files", "terminal", "shell", "extend", "pause", "stop")).toEqual(["terminal", "pause", "stop", "remove"]);
     expect(acts("logs", "start", "remove")).toEqual(["logs", "start", "remove"]);
     expect(acts("resume")).toEqual(["resume"]);
-    expect([viewOf("terminal"), viewOf("changes"), viewOf("extend")]).toEqual(["agent", "changes", null]);
+    // Its changes are in the panel, not in a view.
+    expect(acts("changes", "stop")).toEqual(["stop"]);
+    expect([viewOf("terminal"), viewOf("changes"), viewOf("extend")]).toEqual(["agent", null, null]);
   });
 
   it("says_paused_before_running", () => {

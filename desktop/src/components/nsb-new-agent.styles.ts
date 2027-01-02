@@ -1,12 +1,13 @@
 import { css } from "lit";
 import { boxSizing, buttonStyles } from "../styles/shared";
-import { barIconStyles } from "./icons";
+import { barIconStyles, whereIconStyles } from "./icons";
 
 /** The New sandbox sheet's styles (sketch screen 3 `#new`). */
 export const newAgentStyles = css`
   ${boxSizing}
   ${buttonStyles}
   ${barIconStyles}
+  ${whereIconStyles}
   /*
    * At most the scrim's height (less a margin): the fields scroll inside, the
    * header, errors and buttons stay in view. Never shorter than
@@ -145,6 +146,12 @@ export const newAgentStyles = css`
   }
   .form > nsb-launch-volumes {
     margin-top: 14px;
+  }
+  .form > .at {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
   .form > .help {
     margin: 0;

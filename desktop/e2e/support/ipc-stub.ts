@@ -41,7 +41,7 @@ import { METRICS_EVENT, PANE_FILES_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, S
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
-import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
+import { ENDED_UNSEEN, VolumesStub, drawerHandle, stalledPull, VOLUMES } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { AddOnStub } from "./stub-addon";
@@ -1085,12 +1085,20 @@ class StubBackend {
       if (why) errors.push({ field: "volumes", message: `${v.name}: ${why}` });
     }
     if (req.agent === "custom") return answer;
-    if (!used && req.project !== null) {
+    const other = req.home_other;
+    if (used) answer.own_home = "nanosandbox";
+    if (other !== null && other !== "new") {
+      const row = VOLUMES.find((v) => v.name === other.volume);
+      if (row) answer.home = { volume: row.name, in_use: row.written_by !== null, by: row.written_by, has_pane: false };
+      else errors.push({ field: "home", message: "This volume is not there any more." });
+      return answer;
+    }
+    if ((!used || other === "new") && req.project !== null) {
       const typed = (req.home_name ?? "").trim();
       if (typed === "scratch") errors.push({ field: "home", message: "Another volume has this name." });
       answer.new_home = typed === "" ? "nanosandbox-2" : typed === "scratch" ? "scratch-2" : typed;
     }
-    if (used) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
+    if (used && other === null) answer.home = { volume: "nanosandbox", in_use: inUse, by: used.by, has_pane: this.snap.panes.some((p) => p.sandbox === used.by) };
     return answer;
   }
 

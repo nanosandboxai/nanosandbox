@@ -14,7 +14,10 @@ async function open(page: Page, width = 1400) {
 test("a_panel_shows_its_shell_files_and_logs", async ({ page }) => {
   const pane = await open(page);
   const view = (name: string) => pane.getByRole("button", { name, exact: true });
-  await expect(pane.getByRole("group", { name: "View" }).getByRole("button")).toHaveText(["Agent", "Shell", "Files", "Logs"]);
+  // Icons at every width: the names are for a screen reader and in the tooltips.
+  const views = pane.getByRole("group", { name: "View" }).getByRole("button");
+  await expect(views).toHaveText(["", "", "", ""]);
+  expect(await views.evaluateAll((all) => all.map((b) => [b.getAttribute("aria-label"), b.getAttribute("title")]))).toEqual(["Agent", "Shell", "Files", "Logs"].map((v) => [v, v]));
   const agent = pane.locator("nsb-terminal:not(.shell)");
   await view("Shell").click();
   await expect(pane.locator("nsb-terminal.shell")).toBeVisible();
@@ -32,11 +35,29 @@ test("a_panel_shows_its_shell_files_and_logs", async ({ page }) => {
   await expect(agent.locator("textarea")).toBeFocused();
 });
 
-test("a_narrow_panel_shows_the_views_as_icons_inside_its_bar", async ({ page }) => {
+test("a_sandbox_of_this_computer_has_a_laptop_in_its_tab_its_bar_and_its_details", async ({ page }) => {
+  const pane = await open(page);
+  const tab = page.locator("nsb-ws-tabs").getByRole("tab").first();
+  await expect(tab.getByRole("img", { name: /^This (Mac|computer)$/ })).toBeVisible();
+  await expect(tab).toHaveAttribute("title", /^claude-a3f9c1 on this (Mac|computer)$/);
+  // The keyboard's tooltip is the tab's: the icon is no stop of its own.
+  await tab.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator("nsb-title-tooltips").getByRole("tooltip")).toContainText(/on this (Mac|computer)/);
+  const details = page.locator("nsb-ws-drawer nsb-panel-details");
+  await details.getByRole("button", { name: /^Details/ }).click();
+  await expect(details.locator("dt").first()).toHaveText("Runs in");
+  await expect(details.locator("dd").first().getByRole("img", { name: /^This (Mac|computer)$/ })).toBeVisible();
+  await expect(details.locator("dd").first()).toHaveText("");
+  await page.locator("nsb-workspace").getByRole("button", { name: "Grid", exact: true }).click();
+  await expect(pane.locator(".ph").getByRole("img", { name: /^This (Mac|computer)$/ })).toBeVisible();
+});
+
+test("a_narrow_panel_keeps_the_views_inside_its_bar", async ({ page }) => {
   await open(page, 1180);
   await page.locator("nsb-workspace").getByRole("button", { name: "Grid", exact: true }).click();
   for (const pane of await page.locator("nsb-pane:visible").all()) {
-    await expect(pane.locator(".vw .w").first()).toBeHidden();
     const [bar, more] = [await pane.locator(".ph").boundingBox(), await pane.getByRole("button", { name: "More", exact: true }).boundingBox()];
     expect(more!.x + more!.width).toBeLessThanOrEqual(bar!.x + bar!.width);
   }

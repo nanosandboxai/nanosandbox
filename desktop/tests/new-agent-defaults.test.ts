@@ -389,7 +389,11 @@ describe("checks before create", () => {
     await vi.waitFor(() => expect(el.fieldErrors()).toContain("Branch: Branch feat/y is used by sandbox claude-1"));
     await el.updateComplete;
     expect(field<NsbTextField>(el, "nsb-text-field#branch")?.error).toBe("Branch feat/y is used by sandbox claude-1");
-    expect(create(el)?.disabled).toBe(true);
+    // Launch says it, and launches nothing.
+    expect(el.shadowRoot?.querySelector("footer small.err")).toBeNull();
+    create(el)?.click();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector("footer small.err")?.textContent).toBe("Branch: Branch feat/y is used by sandbox claude-1"));
+    expect(el.busy).toBe(false);
     check = { errors: [], notes: [{ field: "branch", message: "Exists — the sandbox will use feat/x-2" }] };
     const ok = await mount(defaults(), { project: "/code/app", branch: "feat/x" });
     await vi.waitFor(() => expect(field<NsbTextField>(ok, "nsb-text-field#branch")?.help).toBe("Exists — the sandbox will use feat/x-2"));
@@ -485,7 +489,8 @@ describe("sheet behaviour (phase 1)", () => {
     await vi.waitFor(() => expect(el.fieldErrors()).toContain("Name: A sandbox named review already exists"));
     await el.updateComplete;
     expect(q<NsbTextField>(el, "nsb-text-field#name")?.error).toBe("A sandbox named review already exists");
-    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    q<HTMLButtonElement>(el, "footer .btn.primary")?.click();
+    await vi.waitFor(() => expect(q(el, "footer small.err")?.textContent).toBe("Name: A sandbox named review already exists"));
     // Blank again: automatic, nothing to check.
     check = { errors: [], notes: [] };
     await type(el, "nsb-text-field#name", "");
@@ -636,7 +641,7 @@ describe("layout in titled groups (phase 3)", () => {
     expect(titles).toEqual(["What it gets", "Only for this sandbox"]);
     // The fields, in the web app's order.
     const labels = [...(el.shadowRoot?.querySelectorAll(".form > label") ?? [])].map((l) => l.textContent?.trim());
-    expect(labels).toEqual(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+    expect(labels).toEqual(["Project", "Name", "Works with", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
     const boxes = q(el, "nsb-launch-library")?.shadowRoot?.querySelector("nsb-gets")?.shadowRoot?.querySelectorAll("section > header b") ?? [];
     expect([...boxes].map((b) => b.textContent)).toEqual(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
     expect(q(el, "section.grp.gets")?.getAttribute("aria-labelledby")).toBe("sec-gets");

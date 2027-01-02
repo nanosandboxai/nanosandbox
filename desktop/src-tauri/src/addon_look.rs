@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ts_rs::TS;
 
+use crate::addon_pr::{self, AddOnPrOpen, AddOnPullRequest};
 use crate::addon_run::{long, short, AddOnAct, Fault, Runner, ANSWER};
 use crate::sessions::AgentSession;
 
@@ -18,15 +19,26 @@ const MAX_REPOSITORIES: usize = 50;
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum AddOnLook {
     Logs,
-    Folder { path: String },
-    File { path: String },
+    Folder {
+        path: String,
+    },
+    File {
+        path: String,
+    },
     Changes,
-    Diff { repository: String, file: String },
+    Diff {
+        repository: String,
+        file: String,
+    },
     Sessions,
     Outputs,
     Artifacts,
     Gets,
     Usage,
+    /// What a pull request for this repository would hold.
+    PullRequest {
+        repository: String,
+    },
 }
 
 /// The answer to an [`AddOnLook`] of the same name.
@@ -44,6 +56,7 @@ pub enum AddOnSeen {
     Artifacts(AddOnGivenFiles),
     Gets(AddOnHas),
     Usage(AddOnUsage),
+    PullRequest(AddOnPullRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -108,6 +121,9 @@ pub struct AddOnRepository {
     pub files: Vec<AddOnChangedFile>,
     #[serde(default)]
     pub more: bool,
+    /// The pull request that was made of it.
+    #[serde(default)]
+    pub pull_request: Option<AddOnPrOpen>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -230,6 +246,7 @@ impl AddOnLook {
             Self::Artifacts => AddOnAct::Artifacts,
             Self::Gets => AddOnAct::Gets,
             Self::Usage => AddOnAct::Usage,
+            Self::PullRequest { .. } => AddOnAct::PullRequest,
         }
     }
 
@@ -257,6 +274,8 @@ impl AddOnLook {
                     r.more |= r.files.len() > room;
                     r.files.truncate(room);
                     room -= r.files.len();
+                    let opens = |p: &AddOnPrOpen| addon_pr::page(&p.url).is_some();
+                    r.pull_request = r.pull_request.take().filter(opens);
                 }
                 AddOnSeen::Changes(c)
             }),
@@ -280,6 +299,10 @@ impl AddOnLook {
                 AddOnSeen::Gets(h)
             }),
             Self::Usage => serde_json::from_value(got).map(AddOnSeen::Usage),
+            Self::PullRequest { .. } => addon_pr::seen(got).map(|p| {
+                runner.link(p.give.iter().map(|g| g.item.clone()));
+                AddOnSeen::PullRequest(p)
+            }),
         };
         seen.map_err(|_| Fault::Refused("The add-on's answer can't be read.".into()))
     }

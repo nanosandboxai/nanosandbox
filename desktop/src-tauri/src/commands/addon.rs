@@ -19,6 +19,7 @@ use crate::addon_look::{AddOnLook, AddOnSeen};
 use crate::addon_place_project::{
     self, PlaceHome, PlaceProjectForm, PlaceProjectSheet, ProjectLeft, ProjectMoved,
 };
+use crate::addon_pr::{AddOnPrMade, AddOnPrWanted};
 use crate::addon_project::{self, Repository};
 use crate::addon_run::{
     AddOnAct, AddOnNotice, AddOnView, Cfg, Fault, Host, Runner, NOTICE_EVENT, SILENT, VIEW_EVENT,
@@ -156,6 +157,21 @@ pub async fn addon_look(
     super::sandboxes::blocking(move || {
         let runner = app.state::<Runner>();
         look.ask(&runner, &place, &sandbox).map_err(told)
+    })
+    .await
+}
+
+/// Push the new commits of a repository in a sandbox of a place, and open a pull request.
+#[tauri::command]
+pub async fn addon_pull_request(
+    app: AppHandle,
+    place: String,
+    sandbox: String,
+    wanted: AddOnPrWanted,
+) -> Result<AddOnPrMade, ApiError> {
+    super::sandboxes::blocking(move || {
+        let runner = app.state::<Runner>();
+        wanted.make(&runner, &place, &sandbox).map_err(told)
     })
     .await
 }
@@ -590,6 +606,26 @@ pub async fn place_library_delete(
     .await
 }
 
+/// Open the place's page where the person signs in to an MCP server.
+#[tauri::command]
+pub async fn place_library_sign_in(
+    app: AppHandle,
+    of: PlaceLibrary,
+    id: String,
+) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || of.sign_in(&app.state::<Runner>(), &id).map_err(told)).await
+}
+
+/// End the sign-in to an MCP server.
+#[tauri::command]
+pub async fn place_library_sign_out(
+    app: AppHandle,
+    of: PlaceLibrary,
+    id: String,
+) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || of.sign_out(&app.state::<Runner>(), &id).map_err(told)).await
+}
+
 /// Whether this is a trial build, which takes add-ons signed with a test key.
 #[tauri::command]
 pub fn addon_trial() -> bool {
@@ -647,6 +683,7 @@ mod tests {
                 branches: Vec::new(),
                 base: None,
                 problem: None,
+                give: None,
             }],
             ..AddOnForm::default()
         };

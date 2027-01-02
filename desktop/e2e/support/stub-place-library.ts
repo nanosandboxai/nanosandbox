@@ -19,12 +19,12 @@ declare global {
 }
 
 const NONE: PlaceEntryForm = { name: null, description: null, instructions: null, text: null, transport: null, command: null, args: null, env: null, url: null, headers: null, variable: null, value: null, file: null };
-const entry = (id: string, name: string, about: string, more: Partial<PlaceEntry> = {}): PlaceEntry => ({ id, revision: "1", name, about, variable: null, all: false, projects: [], sandboxes: 0, ...more });
+const entry = (id: string, name: string, about: string, more: Partial<PlaceEntry> = {}): PlaceEntry => ({ id, revision: "1", name, about, variable: null, all: false, projects: [], sandboxes: 0, sign_in: null, ...more });
 
 export class PlaceLibraryStub {
   private entries: Record<PlaceKind, PlaceEntry[]> = {
     skills: [entry("s1", "review-diffs", "Reviews a diff for bugs", { all: true, sandboxes: 2 }), entry("s2", "sql-style", "How we name tables", { projects: ["p-1", "p-9"] })],
-    mcp: [entry("m1", "tickets", "https://mcp.example.test/", { projects: ["p-1"], sandboxes: 1 })],
+    mcp: [entry("m1", "tickets", "https://mcp.example.test/", { projects: ["p-1"], sandboxes: 1, sign_in: "out" }), entry("m2", "files", "npx files-mcp")],
     variables: [],
     secrets: [entry("k1", "staging-key", "", { variable: "API_KEY" })],
     artifacts: [entry("f1", "plan.csv", "12 KB")]
@@ -68,6 +68,11 @@ export class PlaceLibraryStub {
         }
         return { state: "answered", results: changes.map((c) => ({ id: c.id, state: "done" as const, why: null })) } satisfies PlaceAnswer;
       }
+      // (As if the person signed in on the page at once.)
+      case "place_library_sign_in":
+      case "place_library_sign_out":
+        this.entries[kind] = this.entries[kind].map((e) => (e.id === args.id ? { ...e, sign_in: cmd === "place_library_sign_in" ? "in" : "out" } : e));
+        return null;
       case "place_library_delete": {
         const e = this.entries[kind].find((x) => x.id === args.id);
         if (e?.revision !== args.revision) throw { code: "Changed", message: "It was changed meanwhile." } satisfies ApiError;

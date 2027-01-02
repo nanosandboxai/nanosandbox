@@ -4,6 +4,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { AddOnNotice } from "../../src/ipc/bindings/AddOnNotice";
 import type { AddOnTerminalEvent } from "../../src/ipc/bindings/AddOnTerminalEvent";
 import type { AddOnLook } from "../../src/ipc/bindings/AddOnLook";
+import type { AddOnPrWanted } from "../../src/ipc/bindings/AddOnPrWanted";
 import type { AddOnSeen } from "../../src/ipc/bindings/AddOnSeen";
 import type { AddOnTerminalOf } from "../../src/ipc/bindings/AddOnTerminalOf";
 import type { AddOnView } from "../../src/ipc/bindings/AddOnView";
@@ -24,6 +25,9 @@ declare global {
     __NSB_ADDON_ACTS__?: string[];
     /** What was looked at in the places' sandboxes, in order. */
     __NSB_ADDON_LOOKS__?: AddOnLook[];
+    /** What a look at a pull request says, and those that were asked for. */
+    __NSB_ADDON_PR__?: { problem?: string | null; made?: boolean; uncommitted?: number; by_hand?: boolean };
+    __NSB_ADDON_PRS__?: AddOnPrWanted[];
     /** What was wanted of a place's form and of each create, in order. */
     /** The form asks for an address, in the Project group. */
     __NSB_ADDON_MOST__?: number;
@@ -49,6 +53,13 @@ const said = (what: AddOnTerminalOf): string => (what.is === "agent" ? "" : what
 
 function seen(look: AddOnLook): AddOnSeen {
   switch (look.do) {
+    case "pull_request": {
+      const { problem, made, uncommitted, by_hand } = { problem: null, made: false, uncommitted: 2, by_hand: false, ...window.__NSB_ADDON_PR__ };
+      const none = { is: "pull_request" as const, problem: null, give: null, plan: null, name: "", email: "" };
+      if (problem) return { ...none, problem, give: { item: "login-0", label: "Give login" } };
+      const before = made ? { branch: "lab/one", number: by_hand ? null : 7, page: "https://git.example.test/acme/shop/pull/7" } : null;
+      return { ...none, name: "Dana", email: "dana@example.test", plan: { repository: "git.example.test/acme/shop", into: "main", account: "dana", branch: "lab/one", before, by_hand, commits: made ? [] : ["Add a <b>cart</b>", "Fix the total"], more: false, uncommitted } };
+    }
     case "logs":
       return { is: "logs", text: "the lab started\n" };
     case "folder":
@@ -57,7 +68,7 @@ function seen(look: AddOnLook): AddOnSeen {
     case "file":
       return look.path === "a.log" ? { is: "file", size: 2048, text: null, too_long: false } : { is: "file", size: 6, text: "# Shop", too_long: false };
     case "changes":
-      return { is: "changes", repositories: [{ path: "shop", branch: "lab/one", more: false, files: [{ path: "src/cart.ts", added: 2, removed: 1, status: "changed" }] }] };
+      return { is: "changes", repositories: [{ path: "shop", branch: "lab/one", more: false, pull_request: window.__NSB_ADDON_PR__?.made ? { number: 7, url: "https://git.example.test/acme/shop/pull/7" } : null, files: [{ path: "src/cart.ts", added: 2, removed: 1, status: "changed" }] }] };
     case "diff":
       return { is: "diff", text: "--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1 +1,2 @@\n-old <b>line</b>\n+new line\n+more\n", binary: false, more: false };
     case "sessions":
@@ -108,12 +119,21 @@ export class AddOnStub {
         (window.__NSB_ADDON_LOOKS__ ??= []).push(look);
         return seen(look);
       }
+      case "addon_pull_request": {
+        (window.__NSB_ADDON_PRS__ ??= []).push(args.wanted as AddOnPrWanted);
+        const message = window.__NSB_ADDON_REFUSES__;
+        window.__NSB_ADDON_REFUSES__ = null;
+        if (message) throw { code: "Conflict", message };
+        window.__NSB_ADDON_PR__ = { ...window.__NSB_ADDON_PR__, made: true };
+        return { branch: (args.wanted as AddOnPrWanted).branch, number: 7, page: "https://git.example.test/acme/shop/pull/7" };
+      }
       case "addon_form": {
         const wanted = args.wanted as AddOnWanted;
         (window.__NSB_ADDON_FORMS__ ??= []).push(wanted);
         const size = wanted.values.size ?? "s";
         return {
           fields: [
+            { id: "name", label: "Name", help: null, kind: "text", choices: [], value: wanted.values.name ?? "", problem: wanted.values.name === "My Shop" ? "Small letters, digits and dashes, at most 63" : null },
             { id: "size", label: "Size", help: "€0.05 an hour", kind: "choice", choices: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }], value: size, problem: null },
             { id: "branch", label: "New branch", help: null, kind: "text", choices: [], value: wanted.values.branch ?? "lab/one", problem: null },
             ...(size === "l" ? [{ id: "keep", label: "Keep it running", help: "Until you stop it", kind: "switch" as const, choices: [], value: wanted.values.keep ?? false, problem: null }, { id: "task", label: "Task", help: "Optional", kind: "lines" as const, choices: [], value: wanted.values.task ?? "", problem: null }] : [])
@@ -121,9 +141,10 @@ export class AddOnStub {
           notes: ["It costs money until it ends."],
           problem: wanted.agent === "goose" ? "Goose isn't available in Acme Lab." : null,
           only_here: wanted.repositories.map((r) => r.address).filter((a) => a.startsWith("/")),
-          repositories: wanted.repositories.filter((r) => !r.address.startsWith("/")).map(({ address }) => (address.includes("private") ? { address, access: "none" as const, branches: [], base: null, problem: "Not found or no access." } : { address, access: "public" as const, branches: ["main", "next"], base: "main", problem: null })),
+          repositories: wanted.repositories.filter((r) => !r.address.startsWith("/")).map(({ address }) => (address.includes("private") ? { address, access: "none" as const, branches: [], base: null, problem: "Not found or no access.", give: { item: "login-0", label: "Give login" } } : { address, access: "public" as const, branches: ["main", "next"], base: "main", problem: null, give: null })),
           most: window.__NSB_ADDON_MOST__ ?? 1,
           cost: "€0.05 an hour, at most €0.05",
+          copies: wanted.values.branch === "copy",
           variables: true,
           gets: [
             { kind: "skills", off: null, entries: [{ id: "review", name: "review", about: "Reviews a change", secret: false, given: "Given to all projects", on: wanted.picks.review ?? true, slot: null, held: null }, { id: "deploy", name: "deploy", about: null, secret: false, given: null, on: wanted.picks.deploy ?? false, slot: null, held: null }] },
@@ -131,7 +152,7 @@ export class AddOnStub {
           ],
           volumes: [{ value: "data", label: "data", held: null }, { value: "docs", label: "docs (used by the device Studio)", held: "It is in use by the device Studio, so this agent can only read it, as last saved." }],
           extras_problem: Object.fromEntries(wanted.extras.filter((e) => !e.path.startsWith("/")).map((e) => [e.name, "Type a full path such as /data."])),
-          links: wanted.repositories.some((r) => r.ticked && r.address.includes("private")) ? [{ item: "login", label: "Give login in the web app" }] : [],
+          links: [],
           stays: ["1 commit that isn't pushed"]
         } satisfies AddOnForm;
       }

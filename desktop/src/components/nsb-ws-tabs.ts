@@ -7,7 +7,8 @@ import type { Pane } from "../ipc/bindings/Pane";
 import { asksHome, isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
 import { placeState, type PlaceRow } from "../places";
-import { barIcon, barIconStyles } from "./icons";
+import { onThisComputer, thisComputer } from "../projects";
+import { barIcon, barIconStyles, whereIconStyles, whereMark } from "./icons";
 
 /** What a tab asks the workspace to do: show its pane, or hide it (its x, same as ⌘W); `place` and `leave` for a sandbox of an add-on's place. */
 export type TabAction = { kind: "select"; id: number } | { kind: "hide"; id: number } | { kind: "place" | "leave"; key: string };
@@ -22,7 +23,7 @@ export interface TabItem {
 
 /**
  * The Workspace tab strip (the TUI's `render_agent_tabs`): one tab per visible pane (status dot, name, mono short id), the
- * active one washed in the accent. When
+ * active one washed in the accent. An icon says where it runs. When
  * two tabs share a name every tab shows its pane index. Hide (x) on hover hides the
  * pane. Overflow scrolls horizontally (fading at the edges); tabs never
  * wrap. Fires `nsb-tab` (detail: TabAction).
@@ -49,6 +50,7 @@ export class NsbWsTabs extends LitElement {
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
+    ${whereIconStyles}
     :host {
       display: block;
       position: relative;
@@ -56,14 +58,13 @@ export class NsbWsTabs extends LitElement {
       height: 48px;
       /* The shown pane's actions sit at this line's end (nsb-pane, tabbed). */
       padding: 0 8px;
-      container-type: inline-size;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border);
       border-radius: var(--radius-lg) var(--radius-lg) 0 0;
       font-size: var(--fs-md);
     }
     .strip {
-      /* The pane's views (as words when there is room, nsb-pane) and actions. */
+      /* The pane's views (nsb-pane) and actions. */
       margin-right: 246px;
       display: flex;
       align-items: center;
@@ -72,15 +73,6 @@ export class NsbWsTabs extends LitElement {
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: none;
-    }
-    @container (min-width: 860px) {
-      .strip {
-        margin-right: 400px;
-      }
-      /* (A place's pane has one view more.) */
-      .strip.away {
-        margin-right: 440px;
-      }
     }
     .strip::-webkit-scrollbar {
       display: none;
@@ -226,7 +218,7 @@ export class NsbWsTabs extends LitElement {
       @click=${() => this.emit({ kind: "place", key })}
       @keydown=${(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && this.emit({ kind: "place", key })}
     >
-      <span class="dot ${dot}"></span><span class="n">${box.name}</span><span class="m">${place.name}</span>
+      <span class="dot ${dot}"></span><span class="n">${box.name}</span>${whereMark("cloud", place.name, false)}
       <button
         class="x"
         aria-label="Close ${box.name}"
@@ -243,7 +235,7 @@ export class NsbWsTabs extends LitElement {
 
   render() {
     const withIndex = duplicateNames(this.tabs.map((t) => t.pane));
-    return html`<div class="strip ${this.activePlace ? "away" : ""}" role="tablist" aria-label="Panes" @scroll=${() => this.measure()}>
+    return html`<div class="strip" role="tablist" aria-label="Panes" @scroll=${() => this.measure()}>
       ${repeat(
         this.tabs,
         (t) => t.pane.id,
@@ -256,11 +248,11 @@ export class NsbWsTabs extends LitElement {
             tabindex=${on ? 0 : -1}
             aria-selected=${on}
             data-id=${pane.id}
-            title=${paused ? `${pane.sandbox} · paused` : pane.sandbox}
+            title=${`${pane.sandbox} ${onThisComputer()}${paused ? " · paused" : ""}`}
             @click=${() => this.emit({ kind: "select", id: pane.id })}
             @keydown=${(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && this.emit({ kind: "select", id: pane.id })}
           >
-            <span class="dot ${dot}"></span><span class="n">${tabName(pane)}</span><span class="m">${shortId(pane)}</span>
+            <span class="dot ${dot}"></span><span class="n">${tabName(pane)}</span>${whereMark("laptop", thisComputer(), false)}<span class="m">${shortId(pane)}</span>
             ${withIndex ? html`<span class="ix">[${index}]</span>` : nothing}
             <button
               class="x"

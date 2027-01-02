@@ -3,10 +3,10 @@ import { classMap } from "lit/directives/class-map.js";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint, withHint } from "../key-hints";
-import { PLACE_ACT, PLACE_VIEWS, placeState, type PlaceActDetail, type PlaceRow, type PlaceView } from "../places";
+import { PLACE_ACT, PLACE_VIEWS, placeState, type PlaceActDetail, type PlaceChange, type PlaceDiffDetail, type PlaceRow, type PlaceView } from "../places";
 import type { AddOnAct } from "../ipc/bindings/AddOnAct";
 import type { AddOnSandbox } from "../ipc/bindings/AddOnSandbox";
-import { barIcon, barIconStyles } from "./icons";
+import { barIcon, barIconStyles, whereMark } from "./icons";
 import { paneHeadStyles } from "./pane-head.styles";
 import { renderStep, stepListStyles } from "./step-list";
 import { visibleSteps } from "../panes";
@@ -38,8 +38,8 @@ export interface PlacePaneAction {
 
 /**
  * A Workspace pane of a sandbox in one of the add-on's places: the header of
- * `nsb-pane` around its agent, a shell, files, logs and changes, as far as
- * the add-on says it can now. A view is made when it is first shown and then
+ * `nsb-pane` around its agent, a shell, files and logs, as far as the add-on
+ * says it can now, or the diff of a file that was opened from the panel. A view is made when it is first shown and then
  * stays, so its terminal keeps its connection. Closing the pane leaves the
  * sandbox running.
  */
@@ -50,6 +50,7 @@ export class NsbPlacePane extends LitElement {
     row: { attribute: false },
     busy: { attribute: false },
     active: { type: Boolean },
+    change: { attribute: false },
     focused: { type: Boolean, reflect: true },
     zoomed: { type: Boolean, reflect: true },
     tabbed: { type: Boolean, reflect: true },
@@ -64,6 +65,8 @@ export class NsbPlacePane extends LitElement {
   busy: AddOnAct | null = null;
   /** The Workspace is on screen. */
   active = true;
+  /** The changed file whose diff covers its views (the Workspace's; its Back and the views close it). */
+  change: PlaceChange | null = null;
   focused = false;
   zoomed = false;
   tabbed = false;
@@ -103,9 +106,9 @@ export class NsbPlacePane extends LitElement {
     return !!box && !this.chosen && (box.state !== "running" || broken(box) !== null);
   }
 
-  /** The view shown: the picked one while there is one, else the first; null while it `waits`. */
+  /** The view shown: the picked one while there is one, else the first; null under a diff and while it `waits`. */
   private get shown(): PlaceView | null {
-    if (this.waits) return null;
+    if (this.change || this.waits) return null;
     const all = this.views;
     return (all.find((v) => v.value === this.view) ?? all[0])?.value ?? null;
   }
@@ -134,9 +137,12 @@ export class NsbPlacePane extends LitElement {
   show(view: PlaceView): void {
     this.view = view;
     this.chosen = true;
+    if (!this.change || !this.row) return;
+    this.change = null;
+    this.dispatchEvent(new CustomEvent<PlaceDiffDetail>("nsb-place-diff", { detail: { row: this.row, change: null, refocus: false }, bubbles: true, composed: true }));
   }
 
-  /** Show a file or a diff in its view. */
+  /** Show a file in its view. */
   async look(view: PlaceView, file: { title: string; look: AddOnLook } | null): Promise<void> {
     this.show(view);
     await this.updateComplete;
@@ -173,7 +179,7 @@ export class NsbPlacePane extends LitElement {
     return html`<header class="ph">
       ${this.tabbed
         ? nothing
-        : html`<span class="dot ${dot}"></span><span class="n" title=${row.box.name}>${row.box.name}</span><span class="m">${row.place.name}</span>`}
+        : html`<span class="dot ${dot}"></span><span class="n" title=${row.box.name}>${row.box.name}</span>${whereMark("cloud", row.place.name)}`}
       ${text === "running" ? nothing : html`<span class="chip state">${text}</span>`}
       <span class="views" role="group" aria-label="Views">
         ${this.views.map(
@@ -187,7 +193,7 @@ export class NsbPlacePane extends LitElement {
               this.focusTerminal();
             }}
           >
-            ${barIcon(v.icon)}<span class="w">${v.label}</span>
+            ${barIcon(v.icon)}
           </button>`
         )}
       </span>
@@ -241,7 +247,11 @@ export class NsbPlacePane extends LitElement {
     const row = this.row;
     if (!row) return nothing;
     // Every view has its own place, so making one never makes another anew.
-    return html`${this.renderHead(row)} ${this.shown === null ? this.renderState(row) : nothing}
+    return html`${this.renderHead(row)} ${this.change
+        ? html`<nsb-place-look data-view="diff" .row=${row} .view=${"diff"} .change=${this.change} ?active=${this.active && !this.hidden}></nsb-place-look>`
+        : this.shown === null
+          ? this.renderState(row)
+          : nothing}
       ${PLACE_VIEWS.map(({ value }) => (this.made.has(value) ? this.renderView(row, value) : nothing))}`;
   }
 

@@ -153,13 +153,25 @@ export function kitIcon(name: BarIconName, slot?: string) {
   </svg>`;
 }
 
-/** The toolbar's icon look: 16 px, `currentColor` stroke 1.6, round caps. */
 /** The icon of where something runs ({@link whereIconStyles}). */
 export function whereIcon(name: "laptop" | "cloud", title: string) {
   return html`<svg class="where ${name}" viewBox="0 0 16 16" role="img" aria-label=${title}><title>${title}</title>${BAR_ICONS[name]}</svg>`;
 }
 
+/**
+ * The same beside a sandbox's name or as a fact: its name is for a screen reader and,
+ * with `tip`, in the app's tooltip. Without it, what it stands in says it in its own.
+ */
+export function whereMark(name: "laptop" | "cloud", label: string, tip = true) {
+  return html`<span class="wh" title=${tip ? label : nothing}><svg class="where ${name}" viewBox="0 0 16 16" role="img" aria-label=${label}>${BAR_ICONS[name]}</svg></span>`;
+}
+
 export const whereIconStyles = css`
+  .wh {
+    display: inline-flex;
+    flex: none;
+    vertical-align: middle;
+  }
   svg.where {
     width: 15px;
     height: 15px;
@@ -176,6 +188,7 @@ export const whereIconStyles = css`
   }
 `;
 
+/** The toolbar's icon look: 16 px, `currentColor` stroke 1.6, round caps. */
 export const barIconStyles = css`
   svg.i {
     width: 16px;

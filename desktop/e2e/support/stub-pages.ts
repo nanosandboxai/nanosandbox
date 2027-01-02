@@ -189,6 +189,7 @@ export class PagesStub {
   private placeNew(form: PlaceProjectForm): SavedProject {
     (window.__NSB_PLACE_PROJECTS__ ??= []).push(form);
     if (form.name.includes("taken")) throw { code: "Conflict", message: "Another project has this name. Choose another one." } satisfies ApiError;
+    if (form.repositories.some((r) => r.address.includes("private"))) throw { code: "Conflict", message: "Acme Lab can't read a repository of this project." } satisfies ApiError;
     const view = window.__NSB_ADDON__;
     const its = { id: "p-new", name: form.name, revision: "1", agent: form.agent || null, repositories: form.repositories, last_used_ms: null };
     if (view) {
@@ -285,6 +286,8 @@ export class PagesStub {
       case "place_library_again":
       case "place_library_cancel":
       case "place_library_delete":
+      case "place_library_sign_in":
+      case "place_library_sign_out":
         return this.library.act(cmd, args);
       case "place_project_back":
         this.projects = this.projects.map(({ moved, ...p }) => (p.id === args.id ? p : { ...p, ...(moved ? { moved } : {}) }));

@@ -5,6 +5,7 @@ import type { AddOnPlace } from "./ipc/bindings/AddOnPlace";
 import type { PlaceEntry } from "./ipc/bindings/PlaceEntry";
 import type { PlaceEntryForm } from "./ipc/bindings/PlaceEntryForm";
 import type { PlaceKind } from "./ipc/bindings/PlaceKind";
+import type { PlaceSignIn } from "./ipc/bindings/PlaceSignIn";
 import { artifactsList } from "./ipc/artifacts";
 import { storeList } from "./ipc/env";
 import { mcpList } from "./ipc/mcp";
@@ -53,6 +54,19 @@ export function placeDeleteBody(e: PlaceEntry, place: AddOnPlace): string {
   const who = e.all ? " New sandboxes there no longer get it." : e.projects.length > 0 ? ` New sandboxes of ${givenText(e, place)} no longer get it.` : "";
   const boxes = e.sandboxes > 0 ? ` ${count(e.sandboxes, ["sandbox uses", "sandboxes use"])} it now.` : "";
   return `Deletes ${e.name} from ${place.name}. This can't be undone.${who}${boxes}`;
+}
+
+const SIGN_INS: Record<PlaceSignIn, string> = { in: "Signed in", out: "Signed out", ended: "Ended", unknown: "Not signed in" };
+
+/** How it is with the sign-in to a server; one that can't have one says nothing. */
+export function signInText(e: PlaceEntry): string {
+  return e.sign_in === null ? "" : SIGN_INS[e.sign_in];
+}
+
+/** What the sign-out question says. */
+export function placeSignOutBody(e: PlaceEntry, place: AddOnPlace): string {
+  const boxes = e.sandboxes > 0 ? ` ${count(e.sandboxes, ["sandbox uses", "sandboxes use"])} it now.` : "";
+  return `${place.name} forgets its sign-in to ${e.name}. No sandbox there can use the server until you sign in again.${boxes}`;
 }
 
 export const EMPTY_ENTRY: PlaceEntryForm = {

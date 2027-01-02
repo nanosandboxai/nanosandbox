@@ -6,9 +6,9 @@ import { errorText, notifyError } from "../errors";
 import { duration } from "../format";
 import { notify } from "../notices";
 import { resourcesText, tilde, whenText } from "../sandbox-drawer";
-import { projectName, projectOf, repositoriesOf } from "../projects";
+import { projectName, projectOf, repositoriesOf, thisComputer } from "../projects";
 import { boxSizing } from "../styles/shared";
-import { barIconStyles, kitIcon } from "./icons";
+import { barIconStyles, kitIcon, whereIconStyles, whereMark } from "./icons";
 import { factLine as line, factStyles, idLine } from "./panel-parts";
 import "@nanosandbox/ui/disclosure";
 
@@ -35,6 +35,7 @@ export class NsbPanelDetails extends LitElement {
   static styles = [
     boxSizing,
     barIconStyles,
+    whereIconStyles,
     factStyles,
     css`
       :host {
@@ -81,6 +82,7 @@ export class NsbPanelDetails extends LitElement {
     const ports = d && d.ports.length > 0 ? d.ports : (row?.ports ?? []);
     return html`<nsb-disclosure quiet heading="Details" .open=${false} persist="panel.details">${kitIcon("info", "icon")}
       <dl aria-label="Details">
+        ${line("Runs in", whereMark("laptop", thisComputer()))}
         ${line("Project", project ? projectName(project) : null)}
         ${row ? line("Repositories", repositoriesOf(row).join(", ")) : nothing}
         ${row?.folders.length ? list("Folders", row.folders) : line("Folder", row?.project && !row.branch ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}

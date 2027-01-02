@@ -68,6 +68,20 @@ export function branchError(v: string): string {
   return "";
 }
 
+/** The name of a branch that a place makes: what every server takes. */
+export function newBranchError(v: string): string {
+  if (v !== "" && !/^\w[\w.-]*(\/\w[\w.-]*)*$/.test(v)) return "Letters, digits, dots, dashes and slashes, such as agent/retry";
+  return branchError(v);
+}
+
+function authorNameError(v: string): string {
+  return /[<>]/.test(v) ? "Can't contain < or >" : "";
+}
+
+function authorEmailError(v: string): string {
+  return v === "" || /^[^\s<>]+@[^\s<>]+$/.test(v) ? "" : "Enter an email address";
+}
+
 /** A model's length limit. */
 export const MODEL_MAX = 128;
 
@@ -298,6 +312,14 @@ export const RULES = {
   prTitle: { maxlength: 256, required: true } satisfies FieldRules,
   /** A pull request's Description: Markdown, at most 64 KiB. */
   prBody: { maxlength: 65_536 } satisfies FieldRules,
+  /** A pull request of a place: its title, description and new branch (addon_pr.rs). */
+  placePrTitle: { maxlength: 250, required: true } satisfies FieldRules,
+  placePrBody: { maxlength: 60_000 } satisfies FieldRules,
+  newBranch: { kind: "git-ref", maxlength: 200, required: true, validate: newBranchError } satisfies FieldRules,
+  /** A commit's message in one line, and its author. */
+  commitMessage: { maxlength: 250, required: true } satisfies FieldRules,
+  authorName: { maxlength: 200, required: true, validate: authorNameError } satisfies FieldRules,
+  authorEmail: { maxlength: 200, required: true, validate: authorEmailError } satisfies FieldRules,
   /** A skill catalog's URL: https://, or http:// to localhost / 127.0.0.1 only. */
   catalogUrl: { kind: "url", required: true, validate: catalogUrlError } satisfies FieldRules,
   /** An MCP server's Name: letters, digits, - and _, 1–64 (a key in the agent's config), unique in the store. */

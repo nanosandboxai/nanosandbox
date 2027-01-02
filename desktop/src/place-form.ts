@@ -95,8 +95,11 @@ export class PlaceForm {
     this.ask(0);
   }
 
-  /** The sandbox wanted now (without the place's values); null: none in a place. */
-  follow(wanted: PlaceWanted | null): void {
+  /**
+   * The sandbox wanted now (without the place's values); null: none in a place.
+   * `typed`: the name and the task that the person has typed before it was to run there.
+   */
+  follow(wanted: PlaceWanted | null, typed: { name?: string | null; task?: string | null } = {}): void {
     const key = JSON.stringify(wanted);
     if (key === this.asked) return;
     const before = this.wanted;
@@ -104,7 +107,7 @@ export class PlaceForm {
     this.wanted = wanted;
     if (wanted?.place !== before?.place) {
       this.form = null;
-      this.values = {};
+      this.values = { ...(typed.name ? { name: typed.name } : {}), ...(typed.task ? { task: typed.task } : {}) };
       this.picks = {};
     } else if (wanted?.agent !== before?.agent) {
       // Another agent doesn't know the model.

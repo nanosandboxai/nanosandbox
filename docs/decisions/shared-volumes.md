@@ -62,6 +62,7 @@ folder inside it (`/home/developer/<project>`). So the files, tools and settings
 | A sandbox that exists | Keeps what it has: its home, or none if an earlier version made it |
 | Two at once | One writer. `/add` in the TUI asks: a copy, an empty home, or not at all. The desktop asks in its New sandbox sheet, and on the pane when only the create finds out ([desktop](../desktop.md#the-projects-home)). `nanosb apply` cannot ask: the sandbox gets a home that ends with it, and says so. `home_volume: copy` in `sandbox.yml` starts it with a copy, `false` turns the home off |
 | Between plan and start | The start locks `volumes/.homes/<digest of the project folder>` until the VM holds `disk.lock`, so two starts at the same moment do not get one home. Planning writes nothing |
+| Another one | The desktop's launch form can give a sandbox another shared volume, or a new one that belongs to no project (`HomeOwner.other`). The project keeps its own. One that is the home of a project is claimed under that project's name, so no two starts get it |
 | A copy | A volume of its own, `<name> (copy 1)`. It is kept and never merged back. Where the host cannot clone a disk in use, it is made from the newest saved version |
 
 ### Conversations in, sign-ins out

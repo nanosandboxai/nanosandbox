@@ -123,7 +123,7 @@ One in a list has `id`, `name`, `agent`, `state` (`starting`, `running`,
 (when it ends by itself), `note`, `paused` (it is `running`, and stands still)
 and `can`: what the person can do with it now, of `start`, `stop`, `remove`,
 `pause`, `resume`, `restart`, `retry` (try the failed step of its start again), `extend` (it ends an hour later), `terminal`, `shell` (one
-beside its agent), `logs`, `files`, `changes`, `sessions`, `outputs`, `artifacts`, `gets`, `usage` and `page` (open its page in the
+beside its agent), `logs`, `files`, `changes`, `sessions`, `outputs`, `artifacts`, `gets`, `usage`, `pull_request` and `page` (open its page in the
 browser, for what the app can't do with it). An entry or a `can` the app does not know is left out. They stand
 in the app's one Sandboxes list, after this computer's, with the place's name
 beside them, and count in its totals. They have no tick box and no details. An
@@ -192,7 +192,8 @@ then have a switch between this computer and the place. A kind the app does not 
 
 An entry in the list has `id`, `revision` (both by the rule for an `item`), `name`, `about`,
 `variable`, `all` (every sandbox there gets it), `projects` (ids of the place's projects that get
-it) and `sandboxes` (how many have it). At most 1000. `library_entry` answers with `revision` and
+it), `sandboxes` (how many have it) and, for an MCP server that the place can sign in to for the
+person, `sign_in`: `in`, `out`, `ended` (by the server) or `unknown` (whether it wants one). At most 1000. `library_entry` answers with `revision` and
 the whole `entry`, in the fields of its kind:
 
 | Kind | Fields |
@@ -216,6 +217,10 @@ and `why` for each change. `library_cancel` takes changes back that wait, and do
 others. `library_delete` is the one change that is done at once; the app has asked the person
 before and said who has the entry. It follows the rule for `revision` of a project.
 
+A sign-in to a server is given only on the place's own page: `library_sign_in` opens it, and the
+app reads the list again when its window is in front. `library_sign_out` ends it at once; the app
+has asked the person before.
+
 An entry of this computer goes to a place only when the person copies it. The secret values
 inside an MCP server stay here: `${NAME}` stands in their place, and the app says which secrets
 to add there.
@@ -236,7 +241,9 @@ to add there.
 | `library_again` | `place`, `kind`, `asked` | `{}`, after an `open` with the same page |
 | `library_cancel` | `place`, `kind`, `asked` | `{}` |
 | `library_delete` | `place`, `kind`, `entry`, `revision` | `{}`, also when it is already gone |
-| `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
+| `library_sign_in` | `place`, `kind`, `entry` | `{}`, after an `open` with the page |
+| `library_sign_out` | `place`, `kind`, `entry` | `{}`, also when it is already signed out |
+| `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `copies`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
 | `create` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `variables`, `request` | `{ "id" }` of the new sandbox, which the app then opens; without it the app shows the list |
 | `start`, `stop`, `remove`, `pause`, `resume`, `restart`, `retry`, `extend` | `place`, `sandbox` | `{}` |
 | `forget` | `place`, `sandbox`, `session` | `{}`: this saved conversation is deleted. Asked only with `sessions` in `can` |
@@ -253,8 +260,9 @@ home, which is `.`:
 | `{"do":"logs"}` | `logs` | `text`, the last lines |
 | `{"do":"folder","path":"."}` | `files` | `entries` (`name`, `kind`: `folder`, `file` or `other`, `size`, `link`) and `more` |
 | `{"do":"file","path":"a.txt"}` | `files` | `size`, `text` (`null` when it is no text or too long), `too_long` |
-| `{"do":"changes"}` | `changes` | `repositories`: `path`, `branch`, `files` (`path`, `added`, `removed`, `status`: `added`, `changed` or `deleted`) and `more` |
+| `{"do":"changes"}` | `changes` | `repositories`: `path`, `branch`, `files` (`path`, `added`, `removed`, `status`: `added`, `changed` or `deleted`), `more` and `pull_request` (`number`, `url`), when one was made of it |
 | `{"do":"diff","repository":"shop","file":"a.ts"}` | `changes` | `text` as git writes it, `binary`, `more` (it was cut) |
+| `{"do":"pull_request","repository":"shop"}` | `pull_request` | What a pull request would hold: `repository`, `into`, `as` (the login it is made with), a free `branch`, `before` (`branch`, `number`, `url`, `open_at`: one that was made earlier), `by_hand` (the place only pushes), `commits` (at most 50 first lines) with `more`, and `uncommitted` (a count). Or `problem` and `give`, an `item` with its `label` that helps, such as "Give login" |
 | `{"do":"sessions"}` | `sessions` | `supported`, `can_delete`, `sessions` (`id`, `title`, `updated_ms`, `messages`), the newest first |
 | `{"do":"outputs"}` | `outputs` | `files` (`path`, `size`, `updated_ms`) that it made and that are no code |
 | `{"do":"artifacts"}` | `artifacts` | `files` that it was given, the same |
@@ -266,10 +274,19 @@ text, at most 5000 entries or files.
 
 ### In the Workspace
 
-A sandbox with `terminal`, `shell`, `files`, `logs` or `changes` opens from its
+`pull_request` has a dialog of its own, from what the look said. The ask has `place`, `sandbox`, `repository`,
+`branch`, `title`, `text`, `draft` and `commit`: `null`, or the `message`, `name` and `email` with which the place
+commits what isn't committed yet. The author is suggested from the person's own git settings and can be changed. The answer
+has `branch`, `number`, `url` and `open_at` (where one is opened by hand), and may take 120 s. **The place must never push to the
+base branch or to a branch that it didn't make itself**, and the login it pushes with never comes to the app. An address in
+an answer is opened only when the person clicks on it, and only `https` without a user name or a port.
+
+A sandbox with `terminal`, `shell`, `files` or `logs` opens from its
 row as a tab or panel of the Workspace, beside this computer's, with a view for
-each of these. While it starts, and when it failed or ended, the pane shows its `steps` first. The side
-panel is that of this computer's sandboxes, from the same parts. Closing the tab leaves the sandbox running. The app does not
+each of these. A cloud icon beside its name has the place's `name` as its label. While it starts, and when it failed or ended, the pane shows its `steps` first. The side
+panel is that of this computer's sandboxes, from the same parts. With `changes` it
+lists the changed files of each repository; the diff of one shows over the
+sandbox's views. Closing the tab leaves the sandbox running. The app does not
 open these tabs again at its next start.
 
 ### The terminal of a sandbox
@@ -310,7 +327,7 @@ New sandbox asks first where it runs: on this computer, or in a place without
 asks `form` again when a value, the agent, the project or its repositories change, sends the
 `values` by field `id`, and shows the values that come back; an answer to an
 older `form` is dropped. `notes` (at most 8) are lines under the fields, such as
-a hint. `cost` is one line of text about what the sandbox costs with these values, or `null`. With `"variables": true` the place takes variables only for this
+a hint. `cost` is one line of text about what the sandbox costs with these values, or `null`. With `"copies": true` the sandbox starts with a copy of the home volume that is chosen, and the button says "Launch with a copy". With `"variables": true` the place takes variables only for this
 sandbox. They can be secrets: only `create` has them, as `"variables": { "NAME": "value" }`, and an add-on must not
 write them down or repeat them in a message. `gets` is what the sandbox gets, in the kinds `skills`,
 `mcp`, `variables` and `artifacts`: `{ "kind", "off", "entries": [{ "id", "name", "about", "secret", "given", "on",
@@ -336,7 +353,8 @@ The app sends all this only once the person has picked the place, and says itsel
 stays behind.
 
 The place answers with `repositories`, one for each `address` as it was sent:
-`{ "address", "access": "public" | "private" | "none" | null, "problem", "branches", "base" }`.
+`{ "address", "access": "public" | "private" | "none" | null, "problem", "branches", "base", "give" }`. `give` is `{ "item", "label" }`, or `null`: where the person can give the place access, a
+button beside the repository sends `chosen` with the `item`, and the place opens its page.
 `private` is one that the place read with the person's own login, `none` one it can't read,
 and `null` one it knows nothing of now; `problem` says why. `branches` has at most 100 names,
 and `base` is the one to start from when none is picked. `most` is how many one sandbox takes;

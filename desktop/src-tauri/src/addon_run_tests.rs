@@ -278,13 +278,17 @@ esac; done"#,
             tmp.path(),
             r#"echo '{"is":"ready","format":1}'
 echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab"}]}'
-echo '{"is":"sandboxes","place":"lab","list":[{"id":"a1","name":"one","state":"running","paused":true,"steps":[{"id":"image","label":"Getting\u202e it","state":"failed","elapsed_ms":7},{"id":"later","label":"New","state":"skipped"}],"facts":[{"label":"Size","value":"Small"},{"label":"Size","value":"Two"}],"can":["files","changes","pause","dance","sessions","gets"]}]}'
+echo '{"is":"sandboxes","place":"lab","list":[{"id":"a1","name":"one","state":"running","paused":true,"steps":[{"id":"image","label":"Getting\u202e it","state":"failed","elapsed_ms":7},{"id":"later","label":"New","state":"skipped"}],"facts":[{"label":"Size","value":"Small"},{"label":"Size","value":"Two"}],"can":["files","changes","pause","dance","sessions","gets","pull_request"]}]}'
 echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab"}],"box":{"label":"ready"}}'
 while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 say() { echo "{\"is\":\"answer\",\"id\":$id,\"ok\":$1}"; }
 case "$line" in
 *'"do":"folder"'*'"path":"src"'*) say '{"entries":[{"name":"a.rs","kind":"file","size":3},{"name":"s","kind":"socket"}],"later":1}';;
 *'"do":"changes"'*) say '{"repositories":[{"path":"shop","files":[{"path":"a","status":"moved"}]}]}';;
+*'"do":"look"'*'"do":"pull_request"'*) say '{"problem":"It needs your login.","give":{"item":"login-0","label":"Give login"}}';;
+*'"do":"pull_request"'*'"title":"Late"'*) ;;
+*'"do":"pull_request"'*) say '{"branch":"agent/one","number":7,"url":"https://git.example.test/7","open_at":null}';;
+*'"item":"login-0"'*) echo '{"is":"open","page":"https://example.test/login"}';;
 *'"do":"diff"'*) say '{}';;
 *'"do":"sessions"'*) say '{"supported":true,"sessions":[{"id":"0f","title":"Fix\u202e it","updated_ms":5,"messages":2}]}';;
 *'"do":"gets"'*) say '{"entries":[{"id":"r","kind":"skill","name":"review"},{"id":"h","kind":"hat","name":"hat"}]}';;
@@ -298,7 +302,7 @@ esac; done"#,
             seen.wait("show ready");
             // What a later add-on says is left out, and the rest stays.
             let one = runner.view().unwrap().places[0].sandboxes[0].clone();
-            assert!(one.paused && one.can.len() == 5);
+            assert!(one.paused && one.can.len() == 6);
             assert_eq!((one.steps.len(), one.facts.len()), (1, 1));
             assert_eq!(one.steps[0].label, "Getting it");
             let path = || "src".to_string();
@@ -326,6 +330,31 @@ esac; done"#,
             };
             assert_eq!(gets.entries[1].kind, AddOnHasKind::Other);
             assert!(AddOnLook::Usage.ask(&runner, "lab", "a1").is_err());
+            // The way out of a problem can be chosen once it was shown.
+            let look = AddOnLook::PullRequest { repository: path() };
+            let Ok(AddOnSeen::PullRequest(pr)) = look.ask(&runner, "lab", "a1") else {
+                panic!("no answer")
+            };
+            assert!(pr.plan.is_none() && pr.give.is_some());
+            runner.focus(true);
+            runner.choose("login-0");
+            seen.wait("open https://example.test/login");
+            let mut wanted = crate::addon_pr::AddOnPrWanted {
+                repository: path(),
+                branch: "agent/one".into(),
+                title: "One".into(),
+                text: String::new(),
+                draft: false,
+                commit: None,
+            };
+            let made = wanted.make(&runner, "lab", "a1").unwrap();
+            assert_eq!(made.page.as_deref(), Some("https://git.example.test/7"));
+            // Without an answer nobody knows whether it was made.
+            wanted.title = "Late".into();
+            assert_eq!(wanted.make(&runner, "lab", "a1"), Err(Fault::Silent));
+            wanted.branch = "main..x".into();
+            let refused = wanted.make(&runner, "lab", "a1");
+            assert!(matches!(refused, Err(Fault::Refused(_))));
             // An answer without what was asked for, and something not offered.
             let diff = AddOnLook::Diff {
                 repository: path(),
@@ -351,10 +380,12 @@ echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","library":["secrets",
 while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 echo "$line" >> "$NANOSB_HOME/asked"
 case "$line" in
-*'"library"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"entries\":[{\"id\":\"e1\",\"revision\":\"3\",\"name\":\"k\\u202ey\",\"projects\":[\"p\"],\"sandboxes\":2},{\"id\":\"../x\",\"revision\":\"1\",\"name\":\"Odd\"}]}}";;
+*'"library"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"entries\":[{\"id\":\"e1\",\"revision\":\"3\",\"name\":\"k\\u202ey\",\"projects\":[\"p\"],\"sandboxes\":2,\"sign_in\":\"later\"},{\"id\":\"../x\",\"revision\":\"1\",\"name\":\"Odd\"}]}}";;
 *'"library_entry"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"revision\":\"3\",\"entry\":{\"name\":\"key\",\"value\":\"leaked\"}}}";;
 *'"library_save"'*) echo '{"is":"open","page":"https://example.test/confirm"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"asked\":\"a1\"}}";;
 *'"library_asked"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"state\":\"answered\",\"results\":[{\"id\":\"e1\",\"state\":\"refused\",\"why\":null}]}}";;
+*'"library_sign_in"'*) echo '{"is":"open","page":"https://example.test/sign-in"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
+*'"library_sign_out"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
 *'"library_delete"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Changed.\",\"changed\":true}";;
 esac; done"#,
         );
@@ -374,6 +405,7 @@ esac; done"#,
             let all = lab.entries(&runner).unwrap();
             assert_eq!((all.len(), all[0].name.as_str()), (1, "ky"));
             assert_eq!((all[0].sandboxes, all[0].projects.len()), (2, 1));
+            assert_eq!(all[0].sign_in, Some(PlaceSignIn::Unknown), "a newer word");
             let sheet = lab.entry(&runner, "e1").unwrap();
             assert_eq!(sheet.entry.value, None, "no secret comes back");
 
@@ -405,6 +437,10 @@ esac; done"#,
             let answer = lab.asked(&runner, "a1").unwrap();
             assert_eq!(answer.results[0].state, PlaceResultState::Refused);
             assert_eq!(seen.count("open"), 1, "only what the person asked for");
+            lab.sign_out(&runner, "e1").unwrap();
+            assert_eq!(seen.count("open"), 1);
+            lab.sign_in(&runner, "e1").unwrap();
+            seen.wait("open https://example.test/sign-in");
             let gone = lab.delete(&runner, "e1", "3");
             assert_eq!(gone, Err(Fault::Changed("Changed.".into())));
             let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap();
@@ -424,7 +460,7 @@ echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab"},{"id":"shut","name":
 while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 echo "$line" >> "$NANOSB_HOME/asked"
 case "$line" in
-*'"form"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"fields\":[{\"id\":\"size\",\"label\":\"Size\",\"kind\":\"choice\",\"choices\":[{\"value\":\"s\",\"label\":\"Small\"}],\"value\":\"s\",\"problem\":\"Too small\"},{\"id\":\"x\",\"label\":\"X\",\"kind\":\"dial\"},{\"id\":\"on\",\"label\":\"On\",\"kind\":\"switch\",\"value\":\"yes\"},{\"id\":\"task\",\"label\":\"Task\",\"kind\":\"lines\",\"value\":\"a\\\\nb\"},{\"id\":\"t\",\"label\":\"T\",\"kind\":\"text\",\"value\":\"a\\\\nb\"}],\"most\":3,\"cost\":\"1 an hour\",\"volumes\":[{\"value\":\"data\",\"label\":\"data\",\"held\":\"In use\"},{\"value\":\"\",\"label\":\"none\"}],\"extras_problem\":{\"data\":\"No path\"},\"links\":[{\"item\":\"money\",\"label\":\"Add money\"},{\"item\":\"../x\",\"label\":\"Odd\"}],\"gets\":[{\"kind\":\"skills\",\"entries\":[{\"id\":\"e-1\",\"name\":\"Review\",\"on\":true},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]},{\"kind\":\"mcp\",\"off\":\"Not here\"},{\"kind\":\"pets\"}],\"repositories\":[{\"address\":\"a\",\"access\":\"none\",\"problem\":\"Gone\"},{\"address\":\"b\",\"access\":\"private\",\"branches\":[\"main\",\"x\\\\ny\"],\"base\":\"main\"},{\"address\":\"c\",\"access\":\"odd\"}],\"notes\":[\"A note\"],\"problem\":\"Pick a size\"}}";;
+*'"form"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"fields\":[{\"id\":\"size\",\"label\":\"Size\",\"kind\":\"choice\",\"choices\":[{\"value\":\"s\",\"label\":\"Small\"}],\"value\":\"s\",\"problem\":\"Too small\"},{\"id\":\"x\",\"label\":\"X\",\"kind\":\"dial\"},{\"id\":\"on\",\"label\":\"On\",\"kind\":\"switch\",\"value\":\"yes\"},{\"id\":\"task\",\"label\":\"Task\",\"kind\":\"lines\",\"value\":\"a\\\\nb\"},{\"id\":\"t\",\"label\":\"T\",\"kind\":\"text\",\"value\":\"a\\\\nb\"}],\"most\":3,\"cost\":\"1 an hour\",\"copies\":true,\"volumes\":[{\"value\":\"data\",\"label\":\"data\",\"held\":\"In use\"},{\"value\":\"\",\"label\":\"none\"}],\"extras_problem\":{\"data\":\"No path\"},\"links\":[{\"item\":\"money\",\"label\":\"Add money\"},{\"item\":\"../x\",\"label\":\"Odd\"}],\"gets\":[{\"kind\":\"skills\",\"entries\":[{\"id\":\"e-1\",\"name\":\"Review\",\"on\":true},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]},{\"kind\":\"mcp\",\"off\":\"Not here\"},{\"kind\":\"pets\"}],\"repositories\":[{\"address\":\"a\",\"access\":\"none\",\"problem\":\"Gone\",\"give\":{\"item\":\"login-0\",\"label\":\"Give login\"}},{\"address\":\"b\",\"access\":\"private\",\"branches\":[\"main\",\"x\\\\ny\"],\"base\":\"main\"},{\"address\":\"c\",\"access\":\"odd\"}],\"notes\":[\"A note\"],\"problem\":\"Pick a size\"}}";;
 *'"r-3"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Lost it.\",\"unsure\":true}";;
 *'"r-4"'*) echo "{\"is\":\"answer\",\"id\":$id,\"error\":\"Gone.\",\"over\":true}";;
 *'"r-1"'*) for n in 1 2 3; do echo "{\"is\":\"progress\",\"id\":$id,\"text\":\"step $n\"}"; sleep 0.8; done
@@ -472,6 +508,7 @@ esac; done"#,
                 panic!("only one with a name")
             };
             assert_eq!(data.held.as_deref(), Some("In use"));
+            assert!(form.copies);
             assert_eq!(form.extras_problem["data"], "No path");
             assert_eq!((form.links.len(), &*form.links[0].item), (1, "money"));
             let [skills, mcp] = &form.gets[..] else {
@@ -484,6 +521,17 @@ esac; done"#,
             };
             assert_eq!(gone.access, Some(AddOnAccess::None));
             assert_eq!(gone.problem.as_deref(), Some("Gone"));
+            // What the form offered can be chosen, and nothing else.
+            let told = || std::fs::read_to_string(tmp.path().join("asked")).unwrap();
+            for item in ["login-9", "login-0", "money"] {
+                assert!(runner.choose(item));
+            }
+            let until = Instant::now() + Duration::from_secs(5);
+            while !told().contains("\"money\"") && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(told().contains("\"login-0\"") && told().contains("\"money\""));
+            assert!(!told().contains("login-9"));
             assert_eq!(there.branches, ["main"], "a branch is one line");
             assert_eq!(there.base.as_deref(), Some("main"));
             assert_eq!(form.problem.as_deref(), Some("Pick a size"));

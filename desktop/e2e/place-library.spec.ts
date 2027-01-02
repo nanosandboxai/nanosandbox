@@ -153,6 +153,28 @@ test("a_deletion_names_who_loses_it", async ({ page }) => {
   expect(await calls(page, "place_library_delete")).toMatchObject([{ id: "s1", revision: "1" }]);
 });
 
+test("a_server_is_signed_in_to_on_its_page_and_signed_out_of_after_a_question", async ({ page }) => {
+  await app(page, "mcp");
+  await goThere(page);
+  const row = (name: string) => table(page).getByRole("row", { name: new RegExp(`^${name}`) });
+  await expect(row("tickets")).toContainText("Signed out");
+  // One that runs in the sandbox has none.
+  await expect(row("files").getByRole("button", { name: /^Sign/ })).toHaveCount(0);
+  await capture(page, "place-library-sign-in");
+  await page.getByRole("button", { name: "Sign in to tickets" }).click();
+  await expect.poll(() => calls(page, "place_library_sign_in")).toMatchObject([{ id: "m1" }]);
+  // Back from the browser: the list is read again.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(row("tickets")).toContainText("Signed in");
+  await page.getByRole("button", { name: "Sign out of tickets" }).click();
+  const ask = await opened(page, "Sign out of tickets?", "nsb-place-library nsb-dialog[open]");
+  await expect(ask).toContainText("No sandbox there can use the server until you sign in again. 1 sandbox uses it now.");
+  expect(await calls(page, "place_library_sign_out")).toHaveLength(0);
+  await capture(page, "place-library-sign-out");
+  await ask.getByRole("button", { name: "Sign out" }).click();
+  await expect(row("tickets")).toContainText("Signed out");
+});
+
 test("signed_out_says_why_and_reads_nothing", async ({ page }) => {
   await app(page, "skills", { off: "Sign in to Acme Lab first." });
   await goThere(page);

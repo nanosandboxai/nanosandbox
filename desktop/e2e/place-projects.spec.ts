@@ -87,9 +87,14 @@ test("the_launch_form_follows_the_project", async ({ page }) => {
   await line.hover();
   await line.getByRole("button", { name: "New sandbox in Payments" }).click();
   const form = sheet(page);
-  const on = form.locator("nsb-segmented#runs-on");
-  await expect(on).toHaveJSProperty("value", "lab");
-  await expect(on).toHaveJSProperty("disabled", true);
+  const labels = () => form.locator(".form > label").allTextContents();
+  // The project comes first and says where it runs: a fact with its icon, no button.
+  const on = form.locator("#runs-on");
+  await expect(on).toHaveText("Acme Lab");
+  await expect(on.locator("svg.cloud")).toBeVisible();
+  await expect(form.getByRole("radiogroup", { name: "Runs on" })).toHaveCount(0);
+  await expect.poll(async () => (await labels()).slice(0, 4)).toEqual(["Project", "Name", "Runs on", "Git repositories"]);
+  await form.getByRole("textbox", { name: "Name", exact: true }).fill("cart-fix");
   await expect(form).toContainText("Set by the project Payments.");
   await expect(form.getByRole("radio", { name: "Codex" })).toBeChecked();
   await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1))).toMatchObject({
@@ -104,12 +109,22 @@ test("the_launch_form_follows_the_project", async ({ page }) => {
   await page.keyboard.press("Escape");
 
   await pickProject(form, "web-shop");
-  await expect(on).toHaveJSProperty("value", "");
+  await expect(on).toHaveText(/^This /);
+  await expect(on.locator("svg.laptop")).toBeVisible();
   await expect(form).toContainText("Set by the project Web shop.");
+  expect((await labels()).slice(0, 4)).toEqual(["Project", "Name", "Runs on", "Works with"]);
+  // What was typed goes along, there and back.
+  const name = form.getByRole("textbox", { name: "Name", exact: true });
+  await expect(name).toHaveValue("cart-fix");
+  await name.fill("cart-fix-2");
   await expect(form.getByRole("radiogroup", { name: "Works with" })).toBeVisible();
   // Without a project the person chooses.
   await pickProject(form, "");
-  await expect(on).toHaveJSProperty("disabled", false);
+  await expect(form.getByRole("radiogroup", { name: "Runs on" })).toBeVisible();
+  await form.getByRole("radio", { name: "Acme Lab" }).click();
+  await expect(form.locator("nsb-text-field#place-name")).toHaveJSProperty("value", "cart-fix-2");
+  await form.getByRole("radio", { name: /^This / }).click();
+  await expect(name).toHaveValue("cart-fix-2");
   await form.getByRole("radio", { name: "Acme Lab" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1))).toMatchObject({ place_project: null, repositories: [] });
 });
@@ -213,6 +228,27 @@ test("a_project_of_this_computer_moves_to_a_place_and_back", async ({ page }) =>
   await expect(page.getByRole("dialog", { name: "Web shop" })).toContainText("Switch to Acme Lab");
   // The place's own one is now one of its own.
   await expect(row(page, "Shop").filter({ hasText: "Acme Lab" })).toHaveCount(1);
+});
+
+test("a_refused_project_offers_access_to_the_repository_that_stands_in_the_way", async ({ page }) => {
+  await app(page);
+  await openProjects(page);
+  await page.locator("nsb-projects").getByRole("button", { name: "New project" }).click();
+  const dialog = page.locator("nsb-project-dialog");
+  await dialog.getByRole("radio", { name: "Acme Lab" }).click();
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Notes");
+  for (const address of ["https://github.com/acme/shop", "https://github.com/acme/private-notes"]) {
+    await dialog.getByRole("button", { name: "Add repository" }).click();
+    await dialog.getByRole("combobox", { name: "Git repository" }).fill(address);
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  }
+  await expect(dialog.getByRole("button", { name: /^Give login/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("can't read a repository");
+  await expect(dialog.getByRole("button", { name: /^Give login/ })).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Give login for acme/private-notes" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_CHOSEN__)).toEqual(["login-0"]);
+  await capture(page, "place-projects-give-login");
 });
 
 test("the_home_goes_along_only_when_asked", async ({ page }) => {

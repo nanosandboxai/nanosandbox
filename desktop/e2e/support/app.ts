@@ -90,3 +90,10 @@ export async function chooseGets(sheet: Locator, kind: string, ...names: string[
   await drawer.getByRole("button", { name: "Use these" }).click();
   await expect(sheet.getByRole("dialog", { name: `${kind} for this sandbox` })).toBeHidden();
 }
+
+/** Click Launch while a field is wrong: the form stays and says why. */
+export async function refuses(sheet: Locator, launch: Locator, why: string | RegExp): Promise<void> {
+  await launch.click();
+  await expect(sheet.locator(":scope > footer small.err")).toHaveText(why);
+  await expect(sheet).toBeVisible();
+}

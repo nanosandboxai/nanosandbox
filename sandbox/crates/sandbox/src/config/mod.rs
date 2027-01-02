@@ -543,6 +543,19 @@ pub struct HomeOwner {
     pub id: String,
     /// What a new volume is named after.
     pub name: String,
+    /// The sandbox gets another volume than the one that is found by `id`, which stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<OtherHome>,
+}
+
+/// A home that is not the one of its owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherHome {
+    /// This shared volume, which exists.
+    Volume(String),
+    /// A new one that belongs to nobody. It is named after the owner.
+    New,
 }
 
 /// Agent-enriched sandbox configuration.

@@ -5,7 +5,7 @@ import type { AddOnWanted } from "../src/ipc/bindings/AddOnWanted";
 import { PlaceForm, newRequest, staysText } from "../src/place-form";
 import { clearIpc, stubIpc } from "./support/ipc";
 
-const answer = (size: string): AddOnForm => ({ fields: [{ id: "size", label: "Size", help: null, kind: "choice", choices: [], value: size, problem: null }], notes: [], problem: null, repositories: [], only_here: [], most: 1, cost: null, variables: false, gets: [], volumes: null, extras_problem: {}, links: [], stays: [] });
+const answer = (size: string): AddOnForm => ({ fields: [{ id: "size", label: "Size", help: null, kind: "choice", choices: [], value: size, problem: null }], notes: [], problem: null, repositories: [], only_here: [], most: 1, cost: null, copies: false, variables: false, gets: [], volumes: null, extras_problem: {}, links: [], stays: [] });
 const wanted = { place: "lab", agent: "claude", project: null, place_project: null, repositories: [], home_volume: null };
 const settled = (f: PlaceForm) => vi.waitFor(() => expect(f.asking).toBe(false));
 

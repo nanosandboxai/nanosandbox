@@ -42,7 +42,7 @@ import {
   visibleSteps,
   WAITING_STEP as WAITING
 } from "../panes";
-import { barIcon, barIconStyles, kitIcon } from "./icons";
+import { barIcon, barIconStyles, kitIcon, whereMark } from "./icons";
 import { renderStep, stepListStyles } from "./step-list";
 import { paneHeadStyles } from "./pane-head.styles";
 import type { AgentStateDetail, NsbTerminal } from "./nsb-terminal";
@@ -57,6 +57,7 @@ import "./nsb-conversations";
 import type { ConversationChoice } from "./nsb-conversations";
 import { conversationChanged } from "../conversations";
 import { PANE_VIEWS, SHELL_KEY, type PaneView } from "../pane-views";
+import { thisComputer } from "../projects";
 import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
@@ -980,13 +981,13 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
-  /** The views of its sandbox, at the end of the bar (words when there is room, their icons else). */
+  /** The views of its sandbox, at the end of the bar: icons, each with its tooltip. */
   private renderViews() {
     const views = this.views();
     if (views.length < 2) return nothing;
     return html`<span class="views" role="group" aria-label="View">
       ${views.map(
-        (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}<span class="w">${v.label}</span></button>`
+        (v) => html`<button class="vw" aria-pressed=${this.view === v.value ? "true" : "false"} aria-label=${v.label} title=${v.label} @click=${() => void this.show(v.value)}>${barIcon(v.icon)}</button>`
       )}
     </span>`;
   }
@@ -1293,6 +1294,7 @@ export class NsbPane extends LitElement {
           ? nothing
           : html`<span class="dot ${paused || this.held || asksHome(pane) ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
+              ${whereMark("laptop", thisComputer())}
               <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)} ${this.renderViews()}
         <span class="act">

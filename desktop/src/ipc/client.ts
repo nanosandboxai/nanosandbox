@@ -7,6 +7,8 @@ import type { AddOnAct } from "./bindings/AddOnAct";
 import type { AddOnForm } from "./bindings/AddOnForm";
 import type { AddOnWanted } from "./bindings/AddOnWanted";
 import type { AddOnLook } from "./bindings/AddOnLook";
+import type { AddOnPrMade } from "./bindings/AddOnPrMade";
+import type { AddOnPrWanted } from "./bindings/AddOnPrWanted";
 import type { AddOnSeen } from "./bindings/AddOnSeen";
 import type { AddOnNotice } from "./bindings/AddOnNotice";
 import type { AddOnTerminalEvent } from "./bindings/AddOnTerminalEvent";
@@ -911,6 +913,11 @@ export function addonForget(place: string, sandbox: string, session: string): Pr
 /** Look at the logs, files or changes of a sandbox in a place, or at what the panel says is in it. */
 export function addonLook(place: string, sandbox: string, look: AddOnLook): Promise<AddOnSeen> {
   return call<AddOnSeen>("addon_look", { place, sandbox, look });
+}
+
+/** Push the new commits of a repository in a sandbox of a place, and open a pull request; its branch and page. */
+export function addonPullRequest(place: string, sandbox: string, wanted: AddOnPrWanted): Promise<AddOnPrMade> {
+  return call<AddOnPrMade>("addon_pull_request", { place, sandbox, wanted });
 }
 
 /** Open a terminal of a sandbox in a place; returns its number. The last event is an `end`. */

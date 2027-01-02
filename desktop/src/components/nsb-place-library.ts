@@ -1,12 +1,12 @@
 import { LitElement, css, html, nothing } from "lit";
 import { count } from "../bulk";
 import { errorText, notifyError } from "../errors";
-import { placeLibrary, placeLibraryDelete } from "../ipc/place-library";
+import { placeLibrary, placeLibraryDelete, placeLibrarySignIn, placeLibrarySignOut } from "../ipc/place-library";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import type { PlaceEntry } from "../ipc/bindings/PlaceEntry";
 import type { PlaceKind } from "../ipc/bindings/PlaceKind";
 import { notify } from "../notices";
-import { copyLabel, givenText, placeDeleteBody, PLACE_KINDS } from "../place-library";
+import { copyLabel, givenText, placeDeleteBody, placeSignOutBody, PLACE_KINDS, signInText } from "../place-library";
 import { boxSizing, pageStyles } from "../styles/shared";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/icon-button";
@@ -69,7 +69,31 @@ export class NsbPlaceLibrary extends LitElement {
     td.wait {
       color: var(--text-muted);
     }
+    .sign {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sign.ended > span {
+      color: var(--warn);
+    }
   `;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener("focus", this.onFocus);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener("focus", this.onFocus);
+  }
+
+  /** The person may have signed in to a server in the browser. */
+  private readonly onFocus = () => {
+    if (this.kind === "mcp" && this.entries !== null) void this.load();
+  };
 
   protected willUpdate(): void {
     const of = `${this.place.id}/${this.kind}/${this.place.off === null}`;
@@ -109,6 +133,38 @@ export class NsbPlaceLibrary extends LitElement {
     };
   }
 
+  private async signIn(e: PlaceEntry): Promise<void> {
+    try {
+      await placeLibrarySignIn({ place: this.place.id, kind: this.kind }, e.id);
+    } catch (err) {
+      notifyError(`Could not open the page to sign in to ${e.name}`, err, { source: "addon" });
+    }
+  }
+
+  private requestSignOut(e: PlaceEntry): void {
+    this.confirm = {
+      title: `Sign out of ${e.name}?`,
+      body: placeSignOutBody(e, this.place),
+      label: "Sign out",
+      run: async () => {
+        await placeLibrarySignOut({ place: this.place.id, kind: this.kind }, e.id);
+        notify({ tone: "success", title: `Signed out of ${e.name}`, source: "addon" });
+      }
+    };
+  }
+
+  private renderSignIn(e: PlaceEntry) {
+    const text = signInText(e);
+    if (text === "") return html`<td class="muted">—</td>`;
+    return html`<td title=${text}>
+      <span class="sign ${e.sign_in}"
+        ><span>${text}</span>${e.sign_in === "in"
+          ? html`<nsb-button size="sm" label="Sign out of ${e.name}" @click=${() => this.requestSignOut(e)}>Sign out</nsb-button>`
+          : html`<nsb-button size="sm" label="Sign in to ${e.name}" @click=${() => void this.signIn(e)}>Sign in</nsb-button>`}</span
+      >
+    </td>`;
+  }
+
   private async confirmed(): Promise<void> {
     const c = this.confirm;
     this.confirm = null;
@@ -131,16 +187,18 @@ export class NsbPlaceLibrary extends LitElement {
 
   private renderTable(entries: PlaceEntry[]) {
     const { title, columns } = PLACE_KINDS[this.kind];
+    const signs = entries.some((e) => e.sign_in !== null);
     return html`<table aria-label="${title} in ${this.place.name}">
       <colgroup>
-        <col style="width:22%" />
-        ${columns.map(() => html`<col style="width:${38 / columns.length}%" />`)}
-        <col style="width:20%" />
+        <col style="width:${signs ? 18 : 22}%" />
+        ${columns.map(() => html`<col style="width:${(signs ? 24 : 38) / columns.length}%" />`)}
+        ${signs ? html`<col style="width:20%" />` : nothing}
+        <col style="width:${signs ? 18 : 20}%" />
         <col style="width:10%" />
         <col style="width:10%" />
       </colgroup>
       <thead>
-        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}<th>Who gets it</th><th>Used by</th><th></th></tr>
+        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}${signs ? html`<th>Sign-in</th>` : nothing}<th>Who gets it</th><th>Used by</th><th></th></tr>
       </thead>
       <tbody>
         ${this.pages.rows(entries).map((e) => {
@@ -148,6 +206,7 @@ export class NsbPlaceLibrary extends LitElement {
           return html`<tr>
             <td class="name" title=${e.name}>${e.name}</td>
             ${columns.map((c) => html`<td class=${c.mono ? "mono" : ""} title=${c.of(e)}>${c.of(e)}</td>`)}
+            ${signs ? this.renderSignIn(e) : nothing}
             <td title=${given}>${given}</td>
             <td class=${e.sandboxes === 0 ? "muted" : ""}>${e.sandboxes === 0 ? "—" : e.sandboxes}</td>
             <td>

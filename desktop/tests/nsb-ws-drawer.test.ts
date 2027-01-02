@@ -193,10 +193,10 @@ describe("nsb-ws-drawer", () => {
     }
   });
 
-  it("orders_the_sections_sessions_skills_mcp_servers_artifacts_then_changes", async () => {
+  it("orders_the_sections_details_first_then_sessions_skills_mcp_servers_artifacts_and_changes", async () => {
     const el = await mount();
     const body = root(el).querySelector(".body")!;
-    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "nsb-sandbox-artifacts.artifacts", "section.files chgs", "nsb-panel-details.details"]);
+    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-panel-details.details", "nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "nsb-sandbox-artifacts.artifacts", "section.files chgs"]);
     const sessions = body.querySelector<HTMLElement & { paneId: number; paneName: string; agent: string }>("nsb-sandbox-sessions")!;
     expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
     const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;

@@ -62,8 +62,9 @@ describe("new sandbox sheet wording and units", () => {
   });
 
   it("says_what_is_kept", () => {
-    expect(keepHelp(true)).toContain("The next sandbox can go on");
-    expect(keepHelp(false)).toContain("are deleted with the sandbox");
+    expect(keepHelp(true, "claude")).toContain("The next sandbox can go on");
+    expect(keepHelp(true, "opencode")).toContain("The conversations of this agent don't");
+    expect(keepHelp(false, "opencode")).toContain("are deleted with the sandbox");
   });
 
   it("names_branches_and_headless_in_plain_words", () => {

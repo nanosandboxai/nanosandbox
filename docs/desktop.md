@@ -3176,8 +3176,10 @@ selection is saved in `workspace.json`.
 ### Views of a panel
 
 The bar of each panel (`nsb-pane`; in Tabs at the end of the tabs' line) has
-the views of its sandbox (`src/pane-views.ts`), as words from 860 px on and as
-icons with tooltips below. A panel under 340 px (420 px while the bar says a
+the views of its sandbox (`src/pane-views.ts`), as icons with tooltips at every
+width. Beside the sandbox's name, there and in its tab, an icon says where it
+runs (`whereMark`, `icons.ts`): a laptop for this computer, a cloud for a place
+of an add-on. The tab's own tooltip says it too, so the icon is no tab stop. A panel under 340 px (420 px while the bar says a
 state) has them in its More menu, so its name stays readable:
 
 - **Agent** — its agent's terminal, or a headless pane's output.
@@ -3232,12 +3234,15 @@ splitter's 260–560 px:
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. There are no count chips: Env is in the actions
   bar, MCP servers is its own section, Snapshots is in More.
-- Seven sections, each folding (the kit's `nsb-disclosure`: a header button
+- Eight sections, each folding (the kit's `nsb-disclosure`: a header button
   with a chevron, the title, the count and a dot while it holds changes not
   applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
   stays on the header line; the open state is remembered per section in
   `localStorage`, `nsb-disclosure:panel.sessions` / `panel.skills` /
-  `panel.mcp` / `panel.artifacts` / `panel.outputs` / `panel.changes`), sketch 3f–3h, 3k and 3r, top to bottom:
+  `panel.mcp` / `panel.artifacts` / `panel.outputs` / `panel.changes` /
+  `panel.details`), sketch 3f–3h, 3k and 3r, top to bottom:
+- **Details** (`nsb-panel-details`) — where it runs (an icon), then what it is
+  made of.
 - **Sessions** — the pane's [saved conversations](#sessions-in-the-sandbox-panel)
   (not for a shell, a headless pane or a create that failed).
 - **Skills** — the [Skills section](#skills-in-the-sandbox-panel) (not for a
@@ -3671,7 +3676,7 @@ sandbox starts with is saved:
   Settings none of the three is then marked, and the line under them says that
   the saved size is a custom one. Picking one of the three overwrites it. When
   only one number is saved, the other is the agent's own.
-- Saved numbers above what this computer has turn Create off until a smaller
+- Saved numbers above what this computer has are refused at Launch until a smaller
   size is picked. Saved memory is first rounded to 0.5 GB steps and lowered to
   this computer's memory, with a note under Size.
 - A sandbox keeps its size for its whole life. Its Overview shows the name with
@@ -3680,11 +3685,11 @@ sandbox starts with is saved:
 ### The launch form
 
 New sandbox opens **Launch an agent** (`nsb-new-agent`): the fields of the web app's launch form, in its order and words, a label above
-each, and what only this computer has beside them. Top to bottom, as Tab goes: **Project**, **Works with** (folders or Git
-repositories; with a repository also the name of the sandbox's branch), **Name**, **Agent**, **Model**, **Mode**, **Task** (*Non-interactive*) or
+each, and what only this computer has beside them. Top to bottom, as Tab goes: **Project**, **Name**, **Works with** (folders or Git
+repositories; with a repository also the name of the sandbox's branch), **Agent**, **Model**, **Mode**, **Task** (*Non-interactive*) or
 **Permissions** (*Interactive*), **Keep the files?**, **Extra volumes**, **Size**, **Lands after**, **What it gets** and **Only for this sandbox**. The fields scroll
 inside the sheet; the header, the error box and the buttons stay in view, and never get shorter than 160 px: on a window too short for that, the
-window behind the sheet scrolls. ⌘↵ launches, Esc closes. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Branch, Task) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
+window behind the sheet scrolls. ⌘↵ launches, Esc closes. The button says "Launch with a copy" while the volume with the kept files is in use. A click on Launch while a field is wrong launches nothing: each field says what is wrong with it, the first one has the cursor, and its reason stands beside the buttons until it is right. A click right after a change waits for the core's check of it. Launch is off only for what the form says already: a repository that can't be used, a missing runtime file or key, a place that can't take it, and while a check runs. The lines are checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px. The text fields that commit on `change` (Branch, Task) bind their value without `live()`, so a render while one is typed in (an `agent_check` answer) never puts the last committed
 value back.
 
 **Project** is one choice (`projectOptions`): *No project*, which is always there, the projects by name, and *New project*, which opens the
@@ -3859,7 +3864,12 @@ write to. *Keep the files?* in the form decides: *Yes* sends `NewAgentReq.home_v
 of it while another sandbox uses it; *No* sends `off`, an empty home that ends with the sandbox. A request saved without the field reads as `auto`, which
 asks. `agent_check` says what a create would get (`home_volume::check`; nothing is made): `CreateCheck.home` is the volume that is there already,
 `CreateCheck.new_home` the name of a new one. That is the project's, with a number when another volume has it, or the one that was typed
-(`NewAgentReq.home_name`); a typed name that another volume has keeps Launch off. A folder or repository without a project has a home in the same way.
+(`NewAgentReq.home_name`); a typed name that another volume has is refused. A folder or repository without a project has a home in the same way.
+
+**Volume**, under *Keep the files?*, is there when there is a choice (`homeChoices` in `src/launch-volumes.ts`): the project's own volume, *A new volume*,
+and every other shared volume that is not an extra one of the sandbox. Another one than the project's goes as `NewAgentReq.home_other`: `{volume}`, or `new` for
+one that belongs to no project. It is only for this sandbox: the project keeps its own (`CreateCheck.own_home`), and its next sandbox starts with that again. One in use is copied, as above.
+A new one goes when its sandbox did not start.
 
 The home also has the conversations of the project's agents ([which](decisions/shared-volumes.md#conversations-in-sign-ins-out)). A copy starts with those of its source.
 
@@ -4248,7 +4258,7 @@ Titles are your own text: the app shows them and never logs them.
 
 #### Sessions in the sandbox panel
 
-The sandbox panel's first section, **Sessions** (`nsb-sandbox-sessions.ts`,
+The sandbox panel's second section, **Sessions** (`nsb-sandbox-sessions.ts`,
 sketch 3f, 3h, 3k), lists the same conversations as the sheet
 (`pane_sessions`), newest first, with **Refresh** on its header line: each
 row's title (one line, the full title as its tooltip), a *Current* chip on

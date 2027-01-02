@@ -15,14 +15,15 @@ import { NsbSelect } from "@nanosandbox/ui/select";
 import type { ProjectSetup } from "../ipc/bindings/ProjectSetup";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
-import { barIcon } from "./icons";
+import { barIcon, whereIcon } from "./icons";
 import "./nsb-gets";
 import type { GetsEvent } from "../gets";
 import "./nsb-launch-library";
 import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
 import "./nsb-launch-volumes";
-import { type KeptIn, type VolumeChoice, extraProblems, keptInHelp, volumeChoices } from "../launch-volumes";
+import { type KeptIn, type VolumeChoice, extraProblems, homeChoice, homeChoices, homeOther, keptInHelp, volumeChoices } from "../launch-volumes";
 import type { ExtraVolume } from "../ipc/bindings/ExtraVolume";
+import type { VolumeRow } from "../ipc/bindings/VolumeRow";
 import { NO_ROWS, envLines, filled, rowNameError, rowValueError, rowsError, withPasted } from "../own-vars";
 import type { OwnVar } from "../ipc/bindings/OwnVar";
 import "./nsb-agent-icon";
@@ -56,6 +57,7 @@ import { HERE, PlaceForm, runsOnOptions, staysText } from "../place-form";
 import type { AddOnAccess } from "../ipc/bindings/AddOnAccess";
 import type { AddOnField } from "../ipc/bindings/AddOnField";
 import type { AddOnListed } from "../ipc/bindings/AddOnListed";
+import type { AddOnLink } from "../ipc/bindings/AddOnLink";
 import type { AddOnPlace } from "../ipc/bindings/AddOnPlace";
 import "@nanosandbox/ui/switch";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
@@ -94,7 +96,7 @@ import {
   timeParts,
   workingIn
 } from "../new-agent";
-import { isHere, projectAt, repositoryName, idHere, joinProjects, type Project } from "../projects";
+import { isHere, projectAt, repositoryName, idHere, joinProjects, thisComputer, type Project } from "../projects";
 import { RepositoryLooks, lookAt, repositoryLook } from "../repository-looks";
 import { DEFAULT_SIZE, SIZES, sizeHelp, sizeName, sizeOptions } from "../sizes";
 import { RULES, fieldRules, hostLimits, normalizeMemory, problem } from "../validation";
@@ -115,7 +117,7 @@ const MODES = [
 const eventValue = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
 
 /** What is known of a repository. */
-type Known = { branches: readonly string[]; base: string | null; problem: string | null } | null | undefined;
+type Known = { branches: readonly string[]; base: string | null; problem: string | null; give?: AddOnLink | null } | null | undefined;
 
 /** Detail of `nsb-created`: the new (loading) pane. */
 export interface CreatedDetail {
@@ -130,6 +132,8 @@ const TOO_BIG = "This computer is too small for this size. Pick a smaller one.";
 
 /** The fields of a place that are pills, as the form's own ones. */
 const PILL_FIELDS: readonly string[] = ["permissions", "home", "size", "time"];
+
+const NO_TASK = "Say what the agent should do.";
 
 /** The fields of a place that have their own spot in the form; the others follow the time. */
 const KNOWN_FIELDS: readonly string[] = ["branch", "name", "image", "model", "task", "home_volume", "home_name", ...PILL_FIELDS];
@@ -155,7 +159,7 @@ const ACCESS_CHIPS: Record<AddOnAccess, RepositoryChip> = {
  * Settings → Provider keys. Create sends the picks as ids, never a value; the values of the
  * sandbox's own variables travel beside the request. Create never waits for the check of a server,
  * and afterwards one notification names the servers still waiting for the user.
- * With an add-on that has places, Runs on comes first. In a place the fields that it asks for are
+ * With an add-on that has places, Runs on follows the name: the project sets it, or without one it is chosen. In a place the fields that it asks for are
  * drawn where the form has them ({@link PlaceForm}); nothing else of the sheet is sent there.
  * Fires `nsb-close`, `nsb-created-away` (made in a place), `nsb-created` (detail: {@link CreatedDetail}) and
  * `nsb-keep-sheet` (detail: the form, while Settings is open) and `nsb-project-added` (a project was made).
@@ -189,6 +193,7 @@ export class NsbNewAgent extends LitElement {
     mcpServers: { state: true },
     volumes: { state: true },
     kept: { state: true },
+    tried: { state: true },
     files: { state: true },
     sandboxes: { attribute: false },
     projects: { attribute: false },
@@ -267,6 +272,9 @@ export class NsbNewAgent extends LitElement {
   private envStore = "encrypted secret store";
   /** What can be added under Extra volumes. */
   volumes: VolumeChoice[] = [];
+  private volumeRows: VolumeRow[] = [];
+  /** Launch was clicked while a field was wrong: the footer says the first reason until none is. */
+  private tried = false;
   /** The volume that keeps the files. It stays while a check is on its way. */
   kept: KeptIn = {};
   /** The image that was typed, kept while an agent is chosen. */
@@ -281,6 +289,8 @@ export class NsbNewAgent extends LitElement {
   /** A size was picked in this sheet: an agent switch keeps it. */
   private sizePicked = false;
   private checkSeq = 0;
+  /** The last check that was answered. */
+  private checkedSeq = 0;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
@@ -291,9 +301,13 @@ export class NsbNewAgent extends LitElement {
   /** How long the sheet waits for `agent_check` before Create goes ahead without it. */
   static checkTimeoutMs = 10_000;
 
+  /** The person is on the page where access is given. */
+  private giving = false;
+
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
+    window.addEventListener("focus", this.onFocus);
     window.addEventListener(MCP_CHANGED_EVENT, this.onMcpChanged);
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
@@ -356,7 +370,8 @@ export class NsbNewAgent extends LitElement {
 
   private async loadVolumes(): Promise<void> {
     try {
-      this.volumes = volumeChoices(await volumeList(), Date.now());
+      this.volumeRows = await volumeList();
+      this.volumes = volumeChoices(this.volumeRows, Date.now());
     } catch (err) {
       // None can be added then.
       console.warn(`nanosb: could not list the volumes: ${toApiError(err).message}`);
@@ -406,6 +421,7 @@ export class NsbNewAgent extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
+    window.removeEventListener("focus", this.onFocus);
     window.removeEventListener(MCP_CHANGED_EVENT, this.onMcpChanged);
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
@@ -432,6 +448,7 @@ export class NsbNewAgent extends LitElement {
 
   /** Start from `initial`, then the saved defaults, then the agent's own. */
   reset(): void {
+    this.tried = false;
     const d = this.defaults;
     const { own, ...initial } = this.initial;
     this.own = own && own.length > 0 ? own : NO_ROWS;
@@ -462,18 +479,18 @@ export class NsbNewAgent extends LitElement {
 
   /**
    * What is wrong with the form, as "Field: reason" (the validation table;
-   * empty when Create can run). Never replaced by a default: Create stays
-   * disabled until each field is fixed.
+   * empty when Create can run), top to bottom. Never replaced by a default: a click
+   * on Launch says it, and launches nothing.
    */
   fieldErrors(): string[] {
     const r = this.req;
     const all: [string, string][] = [
+      ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
+      ["Branch", r.project_mode === "folder" ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Image", this.custom ? problem(r.image ?? "", RULES.imageRef) : ""],
       ["Model", problem(r.model ?? "", RULES.model)],
-      ["Branch", r.project_mode === "folder" ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Task", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
-      ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
-      ["Name of the volume", this.homeError()],
+      [this.kept.new_home ? "Name of the volume" : "Volume", this.homeError()],
       ["Extra volumes", this.check.errors.find((m) => m.field === "volumes")?.message ?? ""],
       ["Size", this.tooBig() ? TOO_BIG : ""],
       ["Lands after", this.timeError()],
@@ -563,7 +580,7 @@ export class NsbNewAgent extends LitElement {
     const { place, req } = this;
     // The check names the project's home, so it comes first.
     if (!place) this.placeForm.follow(null);
-    else if (!this.checking) this.placeForm.follow({ place: place.id, agent: req.agent, project: idHere(this.choice.project), place_project: this.project?.away?.project ?? null, repositories: this.placeRepositories(), extras: this.placeExtras, home_volume: this.check.home?.volume ?? null });
+    else if (!this.checking) this.placeForm.follow({ place: place.id, agent: req.agent, project: idHere(this.choice.project), place_project: this.project?.away?.project ?? null, repositories: this.placeRepositories(), extras: this.placeExtras, home_volume: this.check.home?.volume ?? null }, { name: req.name, task: req.headless_prompt });
     if (changed.has("catalog") && changed.get("catalog") !== undefined) {
       // A saved default agent the catalog does not offer falls back to the first.
       const first = this.catalog[0];
@@ -612,6 +629,19 @@ export class NsbNewAgent extends LitElement {
     this.check = { errors: [], notes: [] };
   }
 
+  /** The answer of the core's check is one to the form as it is now: a click right after a change waits for it. */
+  private async checked(): Promise<void> {
+    if (this.checkTimer === null && this.checkedSeq === this.checkSeq) return;
+    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
+    this.busy = true;
+    try {
+      await this.loadCheck();
+    } finally {
+      this.busy = false;
+    }
+  }
+
   /** The core's pre-Create check of the request as it is now (`agent_check`). */
   private async loadCheck(): Promise<void> {
     const seq = ++this.checkSeq;
@@ -625,14 +655,16 @@ export class NsbNewAgent extends LitElement {
       const check = await Promise.race([agentCheck(this.req), late]);
       clearTimeout(timer);
       if (seq === this.checkSeq) {
+        this.checkedSeq = seq;
         this.check = check;
-        if (check.home || check.new_home) this.kept = { home: check.home, new_home: check.new_home };
+        if (check.home || check.new_home) this.kept = { home: check.home, new_home: check.new_home, own_home: check.own_home };
         this.checking = false;
       }
     } catch (err) {
       clearTimeout(timer);
       // Create checks the same in the core.
       if (seq === this.checkSeq) {
+        this.checkedSeq = seq;
         this.check = { errors: [], notes: [] };
         this.checking = false;
       }
@@ -863,23 +895,27 @@ export class NsbNewAgent extends LitElement {
     return null;
   }
 
-  /** What keeps a create in `place` off. */
+  /** What keeps Launch off for a place: the form says it already, and it is not a field that is wrong. */
+  private placeStop(): string | null {
+    return this.repositoryProblem() ?? this.placeError();
+  }
+
+  /** What is wrong with the fields for a place, as a click on Launch says it. */
   private placeProblem(): string | null {
-    const repository = this.repositoryProblem();
-    if (repository !== null) return repository;
     const { form } = this.placeForm;
     const field = form?.fields.find((f) => f.problem !== null);
     const task = this.placeForm.value("task");
-    if (this.placeAlone && (typeof task !== "string" || task.trim() === "")) return "Task: Say what the agent should do.";
+    if (this.placeAlone && (typeof task !== "string" || task.trim() === "")) return `Task: ${NO_TASK}`;
     if (this.placeForm.takesVariables && rowsError(this.own) !== "") return `Only for this sandbox: ${rowsError(this.own)}`;
     const extra = Object.entries(this.placeForm.extrasProblem)[0];
     if (extra) return `${extra[0]}: ${extra[1]}`;
-    return this.placeError() ?? (field ? `${field.label}: ${field.problem}` : null);
+    return field ? `${field.label}: ${field.problem}` : null;
   }
 
   /** Make it in `place`. It goes on when the sheet is closed; its end is then notified. */
   private async createIn(place: AddOnPlace): Promise<void> {
-    if (this.busy || this.checking || this.awayOff !== null || this.placeForm.asking || this.placeForm.form === null || this.placeProblem() !== null) return;
+    if (this.busy || this.checking || this.awayOff !== null || this.placeForm.asking || this.placeForm.form === null || this.placeStop() !== null) return;
+    if (this.placeProblem() !== null) return this.showWrong();
     this.busy = true;
     this.error = null;
     // (Another one can be chosen while it is made.)
@@ -899,32 +935,48 @@ export class NsbNewAgent extends LitElement {
   private renderRunsOn() {
     const project = this.placed;
     if (this.places.length === 0 && !project?.away) return nothing;
-    const off = project ? [] : this.places.filter((p) => p.off !== null);
-    const options = runsOnOptions(this.places);
     const at = project?.away;
-    if (at && !options.some((o) => o.value === at.place)) options.push({ value: at.place, label: at.name });
-    return this.group(
-      "runs-on",
-      "",
-      html`<div class="form">${this.lab("Runs on", "runs-on")}
+    if (project) {
+      // It is a fact then, no choice.
+      return html`<label>Runs on</label>
+        <div id="runs-on" class="at">${whereIcon(at ? "cloud" : "laptop", "")}<span>${at?.name ?? thisComputer()}</span></div>
+        <p class="help">Set by the project ${project.name}.</p>`;
+    }
+    return html`${this.lab("Runs on", "runs-on")}
         <nsb-segmented
           pills
           id="runs-on"
           label="Runs on"
-          .options=${options}
-          .value=${at?.place ?? this.place?.id ?? HERE}
-          ?disabled=${this.busy || project !== undefined}
+          .options=${runsOnOptions(this.places)}
+          .value=${this.place?.id ?? HERE}
+          ?disabled=${this.busy}
           @change=${(e: Event) => {
+            this.takeTyped();
             this.runsOn = eventValue(e);
             this.placeExtras = [];
             this.error = null;
             // A folder of this computer is nowhere else.
-            if (this.place) this.choose({ ...this.choice, kind: "repositories" });
+            this.choose(this.place ? { ...this.choice, kind: "repositories" } : this.choice);
+            this.keepMode();
           }}
         ></nsb-segmented>
-        ${project ? html`<p class="help">Set by the project ${project.name}.</p>` : nothing}
-        ${off.map((p) => html`<p class="help">${p.name}: ${p.off}</p>`)}</div>`
-    );
+        ${this.places.filter((p) => p.off !== null).map((p) => html`<p class="help">${p.name}: ${p.off}</p>`)}`;
+  }
+
+  /** What was typed for a sandbox in a place stays when it is to run elsewhere: its name, its mode and its task. */
+  private takeTyped(): void {
+    if (!this.place) return;
+    const [name, task] = [this.placeForm.value("name"), this.placeForm.value("task")];
+    const alone = this.placeAlone;
+    // (Without an answer of the place nothing was typed there yet.)
+    if (this.placeForm.form === null) return;
+    this.setMode(alone);
+    this.set({ name: typeof name === "string" ? optional(name) : null, ...(alone ? { headless_prompt: typeof task === "string" ? task : "" } : {}) });
+  }
+
+  /** The mode goes along into a place. */
+  private keepMode(): void {
+    if (this.place) this.alone = this.req.headless_prompt !== null;
   }
 
   /** The agent works alone in the place: a task is typed there, or about to be. */
@@ -951,9 +1003,11 @@ export class NsbNewAgent extends LitElement {
     const set = (e: Event, typing = false) => this.placeForm.set(f.id, eventValue(e), typing);
     const text = typeof value === "string" ? value : "";
     const id = `place-${f.id}`;
-    // An empty field isn't wrong yet: it only keeps Launch off.
-    const wrong = f.problem !== null && text.trim() !== "";
-    const error = wrong && !this.placeForm.asking ? f.problem : "";
+    // An empty field isn't wrong until Launch was clicked.
+    const empty = text.trim() === "";
+    const problem = f.id === "task" && empty && this.placeAlone ? NO_TASK : f.problem;
+    const wrong = problem !== null && (this.tried || !empty);
+    const error = wrong && !this.placeForm.asking ? problem : "";
     const help = wrong && this.placeForm.asking ? "Checking…" : (f.help ?? "");
     if (f.id === "model" && f.kind === "text") return this.renderModel(text, (model) => this.placeForm.set(f.id, model ?? "", this.typingModel), error || help);
     switch (f.kind) {
@@ -981,7 +1035,7 @@ export class NsbNewAgent extends LitElement {
 
   /** The chosen project is in a place that can't be used now. */
   private renderAwayOff(why: string) {
-    return html`${this.renderRunsOn()}${this.group("project", "", html`<div class="form">${this.renderProjectPick()}<p class="help err" role="alert">${why}</p></div>`)}`;
+    return this.group("project", "", html`<div class="form">${this.renderProjectPick()}${this.renderName()}${this.renderRunsOn()}<p class="help err" role="alert">${why}</p></div>`);
   }
 
   /** The form for a sandbox in a place: the fields it asks for, where the other one has them. */
@@ -991,10 +1045,9 @@ export class NsbNewAgent extends LitElement {
     const fields = form?.fields ?? [];
     const only = (...ids: string[]) => this.renderPlaceFields(ids.flatMap((id) => fields.filter((f) => f.id === id)));
     const gets = this.placeForm.gets;
-    return html`${this.renderRunsOn()}
-    ${this.group("project", "", html`<div class="form">${this.renderProjectPick()}${this.custom ? nothing : this.renderPlaceSources()}${stays ? html`<p class="help stays" role="note">${stays}</p>` : nothing}${only("branch")}</div>`)}
+    return html`${this.group("project", "", html`<div class="form">${this.renderProjectPick()}${only("name")}${this.renderRunsOn()}${this.custom ? nothing : this.renderPlaceSources()}${stays ? html`<p class="help stays" role="note">${stays}</p>` : nothing}${only("branch")}</div>`)}
     ${this.group("place", "", html`<div class="form">
-        ${only("name")}<label>Agent</label>${this.renderAgents()}
+        <label>Agent</label>${this.renderAgents()}
         ${form ? html`${only("image", "model")}${this.renderPlaceRun(fields)}${only("home", "home_volume", "home_name")}${this.renderPlaceVolumes()}${only("size", "time")}${this.renderPlaceFields(fields.filter((f) => !KNOWN_FIELDS.includes(f.id)))}` : this.placeForm.asking || this.checking ? html`<p class="help">Checking…</p>` : nothing}
       </div>`)}
     ${gets.length > 0
@@ -1019,6 +1072,24 @@ export class NsbNewAgent extends LitElement {
     ></nsb-launch-volumes>`;
   }
 
+  /** Open the place's page to give it access to a repository, which is looked at again after that. */
+  private async give(address: string): Promise<void> {
+    const link = this.placeForm.repositories[address]?.give;
+    if (!link) return;
+    try {
+      await addonChoose(link.item);
+      this.giving = true;
+    } catch (err) {
+      this.error = errorText(err);
+    }
+  }
+
+  private readonly onFocus = () => {
+    if (!this.giving) return;
+    this.giving = false;
+    this.placeForm.again();
+  };
+
   /** Pages of the place's web app that help with what is wrong. */
   private renderPlaceLinks() {
     const { links } = this.placeForm;
@@ -1027,20 +1098,34 @@ export class NsbNewAgent extends LitElement {
     return html`<div class="links">${links.map((l) => html`<nsb-button size="sm" @click=${() => void open(l.item)}>${l.label}</nsb-button>`)}</div>`;
   }
 
+  private launchLabel(copies: boolean): string {
+    return this.busy ? "Launching…" : copies ? "Launch with a copy" : "Launch";
+  }
+
   /** The buttons and what is wrong, for a sandbox in `place`. */
   private renderPlaceFoot(place: AddOnPlace) {
     const wrong = this.error ?? (this.placeForm.asking ? null : this.placeError());
-    const off = this.busy || this.checking || this.placeForm.asking || this.placeForm.form === null || this.placeProblem() !== null;
+    const off = this.busy || this.checking || this.placeForm.asking || this.placeForm.form === null || this.placeStop() !== null;
     const known = this.placeForm.repositories;
+    const said = this.tried && !this.placeForm.asking ? this.placeProblem() : null;
     const bad = this.repositoriesWrong(this.placeRepositories().filter((r) => r.ticked && known[r.address]?.problem).length);
     return html`${wrong ? html`<div class="error" role="alert">${wrong}</div>` : nothing}
       ${this.renderPlaceLinks()}
       ${this.busy ? html`<div class="doing" role="status">${this.placeForm.progress || "Launching…"} You can close this: it goes on.</div>` : nothing}
       <footer>
-        ${bad ? html`<small class="err" role="status">${bad}</small>` : html`<small>${this.placeForm.form?.cost ?? nothing}</small>`}
+        ${bad || said ? html`<small class="err" role="status">${bad || said}</small>` : html`<small>${this.placeForm.form?.cost ?? nothing}</small>`}
         <button class="btn" @click=${() => this.close()}>${this.busy ? "Close" : "Cancel"}</button>
-        <button class="btn primary" ?disabled=${off} title=${this.placeProblem() ?? nothing} @click=${() => void this.createIn(place)}>${this.busy ? "Launching…" : "Launch"}</button>
+        <button class="btn primary" ?disabled=${off} title=${this.placeStop() ?? nothing} @click=${() => void this.createIn(place)}>${this.launchLabel(this.placeForm.form?.copies === true)}</button>
       </footer>`;
+  }
+
+  /** Say what is wrong at each field, also at the ones that nobody has left yet, and go to the first. */
+  private async showWrong(): Promise<void> {
+    this.tried = true;
+    await this.updateComplete;
+    const fields = [...this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox")];
+    const wrong = fields.filter((f) => !f.reportValidity() || !!f.error);
+    wrong[0]?.focus();
   }
 
   /** Create the agent; on success the sheet's owner closes it. */
@@ -1048,11 +1133,9 @@ export class NsbNewAgent extends LitElement {
     if (this.awayOff !== null) return;
     if (this.place) return this.createIn(this.place);
     if (this.busy || this.checking || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
-    if (this.fieldErrors().length > 0 || this.blockers().length > 0 || this.wrongRepositories().length > 0) {
-      // Show each field's reason (also the ones not left yet).
-      this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
-      return;
-    }
+    await this.checked();
+    if (this.blockers().length > 0 || this.wrongRepositories().length > 0) return;
+    if (this.fieldErrors().length > 0) return this.showWrong();
     this.busy = true;
     this.error = null;
     try {
@@ -1123,9 +1206,10 @@ export class NsbNewAgent extends LitElement {
       this.addingProject = true;
       return;
     }
+    this.takeTyped();
     this.choiceTouched = false;
     this.kept = {};
-    this.req = { ...this.req, home_name: null };
+    this.req = { ...this.req, home_name: null, home_other: null };
     this.placeExtras = [];
     this.error = null;
     const project = projectAt(value, this.projects ?? []);
@@ -1134,6 +1218,7 @@ export class NsbNewAgent extends LitElement {
     const next = choiceOf(project, null, this.choice);
     this.choose(next);
     if (this.place) this.choose({ ...next, kind: "repositories" });
+    this.keepMode();
     this.takeAgent();
     void this.loadSetup();
   }
@@ -1190,7 +1275,7 @@ export class NsbNewAgent extends LitElement {
       const branches = at?.branches ?? [];
       const start = branches.includes(this.starts[s.value]) ? this.starts[s.value] : (at?.base ?? null);
       // One with a copy on this computer starts from that.
-      return { branches, start, problem: chips || s.copy === null || isHere(s.value) ? (at?.problem ?? null) : null };
+      return { branches, start, problem: chips || s.copy === null || isHere(s.value) ? (at?.problem ?? null) : null, give: at?.give != null };
     };
     return html`<nsb-source-list
         id=${kind}
@@ -1209,6 +1294,7 @@ export class NsbNewAgent extends LitElement {
           this.starts = { ...this.starts, [e.detail.value]: e.detail.branch };
           this.change(this.choice);
         }}
+        @nsb-source-give=${(e: CustomEvent<string>) => void this.give(e.detail)}
         @nsb-source-again=${(e: CustomEvent<string>) => (chips ? this.placeForm.again() : lookAt([e.detail], true))}
       ></nsb-source-list>`;
   }
@@ -1340,19 +1426,14 @@ export class NsbNewAgent extends LitElement {
       "project",
       "",
       html`<div class="form">
-        ${this.renderProjectPick()} ${this.renderSources()}
+        ${this.renderProjectPick()} ${this.renderName()} ${this.renderRunsOn()} ${this.renderSources()}
         ${this.req.project_mode === "git" ? this.renderBranch() : nothing}
       </div>`
     );
   }
 
   private renderName() {
-    const r = this.req;
-    return this.group(
-      "name",
-      "",
-      html`<div class="form">
-        ${this.lab("Name", "name")}
+    return html`${this.lab("Name", "name")}
         <nsb-text-field
           id="name"
           mono
@@ -1360,11 +1441,9 @@ export class NsbNewAgent extends LitElement {
           placeholder=${NAME_PLACEHOLDER}
           ${fieldRules(RULES.name)}
           .error=${checkText(this.check.errors, "name")}
-          .value=${r.name ?? ""}
+          .value=${this.req.name ?? ""}
           @input=${(e: Event) => this.set({ name: optional(eventValue(e)) })}
-        ></nsb-text-field>
-      </div>`
-    );
+        ></nsb-text-field>`;
   }
 
   private renderMode(alone: boolean, onPick: (alone: boolean) => void) {
@@ -1377,12 +1456,31 @@ export class NsbNewAgent extends LitElement {
   private renderKeep(keep: boolean) {
     return html`${this.lab("Keep the files?", "keep")}
       <nsb-segmented pills id="keep" label="Keep the files?" .options=${KEEP_OPTIONS} .value=${live(keep ? "yes" : "no")} @change=${(e: Event) => this.set({ home_volume: eventValue(e) === "no" ? "off" : "copy" })}></nsb-segmented>
-      <p class="help keep">${keepHelp(keep)}</p>
+      <p class="help keep">${keepHelp(keep, this.req.agent)}</p>
       ${keep ? this.renderKeptIn() : nothing}`;
   }
 
-  /** The volume that keeps the files: the project's own, or the name of the one that is made. */
+  /** The volume that keeps the files: which one, where there is a choice, and the name of one that is made. */
   private renderKeptIn() {
+    const choices = homeChoices(this.volumeRows, this.kept.own_home, this.req.extra_volumes);
+    const gone = !this.checking && !this.kept.new_home ? checkText(this.check.errors, "home") : "";
+    // Until the first check it is not known whether the project has one.
+    const known = this.kept.own_home ?? this.kept.new_home;
+    return html`${(known && choices.length > 1) || this.req.home_other !== null
+        ? html`${this.lab("Volume", "home-volume")}
+            <nsb-select id="home-volume" label="Volume" .options=${choices} .value=${homeChoice(this.req.home_other)} .error=${gone} ?disabled=${this.busy} @change=${(e: Event) => this.pickHome(eventValue(e))}></nsb-select>`
+        : nothing}
+      ${this.renderHomeName()}`;
+  }
+
+  private pickHome(value: string): void {
+    // What the last one was says nothing of this one.
+    this.kept = { own_home: this.kept.own_home };
+    this.markChecking();
+    this.set({ home_other: homeOther(value), home_name: null });
+  }
+
+  private renderHomeName() {
     const { new_home } = this.kept;
     if (!new_home) return this.kept.home ? html`<p class="help kept-in">${keptInHelp(this.kept)}</p>` : nothing;
     return html`${this.lab("Name of the volume", "home-name")}
@@ -1401,6 +1499,7 @@ export class NsbNewAgent extends LitElement {
   /** What is wrong with the name of the volume that is made. */
   private homeError(): string {
     const typed = this.req.home_name;
+    if (this.keeps() && this.req.home_volume !== "off" && !this.kept.new_home) return checkText(this.check.errors, "home");
     if (typed === null || !this.kept.new_home || !this.keeps() || this.req.home_volume === "off") return "";
     return typed.trim() === "" ? "Type a name" : problem(typed, RULES.name) || checkText(this.check.errors, "home");
   }
@@ -1529,7 +1628,7 @@ export class NsbNewAgent extends LitElement {
    * arriving) must not put the last committed value back over the typing.
    */
   private renderForm() {
-    return html`${this.renderRunsOn()} ${this.renderProjectGroup()} ${this.renderName()} ${this.renderAgentGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
+    return html`${this.renderProjectGroup()} ${this.renderAgentGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
     ${this.group("gets", "What it gets", html`${this.renderLibrary()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`)}
     ${this.renderOwn()}`;
   }
@@ -1554,7 +1653,7 @@ export class NsbNewAgent extends LitElement {
   /** What is wrong and the buttons, for a sandbox on this computer. */
   private renderFoot() {
     const chosen = this.option() !== undefined || this.custom;
-    const invalid = [...this.fieldErrors(), ...this.blockers()];
+    const said = this.tried ? (this.fieldErrors()[0] ?? "") : "";
     const blockers = this.blockers();
     // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).
     const blocked = filesBlock(this.files, this.req.headless_prompt === null);
@@ -1568,11 +1667,11 @@ export class NsbNewAgent extends LitElement {
         ? html`<div class="doing" role="status">Copying ${this.copying.name} to this computer: ${this.copyProgress?.step ?? "Connecting"}…${this.copyProgress?.percent == null ? "" : ` ${this.copyProgress.percent}%`}</div>`
         : nothing}
       <footer>
-        ${repositories ? html`<small class="err" role="status">${repositories}</small>` : nothing}
+        ${repositories || said ? html`<small class="err" role="status">${repositories || said}</small>` : nothing}
         ${keys ? html`<nsb-button class="keys" variant="outline" @click=${() => this.openProviderKeys()}>Open Provider keys</nsb-button>` : nothing}
         <button class="btn" @click=${() => this.cancel()}>Cancel</button>
-        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || repositories !== "" || blocked !== null || this.checking} title=${invalid[0] ?? (repositories || null) ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
-          ${this.busy ? "Launching…" : "Launch"}
+        <button class="btn primary" ?disabled=${this.busy || !chosen || blockers.length > 0 || repositories !== "" || blocked !== null || this.checking} title=${blockers[0] ?? (repositories || null) ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
+          ${this.launchLabel(this.kept.home?.in_use === true && this.keeps() && this.req.home_volume !== "off")}
         </button>
       </footer>`;
   }

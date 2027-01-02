@@ -3,6 +3,7 @@ import type { ArtifactPicks } from "./ArtifactPicks";
 import type { EntryPicks } from "./EntryPicks";
 import type { ExtraVolume } from "./ExtraVolume";
 import type { HomeChoice } from "./HomeChoice";
+import type { OtherHome } from "./OtherHome";
 import type { ProjectMode } from "./ProjectMode";
 import type { Sources } from "./Sources";
 
@@ -77,6 +78,11 @@ home_volume: HomeChoice,
  * as the project. Not expressible in `/add`.
  */
 home_name: string | null, 
+/**
+ * Another volume that is its home instead of the project's own, which stays as it is.
+ * Not expressible in `/add`.
+ */
+home_other: OtherHome | null, 
 /**
  * Not expressible in `/add`.
  */

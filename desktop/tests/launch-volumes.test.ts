@@ -4,7 +4,7 @@ import "../src/components/nsb-launch-volumes";
 import type { NsbLaunchVolumes } from "../src/components/nsb-launch-volumes";
 import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
 import type { ExtraVolume } from "../src/ipc/bindings/ExtraVolume";
-import { addExtra, extraProblems, freeVolumes, keptInHelp, volumeChoices } from "../src/launch-volumes";
+import { addExtra, extraProblems, freeVolumes, homeChoice, homeChoices, homeOther, keptInHelp, volumeChoices } from "../src/launch-volumes";
 
 const NOW = 1_800_000_000_000;
 const row = (name: string, over: Partial<VolumeRow> = {}): VolumeRow => ({
@@ -53,6 +53,17 @@ describe("what can be an extra volume", () => {
     const errors = [{ field: "name" as const, message: "a: no" }, { field: "volumes" as const, message: "a: Type a full path such as /data." }];
     expect(extraProblems(errors, extras)).toEqual({ a: "Type a full path such as /data." });
   });
+});
+
+it("the_files_are_kept_in_the_projects_volume_a_new_one_or_another", () => {
+  const rows = [row("data"), row("docs", { kind: "folder" }), row("image", { kind: "disk_image" }), row("shop", { home_of: "p-1", written_by: "web" }), row("api", { home_of: "p-2" })];
+  const said = (own: string | undefined, extras: ExtraVolume[] = []) => homeChoices(rows, own, extras).map((c) => c.label);
+  expect(said("shop")).toEqual(["shop (used by the sandbox web)", "A new volume", "data", "api"]);
+  // Its own one is new, so there is no other new one. And a volume is there once.
+  expect(said(undefined, [{ name: "data", path: "/data", readonly: false }])).toEqual(["A new volume", "shop (used by the sandbox web)", "api"]);
+  const values = homeChoices(rows, "shop", []).map((c) => c.value);
+  expect(values.map(homeOther)).toEqual([null, "new", { volume: "data" }, { volume: "api" }]);
+  expect(values.map((v) => homeChoice(homeOther(v)))).toEqual(values);
 });
 
 it("says_which_volume_keeps_the_files", () => {

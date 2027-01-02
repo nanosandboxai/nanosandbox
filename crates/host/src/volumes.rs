@@ -310,12 +310,12 @@ impl VolumeRegistry {
         made
     }
 
-    /// Make the shared volume `name` of `bytes` as the home of the project folder
-    /// `project` ([`VolumeInfo::home_of`]).
+    /// Make the shared volume `name` of `bytes` as a home: that of the project folder
+    /// `project` ([`VolumeInfo::home_of`]), or nobody's.
     pub fn create_home(
         &self,
         name: &str,
-        project: &str,
+        project: Option<&str>,
         bytes: u64,
     ) -> Result<VolumeInfo, VolumeError> {
         let name = validate_name(name)?;
@@ -324,7 +324,7 @@ impl VolumeRegistry {
         let disk = marker.join(shared_volumes::DISK_FILE);
         let made = nanosb_ext4::create_writable_disk(&disk, bytes)
             .map_err(|e| VolumeError::Invalid(format!("format the disk: {e}")))
-            .and_then(|()| self.register_shared(&name, &disk, bytes, Some(project)));
+            .and_then(|()| self.register_shared(&name, &disk, bytes, project));
         if made.is_err() {
             give_up(&marker);
         }

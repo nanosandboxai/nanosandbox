@@ -20,6 +20,7 @@ import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
 import "./nsb-gets";
+import "./nsb-give-access";
 import "./nsb-source-list";
 
 const SECTIONS: readonly { kind: SourceKind; title: string }[] = [
@@ -350,6 +351,7 @@ export class NsbProjectDialog extends LitElement {
             <p class="help">Only the name is needed.${this.project ? " Changes here apply to new sandboxes only." : ""}</p>`
           : nothing}
         ${this.error !== "" ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+        ${this.error !== "" && this.at !== HERE ? html`<nsb-give-access .place=${this.at} .addresses=${this.repositories.map((r) => r.value)}></nsb-give-access>` : nothing}
       </div>
       <nsb-button slot="actions" ?disabled=${this.busy} @click=${() => this.fire("nsb-close", null)}>Cancel</nsb-button>
       <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${off} @click=${() => void this.submit()}>${this.project ? "Save" : "Create project"}</nsb-button>

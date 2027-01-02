@@ -96,6 +96,8 @@ pub struct AddOnRepositoryFacts {
     /// The branch it starts from when none is picked.
     pub base: Option<String>,
     pub problem: Option<String>,
+    /// Opens the place's page where the person gives it access.
+    pub give: Option<AddOnLink>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -173,6 +175,8 @@ pub struct AddOnForm {
     pub most: u32,
     /// What it costs with these values.
     pub cost: Option<String>,
+    /// It starts with a copy of the home volume that is chosen, as that is in use.
+    pub copies: bool,
     /// It takes variables only for this sandbox.
     pub variables: bool,
     /// What it gets. Empty: the place says nothing of it.
@@ -195,6 +199,7 @@ struct RawForm {
     repositories: Vec<Value>,
     most: Option<u32>,
     cost: Option<String>,
+    copies: bool,
     variables: bool,
     gets: Vec<Value>,
     volumes: Option<Vec<Value>>,
@@ -215,7 +220,10 @@ fn volume(raw: Value) -> Option<AddOnVolume> {
 }
 
 fn link(raw: Value) -> Option<AddOnLink> {
-    let l: AddOnLink = serde_json::from_value(raw).ok()?;
+    checked(serde_json::from_value(raw).ok()?)
+}
+
+fn checked(l: AddOnLink) -> Option<AddOnLink> {
     addon::is_id(&l.item).then(|| AddOnLink {
         label: short(&l.label),
         item: l.item,
@@ -231,6 +239,7 @@ fn repository(raw: Value) -> Option<AddOnRepositoryFacts> {
         branches: branches.take(MAX_CHOICES).collect(),
         base: r.base.filter(fits),
         problem: r.problem.as_deref().map(long),
+        give: r.give.and_then(checked),
         ..r
     })
 }
@@ -331,7 +340,7 @@ impl Wanted<'_> {
         )?;
         let raw: RawForm = serde_json::from_value(got).map_err(|_| Fault::Silent)?;
         let fields = once(raw.fields.into_iter().filter_map(field), |f| &f.id);
-        Ok(AddOnForm {
+        let form = AddOnForm {
             fields: fields.take(MAX_FIELDS).collect(),
             notes: raw.notes.iter().take(MAX_NOTES).map(|n| long(n)).collect(),
             problem: raw.problem.as_deref().map(long),
@@ -342,6 +351,7 @@ impl Wanted<'_> {
                 .collect(),
             most: raw.most.unwrap_or(1).max(1),
             cost: raw.cost.as_deref().map(long),
+            copies: raw.copies,
             variables: raw.variables,
             gets: raw.gets.into_iter().filter_map(gets).collect(),
             volumes: raw.volumes.map(|all| {
@@ -361,7 +371,10 @@ impl Wanted<'_> {
                 .collect(),
             only_here: Vec::new(),
             stays: Vec::new(),
-        })
+        };
+        let gives = form.repositories.iter().filter_map(|r| r.give.as_ref());
+        runner.link(gives.chain(&form.links).map(|l| l.item.clone()));
+        Ok(form)
     }
 
     /// Make it, and get its id when the place says it. `request` stays the same until the add-on answered: it never

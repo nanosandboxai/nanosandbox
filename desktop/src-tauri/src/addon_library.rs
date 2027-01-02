@@ -39,6 +39,20 @@ pub enum PlaceKind {
     Artifacts,
 }
 
+/// Whether the place is signed in to an MCP server for the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceSignIn {
+    In,
+    Out,
+    /// The server ended it.
+    Ended,
+    /// The place does not know whether the server wants one.
+    #[serde(other)]
+    Unknown,
+}
+
 /// An entry as the list shows it. Never the value of a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -60,6 +74,8 @@ pub struct PlaceEntry {
     /// How many sandboxes there have it.
     #[serde(default)]
     pub sandboxes: u32,
+    /// Of an MCP server. `None`: it can't have one.
+    pub sign_in: Option<PlaceSignIn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -292,6 +308,17 @@ impl PlaceLibrary {
     pub fn delete(&self, runner: &Runner, id: &str, revision: &str) -> Result<(), Fault> {
         let line = json!({ "entry": id, "revision": revision });
         self.ask(runner, "library_delete", line, false).map(drop)
+    }
+
+    /// Open the place's page where the person signs in to an MCP server.
+    pub fn sign_in(&self, runner: &Runner, id: &str) -> Result<(), Fault> {
+        self.ask(runner, "library_sign_in", json!({ "entry": id }), true)
+            .map(drop)
+    }
+
+    pub fn sign_out(&self, runner: &Runner, id: &str) -> Result<(), Fault> {
+        self.ask(runner, "library_sign_out", json!({ "entry": id }), false)
+            .map(drop)
     }
 }
 

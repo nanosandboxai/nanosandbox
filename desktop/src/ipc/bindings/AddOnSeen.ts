@@ -6,10 +6,11 @@ import type { AddOnFolder } from "./AddOnFolder";
 import type { AddOnGivenFiles } from "./AddOnGivenFiles";
 import type { AddOnHas } from "./AddOnHas";
 import type { AddOnLogs } from "./AddOnLogs";
+import type { AddOnPullRequest } from "./AddOnPullRequest";
 import type { AddOnSessions } from "./AddOnSessions";
 import type { AddOnUsage } from "./AddOnUsage";
 
 /**
  * The answer to an [`AddOnLook`] of the same name.
  */
-export type AddOnSeen = { "is": "logs" } & AddOnLogs | { "is": "folder" } & AddOnFolder | { "is": "file" } & AddOnFile | { "is": "changes" } & AddOnChanges | { "is": "diff" } & AddOnDiff | { "is": "sessions" } & AddOnSessions | { "is": "outputs" } & AddOnGivenFiles | { "is": "artifacts" } & AddOnGivenFiles | { "is": "gets" } & AddOnHas | { "is": "usage" } & AddOnUsage;
+export type AddOnSeen = { "is": "logs" } & AddOnLogs | { "is": "folder" } & AddOnFolder | { "is": "file" } & AddOnFile | { "is": "changes" } & AddOnChanges | { "is": "diff" } & AddOnDiff | { "is": "sessions" } & AddOnSessions | { "is": "outputs" } & AddOnGivenFiles | { "is": "artifacts" } & AddOnGivenFiles | { "is": "gets" } & AddOnHas | { "is": "usage" } & AddOnUsage | { "is": "pull_request" } & AddOnPullRequest;

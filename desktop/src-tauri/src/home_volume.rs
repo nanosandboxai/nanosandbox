@@ -36,6 +36,26 @@ impl From<HomeChoice> for HomeVolume {
     }
 }
 
+/// A home that is not the project's own ([`sandbox::OtherHome`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum OtherHome {
+    /// This shared volume.
+    Volume(String),
+    /// A new one, which belongs to no project.
+    New,
+}
+
+impl From<OtherHome> for sandbox::OtherHome {
+    fn from(other: OtherHome) -> Self {
+        match other {
+            OtherHome::Volume(name) => Self::Volume(name),
+            OtherHome::New => Self::New,
+        }
+    }
+}
+
 /// A create stopped because another sandbox writes to the home it would get. The user
 /// chooses how to go on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -150,8 +170,18 @@ fn again(
     }
     if used.is_none() {
         // The project's own home can be promised to a sandbox that starts.
-        let owner = config.home_owner.as_ref();
-        match plan(&config.sandbox, HomeVolume::Auto, owner, volumes, sandboxes) {
+        // (One that was chosen is asked for by its name: a new one has been made by now.)
+        let owner = config.home_owner.clone().map(|o| sandbox::HomeOwner {
+            other: o.other.map(|_| sandbox::OtherHome::Volume(volume.clone())),
+            ..o
+        });
+        match plan(
+            &config.sandbox,
+            HomeVolume::Auto,
+            owner.as_ref(),
+            volumes,
+            sandboxes,
+        ) {
             Ok(Some(home)) if home.volume == volume => match home.claim(volumes) {
                 Ok(claim) => return Ok(Some(claim)),
                 Err(e) => match HomeInUse::of(&e) {
@@ -328,7 +358,7 @@ mod tests {
         assert_eq!(says(&req("tools.v2")), ("tools.v2".into(), String::new()));
         assert_eq!(says(&req("my tools")).1, "Letters, digits, . _ - only");
         h.volumes
-            .create_home("Tools", "/code/other", 64 << 20)
+            .create_home("Tools", Some("/code/other"), 64 << 20)
             .unwrap();
         assert_eq!(says(&req("tools")).1, "Another volume has this name.");
         let off = NewAgentReq {
@@ -342,6 +372,44 @@ mod tests {
         let next = h.checked(&req("other"), &[]);
         assert_eq!(next.home.unwrap().volume, "shop");
         assert_eq!(next.new_home, None);
+    }
+
+    #[test]
+    fn another_volume_than_the_projects_can_be_chosen() {
+        let h = host();
+        drop(h.starts("web"));
+        h.volumes
+            .create_home("tools", Some("/code/other"), 64 << 20)
+            .unwrap();
+        let req = |other: OtherHome| NewAgentReq {
+            agent: "claude".into(),
+            project: Some(h.project.clone()),
+            home_other: Some(other),
+            ..Default::default()
+        };
+        let c = h.checked(&req(OtherHome::Volume("tools".into())), &[]);
+        assert_eq!(c.home.unwrap().volume, "tools");
+        assert_eq!(c.own_home.as_deref(), Some("shop"));
+
+        let new = |name: &str| {
+            let mut req = req(OtherHome::New);
+            req.home_name = Some(name.into()).filter(|n: &String| !n.is_empty());
+            let c = h.checked(&req, &[]);
+            let why = c.errors.into_iter().find(|e| e.field == CheckField::Home);
+            let why = why.map_or_else(String::new, |e| e.message);
+            (c.new_home.unwrap(), why, c.own_home.unwrap())
+        };
+        assert_eq!(new(""), ("shop-2".into(), String::new(), "shop".into()));
+        assert_eq!(new("mine").0, "mine");
+        assert_eq!(new("tools").1, "Another volume has this name.");
+
+        let gone = h.checked(&req(OtherHome::Volume("old".into())), &[]);
+        assert_eq!(gone.errors[0].message, "This volume is not there any more.");
+        let off = NewAgentReq {
+            home_volume: HomeChoice::Off,
+            ..req(OtherHome::Volume("old".into()))
+        };
+        assert!(h.checked(&off, &[]).errors.is_empty());
     }
 
     #[test]

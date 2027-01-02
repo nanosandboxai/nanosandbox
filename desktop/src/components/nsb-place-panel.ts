@@ -10,18 +10,21 @@ import type { AddOnSeen } from "../ipc/bindings/AddOnSeen";
 import type { AgentSession } from "../ipc/bindings/AgentSession";
 import { addonForget, addonLook } from "../ipc/client";
 import { agentName } from "../mcp";
-import { OUTPUTS_SHOWN, outputName, totals, type OutputFile } from "../changed-files";
+import { OUTPUTS_SHOWN, outputName, type OutputFile } from "../changed-files";
 import { CANT_OPEN, DELETE_TITLE, NO_SESSIONS, PANEL_SESSIONS, deleteBody, shownSessions } from "../conversations";
 import { fileSize } from "../drawer";
 import { errorText, notifyError } from "../errors";
 import { bytes, duration } from "../format";
 import { notify } from "../notices";
 import { whenText } from "../sandbox-drawer";
-import { placeState, type PlaceActDetail, type PlaceConversationDetail, type PlaceOpenDetail, type PlaceRow } from "../places";
+import { placeState, type PlaceActDetail, type PlaceChange, type PlaceConversationDetail, type PlaceDiffDetail, type PlaceOpenDetail, type PlaceRow } from "../places";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
-import { barIcon, kitIcon, type BarIconName } from "./icons";
+import { barIcon, kitIcon, whereIconStyles, whereMark, type BarIconName } from "./icons";
+import { filesCount, prButtons, repositoryTotals } from "./nsb-place-changes";
 import { NARROW_PANEL, factLine, factStyles, idLine, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, rowStyles, sessionRow, type PanelAction } from "./panel-parts";
 import { wsDrawerStyles } from "./ws-drawer.styles";
+import "./nsb-place-changes";
+import "./nsb-place-pr-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -74,6 +77,7 @@ export function endsText(ends: number, now: number): string {
  * the panel of this computer's sandboxes (`nsb-ws-drawer`), from the same
  * parts and in the same order, with what the add-on reads. Fires
  * `nsb-place-act` (PlaceActDetail), `nsb-place-open` (PlaceOpenDetail),
+ * `nsb-place-diff` (PlaceDiffDetail, from its Changes screen),
  * `nsb-place-conversation` (PlaceConversationDetail) and `nsb-open-sandbox`.
  */
 export class NsbPlacePanel extends LitElement {
@@ -82,12 +86,15 @@ export class NsbPlacePanel extends LitElement {
     busy: { attribute: false },
     width: { type: Number },
     active: { type: Boolean },
+    change: { attribute: false },
     now: { state: true },
     reads: { state: true },
     allSessions: { state: true },
     allOutputs: { state: true },
     env: { state: true },
-    confirm: { state: true }
+    screen: { state: true },
+    confirm: { state: true },
+    pr: { state: true }
   };
 
   row: PlaceRow | null = null;
@@ -96,12 +103,18 @@ export class NsbPlacePanel extends LitElement {
   width = NARROW_PANEL;
   /** It is on screen. */
   active = true;
+  /** The changed file whose diff shows beside it. */
+  change: PlaceChange | null = null;
   now = Date.now();
   reads: Partial<Record<Part, Read>> = {};
   allSessions = false;
   allOutputs = false;
   env = false;
+  /** The Changes screen in place of the sections: of one repository, or of all. */
+  screen: { repository: string | null } | null = null;
   confirm: Confirm | null = null;
+  /** The repository that a pull request is made of. */
+  pr: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly reading = new Set<string>();
 
@@ -109,6 +122,7 @@ export class NsbPlacePanel extends LitElement {
     wsDrawerStyles,
     rowStyles,
     factStyles,
+    whereIconStyles,
     css`
       .body > nsb-disclosure,
       .files {
@@ -138,6 +152,12 @@ export class NsbPlacePanel extends LitElement {
         outline: 1px solid var(--border-focus);
         outline-offset: 2px;
         border-radius: var(--radius-xs);
+      }
+      .share {
+        flex: none;
+        display: inline-flex;
+        gap: 6px;
+        margin-left: 8px;
       }
       .m.state {
         color: var(--accent-ink);
@@ -175,6 +195,8 @@ export class NsbPlacePanel extends LitElement {
       this.reads = {};
       this.allSessions = this.allOutputs = this.env = false;
       this.confirm = null;
+      this.screen = null;
+      this.pr = null;
     }
   }
 
@@ -238,6 +260,21 @@ export class NsbPlacePanel extends LitElement {
 
   private openFile(path: string): void {
     this.open("files", { title: path, look: { do: "file", path } satisfies AddOnLook });
+  }
+
+  /** List the changed files, of one repository or of all, as they are now. */
+  private openChanges(repository: string | null): void {
+    this.screen = { repository };
+    void this.read("changes");
+  }
+
+  private showDiff(change: PlaceChange | null): void {
+    if (this.row) this.fire<PlaceDiffDetail>("nsb-place-diff", { row: this.row, change, refocus: change === null });
+  }
+
+  /** The keyboard goes to the row of a file whose diff was closed. */
+  focusFile(at: PlaceChange): void {
+    this.renderRoot.querySelector("nsb-place-changes")?.focusFile(at);
   }
 
   private converse(session: AgentSession | null): void {
@@ -430,10 +467,8 @@ export class NsbPlacePanel extends LitElement {
   }
 
   private renderRepository(r: AddOnRepository) {
-    const sum = (of: "added" | "removed") => r.files.reduce((n, f) => n + (f[of] ?? 0), 0);
-    const files = `${r.files.length}${r.more ? "+" : ""} ${r.files.length === 1 ? "file" : "files"} changed`;
     const name = r.path.slice(r.path.lastIndexOf("/") + 1) || r.path;
-    return html`<div class="group">${repositoryRow({ width: this.width, name, title: [r.branch, files].filter(Boolean).join(" · "), on: null, ...totals(sum("added"), sum("removed")), open: () => this.open("changes") }, nothing)}</div>`;
+    return html`<div class="group">${repositoryRow({ width: this.width, name, title: [r.branch, `${filesCount(r)} changed`].filter(Boolean).join(" · "), on: null, ...repositoryTotals(r), open: () => this.openChanges(r.path) }, prButtons(r, this.can("pull_request") && !r.pull_request ? () => (this.pr = r.path) : null))}</div>`;
   }
 
   private renderChanges() {
@@ -450,11 +485,29 @@ export class NsbPlacePanel extends LitElement {
     </section>`;
   }
 
+  /** The Changes screen, when it is open. */
+  private renderScreen() {
+    if (!this.screen) return nothing;
+    return html`<nsb-place-changes
+      .repositories=${this.seen("changes")?.repositories ?? null}
+      .repository=${this.screen.repository}
+      .note=${this.missing("changes")}
+      .can=${this.can("changes")}
+      .open=${this.change}
+      .canPr=${this.can("pull_request")}
+      .active=${this.active && !this.env && this.confirm === null && this.pr === null}
+      @nsb-back=${() => (this.screen = null)}
+      @nsb-refresh=${() => void this.read("changes")}
+      @nsb-create-pr=${(e: CustomEvent<string>) => (this.pr = e.detail)}
+      @nsb-change=${(e: CustomEvent<PlaceChange | null>) => this.showDiff(e.detail)}
+    ></nsb-place-changes>`;
+  }
+
   private renderDetails({ place, box }: PlaceRow) {
     const over = box.state === "stopped" || box.state === "error";
     const up = box.started_ms !== null && box.state === "running" ? ` · up ${duration(this.now - box.started_ms)}` : "";
-    const facts = [
-      { label: "Runs in", value: place.name },
+    const facts: { label: string; value: unknown }[] = [
+      { label: "Runs in", value: whereMark("cloud", place.name) },
       { label: "Project", value: box.project },
       { label: "Agent", value: box.agent },
       { label: "Started", value: box.started_ms === null ? null : `${whenText(box.started_ms, this.now)}${up}` },
@@ -481,16 +534,17 @@ export class NsbPlacePanel extends LitElement {
     if (!row) return nothing;
     const { box } = row;
     return html`${this.renderHead(row)} ${box.problem ? html`<p class="note problem" role="alert">${box.problem}</p>` : box.note ? html`<p class="note" style="padding: 0 14px">${box.note}</p>` : nothing}
-      <div class="body">
-        ${this.renderSessions(row)} ${this.renderGets("skill", "Skills", "book", "panel.skills", "No skills in this sandbox.")}
+      ${this.renderScreen()}
+      <div class="body" ?hidden=${this.screen !== null}>
+        ${this.renderDetails(row)} ${this.renderSessions(row)} ${this.renderGets("skill", "Skills", "book", "panel.skills", "No skills in this sandbox.")}
         ${this.renderGets("mcp", "MCP servers", "plug", "panel.mcp", "No MCP servers in this sandbox.")} ${this.renderArtifacts()} ${this.renderOutputs()} ${this.renderChanges()}
-        ${this.renderDetails(row)}
       </div>
       <div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
-        ${panelBarButton(this.width, { icon: "diff", label: "Diff", title: "Show the diff of this sandbox's work", run: () => this.open("changes"), off: !this.can("changes") })}
+        ${panelBarButton(this.width, { icon: "diff", label: "Diff", title: "Show the diff of this sandbox's work", run: () => this.openChanges(null), off: !this.can("changes") })}
         ${panelBarButton(this.width, { icon: "lock", label: "Env", title: `Environment variables of ${box.name}`, run: () => (this.env = true) })}
       </div>
       ${this.renderEnv(row)}
+      <nsb-place-pr-dialog .row=${row} .repository=${this.pr ?? ""} .open=${this.pr !== null} @nsb-pr-closed=${() => (this.pr = null)} @nsb-pr-created=${() => void this.read("changes")}></nsb-place-pr-dialog>
       ${renderConfirmDialog(this, this.confirm, (ok) => {
         const c = this.confirm;
         this.confirm = null;

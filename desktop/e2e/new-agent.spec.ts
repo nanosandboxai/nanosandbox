@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addSource, capture, chooseGets, getsBox, openScreen, pickProject, posixPage, typeModel } from "./support/app";
+import { addSource, capture, chooseGets, getsBox, openScreen, pickProject, posixPage, typeModel, refuses } from "./support/app";
 import { pressAction } from "./support/keys";
 
 test("submit_shows_loading_pane", async ({ page }) => {
@@ -96,14 +96,15 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("combobox", { name: "Volume", exact: true })).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
     [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-source-list, .form > nsb-text-field, .form > nsb-segmented, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Project, Works with (the switch and its list), Name, Model, Mode, Permissions, Keep the files?, Size, Lands after.
-  expect(boxes).toHaveLength(10);
+  // Project, Works with (the switch and its list), Name, Model, Mode, Permissions, Keep the files?, Volume and its name, Size, Lands after.
+  expect(boxes).toHaveLength(12);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -221,7 +222,9 @@ test("no_project_is_always_a_choice", async ({ page }) => {
   await capture(page, "new-empty-app");
   // With a task it runs by itself, just as well.
   await sheet.getByRole("radio", { name: "Non-interactive" }).click();
-  await expect(launch).toBeDisabled();
+  await refuses(sheet, launch, /^Task: /);
+  // The first wrong field has the cursor.
+  await expect(sheet.getByRole("textbox", { name: "Task" })).toBeFocused();
   await sheet.getByRole("textbox", { name: "Task" }).fill("Write a haiku");
   await page.keyboard.press("Tab");
   await expect(launch).toBeEnabled();
@@ -244,7 +247,7 @@ test("an_own_time_is_hours_and_minutes", async ({ page }) => {
   await expect(hours).toHaveValue("");
   await minutes.fill("");
   await expect(sheet.getByRole("alert")).toContainText("Type hours, minutes, or both");
-  await expect(launch).toBeDisabled();
+  await refuses(sheet, launch, /^Lands after: Type hours, minutes, or both/);
   await minutes.fill("45");
   await expect(launch).toBeEnabled();
   await launch.click();
@@ -348,7 +351,7 @@ test("variables_only_for_one_sandbox_are_sent_beside_the_request", async ({ page
   const value = sheet.getByRole("textbox", { name: "Variable value" });
   await expect(value).toHaveAttribute("type", "password");
   await name.fill("DB_PASS");
-  await expect(launch).toBeDisabled();
+  await refuses(sheet, launch, /^Only for this sandbox: /);
   await value.fill("hunter2");
   await expect(launch).toBeEnabled();
   await sheet.getByRole("button", { name: "Add another" }).click();
@@ -476,7 +479,7 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
   await branch.fill("nanosb/a3f9c1");
   await branch.press("Tab");
   await expect(sheet.getByText("Branch nanosb/a3f9c1 is used by sandbox claude-a3f9c1", { exact: true })).toBeVisible();
-  await expect(create).toBeDisabled();
+  await refuses(sheet, create, "Branch: Branch nanosb/a3f9c1 is used by sandbox claude-a3f9c1");
   await branch.fill("main");
   await branch.press("Tab");
   await expect(sheet.getByText("Exists — the sandbox will use main-2", { exact: true })).toBeVisible();
@@ -499,7 +502,7 @@ test("typed_values_name_time_and_permissions", async ({ page }) => {
   await name.fill("claude-a3f9c1");
   await name.press("Tab");
   await expect(sheet.getByText("A sandbox named claude-a3f9c1 already exists", { exact: true })).toBeVisible();
-  await expect(create).toBeDisabled();
+  await refuses(sheet, create, "Name: A sandbox named claude-a3f9c1 already exists");
   await name.fill("review-1");
   await name.press("Tab");
   await expect(create).toBeEnabled();
@@ -563,7 +566,7 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const host = page.locator("nsb-new-agent");
   await expect(host.locator("section.grp > h4")).toHaveText(["What it gets", "Only for this sandbox"]);
-  await expect(host.locator(".form > label")).toHaveText(["Project", "Works with", "Name", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Size", "Lands after"]);
+  await expect(host.locator(".form > label")).toHaveText(["Project", "Name", "Works with", "Agent", "Model", "Mode", "Permissions", "Keep the files?", "Volume", "Name of the volume", "Size", "Lands after"]);
   await expect(sheet.locator("nsb-gets").getByRole("region").locator("header b")).toHaveText(["Skills", "MCP servers", "Secrets & variables", "Artifacts"]);
   const res = host.locator("section.grp.resources");
   await expect(res.locator(".form > label")).toHaveText(["Size", "Lands after"]);
@@ -580,6 +583,8 @@ test("the_form_has_the_web_apps_order_and_a_size_without_numbers", async ({ page
   await sheet.getByRole("radio", { name: "Ask first" }).focus();
   await page.keyboard.press(tab);
   await expect(sheet.getByRole("radio", { name: "Yes, for the next sandbox" })).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(sheet.getByRole("combobox", { name: "Volume", exact: true })).toBeFocused();
   await page.keyboard.press(tab);
   await expect(sheet.getByRole("textbox", { name: "Name of the volume" })).toBeFocused();
   await page.keyboard.press(tab);

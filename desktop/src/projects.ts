@@ -16,6 +16,11 @@ export function thisComputer(): string {
   return isMac() ? "This Mac" : "This computer";
 }
 
+/** Where a sandbox of this computer runs, in a sentence. */
+export function onThisComputer(): string {
+  return thisComputer().replace("This", "on this");
+}
+
 /** The place of an add-on that a project's new sandboxes run in. */
 export interface Away {
   place: string;

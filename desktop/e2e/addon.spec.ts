@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AddOnView } from "../src/ipc/bindings/AddOnView";
 import type { AddOnTerminalEvent } from "../src/ipc/bindings/AddOnTerminalEvent";
 import type { AddOnSandbox } from "../src/ipc/bindings/AddOnSandbox";
-import { openScreen, pickProject } from "./support/app";
+import { capture, openScreen, pickProject, refuses } from "./support/app";
 
 const nothing: AddOnView = { name: "Acme Lab", account: null, menu: [], foot: null, dialog: null, places: [] };
 const signedOut: AddOnView = { ...nothing, menu: [{ item: "in", label: "Sign in to Acme Lab", icon: "plug", off: null }] };
@@ -183,6 +183,18 @@ test("a_new_sandbox_can_run_in_a_place", async ({ page }) => {
 
   await expect(sheet, "a place that says no number takes one").toContainText("Choose one, or none to start empty.");
 
+  // The name stands right under the project, and what is wrong with it beside it.
+  const labels = await sheet.locator(".form > label").allTextContents();
+  expect(labels.slice(0, labels.indexOf("Agent") + 1)).toEqual(["Project", "Name", "Runs on", "Git repositories", "New branch", "Agent"]);
+  const name = sheet.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("My Shop");
+  await expect(sheet.locator("nsb-text-field#place-name")).toContainText("Small letters, digits and dashes, at most 63");
+  await refuses(sheet, sheet.getByRole("button", { name: "Launch", exact: true }), "Name: Small letters, digits and dashes, at most 63");
+  await name.fill("");
+  await sheet.getByRole("textbox", { name: "New branch" }).fill("copy");
+  await expect(sheet.getByRole("button", { name: "Launch with a copy", exact: true })).toBeEnabled();
+  await sheet.getByRole("textbox", { name: "New branch" }).fill("lab/one");
+
   // A value can bring another field; the place says what can't be.
   await size.getByRole("radio", { name: "Large" }).click();
   await sheet.getByRole("switch", { name: "Keep it running" }).click();
@@ -242,8 +254,17 @@ test("a_place_says_which_repositories_it_can_read", async ({ page }) => {
   await expect(launch).toBeDisabled();
   await sheet.getByRole("button", { name: "Check acme/private-notes again" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1)?.again)).toBe(true);
+  // Access is given on the place's page; back from there it is looked at again.
+  await capture(page, "place-give-login");
+  await sheet.getByRole("button", { name: "Give login for acme/private-notes" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_CHOSEN__)).toEqual(["login-0"]);
+  const looks = () => page.evaluate(() => (window.__NSB_ADDON_FORMS__ ?? []).filter((f) => f.again).length);
+  const before = await looks();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(looks).toBe(before + 1);
   await list.getByRole("checkbox", { name: "acme/private-notes" }).click();
   await expect(sheet.getByRole("button", { name: "Check acme/private-notes again" })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: /^Give login/ })).toHaveCount(0);
   await expect(launch).toBeEnabled();
   // One that only this computer has can't be ticked, and doesn't stand in the way.
   await add("/Users/dana/devdone-labs/nanosandbox");
@@ -370,11 +391,10 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
   await pane.getByRole("button", { name: "Home" }).click();
   await expect(pane.getByRole("button", { name: "a.log" })).toBeVisible();
 
-  await view("Changes").click();
-  await pane.getByRole("button", { name: "src/cart.ts" }).click();
-  // What git wrote is text, never markup.
-  await expect(pane.locator("pre:visible .del")).toHaveText("-old <b>line</b>\n");
-  await expect(pane.locator("pre:visible .add")).toHaveCount(2);
+  // Icons only, and what changed is in the panel.
+  const views = pane.getByRole("group", { name: "Views" }).getByRole("button");
+  await expect(views).toHaveText(["", "", "", ""]);
+  expect(await views.evaluateAll((all) => all.map((b) => [b.getAttribute("aria-label"), b.getAttribute("title")]))).toEqual(["Agent", "Shell", "Files", "Logs"].map((v) => [v, v]));
   await view("Logs").click();
   await expect(pane.locator("pre:visible")).toHaveText("the lab started\n");
   await view("Shell").click();
@@ -385,6 +405,16 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
   await expect(panel).toContainText("Acme Lab");
   await panel.getByRole("button", { name: /^Details/ }).click();
   await expect(panel).toContainText("in 1h 40m");
+  // Where it runs is an icon there and in its tab, whose own tooltip says it.
+  const runs = panel.locator(".details dd").first();
+  await expect(panel.locator(".details dt").first()).toHaveText("Runs in");
+  await expect(runs).toHaveText("");
+  await expect(runs.getByRole("img", { name: "Acme Lab" })).toBeVisible();
+  await expect(runs.locator("[title]")).toHaveAttribute("title", "Acme Lab");
+  const tab = page.locator("nsb-ws-tabs").getByRole("tab", { name: /claude-1a2b3c4d/ });
+  await expect(tab.getByRole("img", { name: "Acme Lab" })).toBeVisible();
+  await expect(tab).not.toContainText("Acme Lab");
+  await expect(tab).toHaveAttribute("title", "claude-1a2b3c4d in Acme Lab · running");
   await expect(page.locator("nsb-ws-drawer")).toBeHidden();
   const more = async (name: string) => {
     await panel.getByRole("button", { name: "More actions for claude-1a2b3c4d" }).click();
@@ -427,7 +457,7 @@ test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) =
   await page.locator("nsb-sandboxes").getByRole("button", { name: "Open terminal of claude-1a2b3c4d" }).click();
   const panel = page.locator("nsb-place-panel");
   await expect(panel.getByRole("button", { name: /^Changes/ })).toBeVisible();
-  const all = ["Sessions", "Skills", "MCP servers", "Artifacts", "Outputs", "Changes", "Details"];
+  const all = ["Details", "Sessions", "Skills", "MCP servers", "Artifacts", "Outputs", "Changes"];
   expect(await headings(panel)).toEqual(all);
   expect(sections, "the same order here").toEqual(all.filter((h) => sections.includes(h)));
   expect(await icons(panel)).toEqual(actions);
@@ -439,8 +469,6 @@ test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) =
   const pane = page.locator("nsb-place-pane");
   await panel.getByRole("button", { name: "report.md" }).click();
   await expect(pane.locator("pre:visible")).toHaveText("# Shop");
-  await panel.getByRole("button", { name: "Diff" }).click();
-  await expect(pane.getByRole("button", { name: "src/cart.ts" })).toBeVisible();
   await panel.getByRole("button", { name: "Env" }).click();
   await expect(panel.locator("nsb-sheet.env")).toContainText("API_KEY");
   await page.keyboard.press("Escape");
@@ -457,6 +485,62 @@ test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) =
   await expect.poll(() => page.evaluate(() => window.__NSB_ADDON_ACTS__)).toEqual(["lab/a1 forget s1"]);
   await panel.getByRole("button", { name: "Restart claude-1a2b3c4d" }).click();
   await expect(page.getByRole("alertdialog", { name: "Restart claude-1a2b3c4d?" })).toBeVisible();
+});
+
+test("the_changed_files_of_a_places_sandbox_are_in_its_panel_and_a_diff_beside_it", async ({ page }) => {
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: [...ALL, ...READS] })));
+  await openScreen(page, "sb");
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Open terminal of claude-1a2b3c4d" }).click();
+  const pane = page.locator("nsb-place-pane");
+  const panel = page.locator("nsb-place-panel");
+  const screen = panel.locator("nsb-place-changes");
+  const asked = () => page.evaluate(() => (window.__NSB_ADDON_TERMINAL__ ?? []).join("|"));
+  await expect.poll(asked).toBe("open lab/a1");
+
+  // Its repository's row opens the list: the repository, its branch and the files.
+  await panel.locator(".brow .bmain").click();
+  await expect(screen.getByRole("heading", { name: "Changes" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /^Sessions/ })).toBeHidden();
+  await expect(screen.getByRole("region", { name: "shop" })).toContainText("⎇ lab/one");
+  const file = screen.getByRole("button", { name: /cart\.ts/ });
+  await expect(file).toContainText("+2 −1");
+  await expect(file.getByLabel("Changed")).toHaveText("M");
+
+  // A file's diff is beside the panel; what git wrote is text, never markup.
+  await file.click();
+  await expect(file).toHaveAttribute("aria-pressed", "true");
+  await expect(pane.locator("pre:visible .del")).toHaveText("-old <b>line</b>\n");
+  await expect(pane.locator("pre:visible .add")).toHaveCount(2);
+  await expect(pane.locator("nsb-place-terminal")).toBeHidden();
+  await expect(pane.locator('.vw[aria-pressed="true"]')).toHaveCount(0);
+  // Back, a second click, Esc and a view close it. The terminal kept its connection.
+  await pane.getByRole("button", { name: "Back" }).click();
+  await expect(pane.locator("nsb-place-terminal")).toBeVisible();
+  await expect(file).toBeFocused();
+  await expect(file).toHaveAttribute("aria-pressed", "false");
+  await file.click();
+  await expect(pane.locator("pre:visible")).toBeVisible();
+  await file.click();
+  await expect(pane.locator("nsb-place-terminal")).toBeVisible();
+  await file.click();
+  await page.keyboard.press("Escape");
+  await expect(pane.locator("nsb-place-terminal")).toBeVisible();
+  await expect(screen).toBeVisible();
+  await file.click();
+  await pane.getByRole("button", { name: "Logs", exact: true }).click();
+  await expect(pane.locator("pre:visible")).toHaveText("the lab started\n");
+  await expect(file).toHaveAttribute("aria-pressed", "false");
+  expect(await asked()).toBe("open lab/a1");
+
+  // Esc goes back to the sections, and Diff opens the same list.
+  await file.focus();
+  await page.keyboard.press("Escape");
+  await expect(screen).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /^Sessions/ })).toBeVisible();
+  await panel.getByRole("button", { name: "Diff" }).click();
+  await expect(file).toBeVisible();
+  await screen.getByRole("button", { name: "Back to the sandbox panel" }).click();
+  await expect(screen).toHaveCount(0);
 });
 
 test("a_places_pane_stands_beside_this_computers", async ({ page }) => {
@@ -509,7 +593,7 @@ test("a_new_sandbox_in_a_place_gets_volumes_and_opens", async ({ page }) => {
   await expect(path).toHaveValue("/data");
   await path.fill("data");
   await expect(sheet).toContainText("Type a full path such as /data.");
-  await expect(launch).toBeDisabled();
+  await refuses(sheet, launch, "data: Type a full path such as /data.");
   await path.fill("/files");
   // One that somebody writes to can only be read.
   await add(/^docs/);
@@ -562,4 +646,68 @@ test("a_start_in_a_place_shows_its_steps_as_one_here_does", async ({ page }) => 
   await expect(pane.getByRole("status")).toContainText("No machine has room for it");
   await pane.getByRole("button", { name: "Show log" }).click();
   await expect(pane.locator("pre:visible")).toHaveText("the lab started\n");
+});
+
+test("a_pull_request_is_made_from_a_places_sandbox", async ({ page }) => {
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: [...ALL, "pull_request"] })));
+  await page.addInitScript(() => (window.__NSB_ADDON_PR__ = { problem: "The pull request is made under your own name. Acme Lab needs your login for it." }));
+  await openScreen(page, "sb");
+  await page.locator('nsb-sandboxes tr[data-name="lab/a1"]').getByRole("button", { name: "Open terminal of" }).click();
+  const panel = page.locator("nsb-place-panel");
+  await panel.getByRole("button", { name: "Create PR" }).click();
+  const dialog = page.locator("nsb-place-pr-dialog");
+
+  // Without a login there is only the way to it; what it holds is read again when the window is back.
+  await expect(dialog.getByRole("note")).toContainText("needs your login");
+  await expect(dialog.getByRole("button", { name: "Create PR" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Give login" }).click();
+  expect(await page.evaluate(() => window.__NSB_ADDON_CHOSEN__)).toEqual(["login-0"]);
+  await page.evaluate(() => {
+    window.__NSB_ADDON_PR__ = {};
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(dialog).toContainText("Acme Lab pushes to a new branch in git.example.test/acme/shop as dana and opens a pull request into main.");
+  // What an agent wrote in a commit is text, never markup.
+  await expect(dialog.getByRole("listitem").first()).toHaveText("Add a <b>cart</b>");
+  await expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue("Add a <b>cart</b>");
+  await expect(dialog.getByRole("textbox", { name: "Author", exact: true })).toHaveValue("Dana");
+  const create = dialog.getByRole("button", { name: "Create PR" });
+  await create.click();
+  await expect(dialog.getByRole("textbox", { name: "Commit message" })).toHaveAttribute("aria-invalid", "true");
+  expect(await page.evaluate(() => window.__NSB_ADDON_PRS__ ?? [])).toEqual([]);
+
+  await dialog.getByRole("textbox", { name: "Commit message" }).fill("Round the total");
+  await dialog.getByRole("textbox", { name: "Title" }).fill("A cart");
+  await dialog.getByRole("textbox", { name: "New branch" }).fill("agent/cart");
+  if (process.env.PR_PICTURE) await page.screenshot({ path: `${process.env.PR_PICTURE}/place-create-pr.png` });
+  await page.evaluate(() => (window.__NSB_ADDON_REFUSES__ = "The repository already has a branch with the new name."));
+  await create.click();
+  await expect(dialog.getByRole("alert")).toHaveText("The repository already has a branch with the new name.");
+  await dialog.getByRole("textbox", { name: "New branch" }).fill("agent/cart-2");
+  await create.click();
+  await expect(create).toBeHidden();
+  const sent = await page.evaluate(() => window.__NSB_ADDON_PRS__?.at(-1));
+  expect(sent).toEqual({ repository: "shop", branch: "agent/cart-2", title: "A cart", text: "", draft: false, commit: { message: "Round the total", name: "Dana", email: "dana@example.test" } });
+  await expect(page.getByText("Pull request created for agent/cart-2")).toBeVisible();
+
+  // It is known now: the panel opens it, and the Changes screen sends more to it.
+  await expect(panel.getByRole("button", { name: "Open PR #7" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Create PR" })).toHaveCount(0);
+  await page.locator("nsb-toaster nsb-toast, nsb-app-toaster nsb-toast").getByRole("button", { name: "Dismiss" }).click();
+  await panel.getByRole("button", { name: "Diff" }).click();
+  await panel.getByRole("button", { name: "Push more" }).click();
+  await expect(dialog).toContainText("Pull request #7 gets the new commits.");
+  await dialog.getByRole("checkbox").click();
+  await expect(dialog.getByRole("note")).toHaveText("There is nothing new to send.");
+  await expect(dialog.getByRole("button", { name: "Push" })).toBeDisabled();
+});
+
+test("no_pull_request_is_offered_where_a_place_makes_none", async ({ page }) => {
+  await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null, box({ can: ALL })));
+  await openScreen(page, "sb");
+  await page.locator('nsb-sandboxes tr[data-name="lab/a1"]').getByRole("button", { name: "Open terminal of" }).click();
+  const panel = page.locator("nsb-place-panel");
+  await expect(panel.getByRole("button", { name: /shop/ })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Create PR" })).toHaveCount(0);
 });

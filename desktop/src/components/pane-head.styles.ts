@@ -1,8 +1,9 @@
 import { css } from "lit";
-import { iconButtonStyles } from "./icons";
+import { iconButtonStyles, whereIconStyles } from "./icons";
 
 /** The frame and header of a Workspace pane (`nsb-pane`, `nsb-place-pane`). */
 export const paneHeadStyles = css`
+  ${whereIconStyles}
   :host {
     container: pane / inline-size;
     display: flex;
@@ -117,15 +118,13 @@ export const paneHeadStyles = css`
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    width: 30px;
     height: 30px;
-    min-width: 30px;
-    padding: 0 7px;
+    padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-muted);
-    font: var(--fs-sm) var(--sans);
     cursor: pointer;
   }
   .vw:hover {
@@ -145,12 +144,7 @@ export const paneHeadStyles = css`
     padding-left: 6px;
     border-left: 1px solid var(--border-subtle);
   }
-  /* Icons alone, and no branch or model (the side panel has them), when the panel is narrow. */
-  @container pane (max-width: 859px) {
-    .vw .w {
-      display: none;
-    }
-  }
+  /* No branch or model (the side panel has them) when the panel is narrow. */
   @container pane (max-width: 519px) {
     .ph .chip:not(.state, .e) {
       display: none;
@@ -189,9 +183,7 @@ export const paneHeadStyles = css`
     }
     .vw,
     .act button.ib {
-      min-width: 26px;
       width: 26px;
-      padding: 0;
     }
     .views,
     .act {

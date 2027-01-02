@@ -10,6 +10,7 @@ pub mod addon_form;
 pub mod addon_library;
 pub mod addon_look;
 pub mod addon_place_project;
+pub mod addon_pr;
 pub mod addon_project;
 pub mod addon_run;
 pub mod addon_terminal;
@@ -441,6 +442,8 @@ pub fn run() {
             commands::addon::place_library_again,
             commands::addon::place_library_cancel,
             commands::addon::place_library_delete,
+            commands::addon::place_library_sign_in,
+            commands::addon::place_library_sign_out,
             commands::project::project_add,
             commands::project::project_save,
             commands::project::project_gets,
@@ -459,6 +462,7 @@ pub fn run() {
             commands::addon::addon_act,
             commands::addon::addon_forget,
             commands::addon::addon_look,
+            commands::addon::addon_pull_request,
             commands::addon::addon_terminal_open,
             commands::addon::addon_terminal_input,
             commands::addon::addon_terminal_resize,

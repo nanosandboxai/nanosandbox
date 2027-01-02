@@ -4,7 +4,7 @@ import type { PlaceEntry } from "../src/ipc/bindings/PlaceEntry";
 import { entryReady, givenText, libraryPlaces, newEntry, placeDeleteBody, sentEntry } from "../src/place-library";
 
 const place: AddOnPlace = { id: "lab", name: "Acme Lab", icon: null, off: null, sandboxes: [], projects: [{ id: "p", name: "Payments", revision: "1", agent: null, repositories: [], last_used_ms: null }], library: ["skills"] };
-const entry = (more: Partial<PlaceEntry> = {}): PlaceEntry => ({ id: "e", revision: "1", name: "review", about: "", variable: null, all: false, projects: [], sandboxes: 0, ...more });
+const entry = (more: Partial<PlaceEntry> = {}): PlaceEntry => ({ id: "e", revision: "1", name: "review", about: "", variable: null, all: false, projects: [], sandboxes: 0, sign_in: null, ...more });
 
 describe("the library of a place", () => {
   it("is there only for the kinds that the place names", () => {
