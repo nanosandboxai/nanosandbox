@@ -4,7 +4,6 @@
 // after Apply, on the Vitest IPC stub.
 import { afterEach, describe, expect, it } from "vitest";
 import { emit } from "@tauri-apps/api/event";
-import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { McpAuth } from "../src/ipc/bindings/McpAuth";
 import type { McpAuthStatus } from "../src/ipc/bindings/McpAuthStatus";
 import type { McpCheck } from "../src/ipc/bindings/McpCheck";
@@ -113,10 +112,9 @@ async function settle(el: HTMLElement & { updateComplete: Promise<unknown> }): P
   }
 }
 
-async function mount(variant: "panel" | "drawer"): Promise<El> {
+async function mount(): Promise<El> {
   const el = document.createElement("nsb-sandbox-mcp") as El;
   el.sandbox = "claude-a3f9c1";
-  el.variant = variant;
   document.body.append(el);
   await settle(el);
   return el;
@@ -124,6 +122,12 @@ async function mount(variant: "panel" | "drawer"): Promise<El> {
 
 const q = <T extends Element>(el: Element, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
 const picker = (el: El) => q<HTMLElement & { updateComplete: Promise<unknown> }>(el, "nsb-mcp-picker")!;
+/** Choose a server for the sandbox, as the picker says it. */
+async function pick(el: El, id: string): Promise<void> {
+  const { picked, excluded } = el.staged;
+  picker(el).dispatchEvent(new CustomEvent("change", { detail: { picked: [...picked, id], excluded }, bubbles: true, composed: true }));
+  await settle(el);
+}
 const row = (el: El, id: string) => q(picker(el), `.it[data-id="${id}"]`)!;
 const end = (el: El, id: string) => (row(el, id).querySelector(".act")?.textContent ?? "").replace(/\s+/g, " ").trim();
 const button = (el: El, name: string) => [...(picker(el).shadowRoot?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.getAttribute("label") === name) ?? null;
@@ -213,12 +217,9 @@ describe("connect rows in the picker", () => {
   it("ticking_a_remote_server_starts_its_check_without_blocking_apply", async () => {
     // linear's check never answers: Apply still runs at once.
     const calls = stub({ view: view(), servers: [server("a", "github", "stdio", { default: true }), server("b", "linear")] });
-    const el = await mount("drawer");
+    const el = await mount();
     expect(calls.filter(([c]) => c === "mcp_check")).toEqual([]);
-    const box = q<NsbCheckbox>(picker(el), '.it[data-id="b"] nsb-checkbox')!;
-    box.checked = true;
-    box.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
-    await settle(el);
+    await pick(el, "b");
     expect(calls.filter(([c]) => c === "mcp_check").map(([, a]) => a)).toEqual([{ id: "b" }]);
     expect(end(el, "b")).toBe("Checking");
     expect(row(el, "b").querySelector(".act [role=status], .act[role=status]")).not.toBeNull();
@@ -236,7 +237,7 @@ describe("connect rows in the picker", () => {
       auth: [status("e", "signed_out")],
       signIn: () => new Promise<McpAuthStatus>((r) => (finish = r))
     });
-    const el = await mount("panel");
+    const el = await mount();
     const connect = button(el, "Connect notion")!;
     expect(connect.textContent?.trim()).toBe("Connect");
     expect(connect.getAttribute("variant")).toBe("text");
@@ -260,7 +261,7 @@ describe("connect rows in the picker", () => {
 
   it("add_token_opens_edit_dialog_on_headers", async () => {
     stub({ view: view({ picks: { picked: ["k"], excluded: [] } }), servers: [server("k", "context7", "http", { check: check("key") })] });
-    const el = await mount("panel");
+    const el = await mount();
     const add = button(el, "Add token for context7")!;
     expect(add.textContent?.trim()).toBe("Add token");
     add.click();
@@ -279,7 +280,7 @@ describe("connect rows in the picker", () => {
 
   it("ignore_hides_the_panel_action_but_not_the_page_action", async () => {
     const calls = stub({ view: view({ picks: { picked: ["e"], excluded: [] } }), servers: [server("e", "notion", "http", { auth: OAUTH, check: check("oauth") })], auth: [status("e", "signed_out")] });
-    const el = await mount("panel");
+    const el = await mount();
     const menu = q<HTMLElement & { items: { value: string; label: string }[] }>(row(el, "e"), "nsb-menu") ?? row(el, "e").querySelector<HTMLElement & { items: { value: string; label: string }[] }>("nsb-menu")!;
     expect(menu.items.map((i) => i.label)).toEqual(["Ignore"]);
     menu.dispatchEvent(new CustomEvent("select", { detail: { value: "ignore" } }));
@@ -300,13 +301,8 @@ describe("connect rows in the picker", () => {
       auth: [status("e", "signed_out"), status("i", "signed_out")],
       check: (id) => server(id, id)
     });
-    const el = await mount("drawer");
-    for (const id of ["e", "k", "i"]) {
-      const box = q<NsbCheckbox>(picker(el), `.it[data-id="${id}"] nsb-checkbox`)!;
-      box.checked = true;
-      box.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
-      await settle(el);
-    }
+    const el = await mount();
+    for (const id of ["e", "k", "i"]) await pick(el, id);
     await el.apply();
     await settle(el);
     const asks = noticeStore.items.filter((n) => n.title.includes("need"));
@@ -320,18 +316,19 @@ describe("connect rows in the picker", () => {
       servers: [server("e", "notion", "http", { auth: OAUTH, check: check("oauth") }), server("c", "docs", "sse", { check: check("none") })],
       auth: [status("e", "signed_out")]
     });
-    const el = await mount("panel");
+    const el = await mount();
     expect(row(el, "e").querySelector("nsb-tooltip.row-warn")).toBeNull();
     expect(button(el, "Connect notion")).not.toBeNull();
     expect(row(el, "c").querySelector("nsb-tooltip.row-warn")!.getAttribute("text")).toBe("Codex can't use SSE servers: left out of its config.");
   });
 });
 
-describe("new sandbox sheet", () => {
-  it("new_sandbox_checks_preticked_defaults", async () => {
+describe("the section of a sandbox", () => {
+  it("checks_the_servers_it_shows_once", async () => {
     const calls = stub({ view: view(), servers: [], check: (id) => server(id, id) });
-    const el = document.createElement("nsb-mcp-picker") as HTMLElement & { servers: McpEntry[]; picks: EntryPicks; updateComplete: Promise<unknown> };
-    // A remote default (ticked as the sheet opens), a remote one not ticked, a local default.
+    const el = document.createElement("nsb-mcp-picker") as HTMLElement & { sandbox: string; servers: McpEntry[]; picks: EntryPicks; updateComplete: Promise<unknown> };
+    el.sandbox = "claude-a3f9c1";
+    // A remote default, a remote one it does not use, a local default.
     el.servers = [server("d", "linear", "http", { default: true }), server("n", "notion"), server("l", "fs", "stdio", { default: true })];
     el.picks = { picked: [], excluded: [] };
     document.body.append(el);
@@ -351,7 +348,7 @@ describe("new sandbox sheet", () => {
       servers: [server("k", "context7", "http", { transport: { kind: "http", url: "https://c7.example/mcp", headers: [{ key: "Authorization", value: null, secret_id: "5ec1" }] } })],
       check: () => Promise.reject({ code: "Conflict", message: "MCP server context7: the value of Authorization is not in the secret store. Edit the server and type it again." })
     });
-    const el = await mount("panel");
+    const el = await mount();
     await settle(el);
     expect(calls.filter(([c]) => c === "mcp_check")).toHaveLength(1);
     const add = button(el, "Add token for context7: The value of Authorization is missing")!;

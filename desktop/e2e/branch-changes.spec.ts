@@ -124,7 +124,7 @@ test("a_folder_without_git_has_no_repository_row", async ({ page }) => {
   await openScreen(page, "ws");
   await expect(page.locator("nsb-ws-drawer [data-section=outputs] button.outf")).toHaveCount(3);
   await expect(page.locator("nsb-ws-drawer .brow")).toHaveCount(0);
-  await expect(page.locator("nsb-ws-drawer [data-section=changes]")).toContainText("No changes yet.");
+  await expect(page.locator("nsb-ws-drawer [data-section=changes]")).toHaveCount(0);
   await expect(page.locator("nsb-ws-drawer [data-section=outputs]")).toContainText("This folder is not a Git repository.");
 });
 

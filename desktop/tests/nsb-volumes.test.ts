@@ -197,24 +197,24 @@ describe("nsb-volumes page states", () => {
     expect(head).toEqual(["", "Name", "Kind", "Size / quota", "In use by", "Last saved", ""]);
     const kinds = [...(el.shadowRoot?.querySelectorAll("tbody td:nth-child(3)") ?? [])].map((t) => t.textContent);
     expect(kinds).toEqual(["On this device · disk image · ext4", "On this device · folder"]);
-    expect(q(el, ".sub")?.textContent).toBe("2 volumes · 1.8 GB");
+    expect(q(el, ".sub")?.textContent).toBe("2 volumes, 1.8 GB");
     const actions = [...(el.shadowRoot?.querySelectorAll("tbody nsb-icon-button") ?? [])].map((b) => b.getAttribute("label"));
-    expect(actions).toEqual(["Browse pg-data", "Remove pg-data", "Browse scratch", "Remove scratch"]);
+    expect(actions).toEqual(["Browse pg-data", "Delete pg-data", "Browse scratch", "Delete scratch"]);
     expect(el.shadowRoot?.querySelectorAll("tbody nsb-icon-button svg").length).toBe(4);
     expect(q(el, "nsb-banner")).toBeNull();
     // No inline form, ever.
     expect(q(el, "form")).toBeNull();
-    expect(kitButton(el.shadowRoot, "Create volume")).not.toBeNull();
+    expect(kitButton(el.shadowRoot, "New volume")).not.toBeNull();
   });
 
   it("shows_the_empty_state_with_create_volume", async () => {
     const el = await mount([]);
     expect(text(el)).toContain("No volumes yet");
     expect(text(el)).toContain("A volume keeps files on this device");
-    expect(q(el, ".sub")?.textContent).toBe("0 volumes · 0 MB");
+    expect(q(el, ".sub")?.textContent).toBe("0 volumes, 0 MB");
     expect(q(el, "table")).toBeNull();
     expect(q(el, "nsb-banner")).toBeNull();
-    kitButton(q(el, ".blank"), "Create volume").click();
+    kitButton(q(el, ".blank"), "New volume").click();
     await settle(el);
     expect(createDialog(el)?.open).toBe(true);
   });
@@ -236,7 +236,7 @@ describe("nsb-volumes page states", () => {
     kitButton(banner, "Retry").click();
     await settle(el);
     expect(q(el, "nsb-banner")).toBeNull();
-    expect(q(el, ".sub")?.textContent).toBe("2 volumes · 1.8 GB");
+    expect(q(el, ".sub")?.textContent).toBe("2 volumes, 1.8 GB");
   });
 
   it("an_older_helper_is_a_warning_banner_with_retry", async () => {
@@ -275,10 +275,10 @@ describe("nsb-volumes page states", () => {
   });
 });
 
-describe("Create volume dialog", () => {
+describe("New volume dialog", () => {
   it("validates_the_name_as_typed_and_catches_duplicates", async () => {
     const el = await mount();
-    kitButton(el.shadowRoot, "Create volume").click();
+    kitButton(el.shadowRoot, "New volume").click();
     await settle(el);
     expect(createDialog(el)?.open).toBe(true);
     // Set directly (typing never lets "/" in: the name kind).
@@ -315,7 +315,7 @@ describe("Create volume dialog", () => {
     expect(createDialog(el)?.open).toBe(false);
     expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Volume cache created", detail: "Managed by Nanosandbox" });
     expect(text(el)).toContain("cache");
-    expect(q(el, ".sub")?.textContent).toBe("3 volumes · 1.8 GB");
+    expect(q(el, ".sub")?.textContent).toBe("3 volumes, 1.8 GB");
   });
 
   it("existing_folder_sends_the_chosen_folder", async () => {
@@ -530,15 +530,15 @@ describe("shared volumes", () => {
   });
 });
 
-describe("Remove volume dialog", () => {
+describe("Delete volume dialog", () => {
   it("confirms_in_a_danger_dialog_then_removes", async () => {
     const el = await mount();
-    q<HTMLElement>(el, 'nsb-icon-button[label="Remove scratch"]')?.click();
+    q<HTMLElement>(el, 'nsb-icon-button[label="Delete scratch"]')?.click();
     await settle(el);
     const d = removeDialog(el);
-    expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Remove volume scratch?", "danger"]);
+    expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete volume scratch?", "danger"]);
     expect(ipc.calls.some((c) => c[0] === "volumeRemove")).toBe(false);
-    kitButton(d, "Remove").click();
+    kitButton(d, "Delete").click();
     await settle(el);
     expect(ipc.calls).toContainEqual(["volumeRemove", "scratch"]);
     expect(d?.open).toBe(false);
@@ -570,8 +570,8 @@ describe("volume helpers", () => {
     expect(lib.volumeNameError("", VOLUMES)).toBe("Type a volume name");
     expect(lib.volumeNameError("pg-data", VOLUMES)).toBe("A volume named pg-data already exists");
     expect(lib.volumeNameError("new", VOLUMES)).toBe("");
-    expect(drawerLib.volumeSummary(VOLUMES.slice(1))).toBe("1 volume · 12 MB");
-    expect(drawerLib.volumeSummary(VOLUMES)).toBe("2 volumes · 1.8 GB");
+    expect(drawerLib.volumeSummary(VOLUMES.slice(1))).toBe("1 volume, 12 MB");
+    expect(drawerLib.volumeSummary(VOLUMES)).toBe("2 volumes, 1.8 GB");
   });
 });
 
@@ -601,7 +601,7 @@ describe("bulk delete", () => {
     await settle(el);
     const d = q<NsbDialog>(el, "nsb-dialog.confirm");
     expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete 1 volume?", "danger"]);
-    expect(d?.textContent).toContain("Removes scratch and the data it owns");
+    expect(d?.textContent).toContain("Deletes scratch and the data it owns");
     expect(d?.textContent).toContain("Skipped: pg-data (mounted in running pg-test).");
     kitButton(d, "Delete").click();
     await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("1 volume removed, 1 skipped"));

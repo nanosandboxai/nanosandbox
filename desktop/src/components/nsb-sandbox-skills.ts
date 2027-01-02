@@ -54,12 +54,11 @@ interface Failure {
 }
 
 /**
- * One sandbox's skills (sketch 3f, 3g): the sandbox panel's section below
- * Changed files (`variant="panel"`) and the Sandboxes drawer's Skills tab
- * (`variant="drawer"`), around the shared picker (`nsb-skill-picker`).
+ * One sandbox's skills (sketch 3f, 3g): the Skills section of the Workspace's
+ * panel and of the Sandboxes drawer's Overview, around the shared picker
+ * (`nsb-skill-picker`).
  *
- * In the panel the picker lists only the sandbox's skills, each with a
- * remove button; in the drawer it is a checklist of the whole store.
+ * The picker lists only the sandbox's skills, each with a remove button.
  * Ticks and removes are staged, never saved by themselves: the bar
  * "N changes not applied" (also shown when a skill it uses changed in the
  * store since it was applied, `pending_changes`) has **Discard** (back to
@@ -94,7 +93,6 @@ interface Failure {
 export class NsbSandboxSkills extends LitElement {
   static properties = {
     sandbox: {},
-    variant: {},
     sharedBar: { type: Boolean, attribute: "shared-bar" },
     status: {},
     active: { type: Boolean },
@@ -110,7 +108,6 @@ export class NsbSandboxSkills extends LitElement {
   };
 
   sandbox = "";
-  variant: "panel" | "drawer" = "panel";
   /** The sandbox panel draws one changes bar for Skills and MCP servers: no bar or restart dialog here; it reports `nsb-pending`. */
   sharedBar = false;
   status = "";
@@ -170,18 +167,6 @@ export class NsbSandboxSkills extends LitElement {
         font-size: var(--fs-sm);
         color: var(--text-muted);
         overflow-wrap: anywhere;
-      }
-      h4 {
-        margin: 0;
-        font-size: var(--fs-sm);
-        font-weight: 600;
-        color: var(--text-subtle);
-      }
-      .head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 26px;
       }
       .ro {
         display: flex;
@@ -382,15 +367,9 @@ export class NsbSandboxSkills extends LitElement {
     }
   }
 
-  private head() {
-    return html`<div class="head"><h4>Skills</h4></div>`;
-  }
-
   /** The panel's folding section (as the picker's) around read-only content or an error. */
   private section(n: number, content: unknown) {
-    return this.variant === "panel"
-      ? panelSection("skills", { count: n, rows: content })
-      : html`${this.head()}${content}`;
+    return panelSection("skills", { count: n, rows: content });
   }
 
   private renderReadOnly(view: SandboxSkillsView) {
@@ -449,7 +428,6 @@ export class NsbSandboxSkills extends LitElement {
         .skills=${this.skills}
         .yml=${view.readonly_files}
         .picks=${this.staged}
-        variant=${this.variant === "panel" ? "panel" : "form"}
         .note=${view.supported ? "" : UNSUPPORTED_AGENT}
         ?disabled=${!view.supported || this.busy}
         ?pending=${bar.show && view.supported}

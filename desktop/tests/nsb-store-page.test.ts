@@ -124,7 +124,7 @@ describe("store page table", () => {
   it("secrets_list_names_variables_and_a_mask_never_a_value", async () => {
     const el = await mount("nsb-secrets");
     expect(ipc.calls).toContainEqual(["storeList", "secret"]);
-    expect(q(el, ".sub")?.textContent).toBe("3 secrets · 1 default");
+    expect(q(el, ".sub")?.textContent).toBe("3 secrets, 1 default");
     const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].slice(1, 4).map((c) => c.textContent?.trim()));
     expect(rows).toEqual([
       ["GITHUB_TOKEN", "GITHUB_TOKEN", "••••••••"],
@@ -139,13 +139,13 @@ describe("store page table", () => {
       ["—", null]
     ]);
     expect(kitButton(el.shadowRoot, "Add secret")).toBeTruthy();
-    expect(kitButton(el.shadowRoot, "Import .env file")).toBeTruthy();
+    expect(kitButton(el.shadowRoot, "Import .env")).toBeTruthy();
   });
 
   it("environment_shows_values_and_counts_variables", async () => {
     const el = await mount("nsb-environment");
     expect(ipc.calls).toContainEqual(["storeList", "env"]);
-    expect(q(el, ".sub")?.textContent).toBe("2 variables · 1 default");
+    expect(q(el, ".sub")?.textContent).toBe("2 variables, 1 default");
     expect(text(el)).toContain("https://staging.internal");
     expect(text(el)).not.toContain("Type");
     expect(kitButton(el.shadowRoot, "Add variable")).toBeTruthy();
@@ -256,7 +256,7 @@ describe("default switch", () => {
     await settle(el);
     expect(ipc.calls.at(-1)).toEqual(["storeSave", "secret", { id: "s2", name: "work-openai", variable: "OPENAI_API_KEY", value: null, default: true }]);
     expect(noticeStore.items).toEqual([]); // instant apply: no "saved" toast
-    expect(q(el, ".sub")?.textContent).toBe("3 secrets · 2 default");
+    expect(q(el, ".sub")?.textContent).toBe("3 secrets, 2 default");
     // A second default for OPENAI_API_KEY is refused: notified, switched back.
     ipc.saveError = { code: "Conflict", message: "work-openai already sets OPENAI_API_KEY for all sandboxes; turn its default off first" };
     const other = q<NsbSwitch>(el, 'nsb-switch[label="Default for personal-openai"]')!;
@@ -314,8 +314,8 @@ describe("delete", () => {
 
 describe("helpers", () => {
   it("summary_and_delete_body", () => {
-    expect(page.storeSummary("env", VARS)).toBe("2 variables · 1 default");
-    expect(page.storeSummary("secret", [SECRETS[0]])).toBe("1 secret · 1 default");
+    expect(page.storeSummary("env", VARS)).toBe("2 variables, 1 default");
+    expect(page.storeSummary("secret", [SECRETS[0]])).toBe("1 secret, 1 default");
     expect(page.deleteBody("env", [VARS[0]], "encrypted secret store")).toBe("Removes NODE_ENV.");
     expect(page.deleteBody("secret", [SECRETS[0]], "encrypted secret store")).toBe(
       "Removes GITHUB_TOKEN and its value in the encrypted secret store. claude-a3f9c1 uses it and loses it when it is recreated."

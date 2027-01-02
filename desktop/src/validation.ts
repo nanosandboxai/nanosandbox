@@ -171,17 +171,6 @@ export function registryError(text: string): string {
   return named && (m[2] === undefined || (Number(m[2]) > 0 && Number(m[2]) < 65_536)) ? "" : "Name the registry only, such as ghcr.io";
 }
 
-/** The project name a Git address suggests: the repository's own ("" while there is none). */
-export function gitAddressName(text: string): string {
-  if (gitAddressError(text) !== "") return "";
-  const last = text.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
-  return last
-    .replace(/\.git$/, "")
-    .replace(/[^A-Za-z0-9._-]/g, "-")
-    .replace(/^[._-]+/, "")
-    .slice(0, NAME_MAX);
-}
-
 /** A headless prompt: required, at most 32 KiB. */
 export function promptError(v: string): string {
   if (v.trim() === "") return "Type the task for the agent";

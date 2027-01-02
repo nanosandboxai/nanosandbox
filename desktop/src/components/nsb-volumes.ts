@@ -100,7 +100,7 @@ export function removeBody(v: VolumeRow): string {
 
 /** When and why a version was saved, for its row and its Restore. */
 export function versionReason(v: VolumeVersion): string {
-  return v.kept ? "Stays until the volume is removed" : "Saved when a sandbox stopped";
+  return v.kept ? "Stays until the volume is deleted" : "Saved when a sandbox stopped";
 }
 
 const fullDate = (ms: number) => new Date(ms).toLocaleString();
@@ -127,7 +127,7 @@ const BACKING_HELP: Readonly<Record<Backing, string>> = {
   external: "A folder you choose; removing the volume leaves it in place"
 };
 
-/** The Create volume dialog's state. */
+/** The New volume dialog's state. */
 interface CreateForm {
   name: string;
   backing: Backing;
@@ -160,12 +160,12 @@ function sandboxKey(rows: readonly SandboxRow[]): string {
 
 /**
  * Volumes view (sketch screen 5, lower half): head "Volumes · N volumes ·
- * size" (after a successful read) with Create volume, then Name / Kind /
+ * size" (after a successful read) with New volume, then Name / Kind /
  * Size / Mounted in / Last saved / actions. A shared volume says whose home it
  * is and who writes to it; its menu saves a version, lists the versions (a
  * sheet, with Restore) and copies it. A volume on this device has Browse. Loading shows skeleton rows,
  * nothing yet the empty state, a failed read an error banner with Retry (an
- * older runtime helper: a warning). Create volume and Remove open dialogs
+ * older runtime helper: a warning). New volume and Remove open dialogs
  * whose errors stay in them. The list reloads when the sandboxes change.
  * Hidden behind a warning when the runtime lacks the `volumes` capability; one
  * without `shared_volumes` shows the rest and says so.
@@ -208,7 +208,7 @@ export class NsbVolumes extends LitElement {
   loadError: ApiError | null = null;
   /** The last create form (kept while its dialog fades out). */
   form: CreateForm | null = null;
-  /** The Create volume dialog is open. */
+  /** The New volume dialog is open. */
   creating = false;
   /** A create is running. */
   createBusy = false;
@@ -390,13 +390,13 @@ export class NsbVolumes extends LitElement {
     }
   }
 
-  /** Open the Create volume dialog with a fresh form. */
+  /** Open the New volume dialog with a fresh form. */
   openCreate(): void {
     this.form = { name: "", backing: this.shares ? "shared" : "managed", dir: null, size: DEFAULT_SIZE_GB, tried: false, error: "" };
     this.creating = true;
   }
 
-  /** Change the open Create volume form. */
+  /** Change the open New volume form. */
   patchForm(p: Partial<CreateForm>): void {
     if (this.form) this.form = { ...this.form, ...p };
   }
@@ -446,13 +446,13 @@ export class NsbVolumes extends LitElement {
   /** Ask before removing `v`; a refusal (mounted by a running sandbox) stays in the dialog. */
   requestRemove(v: VolumeRow): void {
     this.ask({
-      title: `Remove volume ${v.name}?`,
+      title: `Delete volume ${v.name}?`,
       body: removeBody(v),
-      label: "Remove",
+      label: "Delete",
       stay: true,
       run: async () => {
         await volumeRemove(v.name);
-        notify({ tone: "success", title: `Volume ${v.name} removed`, source: "volumes" });
+        notify({ tone: "success", title: `Volume ${v.name} deleted`, source: "volumes" });
         await this.load();
       }
     });
@@ -575,7 +575,7 @@ export class NsbVolumes extends LitElement {
     const versions = go.some((t) => t.item.kind === "shared") ? " Saved versions of shared volumes are deleted too." : "";
     this.ask({
       title: `Delete ${count(go.length, VOLUME)}?`,
-      body: `Removes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${versions}${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      body: `Deletes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${versions}${skip ? ` ${skip}` : ""} This cannot be undone.`,
       label: "Delete",
       stay: true,
       run: async (progress) => {
@@ -636,7 +636,7 @@ export class NsbVolumes extends LitElement {
       return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <h3>No volumes yet</h3>
         <p>A volume keeps files on this device that sandboxes mount, so the files are there again in the next run.</p>
-        <nsb-button variant="filled" @click=${() => this.openCreate()}>Create volume</nsb-button>
+        <nsb-button variant="filled" @click=${() => this.openCreate()}>New volume</nsb-button>
       </div>`;
     }
     const shown = this.pages.rows(this.rows);
@@ -677,7 +677,7 @@ export class NsbVolumes extends LitElement {
                 ><nsb-icon-button slot="trigger" label="More for ${v.name}" tip="More">${barIcon("more")}</nsb-icon-button></nsb-menu
               >`
             : html`<nsb-icon-button label="Browse ${v.name}" tip="Browse" @click=${() => void this.browse(v)}>${barIcon("folder")}</nsb-icon-button>`}
-          <nsb-icon-button label="Remove ${v.name}" tip="Remove" @click=${() => this.requestRemove(v)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${v.name}" tip="Delete" @click=${() => this.requestRemove(v)}>${barIcon("trash")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;
@@ -752,7 +752,7 @@ export class NsbVolumes extends LitElement {
     const invalid = nameError !== "" || (shared && problem(f?.size ?? "", RULES.volumeSizeGb) !== "");
     return html`<nsb-dialog
       class="create"
-      heading="Create volume"
+      heading="New volume"
       ?persistent=${this.createBusy}
       .open=${this.creating}
       @close=${() => (this.creating = false)}
@@ -821,8 +821,8 @@ export class NsbVolumes extends LitElement {
         ${read ? html`<span class="sub">${volumeSummary(this.rows)}</span>` : nothing}
         <div class="r">
           ${read ? renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = [])) : nothing}
-          <nsb-button @click=${() => this.openCreate()}
-            ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Create volume</nsb-button
+          <nsb-button variant="filled" @click=${() => this.openCreate()}
+            ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>New volume</nsb-button
           >
         </div>
       </div>

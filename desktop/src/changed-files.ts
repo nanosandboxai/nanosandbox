@@ -120,6 +120,17 @@ export function panelSections(groups: RepoChanges[]): { outputs: OutputFile[]; c
 }
 
 /**
+ * Whether a sandbox works with a Git repository, so that its panel has the
+ * Changes section. Before its groups are read (or when they can't be), the
+ * branch of its clone tells.
+ */
+export const worksWithGit = (groups: readonly RepoChanges[] | null, branch: string | null): boolean =>
+  groups ? groups.some((g) => g.kind === "Repository" || g.kind === "Worktree") : branch !== null;
+
+/** A repository with something to see: commits, files, a pull request, or why it can't be read. */
+export const saysSomething = (r: RepoChanges): boolean => r.commits > 0 || r.files.length > 0 || r.error !== null || r.pr !== null;
+
+/**
  * The Outputs section's note when a folder's or a sandbox's list was cut at
  * the core's limit (`truncated`; the core keeps the newest): "Showing the
  * newest N files." for the `shown` outputs, else `null`.

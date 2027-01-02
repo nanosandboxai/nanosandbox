@@ -201,8 +201,8 @@ describe("nsb-ws-drawer", () => {
     expect([...body.children].map((c) => (c as HTMLElement).dataset.section ?? c.className)).toEqual(SECTION_ORDER);
     const sessions = body.querySelector<HTMLElement & { paneId: number; paneName: string; agent: string }>("nsb-sandbox-sessions")!;
     expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
-    const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
-    expect([mcp.sandbox, mcp.variant, mcp.sharedBar]).toEqual([PANE.sandbox, "panel", true]);
+    const mcp = body.querySelector<HTMLElement & { sandbox: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
+    expect([mcp.sandbox, mcp.sharedBar]).toEqual([PANE.sandbox, true]);
     // Changes folds (remembered as panel.changes); nothing else is on the header line.
     const files = filesSection(el);
     expect([files.heading, files.count, files.persist, files.open]).toEqual(["Changes", 4, "panel.changes", true]);
@@ -246,9 +246,9 @@ describe("nsb-ws-drawer", () => {
     const r = root(el);
     await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(2));
     expect(ipcCalls).toContain("pane_repos");
-    // A folder without Git: Outputs only, no repository row.
+    // A folder without Git: Outputs only, no Changes section.
     expect(r.querySelector(".brow")).toBeNull();
-    expect([filesSection(el).count, text(filesSection(el))]).toEqual([0, "No changes yet."]);
+    expect(filesSection(el)).toBeNull();
     expect(filesSection(el, "outputs").heading).toBe("Outputs");
     expect(filesSection(el, "outputs").count).toBe(2);
     expect(filesSection(el, "outputs").querySelector('nsb-icon-button[slot="actions"]')).toBeNull();
@@ -357,8 +357,31 @@ describe("nsb-ws-drawer", () => {
       const r = root(el);
       await vi.waitFor(() => expect(r.querySelectorAll("button.outf")).toHaveLength(5));
       expect(r.querySelector("[data-section=outputs] .brow.onlyin nsb-button")?.textContent?.trim()).toBe("Save");
-      expect(text(filesSection(el))).toBe("No changes yet.");
+      expect(filesSection(el)).toBeNull();
     });
+  });
+
+  it("has_changes_for_a_sandbox_with_a_git_repository_also_before_something_changed", async () => {
+    const two = [repo([], { repo: "api", name: "api", commits: 0 }), repo([], { repo: "web", name: "web", commits: 0 })];
+    stubIpc(handlers({ pane_repos: () => two }));
+    const el = document.createElement("nsb-ws-drawer");
+    Object.assign(el, { pane: { ...PANE, branch: null, folder: true }, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 });
+    document.body.append(el);
+    await vi.waitFor(() => expect(filesSection(el)).not.toBeNull());
+    expect([filesSection(el).count, text(filesSection(el))]).toEqual([0, "No changes yet."]);
+    expect(root(el).querySelector(".brow")).toBeNull();
+    // Only the one with something to see has a row.
+    two[1] = repo(FILES, { repo: "web", name: "web" });
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect([...root(el).querySelectorAll(".brow .nm")].map((n) => text(n))).toEqual(["web"]);
+  });
+
+  it("opens_every_section_at_first", async () => {
+    const el = await mount();
+    const all = [...root(el).querySelectorAll<HTMLElement & { open: boolean }>("nsb-disclosure.sec")];
+    expect(all.length).toBeGreaterThan(3);
+    expect(all.every((s) => s.open)).toBe(true);
   });
 
   it("offers_the_ways_to_share_a_branch_with_their_reasons", async () => {
@@ -596,7 +619,7 @@ describe("nsb-ws-drawer", () => {
     await el.refreshFiles();
     await el.updateComplete;
     expect(r.querySelectorAll("button.outf")).toHaveLength(3);
-    expect(filesSection(el).querySelector("[role=alert]")).toBeNull();
+    expect(filesSection(el, "outputs").querySelector("[role=alert]")).toBeNull();
   });
 
   it("says_why_when_the_app_leaves_the_clone_alone", async () => {

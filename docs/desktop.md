@@ -1215,9 +1215,9 @@ title line: its name, a count and its actions.
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; secrets and variables; one changes bar). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain, the Linux CA bundle or the Windows certificate store work), falling back to the bundled Mozilla roots, which Windows also adds unless `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces its store (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
-| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Kind / Size·quota / Mounted in / Last saved, with Remove, and Browse (reveal the backing folder) or, for a shared volume, a ••• menu ([shared volumes](#shared-volumes)). Kind says where the volume is, *On this device*, and what it is: shared, a disk image or a folder. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Shared* (chosen first; Size in GB, 16 by default, 1 to 1024), *Managed* (the runtime owns the folder) or *My folder* (*Existing folder* without shared volumes; Choose folder; removing the volume leaves that folder in place), Quota (folders; disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
-| Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
-| Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
+| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Kind / Size·quota / Mounted in / Last saved, with Delete, and Browse (reveal the backing folder) or, for a shared volume, a ••• menu ([shared volumes](#shared-volumes)). Kind says where the volume is, *On this device*, and what it is: shared, a disk image or a folder. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Shared* (chosen first; Size in GB, 16 by default, 1 to 1024), *Managed* (the runtime owns the folder) or *My folder* (*Existing folder* without shared volumes; Choose folder; removing the volume leaves that folder in place), Quota (folders; disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
+| Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
+| Environment | The store of plain variables: the same table with the value shown, **Import .env**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables, M default" |
 | Skills | The [skill store](#skills-page): Name / Description / Source chip / **Default** switch / *Update* (when a Refresh found a newer catalog version) / *Edit* and *Delete*; **Refresh**, **Catalogs**, **New skill**, **Add skills** and [bulk delete](#bulk-delete). The head says "N skills · M default" |
 | MCP servers | The [MCP store](#mcp-store): Name / Description / Transport chip (Local, Remote) / Source chip / **Default** switch / *Edit* and *Delete*; **Refresh**, **Catalogs…**, **New server**, **Add servers** and [bulk delete](#bulk-delete) |
 | Artifacts | The [library of files](#artifacts) sandboxes start with: Name / Size / Given to / Used by / Changed, *Download*, *Edit* and *Delete*; **Upload** (or drop files on the page) and [bulk delete](#bulk-delete). The head says "N files, size" |
@@ -1679,13 +1679,13 @@ when the secret store lacks it — never a value), **Default** (a switch that
 saves at once; a refusal is a notification and the switch goes back),
 **Used by** (how many sandboxes use it, their names in the tooltip; `—` for
 none) and the *Edit* and *Delete* icon buttons. The head says "N secrets ·
-M default" (or "N variables · …") and holds **Import .env file** and **Add
+M default" (or "N variables, …") and holds **Import .env** and **Add
 secret** / **Add variable** (and the [bulk delete](#bulk-delete) bar while
 rows are ticked). *Add* and *Edit* open the store dialog
 (`nsb-store-dialog`): Name, Variable, Value (Secrets: a password field;
 blank on *Edit* keeps the value) and *Default for all sandboxes*; it saves
 through `store_save`, closes and notifies "<name> added" / "<name> saved",
-and keeps a refusal inside. *Import .env file* opens a file picker, then a
+and keeps a refusal inside. *Import .env* opens a file picker, then a
 preview (`nsb-env-editor`): every variable found (see *Env file format*
 below; files over 256 KiB are refused) with **Secret** — on for names
 containing KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE: the
@@ -1723,7 +1723,7 @@ Rust stays authoritative.
 **Which sandboxes.** Defaults and picks apply to sandboxes created or
 recreated from the app: they have a `sandbox-env/<sandbox>.json` (or their
 create is running in the app). A TUI, CLI or Import sandbox.yml sandbox gets
-none of them: its panel, its drawer Env tab and `/env` say "This
+none of them: its panel and `/env` say "This
 sandbox wasn't created in the app. Its variables come from where it was
 started." (`SandboxEnv.managed` is `false`, with no entries), and
 `/env KEY=VALUE` refuses with "This sandbox wasn't created in the app, so
@@ -2362,10 +2362,9 @@ each sandbox: the form ticks none.
 #### Skills in the sandbox panel
 
 The sandbox panel's **Skills** section (below Sessions, above MCP servers,
-Outputs and Changes) and the Sandboxes drawer's **Skills** tab are one component
+Outputs and Changes) and that of the Sandboxes drawer's Overview are one component
 (`desktop/src/components/nsb-sandbox-skills.ts`, sketch 3f / 3g) around the
-skill picker (`nsb-skill-picker.ts`), which the New sandbox sheet's Skills
-group uses too. It reads `sandbox_skills_get` and the store
+skill picker (`nsb-skill-picker.ts`). It reads `sandbox_skills_get` and the store
 (`skills_list`):
 
 - **In the sandbox panel** the section lists only the skills the sandbox
@@ -2380,13 +2379,6 @@ group uses too. It reads `sandbox_skills_get` and the store
   store skill named like one of its own files is listed with its warning
   but not counted, and the Add sheet says "Name set by sandbox.yml" for it). An empty section says "No skills in this
   sandbox." with Add skills still on its header line.
-- **In the drawer tab and the New sandbox sheet** every store skill is a
-  row: a checkbox (ticked = the sandbox uses it), the name, a `default`
-  chip, and the description under the name. The head counts the ticked
-  ones ("Skills 2 of 4"). Unticking a default records it in `excluded`;
-  ticking a skill that is no default records it in `picked`
-  (`desktop/src/skill-picks.ts`, the TS mirror of
-  `skill_store::effective`; Rust stays authoritative).
 - **Add skills** opens the Add skills sheet in sandbox mode: a skill the
   store has can be ticked (Installed tab, or its catalog row) unless the
   sandbox has it ("In this sandbox", no tick); the others are added to the
@@ -2425,7 +2417,7 @@ group uses too. It reads `sandbox_skills_get` and the store
   the panel moved on only notifies.
 - A sandbox the app did not create or import (TUI, CLI, `nanosb apply`)
   is managed too (`sandbox_skills::adopt`): its own skill files are rows
-  with a `sandbox.yml` chip (a ticked, disabled box in the drawer tab; no
+  with a `sandbox.yml` chip (no
   remove button in the panel), never written or
   removed by the app (the record's `yml`); a store skill whose files it
   already has byte for byte counts as picked and applied; a store skill
@@ -2441,7 +2433,7 @@ group uses too. It reads `sandbox_skills_get` and the store
 - Copies stay in step (`desktop/src/skills-sync.ts`, window event
   `nsb-sandbox-skills-changed`): after an Apply or a picks save, every other
   copy of that sandbox's skills (the panel stays mounted while Sandboxes
-  shows its drawer tab) reads it again and drops its staged ticks with the
+  shows its section) reads it again and drops its staged ticks with the
   notification "Skills changed elsewhere — review again"; a change to the
   store (`skill_save`, `skill_delete`, `skill_set_default`, `skill_update`,
   `skills_add` adding one) makes every copy read again, keeping its ticks.
@@ -2988,8 +2980,8 @@ section says "No MCP servers in this sandbox.". Apply and the restart
 dialog ("Restart <name> to load N MCP changes?", for a removal as for an
 addition; a stopped sandbox only gets "MCP servers saved — loads on next
 start") go through the panel's shared [changes bar](#sandbox-panel),
-together with Skills. There is no MCP sheet or count chip. The Sandboxes drawer has an **MCP** tab (a checklist of every store server)
-with its own bar; both and the New sandbox group use the same picker (`nsb-mcp-picker`) and
+together with Skills. There is no MCP sheet or count chip. The Sandboxes drawer has the same section in its Overview,
+with its own bar; both use the same picker (`nsb-mcp-picker`) and
 stay in step through the `nsb-sandbox-mcp-changed` window event.
 
 #### Secret store
@@ -3230,9 +3222,14 @@ splitter's 260–560 px:
   is the kit's `nsb-disclosure` with a background, open or folded: a header
   button with its icon, name, count and a dot while it holds changes not
   applied, then its action (*New*, *Choose*, *Upload*, *Review*), which
-  stays on the line; the open state is remembered per section in
+  stays on the line. Every section is open until the person closes it, which
+  is remembered per section, for every sandbox and after a restart, in
   `localStorage` (`nsb-disclosure:panel.<key>`). A section with nothing in
-  it still stands there and says so. Top to bottom:
+  it still stands there and says so; only Changes is left out for a sandbox
+  that works with no Git repository (`worksWithGit`; its files are in
+  Outputs). In a folder the sandbox works in directly only the repositories
+  that were there before it started count (`folder_git`): one that is made or
+  cloned later has its files in Outputs. Top to bottom:
 - **Details** (`nsb-panel-details`) — where it runs (an icon), then what it is
   made of.
 - **Sessions** — the pane's [saved conversations](#sessions-in-the-sandbox-panel)
@@ -4925,25 +4922,21 @@ image only, which cuts its value with "…", never below 72 px (`fitName`).
   reads **Stop and remove** for a running sandbox. The same confirm guards
   the table row's Remove.
 - **Tabs** (the kit's `nsb-tabs`, `compact`): Overview · Logs · Files ·
-  Snapshots · Env · Skills · MCP. Logs, Files and Snapshots need their
-  runtime capability; MCP is hidden for an agent with no MCP (Aider, the
-  oh-my agents), Skills for one with no skills; a hidden tab is never shown
-  greyed. Skills and MCP carry their count (the sandbox's skills / servers)
-  and a dot whose tooltip says why: "2 changes not applied", "1 server needs
-  Connect", "1 server needs a token" (from `sandbox_skills_get` /
-  `sandbox_mcp_get` and the saved checks and sign-ins, refreshed by
-  `nsb-sandbox-skills-changed`, `nsb-sandbox-mcp-changed`, a sign-in change
-  and a check).
+  Snapshots. The last three need their runtime capability; a hidden tab is
+  never shown greyed.
 - **Overview** (`nsb-sandbox-overview`):
   - Running: one card of live usage (CPU "12% of 2 vCPU", Memory "812 MB /
     2 GB", Disk) with the kit's `nsb-sparkline` of the last 2 minutes of the
     metrics the page already gets (an in-memory history, no extra polling).
   - Stopped or failed: a **Last run** card (Ran for, Stopped, Exit code; a
     failed run adds its reason).
-  - The details: Image; Project (the folder with `~`; a click copies the
-    full path and notifies "Path copied"; the branch and "mounted at" the
-    guest workdir under it); Resources ("Standard · 2 vCPU · 4 GB · no timeout", or "Custom (8 vCPU, 16 GB) · no timeout");
-    Ports; Labels folded (remembered as `sandboxes.labels`) with their count.
+  - **The sections of the Workspace's panel**, from the same list
+    (`panel-sections.json`, `inOrder`, `panelSection`): Details, Skills, MCP
+    servers, Secrets, Variables and Artifacts are the panel's own and work the
+    same here (Skills and MCP servers have their own *N changes not applied*
+    bar). Sessions, Outputs and Changes are read by the sandbox's pane: they
+    name up to eight and count all, and *Open* leads to the Workspace, where
+    they are worked with. A sandbox without a pane says so.
   - **Recent logs:** the last 20 lines, re-read every 5 s while a running
     sandbox's Overview shows, from the log file when no supervisor answers
     (a file line without a time of its own has no time column). A first read

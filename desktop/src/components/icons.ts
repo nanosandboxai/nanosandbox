@@ -3,7 +3,7 @@ import { css, html, nothing, svg, type SVGTemplateResult } from "lit";
 /**
  * The app's monochrome stroke icons, drawn on a 24×24 grid. The web app has the
  * same drawings: change one only together with it. Render inside
- * `<svg viewBox="0 0 24 24">` with {@link strokeIconStyles}.
+ * `<svg viewBox="0 0 24 24">`.
  */
 export const ICONS = {
   grid: svg`<rect x="3" y="3" width="8" height="10" rx="1.5"/><rect x="13" y="3" width="8" height="6" rx="1.5"/><rect x="3" y="15" width="8" height="6" rx="1.5"/><rect x="13" y="11" width="8" height="10" rx="1.5"/>`,
@@ -57,20 +57,6 @@ export const ICONS = {
 } satisfies Record<string, SVGTemplateResult>;
 
 export type IconName = keyof typeof ICONS;
-
-/** The rail's icon look: 18 px, `currentColor` stroke 1.6, round caps. */
-export const strokeIconStyles = css`
-  svg.icon {
-    width: 18px;
-    height: 18px;
-    flex: none;
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-`;
 
 /** One of the icons above on the 16×16 grid, with lines as thick as those of the others there. */
 const small = (shape: SVGTemplateResult) => svg`<g transform="scale(.6667)" stroke-width="2.4">${shape}</g>`;

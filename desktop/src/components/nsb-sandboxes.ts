@@ -1053,7 +1053,7 @@ export class NsbSandboxes extends LitElement {
     return html`
       <div class="pagehead">
         <h2>Sandboxes</h2>
-        <span class="sub">${total} total · ${runningCount(this.rows) + placesRunning(away)} running</span>
+        <span class="sub">${total} total, ${runningCount(this.rows) + placesRunning(away)} running</span>
         <div class="r">
           ${renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = []))}
           <nsb-button class="prune" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Delete stopped</nsb-button>

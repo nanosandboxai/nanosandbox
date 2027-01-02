@@ -5,7 +5,9 @@ import { css, html, nothing, type TemplateResult } from "lit";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import type { AgentSession } from "../ipc/bindings/AgentSession";
+import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import { deleteLabel, sessionMeta, switchLabel } from "../conversations";
+import { NOT_CREATED_IN_APP } from "../env-vars";
 import { PANEL_SECTIONS, type SectionKey } from "../panel-sections";
 import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-agent-icon";
@@ -89,18 +91,16 @@ export interface SectionParts {
   actions?: unknown;
   /** Something in it is not applied yet. */
   dot?: boolean;
-  /** As it opens the first time. */
-  open?: boolean;
   /** Its rows. Without any, `note` stands there, else the section's own words for that. */
   rows?: unknown;
   /** Why there are no rows, or what is said beside them. */
   note?: unknown;
 }
 
-/** One section of the panel, by its name in the list of sections. All of them look the same. */
-export function panelSection(key: SectionKey, { count = "", actions = nothing, dot = false, open = true, rows = null, note = null }: SectionParts): TemplateResult {
+/** One section of the panel, by its name in the list of sections. All of them look the same, and are open until the person closes one, which is remembered. */
+export function panelSection(key: SectionKey, { count = "", actions = nothing, dot = false, rows = null, note = null }: SectionParts): TemplateResult {
   const { name, icon, empty } = PANEL_SECTIONS[key];
-  return html`<nsb-disclosure class="sec" data-section=${key} quiet heading=${name} .count=${count} ?dot=${dot} .open=${open} persist="panel.${key}">${kitIcon(icon, "icon")}
+  return html`<nsb-disclosure class="sec" data-section=${key} quiet heading=${name} .count=${count} ?dot=${dot} persist="panel.${key}">${kitIcon(icon, "icon")}
     ${actions} ${note ?? nothing} ${rows ?? (note || !empty ? nothing : html`<p class="note">${empty}</p>`)}
   </nsb-disclosure>`;
 }
@@ -299,3 +299,24 @@ export const idLine = (id: string, copy: () => void) =>
 /** Why something could not be read, and the way to read it again at once. */
 export const failedNote = (why: string, again: () => void) =>
   html`<p class="note" role="alert">${why} <nsb-button size="sm" variant="text" @click=${again}>Try again</nsb-button></p>`;
+
+/** Secrets or Variables: what the sandbox uses of them, by name. */
+export function entriesSection(kind: "secret" | "env", { env, error, again, choose }: { env: SandboxEnv | null; error: string | null; again: () => void; choose: () => void }): TemplateResult {
+  const secret = kind === "secret";
+  const used = (env?.entries ?? [])
+    .filter((e) => e.kind === kind && e.ticked)
+    .map((e) => ({ id: e.id, name: e.variable, about: e.name, state: e.missing ? "Value missing" : null }));
+  const rows = [
+    ...used,
+    ...(secret ? [] : (env?.own ?? []).map((name) => ({ id: `own-${name}`, name, about: "Only for this sandbox", state: null }))),
+    ...(!secret && env?.env_file ? [{ id: "env-file", name: env.env_file.slice(Math.max(env.env_file.lastIndexOf("/"), env.env_file.lastIndexOf("\\")) + 1), about: env.env_file, state: env.env_file_error }] : [])
+  ];
+  const note = error ? failedNote(error, again) : !env ? html`<p class="note" role="status">Loading…</p>` : env.managed ? null : html`<p class="note">${NOT_CREATED_IN_APP}</p>`;
+  return panelSection(secret ? "secrets" : "variables", {
+    count: env?.managed ? rows.length : "",
+    dot: env?.pending ?? false,
+    actions: env?.managed ? chooseButton(secret ? "secrets" : "variables", null, choose) : nothing,
+    note,
+    rows: rows.length > 0 ? html`<div class="rows">${rows.map(entryRow)}</div>` : null
+  });
+}

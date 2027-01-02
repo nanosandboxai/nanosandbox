@@ -16,7 +16,7 @@ const row = (view: Locator, name: string) => rows(view).filter({ has: view.page(
 test("environment_store_adds_edits_and_deletes", async ({ page }) => {
   const view = await openEnv(page);
   await expect(rows(view)).toHaveCount(3);
-  await expect(view.locator(".sub")).toHaveText("3 variables · 2 default");
+  await expect(view.locator(".sub")).toHaveText("3 variables, 2 default");
   await expect(row(view, "staging-api")).toContainText("API_URL");
   await expect(row(view, "staging-api")).toContainText("https://staging.internal");
   await expect(view.locator("th", { hasText: "Type" })).toHaveCount(0);
@@ -46,7 +46,7 @@ test("environment_store_adds_edits_and_deletes", async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(page.locator("nsb-app-toaster")).toContainText("LOG_LEVEL added");
   await expect(rows(view)).toHaveCount(4);
-  await expect(view.locator(".sub")).toHaveText("4 variables · 3 default");
+  await expect(view.locator(".sub")).toHaveText("4 variables, 3 default");
 
   // Edit a plain value (pre-filled).
   await view.getByRole("button", { name: "Edit NODE_ENV" }).click();
@@ -69,7 +69,7 @@ test("environment_store_adds_edits_and_deletes", async ({ page }) => {
 
 test("import_routes_secret_names_to_secrets", async ({ page }) => {
   const view = await openEnv(page);
-  await view.getByRole("button", { name: "Import .env file" }).click();
+  await view.getByRole("button", { name: "Import .env" }).click();
   const preview = page.locator("nsb-dialog.import");
   await expect(preview).toHaveJSProperty("open", true);
   await expect(preview).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
@@ -93,7 +93,7 @@ test("import_routes_secret_names_to_secrets", async ({ page }) => {
   await page.locator("nsb-rail").getByRole("button", { name: "Secrets" }).click();
   const secrets = page.locator("nsb-secrets");
   await expect(secrets.locator('table[aria-label="Secrets"] td.name[title="OPENAI_API_KEY"]')).toHaveCount(1);
-  await expect(secrets.locator(".sub")).toHaveText("4 secrets · 1 default");
+  await expect(secrets.locator(".sub")).toHaveText("4 secrets, 1 default");
 });
 
 test("environment_page_bulk_deletes_after_one_confirm", async ({ page }) => {

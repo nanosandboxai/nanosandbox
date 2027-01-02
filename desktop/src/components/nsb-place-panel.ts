@@ -421,7 +421,15 @@ export class NsbPlacePanel extends LitElement {
     return html`<div class="group">${repositoryRow({ width: this.width, name, title: [r.branch, `${filesCount(r)} changed`].filter(Boolean).join(" · "), on: null, ...repositoryTotals(r), open: () => this.openChanges(r.path) }, prButtons(r, this.can("pull_request") && !r.pull_request ? () => (this.pr = r.path) : null))}</div>`;
   }
 
-  private renderChanges() {
+  /** Changes are for a sandbox with a Git repository: as it was read, else as it was started, and why it can't be read. */
+  private hasGit({ box }: PlaceRow): boolean {
+    const seen = this.seen("changes");
+    if (seen) return seen.repositories.length > 0;
+    return box.branch !== null || box.facts.some((f) => f.label === "Repositories") || Boolean(this.reads.changes?.error);
+  }
+
+  private renderChanges(row: PlaceRow) {
+    if (!this.hasGit(row)) return nothing;
     const changed = this.seen("changes")?.repositories.filter((r) => r.files.length > 0) ?? [];
     const files = changed.reduce((n, r) => n + r.files.length, 0);
     return panelSection("changes", {
@@ -462,7 +470,7 @@ export class NsbPlacePanel extends LitElement {
     ];
     const at = (label: string) => (FACTS.includes(label) ? FACTS.indexOf(label) : FACTS.length);
     facts.sort((a, b) => at(a.label) - at(b.label));
-    return panelSection("details", { open: false, rows: html`<dl aria-label="Details">${facts.map((f) => factLine(f.label, f.value))} ${idLine(box.id, () => void this.copy(box.id))}</dl>` });
+    return panelSection("details", { rows: html`<dl aria-label="Details">${facts.map((f) => factLine(f.label, f.value))} ${idLine(box.id, () => void this.copy(box.id))}</dl>` });
   }
 
   render() {
@@ -483,7 +491,7 @@ export class NsbPlacePanel extends LitElement {
           variables: () => this.renderGets("variables", (e) => e.kind === "variable" && !e.secret),
           artifacts: () => this.renderArtifacts(),
           outputs: () => this.renderOutputs(),
-          changes: () => this.renderChanges()
+          changes: () => this.renderChanges(row)
         })}
       </div>
       <nsb-place-pr-dialog .row=${row} .repository=${this.pr ?? ""} .open=${this.pr !== null} @nsb-pr-closed=${() => (this.pr = null)} @nsb-pr-created=${() => void this.read("changes")}></nsb-place-pr-dialog>

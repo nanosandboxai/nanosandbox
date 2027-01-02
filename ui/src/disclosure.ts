@@ -5,6 +5,9 @@ import { tokens } from "./internal/styles";
 /** Where `persist` keeps the open state (`localStorage`). */
 export const DISCLOSURE_STORAGE_PREFIX = "nsb-disclosure:";
 
+/** On `window`, as one with a `persist` key is folded or opened (`detail`: that key): the others with it follow. */
+const KEPT = "nsb-disclosure-kept";
+
 /**
  * `<nsb-disclosure heading="Skills" count="2" dot persist="panel.skills">`:
  * a section of a panel or drawer that folds. Its header is one line: a
@@ -18,7 +21,8 @@ export const DISCLOSURE_STORAGE_PREFIX = "nsb-disclosure:";
  * (`detail: { open }`; not the DOM's own `toggle`, which is a popover's or
  * `<details>`' `ToggleEvent`; it does not bubble). With `persist`, the open state is kept in
  * `localStorage` under `nsb-disclosure:<persist>`, read when the element
- * connects, so every section with that key opens as it was left.
+ * connects, so every section with that key opens as it was left; the ones that
+ * are there already follow at once.
  *
  * `quiet` is the look of a panel full of sections: the `icon` slot takes
  * the chevron's place, and every section has a wash of its own, open or not.
@@ -170,7 +174,19 @@ export class NsbDisclosure extends LitElement {
     super.connectedCallback();
     const saved = this.stored();
     if (saved !== null) this.open = saved;
+    window.addEventListener(KEPT, this.onKept);
   }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(KEPT, this.onKept);
+  }
+
+  private readonly onKept = (e: Event): void => {
+    if (!this.persist || (e as CustomEvent<string>).detail !== this.persist) return;
+    const saved = this.stored();
+    if (saved !== null) this.open = saved;
+  };
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     // A key set or changed later reads its own remembered state.
@@ -196,6 +212,7 @@ export class NsbDisclosure extends LitElement {
     if (this.persist) {
       try {
         localStorage.setItem(DISCLOSURE_STORAGE_PREFIX + this.persist, this.open ? "open" : "closed");
+        window.dispatchEvent(new CustomEvent<string>(KEPT, { detail: this.persist }));
       } catch {
         // No storage (private mode): the state lasts while the element does.
       }

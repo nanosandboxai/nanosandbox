@@ -203,8 +203,8 @@ export class NsbArtifacts extends LitElement {
     this.picked = next;
   };
 
-  private renderUpload(filled = false) {
-    return html`<nsb-button class="upload" variant=${filled ? "filled" : nothing} @click=${() => void this.dialog?.openUpload()}>${barIcon("upload")}Upload</nsb-button>`;
+  private renderUpload() {
+    return html`<nsb-button class="upload" variant="filled" @click=${() => void this.dialog?.openUpload()}>${barIcon("upload")}Upload</nsb-button>`;
   }
 
   private renderRow(r: ArtifactRow) {
@@ -227,7 +227,7 @@ export class NsbArtifacts extends LitElement {
         <span class="rowact">
           <nsb-icon-button label="Download ${e.name}" tip="Download" @click=${() => void this.download(e)}>${barIcon("download")}</nsb-icon-button>
           <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${edit}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete([r])}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete([r])}>${barIcon("trash")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;
@@ -239,7 +239,7 @@ export class NsbArtifacts extends LitElement {
       return html`<div class="blank"><nsb-agent-icon></nsb-agent-icon>
         <h3>No artifacts yet</h3>
         <p>Keep files that your agents need again and again, such as a style guide or test data. A sandbox finds the ones it gets in its uploads folder.</p>
-        ${this.renderUpload(true)}
+        ${this.renderUpload()}
       </div>`;
     }
     const shown = this.pages.rows(this.rows);

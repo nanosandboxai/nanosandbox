@@ -1149,7 +1149,7 @@ test.describe("parity", () => {
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /pg-test/ }).waitFor();
     await view.getByRole("row", { name: new RegExp(name) }).click();
-    await page.locator("nsb-sandbox-drawer h3", { hasText: name }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: name }).waitFor();
   }
 
   // 2c: a stopped sandbox (opencode-91aa4e): Start, Last run, the file's log lines.
@@ -1190,7 +1190,7 @@ test.describe("parity", () => {
     // Stopping, past its grace: every action off but Kill.
     await setStates(page, { "codex-7be210": "stopping" }, true);
     await page.locator("nsb-sandboxes").evaluate((el) => ((el as HTMLElementTagNameMap["nsb-sandboxes"]).selected = "codex-7be210"));
-    await page.locator("nsb-sandbox-drawer h3", { hasText: "codex-7be210" }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: "codex-7be210" }).waitFor();
     await page.waitForTimeout(600);
     await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-stopping-app.png" });
     const long = "opencode-91aa4e-feature-branch";
@@ -1199,7 +1199,7 @@ test.describe("parity", () => {
       shell.sandboxes = shell.sandboxes.map((r) => (r.name === "claude-a3f9c1" ? { ...r, name: n } : r));
     }, long);
     await page.locator("nsb-sandboxes").evaluate((el, n) => ((el as HTMLElementTagNameMap["nsb-sandboxes"]).selected = n), long);
-    await page.locator("nsb-sandbox-drawer h3", { hasText: long }).waitFor();
+    await page.locator("nsb-sandbox-drawer h3[title]", { hasText: long }).waitFor();
     await page.waitForTimeout(600);
     await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-long-app.png" });
   });

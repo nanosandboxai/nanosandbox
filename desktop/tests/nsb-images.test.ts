@@ -121,7 +121,7 @@ describe("nsb-images with the images capability", () => {
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
     // The first column is the bulk-delete checkbox.
     expect(head).toEqual(["", "Image", "Tag", "Size", "Used by", "Pulled", ""]);
-    expect(el.shadowRoot?.querySelector(".sub")?.textContent).toBe("3 cached · 1.4 GB");
+    expect(el.shadowRoot?.querySelector(".sub")?.textContent).toBe("3 cached, 1.4 GB");
     const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) =>
       [...r.querySelectorAll("td")].slice(1, 6).map((td) => td.textContent?.trim())
     );
@@ -443,7 +443,7 @@ describe("images helpers", () => {
     expect(lib.pulledAgo(0, NOW)).toBe("—");
     expect(lib.usedByLabel(IMAGES[0])).toBe("1 sandbox");
     expect(lib.usedByLabel(IMAGES[2])).toBeNull();
-    expect(lib.imageSummary([])).toBe("0 cached · 0 MB");
+    expect(lib.imageSummary([])).toBe("0 cached, 0 MB");
     expect(lib.referenceError("")).toBe("Type an image reference");
     expect(lib.referenceError(" alpine:3.20 ")).toBe("");
   });

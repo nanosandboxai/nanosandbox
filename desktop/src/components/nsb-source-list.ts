@@ -76,11 +76,6 @@ function myRepositories(): Promise<RepoChoice[]> {
   return mine;
 }
 
-/** For tests: ask for them again. */
-export function forgetRepositories(): void {
-  mine = null;
-}
-
 /**
  * The folders or the Git repositories (`kind`) of a project, or the ones that a launch offers.
  * With `pick` each has a tick, and only the ones added for this sandbox can be taken out again;

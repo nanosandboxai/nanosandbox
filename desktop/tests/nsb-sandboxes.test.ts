@@ -265,7 +265,7 @@ describe("nsb-sandboxes", () => {
     el.query = "GOOSE";
     await el.updateComplete;
     expect(names(el)).toEqual(["goose-b"]);
-    expect(el.shadowRoot?.textContent).toContain("3 total · 1 running");
+    expect(el.shadowRoot?.textContent).toContain("3 total, 1 running");
     el.remove();
   });
 
@@ -551,8 +551,8 @@ describe("nsb-sandboxes", () => {
     // The drawer got the page's usage history for its sparklines.
     expect(drawer?.usage.map((u) => u.cpu)).toEqual([12.4]);
     // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs are
-    // hidden (each needs its capability); Env, Skills and MCP stay.
-    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview", "Vars", "Skills", "MCP"]);
+    // hidden (each needs its capability).
+    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview"]);
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
     drawer?.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();

@@ -1,5 +1,4 @@
 import { LitElement, css, html, nothing } from "lit";
-import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { NAME_TAKEN_BY_YML, NO_MCP_PICKS, effectiveMcpIds, tickMcp } from "../mcp-picks";
 import { skippedText, transportLabel } from "../mcp";
@@ -9,11 +8,9 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { YmlServer } from "../ipc/bindings/YmlServer";
 import "@nanosandbox/ui/button";
-import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
-import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import "./nsb-mcp-add-sheet";
 import type { McpAddedDetail, NsbMcpAddSheet } from "./nsb-mcp-add-sheet";
 import { barIcon, barIconStyles, kitIcon } from "./icons";
@@ -24,20 +21,12 @@ import { renderRowAction, rowActionStyles } from "./mcp-row-action";
 import "./nsb-mcp-dialog";
 import type { NsbMcpDialog } from "./nsb-mcp-dialog";
 
-/** Where the picker sits: the sandbox panel (an uppercase cap, one line per server, the description only as the name's tooltip) or a form / the drawer (a group heading, the description under the name). */
-export type McpPickerVariant = "panel" | "form";
-
 /**
- * The MCP server picker (sketch 3h, 3c), shared by the sandbox panel's MCP
- * section, the Sandboxes drawer's MCP tab and the New sandbox sheet's MCP
- * servers group. As a checklist (`variant="form"`: the drawer tab and the
- * New sandbox sheet): every store server as a row — a checkbox (ticked =
- * the sandbox uses it: a default it does not exclude, or one it picks),
- * the name, a Local / Remote chip, a `default` chip, and the description.
- * Unticking a default records it in `excluded` (`mcp-picks.ts`). In the
- * panel (`variant="panel"`) only the servers the sandbox has (staged ones
+ * The MCP servers of one sandbox (sketch 3h): the MCP servers section of its
+ * panel, in the Workspace and on the Sandboxes page. It lists only the
+ * servers the sandbox has (staged ones
  * included), each with a remove button ("Remove from <sandbox>") at the
- * row's right end that stages the same un-pick; an empty section says
+ * row's right end that stages an un-pick (`mcp-picks.ts`); an empty section says
  * "No MCP servers in this sandbox.". Rows the
  * sandbox's agent skips (`skipped`: an SSE server on Codex, Goose or
  * OpenCode) and rows whose name its sandbox.yml uses (`conflicts`, which
@@ -56,15 +45,15 @@ export type McpPickerVariant = "panel" | "form";
  * a sandbox's list checks the servers it shows whose check is missing or
  * older than 24 h; nothing waits for a check. The
  * sandbox.yml's own servers (`yml`) follow as read-only rows, "Set by
- * sandbox.yml" (no remove button; one it turns off has an `off` chip in
- * the panel). **Add servers** opens the Add servers sheet in sandbox mode
- * (servers the sandbox has say "In this sandbox"; the panel opens it on
+ * sandbox.yml" (no remove button; one it turns off has an `off`
+ * chip). **Choose** opens the Add servers sheet in sandbox mode
+ * (servers the sandbox has say "In this sandbox"; it opens on
  * Installed when the store has a server the sandbox does not) and picks
  * what it added.
  *
- * In the panel (`variant="panel"`) the section folds (the kit
+ * The section folds (the kit
  * `nsb-disclosure`, remembered as `panel.mcp`, a dot while `pending`):
- * Add servers stays on its header line, folded or not.
+ * Choose stays on its header line, folded or not.
  *
  * Events: `change` (detail: the new {@link EntryPicks}), and the sheet's
  * `nsb-mcp-added` (bubbling, composed).
@@ -77,7 +66,6 @@ export class NsbMcpPicker extends LitElement {
     skipped: { attribute: false },
     conflicts: { attribute: false },
     agent: {},
-    variant: {},
     disabled: { type: Boolean },
     note: {},
     pending: { type: Boolean },
@@ -91,7 +79,6 @@ export class NsbMcpPicker extends LitElement {
   conflicts: string[] = [];
   /** The sandbox's agent (for the skipped rows' text); "" when unknown. */
   agent = "";
-  variant: McpPickerVariant = "form";
   disabled = false;
   note = "";
   /** The panel section holds changes not applied: a dot on its folded or open header. */
@@ -110,26 +97,6 @@ export class NsbMcpPicker extends LitElement {
         min-width: 0;
         font-size: var(--fs-sm);
       }
-      .gh {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 26px;
-      }
-      .gh h4 {
-        margin: 0;
-        font-size: var(--fs-sm);
-        font-weight: 600;
-        color: var(--text-subtle);
-      }
-      .gh .n {
-        font-weight: 400;
-        color: var(--text-muted);
-        margin-left: 6px;
-      }
-      .gh nsb-button {
-        margin-left: auto;
-      }
       .list {
         display: flex;
         flex-direction: column;
@@ -144,9 +111,6 @@ export class NsbMcpPicker extends LitElement {
       }
       .it:first-child {
         border-top: 0;
-      }
-      .it nsb-checkbox {
-        flex: none;
       }
       .lab {
         flex: 1;
@@ -183,14 +147,6 @@ export class NsbMcpPicker extends LitElement {
       }
       .panel .nm {
         flex-wrap: wrap;
-      }
-      .d {
-        min-width: 0;
-        font-size: var(--fs-xs);
-        color: var(--text-muted);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
       .yml .nm {
         color: var(--text-subtle);
@@ -230,17 +186,12 @@ export class NsbMcpPicker extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    // A sandbox's list checks the servers it shows (missing or older than 24 h); the New sandbox sheet only what is ticked.
+    // A sandbox's list checks the servers it shows (missing or older than 24 h).
     if (this.sandbox && !this.disabled && (changed.has("servers") || changed.has("picks") || changed.has("sandbox"))) {
       const used = effectiveMcpIds(this.servers, this.picks);
       const shown = this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id));
       // After this update: a check that starts redraws the row (Checking).
       queueMicrotask(() => ensureChecked(shown));
-    } else if (!this.sandbox && !this.disabled && (changed.has("servers") || changed.has("picks"))) {
-      // The New sandbox sheet: what is ticked when it opens (the store's defaults, a project's last picks) is checked too.
-      const used = effectiveMcpIds(this.servers, this.picks);
-      const ticked = this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id));
-      queueMicrotask(() => ensureChecked(ticked));
     }
   }
 
@@ -250,7 +201,7 @@ export class NsbMcpPicker extends LitElement {
 
   /** This picker's rows as a sign-in's origin (`mcp-auth.ts` `signInOrigin`). */
   private origin(): string {
-    return `picker:${this.variant}:${this.sandbox}`;
+    return `picker:${this.sandbox}`;
   }
 
   private toggle(id: string, on: boolean): void {
@@ -273,7 +224,7 @@ export class NsbMcpPicker extends LitElement {
 
   /**
    * The panel's remove: stage the un-pick, then move focus to the next
-   * row's remove button, else the previous row's, else Add (the row and its
+   * row's remove button, else the previous row's, else Choose (the row and its
    * button are gone, so focus would fall to the page).
    */
   private async removeRow(id: string, ids: readonly string[]): Promise<void> {
@@ -282,7 +233,7 @@ export class NsbMcpPicker extends LitElement {
     this.toggle(id, false);
     await this.updateComplete;
     const target = next === undefined ? null : this.renderRoot.querySelector<HTMLElement>(`.it[data-id="${next}"] nsb-icon-button.rm`);
-    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.add, nsb-button.choose"))?.focus();
+    (target ?? this.renderRoot.querySelector<HTMLElement>("nsb-button.choose"))?.focus();
   }
 
   /** The panel's rows (ids), in order. */
@@ -295,7 +246,7 @@ export class NsbMcpPicker extends LitElement {
     await this.updateComplete;
     const used = effectiveMcpIds(this.servers, this.picks);
     // The panel lists only what the sandbox has: open where the rest of the store is.
-    const tab = this.variant === "panel" && this.servers.some((s) => !used.has(s.id)) ? "installed" : "catalog";
+    const tab = this.servers.some((s) => !used.has(s.id)) ? "installed" : "catalog";
     await this.renderRoot.querySelector<NsbMcpAddSheet>("nsb-mcp-add-sheet")?.show(tab);
   }
 
@@ -317,7 +268,6 @@ export class NsbMcpPicker extends LitElement {
     const conflict = this.conflicts.includes(s.id);
     const skipped = this.skipped.includes(s.id);
     const why = conflict ? NAME_TAKEN_BY_YML : skipped && this.agent ? skippedText(this.agent) : "";
-    const panel = this.variant === "panel";
     // Only a server the sandbox uses (and writes) asks for anything.
     const st = authStatus(s.id);
     const down = proxyIsDown(s);
@@ -325,96 +275,68 @@ export class NsbMcpPicker extends LitElement {
     const action = usable ? rowAction(s, st, { place: "panel", checking: isChecking(s.id), proxyDown: down, failure: checkFailure(s) }) : ({ kind: "none" } as const);
     const ignorable = usable && this.sandbox !== "" && needsAction(s, st, down) !== null;
     return html`<div class="it" data-id=${s.id}>
-      ${panel
-        ? nothing
-        : html`<nsb-checkbox
-            label="Use ${s.name}"
-            .checked=${live(used.has(s.id) && !conflict)}
-            ?disabled=${this.disabled || conflict}
-            @change=${(e: Event) => this.toggle(s.id, (e.currentTarget as NsbCheckbox).checked)}
-          ></nsb-checkbox>`}
       <div class="lab">
         <span class="head"
-          ><span class="nm" title=${this.variant === "panel" ? s.description : nothing}
+          ><span class="nm" title=${s.description}
             >${s.name}<nsb-chip>${transportLabel(s.transport)}</nsb-chip>${s.default ? html`<nsb-chip title="A default for all sandboxes">default</nsb-chip>` : nothing}</span
           >${why ? rowWarning(why) : nothing}</span
         >
-        ${this.variant === "panel" ? nothing : html`<span class="d" title=${s.description}>${s.description}</span>`}
       </div>
-      ${action.kind === "none" && !ignorable && !panel
-        ? nothing
-        : html`<span class="end"
-            >${renderRowAction(s, action, {
-              connect: () => void signIn(s.id, s.name, this.origin()),
-              cancel: () => void cancelSignIn(s.id, s.name),
-              addToken: (key) => void this.addToken(s, key),
-              retry: () => void retryAuth(s.id, s.name)
-            })}
-            ${ignorable
-              ? html`<nsb-menu class="row-menu" label="Actions for ${s.name}" align="end" .items=${[{ value: "ignore", label: "Ignore", icon: kitIcon("hide") }]} @select=${() => void ignoreSignIn(s)}>
-                  <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" tip="More" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
-                </nsb-menu>`
-              : nothing}
-            ${panel
-              ? html`<nsb-icon-button
-                  class="rm"
-                  size="sm"
-                  label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" tip="Remove"
-                  ?disabled=${this.disabled}
-                  @click=${() => void this.removeRow(s.id, this.listedIds())}
-                  >${barIcon("x")}</nsb-icon-button
-                >`
-              : nothing}</span
-          >`}
+      <span class="end"
+        >${renderRowAction(s, action, {
+          connect: () => void signIn(s.id, s.name, this.origin()),
+          cancel: () => void cancelSignIn(s.id, s.name),
+          addToken: (key) => void this.addToken(s, key),
+          retry: () => void retryAuth(s.id, s.name)
+        })}
+        ${ignorable
+          ? html`<nsb-menu class="row-menu" label="Actions for ${s.name}" align="end" .items=${[{ value: "ignore", label: "Ignore", icon: kitIcon("hide") }]} @select=${() => void ignoreSignIn(s)}>
+              <nsb-icon-button slot="trigger" size="sm" label="More for ${s.name}" tip="More" title="More: Ignore">${barIcon("more")}</nsb-icon-button>
+            </nsb-menu>`
+          : nothing}
+        <nsb-icon-button
+          class="rm"
+          size="sm"
+          label="Remove ${s.name} from ${this.sandbox || "this sandbox"}" tip="Remove"
+          ?disabled=${this.disabled}
+          @click=${() => void this.removeRow(s.id, this.listedIds())}
+          >${barIcon("x")}</nsb-icon-button
+        ></span
+      >
     </div>`;
   }
 
   private renderYml(y: YmlServer) {
-    const panel = this.variant === "panel";
     return html`<div class="it yml" data-yml=${y.name}>
-      ${panel ? nothing : html`<nsb-checkbox label="${y.name} (set by sandbox.yml)" .checked=${y.enabled} disabled></nsb-checkbox>`}
       <div class="lab">
-        <span class="nm" title=${panel ? y.summary : nothing}
-          >${y.name}<nsb-chip>${y.remote ? "Remote" : "Local"}</nsb-chip><nsb-chip title="Set by sandbox.yml: change it there">sandbox.yml</nsb-chip>${panel && !y.enabled
+        <span class="nm" title=${y.summary}
+          >${y.name}<nsb-chip>${y.remote ? "Remote" : "Local"}</nsb-chip><nsb-chip title="Set by sandbox.yml: change it there">sandbox.yml</nsb-chip>${!y.enabled
             ? html`<nsb-chip title="Turned off in sandbox.yml">off</nsb-chip>`
             : nothing}</span
         >
-        ${this.variant === "panel" ? nothing : html`<span class="d" title=${y.summary}>${y.summary}</span>`}
       </div>
     </div>`;
   }
 
   render() {
     const used = effectiveMcpIds(this.servers, this.picks);
-    const panel = this.variant === "panel";
-    // The panel lists only what the sandbox has; the checklist every store server.
-    const listed = panel ? this.servers.filter((s) => used.has(s.id)) : this.servers;
+    // Only what the sandbox has; Choose opens the rest.
+    const listed = this.servers.filter((s) => used.has(s.id));
     // Counted: the servers it really uses (one named like a sandbox.yml server is not written).
     const n = this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id)).length + this.yml.filter((y) => y.enabled).length;
-    const add = panel ? chooseButton("servers", null, () => void this.openAdd(), this.disabled) : html`<nsb-button class="add" size="sm" variant="ghost" ?disabled=${this.disabled} @click=${() => void this.openAdd()}
-      >${barIcon("plus")}Add servers</nsb-button
-    >`;
+    const add = chooseButton("servers", null, () => void this.openAdd(), this.disabled);
     const body = html`${this.note ? html`<div class="note" role="note">${this.note}</div>` : nothing}
     ${listed.length === 0 && this.yml.length === 0
-      ? panel && !this.note
+      ? !this.note
         ? html`<div class="empty">${PANEL_SECTIONS.mcp.empty}</div>`
         : nothing
       : html`<div class="list">${listed.map((s) => this.renderRow(s, used))}${this.yml.map((y) => this.renderYml(y))}</div>`}`;
     const sheet = html`<nsb-mcp-dialog class="token"></nsb-mcp-dialog><nsb-mcp-add-sheet mode="sandbox" .inSandbox=${this.servers.filter((s) => used.has(s.id) && !this.conflicts.includes(s.id)).map((s) => s.id)}
       .nameTaken=${this.conflicts} @nsb-mcp-added=${(e: CustomEvent<McpAddedDetail>) => this.onAdded(e)}></nsb-mcp-add-sheet>`;
-    if (panel) {
-      // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
-      return html`<section class="panel" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
-        ${panelSection("mcp", { count: n, dot: this.pending, actions: add, rows: body })}
-        ${sheet}
-      </section>`;
-    }
-    return html`<section class="form" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
-      <div class="gh">
-        <h4>MCP servers ${this.servers.length > 0 ? html`<span class="n">${n} of ${this.servers.length + this.yml.length}</span>` : nothing}</h4>
-        ${add}
-      </div>
-      ${body} ${sheet}
+    // The sheet stays outside the folding body: a hidden parent keeps a modal from showing.
+    return html`<section class="panel" aria-label="MCP servers" @change=${(e: Event) => e.stopPropagation()}>
+      ${panelSection("mcp", { count: n, dot: this.pending, actions: add, rows: body })}
+      ${sheet}
     </section>`;
   }
 }

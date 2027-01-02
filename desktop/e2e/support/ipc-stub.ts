@@ -251,7 +251,7 @@ const SCREENS: readonly StubScreen[] = [
   "import"
 ];
 
-const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env", "skills", "mcp"];
+const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots"];
 
 /** The drawer tab asked for on the `sb` screen (overview by default). */
 export function stubTab(value: string | null): DrawerTab {

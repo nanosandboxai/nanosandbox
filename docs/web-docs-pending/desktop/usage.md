@@ -686,13 +686,13 @@ unused** ask first. Removal is refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
 **Volumes** lists, creates, removes and browses the host's volumes
-(`$NANOSB_HOME/volumes`); no sandbox needs to be running. **Create volume**
+(`$NANOSB_HOME/volumes`); no sandbox needs to be running. **New volume**
 opens a dialog: a name (letters, digits, `.`, `_`, `-`) and the backing —
 *Shared* (a disk with saved versions; you choose its size),
 *Managed* (the runtime keeps the folder) or *My folder* (pick a folder
 with **Choose folder**; removing the volume leaves that folder in place).
 Quotas are not supported yet. Removing a volume a running sandbox mounts is
-refused, and the reason shows in the Remove dialog: stop that sandbox first.
+refused, and the reason shows in the Delete dialog: stop that sandbox first.
 If the app reuses an older runtime helper, the page shows a warning asking you
 to restart the helper.
 
@@ -735,7 +735,7 @@ The **Environment** page (the braces icon in the rail, after Secrets) is the
 same kind of store for plain variables: Name, Variable, the value (shown),
 *Default* and *Used by*, with *Edit* and *Delete* on each row. Variable names
 are letters, digits and `_` (names such as `PATH`, `HOME` or `NANOSB_*` are
-refused) and values up to 32 KiB. *Import .env file* (on both pages) reads a
+refused) and values up to 32 KiB. *Import .env* (on both pages) reads a
 `.env` file (`KEY=VALUE`, `export KEY=…`, comments, quotes; up to 256 KiB)
 and shows what it found first: a variable whose name looks secret (it
 contains KEY, TOKEN, SECRET, PASS…) goes to Secrets unless you switch it to

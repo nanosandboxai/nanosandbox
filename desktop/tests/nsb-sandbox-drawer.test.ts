@@ -7,7 +7,6 @@ import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
 import type { Confirm } from "../src/components/confirm-dialog";
 import type { LastRun } from "../src/ipc/bindings/LastRun";
 import type { McpAuthStatus } from "../src/ipc/bindings/McpAuthStatus";
-import type { McpEntry } from "../src/ipc/bindings/McpEntry";
 import type { RecentLogs } from "../src/ipc/bindings/RecentLogs";
 import type { SandboxDetails } from "../src/ipc/bindings/SandboxDetails";
 import type { SandboxMcpView } from "../src/ipc/bindings/SandboxMcpView";
@@ -284,7 +283,7 @@ async function showTab(el: Awaited<ReturnType<typeof mountDrawer>>, label: strin
   if (!tab) throw new Error(`no tab ${label}`);
   tab.click();
   await el.updateComplete;
-  const tag = { Logs: "nsb-drawer-logs", Files: "nsb-drawer-files", Snapshots: "nsb-drawer-snapshots", Vars: "nsb-drawer-env" }[label];
+  const tag = { Logs: "nsb-drawer-logs", Files: "nsb-drawer-files", Snapshots: "nsb-drawer-snapshots" }[label];
   if (!tag) return el;
   const child = sub<Lit>(el, tag);
   await settle(child);
@@ -296,7 +295,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     // No start time: `started` is locale-formatted and would make the snapshot machine-dependent.
     const el = await mountDrawer(ALL, { started_at_ms: null });
     await settle(el);
-    expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Vars", "Skills", "MCP"]);
+    expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots"]);
     const overview = sub<Lit>(el, "nsb-sandbox-overview");
     await settle(overview);
     expect(text(el)).toMatchSnapshot("header");
@@ -314,16 +313,12 @@ describe("nsb-sandbox-drawer tabs", () => {
 
     const snaps = await showTab(el, "Snapshots");
     expect(text(snaps)).toMatchSnapshot("snapshots");
-
-    const env = await showTab(el, "Vars");
-    expect(text(env)).toMatchSnapshot("env");
     el.remove();
   });
 
   it("hides_tabs_and_buttons_the_runtime_cannot_serve", async () => {
     const el = await mountDrawer(["lifecycle", "fs"]);
-    // Env is the app's own list: it needs no runtime capability.
-    expect(tabLabels(el)).toEqual(["Overview", "Files", "Vars", "Skills", "MCP"]);
+    expect(tabLabels(el)).toEqual(["Overview", "Files"]);
     // Restart needs its capability: shown disabled with the reason.
     const restart = header(el).icons.find((b) => b.label.startsWith("Restart"));
     expect(restart?.disabled).toBe(true);
@@ -412,32 +407,40 @@ describe("nsb-sandbox-drawer tabs", () => {
     el.remove();
   });
 
-  it("env_lists_what_the_sandbox_uses_with_secrets_masked", async () => {
+  it("overview_has_the_sections_of_the_workspace_panel", async () => {
     ipc.calls = [];
     const el = await mountDrawer();
-    const env = await showTab(el, "Vars");
+    const overview = sub<Lit>(el, "nsb-sandbox-overview");
+    await settle(overview);
+    await settle(overview);
+    const keys = [...(overview.shadowRoot?.querySelector(".sections")?.children ?? [])].map((c) => (c as HTMLElement).dataset.section ?? c.localName);
+    expect(keys).toEqual(["nsb-panel-details", "sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "secrets", "variables", "nsb-sandbox-artifacts", "outputs", "changes"]);
     expect(ipc.calls).toContainEqual(["sandboxEnvGet", "claude-a"]);
-    const rows = [...(env.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent?.trim()));
-    expect(rows).toEqual([
-      // Name, Variable, Value: the picker's columns.
-      ["work-github", "GITHUB_TOKEN", "••••••••"],
-      ["NODE_ENV", "NODE_ENV", "development"]
-    ]);
-    // No value field: the stores and the panel's Env sheet change it.
-    expect(env.shadowRoot?.querySelector("nsb-text-field")).toBeNull();
-    expect(text(env)).toContain("Env file /p/.env");
-    expect(text(env)).toContain("Saved changes apply when the sandbox is recreated.");
+    const names = (key: string) => [...(overview.shadowRoot?.querySelectorAll(`[data-section=${key}] .nm`) ?? [])].map((n) => n.textContent);
+    // Names only: no value, and of a secret nothing else.
+    expect(names("secrets")).toEqual(["GITHUB_TOKEN"]);
+    expect(names("variables")).toEqual(["NODE_ENV", ".env"]);
+    expect(text(overview)).not.toContain("development");
+    // Without a pane, what the Workspace shows is a way there.
+    const changes = overview.shadowRoot?.querySelector("[data-section=changes]");
+    expect(changes?.textContent).toContain("Open it in the Workspace to see them.");
+    const opened: string[] = [];
+    el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
+    changes?.querySelector<HTMLElement>("nsb-button.go")?.click();
+    expect(opened).toEqual(["claude-a"]);
     el.remove();
   });
 
-  it("env_of_a_sandbox_the_app_did_not_create_is_a_note", async () => {
+  it("variables_of_a_sandbox_the_app_did_not_create_are_a_note", async () => {
     ipc.env = { ...SANDBOX_ENV, managed: false, entries: [], env_file: null, pending: false };
     try {
       const el = await mountDrawer();
-      const env = await showTab(el, "Vars");
-      expect(text(env)).toContain("This sandbox wasn't created in the app. Its variables come from where it was started.");
-      expect(env.shadowRoot?.querySelector("table")).toBeNull();
-      expect(text(env)).not.toContain("uses no secrets or variables");
+      const overview = sub<Lit>(el, "nsb-sandbox-overview");
+      await settle(overview);
+      await settle(overview);
+      const section = overview.shadowRoot?.querySelector("[data-section=variables]");
+      expect(section?.textContent).toContain("This sandbox wasn't created in the app. Its variables come from where it was started.");
+      expect(section?.querySelector(".choose")).toBeNull();
       el.remove();
     } finally {
       ipc.env = null;
@@ -589,35 +592,6 @@ const SKILLS: SandboxSkillsView = {
   can_recreate: true
 };
 
-function mcpServer(id: string, name: string, oauth: boolean): McpEntry {
-  return {
-    id,
-    name,
-    description: "",
-    source: { kind: "custom", from: null },
-    transport: { kind: "http", url: `https://${name}.example/mcp`, headers: [] },
-    ...(oauth ? { auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] } } : {}),
-    default: false,
-    changed_ms: 0
-  };
-}
-
-const MCP: SandboxMcpView = {
-  sandbox: "claude-a",
-  managed: true,
-  supported: true,
-  agent: "claude",
-  effective: [mcpServer("m1", "sentry", true), mcpServer("m2", "github", false)],
-  picks: { picked: [], excluded: [] },
-  pending_changes: 0,
-  pending_ids: [],
-  restart_pending: false,
-  yml: [],
-  skipped_ids: [],
-  conflict_ids: [],
-  can_recreate: true
-};
-
 describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
   it("drawer_starting_header_offers_open_terminal", async () => {
     const el = await mountDrawer([...ALL, "restart"], { state: "starting", started_at_ms: NOW - 12_000 });
@@ -721,7 +695,6 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       await settle(overview);
       expect(header(el).status).toBe("Stopped · exit 0 · 2 h ago");
       expect(el.shadowRoot?.querySelector('.stl [title="Today 10:30"]')).not.toBeNull();
-      const t = text(overview);
       // No live usage when stopped: a Last run card.
       expect(overview.shadowRoot?.querySelector(".mx")).toBeNull();
       const cells = [...(overview.shadowRoot?.querySelectorAll(".lr .g > div") ?? [])].map((c) => [c.querySelector(".k")?.textContent, c.querySelector(".v")?.textContent]);
@@ -730,15 +703,19 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
         ["Stopped", "Today 10:30"],
         ["Exit code", "0"]
       ]);
-      expect(t).toMatch(/Project ?examples/);
-      expect(t).toContain("Folder ~/devdone-labs/nanosandbox/examples");
-      expect(overview.shadowRoot?.querySelector(".pl2")?.textContent?.replace(/\s+/g, " ").trim()).toBe("⎇ nanosb/e4b7a2 mounted at/home/developer/examples");
-      expect(overview.shadowRoot?.querySelector("nsb-tooltip.cpt")?.getAttribute("text")).toBe("/Users/me/devdone-labs/nanosandbox/examples · Click to copy");
-      expect(t).toContain("Resources Standard · 2 vCPU · 4 GB · no timeout");
-      expect(t).toContain("Ports None published");
-      // Labels fold by default, with their count.
-      const labels = sub<Lit & { open: boolean; count: number }>(overview, "nsb-disclosure");
-      expect([labels.open, labels.count]).toEqual([false, 2]);
+      const facts = sub<Lit>(overview, "nsb-panel-details");
+      await settle(facts);
+      const said = [...(facts.shadowRoot?.querySelectorAll("dt") ?? [])].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim()]);
+      expect(said).toEqual(
+        expect.arrayContaining([
+          ["Project", "examples"],
+          ["Cloned from", "~/devdone-labs/nanosandbox/examples"],
+          ["Branch", "nanosb/e4b7a2"],
+          ["Works in", "/home/developer/examples"],
+          ["Size", "Standard · 2 vCPU · 4 GB · no timeout"],
+          ["Labels", "nanosb.agent=claudeteam=core"]
+        ])
+      );
       // The file's lines, the one without a time has no time column (never 1970 or 00:00).
       const logs = overview.shadowRoot?.querySelector(".logs")?.textContent ?? "";
       expect(logs).toBe("supervisor log opened\n10:29:59  state running → stopped (exit 0)");
@@ -864,7 +841,6 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       expect(t).toContain("CPU 12% of 2 vCPU");
       expect(t).toContain("Memory 812 MB / 2 GB");
       expect(t).toContain("Disk 1.9 GB");
-      expect(t).toContain("Ports 3000 → 3000");
       const sparks = [...(overview.shadowRoot?.querySelectorAll<HTMLElement & { values: number[] }>("nsb-sparkline") ?? [])];
       expect(sparks.length).toBe(3);
       expect(sparks[0].values).toEqual([10, 20, 12]);
@@ -928,37 +904,6 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       bare.remove();
     } finally {
       ipc.skills = null;
-    }
-  });
-
-  it("mcp_tab_dot_when_a_server_needs_connect", async () => {
-    ipc.skills = { ...SKILLS, pending_changes: 2 };
-    ipc.mcp = MCP;
-    ipc.auth = { m1: { id: "m1", state: "signed_out", expires_ms: null, error: null } };
-    try {
-      const el = await mountDrawer();
-      await settle(el);
-      const tabs = () => sub<NsbTabs & Lit>(el, "nsb-tabs").tabs;
-      const tab = (v: string) => tabs().find((t) => t.value === v);
-      expect(tab("skills")).toMatchObject({ count: 3, dot: true, dotLabel: "2 changes not applied" });
-      expect(tab("mcp")).toMatchObject({ count: 2, dot: true, dotLabel: "1 server needs Connect" });
-      // Signed in: the dot goes (the sign-in event redraws it).
-      ipc.auth = { m1: { id: "m1", state: "signed_in", expires_ms: null, error: null } };
-      window.dispatchEvent(new CustomEvent("nsb-mcp-auth-changed", { detail: null }));
-      await el.updateComplete;
-      expect(tab("mcp")?.dot).toBeFalsy();
-      // An agent with no MCP (Aider) or no skills (oh-my): the tab is hidden, never greyed.
-      ipc.mcp = { ...MCP, supported: false };
-      ipc.skills = { ...SKILLS, supported: false };
-      window.dispatchEvent(new CustomEvent("nsb-sandbox-mcp-changed", { detail: { sandbox: "claude-a", origin: null } }));
-      window.dispatchEvent(new CustomEvent("nsb-sandbox-skills-changed", { detail: { sandbox: "claude-a", origin: null } }));
-      await settle(el);
-      expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Vars"]);
-      el.remove();
-    } finally {
-      ipc.skills = null;
-      ipc.mcp = null;
-      ipc.auth = {};
     }
   });
 

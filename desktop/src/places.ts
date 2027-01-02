@@ -51,12 +51,12 @@ export function placeLine(row: PlaceRow): string | null {
   return note && note.toLowerCase() !== placeState(row).text ? note : null;
 }
 
-type PlaceIcon = "lock" | "play" | "stop" | "x" | "term" | "pause" | "plus" | "lines" | "folder" | "diff" | "open" | "reset" | "chat" | "file";
+type PlaceIcon = "lock" | "play" | "stop" | "trash" | "term" | "pause" | "plus" | "lines" | "folder" | "diff" | "open" | "reset" | "chat" | "file";
 
 export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: PlaceIcon }> = {
   start: { label: "Start", doing: "Starting", icon: "play" },
   stop: { label: "Stop", doing: "Stopping", icon: "stop" },
-  remove: { label: "Delete", doing: "Deleting", icon: "x" },
+  remove: { label: "Delete", doing: "Deleting", icon: "trash" },
   pause: { label: "Pause", doing: "Pausing", icon: "pause" },
   resume: { label: "Resume", doing: "Resuming", icon: "play" },
   restart: { label: "Restart", doing: "Restarting", icon: "reset" },

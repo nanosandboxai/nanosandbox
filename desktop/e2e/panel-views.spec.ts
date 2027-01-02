@@ -46,7 +46,7 @@ test("a_sandbox_of_this_computer_has_a_laptop_in_its_tab_its_bar_and_its_details
   await page.keyboard.press("Shift+Tab");
   await expect(page.locator("nsb-title-tooltips").getByRole("tooltip")).toContainText(/on this (Mac|computer)/);
   const details = page.locator("nsb-ws-drawer nsb-panel-details");
-  await details.getByRole("button", { name: /^Details/ }).click();
+  await expect(details.getByRole("button", { name: /^Details/ })).toHaveAttribute("aria-expanded", "true");
   await expect(details.locator("dt").first()).toHaveText("Runs in");
   await expect(details.locator("dd").first().getByRole("img", { name: /^This (Mac|computer)$/ })).toBeVisible();
   await expect(details.locator("dd").first()).toHaveText("");
@@ -119,7 +119,6 @@ test("pause_and_delete_from_the_title_of_the_side_panel", async ({ page }) => {
 test("details_say_what_the_sandbox_is_made_of", async ({ page }) => {
   await open(page);
   const details = page.locator("nsb-ws-drawer nsb-panel-details");
-  await details.getByRole("button", { name: /^Details/ }).click();
   await expect(details.locator("dl")).toContainText("Custom (2 vCPU, 2 GB)");
   await expect(details.locator("dl")).toContainText("claude-a3f9c1");
 });

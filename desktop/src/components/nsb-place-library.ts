@@ -214,7 +214,7 @@ export class NsbPlaceLibrary extends LitElement {
             <td>
               <span class="rowact">
                 <nsb-icon-button label="Edit ${e.name}" tip="Edit" @click=${() => void this.dialog()?.openEntry(e)}>${barIcon("edit")}</nsb-icon-button>
-                <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("x")}</nsb-icon-button>
+                <nsb-icon-button label="Delete ${e.name}" tip="Delete" @click=${() => this.requestDelete(e)}>${barIcon("trash")}</nsb-icon-button>
               </span>
             </td>
           </tr>`

@@ -22,7 +22,6 @@ const PICKED = { __NSB_MCP_SANDBOX_PICKS__: { picked: ["0000000000000d02", "0000
 type Loc = ReturnType<Page["locator"]>;
 /** Row names as matchers (a row's name is followed by its chips). */
 const names = (...n: string[]) => n.map((x) => new RegExp(`^${x}(?:default|Local|Remote|$)`));
-const box = (section: Loc, name: string) => section.getByRole("checkbox", { name: `Use ${name}`, exact: true });
 const rm = (section: Loc, name: string) => section.getByRole("button", { name: `Remove ${name} from claude-a3f9c1`, exact: true });
 const listed = (section: Loc) => section.locator("nsb-mcp-picker .it[data-id] .nm");
 /** Add servers → the sheet (on Installed) → tick `names` → Add. */
@@ -185,15 +184,14 @@ test("the_proxy_not_running_turns_connect_off", async ({ page }) => {
   await expect(sentry.locator("nsb-tooltip.row-warn")).toHaveCount(0);
 });
 
-test("the_sandboxes_drawer_has_an_mcp_tab", async ({ page }) => {
+test("the_sandboxes_drawer_has_the_mcp_section", async ({ page }) => {
   await openScreen(page, "sb", "overview");
-  await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "MCP" }).click();
-  const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-mcp");
-  await expect(tab.locator("nsb-mcp-picker .it[data-id]")).toHaveCount(4);
-  await box(tab, "postgres").click();
-  await expect(tab.locator(".unapplied")).toContainText("1 change not applied");
-  await tab.locator(".unapplied").getByRole("button", { name: "Discard" }).click();
-  await expect(tab.locator(".unapplied")).toHaveCount(0);
+  const section = page.locator("nsb-sandbox-drawer nsb-sandbox-mcp");
+  await expect(section.locator("nsb-mcp-picker .it[data-id]")).toHaveCount(1);
+  await section.locator("nsb-mcp-picker .it[data-id]").getByRole("button", { name: /^Remove/ }).click();
+  await expect(section.locator(".unapplied")).toContainText("1 change not applied");
+  await section.locator(".unapplied").getByRole("button", { name: "Discard" }).click();
+  await expect(section.locator(".unapplied")).toHaveCount(0);
 });
 
 test("the_new_sandbox_sheet_sends_its_mcp_picks", async ({ page }) => {

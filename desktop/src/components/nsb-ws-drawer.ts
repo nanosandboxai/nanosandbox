@@ -21,7 +21,6 @@ import {
   sandboxAction,
   toApiError
 } from "../ipc/client";
-import { NOT_CREATED_IN_APP } from "../env-vars";
 import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, cpuTitle, memTitle } from "../format";
 import { uploadBlocked } from "../drawer";
@@ -61,14 +60,14 @@ import type { SaveProgress } from "../ipc/bindings/SaveProgress";
 import type { SaveResult } from "../ipc/bindings/SaveResult";
 import { homeDir } from "@tauri-apps/api/path";
 import { isMac, isWindows } from "../keymap";
-import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, outputsNote, panelSections, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
+import { branchUrl, counts, groupTitle, onlyNote, OUTPUTS_SHOWN, outputName, outputsNote, panelSections, saysSomething, worksWithGit, revealLabel, rowNote, savedNotice, shortHome, statusName, totals, type OutputFile } from "../changed-files";
 import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-editor-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { shareControl } from "./share-control";
-import { NARROW_PANEL, chooseButton, entryRow, failedNote, outputRow, panelHead, panelMeters, panelSection, repositoryRow, reviewButton, rowStyles, type PanelAction } from "./panel-parts";
+import { NARROW_PANEL, entriesSection, failedNote, outputRow, panelHead, panelMeters, panelSection, repositoryRow, reviewButton, rowStyles, type PanelAction } from "./panel-parts";
 import { inOrder } from "../panel-sections";
 
 export { NARROW_PANEL } from "./panel-parts";
@@ -1006,26 +1005,8 @@ export class NsbWsDrawer extends LitElement {
       ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}`;
   }
 
-  /** What it uses of Secrets or of Variables, by name. */
   private renderEntries(kind: "secret" | "env") {
-    const env = this.env;
-    const secret = kind === "secret";
-    const used = (env?.entries ?? [])
-      .filter((e) => e.kind === kind && e.ticked)
-      .map((e) => ({ id: e.id, name: e.variable, about: e.name, state: e.missing ? "Value missing" : null }));
-    const rows = [
-      ...used,
-      ...(secret ? [] : (env?.own ?? []).map((name) => ({ id: `own-${name}`, name, about: "Only for this sandbox", state: null }))),
-      ...(!secret && env?.env_file ? [{ id: "env-file", name: env.env_file.slice(Math.max(env.env_file.lastIndexOf("/"), env.env_file.lastIndexOf("\\")) + 1), about: env.env_file, state: env.env_file_error }] : [])
-    ];
-    const note = this.envError ? failedNote(this.envError, () => this.pane && void this.loadEnv(this.pane)) : !env ? html`<p class="note" role="status">Loading…</p>` : env.managed ? null : html`<p class="note">${NOT_CREATED_IN_APP}</p>`;
-    return panelSection(secret ? "secrets" : "variables", {
-      count: env?.managed ? rows.length : "",
-      dot: env?.pending ?? false,
-      actions: env?.managed ? chooseButton(secret ? "secrets" : "variables", null, () => (this.sheet = "env")) : nothing,
-      note,
-      rows: rows.length > 0 ? html`<div class="rows">${rows.map(entryRow)}</div>` : null
-    });
+    return entriesSection(kind, { env: this.env, error: this.envError, again: () => this.pane && void this.loadEnv(this.pane), choose: () => (this.sheet = "env") });
   }
 
   /** The files outside Git, newest first. */
@@ -1045,11 +1026,13 @@ export class NsbWsDrawer extends LitElement {
     return panelSection("outputs", { count: outputs.length, rows: body.length > 0 ? body : null });
   }
 
-  /** The repositories with what was changed in them. */
-  private renderChangesSection() {
+  /** The repositories with what was changed in them; not for a sandbox without any (its files are in Outputs). */
+  private renderChangesSection(pane: Pane) {
+    if (!worksWithGit(this.groups, pane.branch) && this.files.length === 0) return nothing;
     if (this.filesError) return panelSection("changes", { note: failedNote(this.filesError, () => void this.loadFiles(true)) });
     if (this.groups) {
-      const { changes } = panelSections(this.groups);
+      const all = panelSections(this.groups).changes;
+      const changes = all.length > 1 ? all.filter(saysSomething) : all;
       const files = changes.reduce((n, g) => n + g.files.length, 0);
       const only = changes.length === 1 && !changes[0].error ? changes[0].repo : null;
       return panelSection("changes", {
@@ -1176,8 +1159,8 @@ export class NsbWsDrawer extends LitElement {
               .stopped=${pane.status.kind === "Stopped"}
               .active=${this.active && this.screen === "panel"}
             ></nsb-sandbox-sessions>`,
-          skills: () => (failed ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>`),
-          mcp: () => (failed ? nothing : html`<nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`),
+          skills: () => (failed ? nothing : html`<nsb-sandbox-skills class="skills" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-skills>`),
+          mcp: () => (failed ? nothing : html`<nsb-sandbox-mcp class="mcp" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .ends=${this.row?.ends_with_run ?? null} .active=${this.active}></nsb-sandbox-mcp>`),
           secrets: () => this.renderEntries("secret"),
           variables: () => this.renderEntries("env"),
           artifacts: () =>
@@ -1193,7 +1176,7 @@ export class NsbWsDrawer extends LitElement {
               @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
             ></nsb-sandbox-artifacts>`,
           outputs: () => (failed ? nothing : this.renderOutputsSection()),
-          changes: () => (failed ? nothing : this.renderChangesSection())
+          changes: () => (failed ? nothing : this.renderChangesSection(pane))
         })}
       </div>
       ${this.renderSheets(pane)} ${this.renderConfirm()}

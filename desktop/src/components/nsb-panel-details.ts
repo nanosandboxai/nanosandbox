@@ -83,16 +83,19 @@ export class NsbPanelDetails extends LitElement {
         ${line("Runs in", whereMark("laptop", thisComputer()))}
         ${line("Project", project ? projectName(project) : null)}
         ${row ? line("Repositories", repositoriesOf(row).join(", ")) : nothing}
-        ${row?.folders.length ? list("Folders", row.folders) : line("Folder", row?.project && !row.branch ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
+        ${row?.folders.length ? list("Folders", row.folders) : line(row?.branch ? "Cloned from" : "Folder", row?.project ? html`<span class="mono">${tilde(row.project, home)}</span>` : null)}
+        ${line("Branch", row?.branch ? html`<span class="mono">${row.branch}</span>` : null)}
+        ${line("Works in", d?.workdir ? html`<span class="mono">${d.workdir}</span>` : null)}
         ${line("Agent", row?.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : null)}
         ${line("Size", resourcesText(d))}
         ${line("Started", row?.started_at_ms ? `${whenText(row.started_at_ms, Date.now())}${row.state === "running" ? ` · up ${duration(Date.now() - row.started_at_ms)}` : ""}` : null)}
         ${list("Ports", ports)}
         ${list("Volumes", d?.volumes ?? [])}
         ${line("Image", row?.image ? html`<span class="mono">${row.image}</span>` : null)}
+        ${list("Labels", Object.entries(row?.labels ?? {}).map(([k, v]) => `${k}=${v}`))}
         ${idLine(this.sandbox, () => void this.copy())}
       </dl>`;
-    return panelSection("details", { open: false, rows });
+    return panelSection("details", { rows });
   }
 }
 

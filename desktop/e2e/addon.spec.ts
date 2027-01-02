@@ -465,7 +465,6 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
   const panel = page.locator("nsb-place-panel");
   // Only the icon in Details says where it runs.
   await expect(panel).not.toContainText("Acme Lab");
-  await panel.getByRole("button", { name: /^Details/ }).click();
   await expect(panel).toContainText("in 1h 40m");
   // Where it runs is an icon there and in its tab, whose own tooltip says it.
   const runs = panel.locator("[data-section=details] dd").first();
