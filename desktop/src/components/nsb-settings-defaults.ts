@@ -87,8 +87,8 @@ export class NsbSettingsDefaults extends LitElement {
       ...this.catalog.map((a) => ({ value: a.name, label: a.label }))
     ];
     const projects: SegmentedOption[] = (["last_used", "ask"] as const).map((p) => ({ value: p, label: PROJECT_LABEL[p] }));
-    return html`<nsb-card role="region" aria-label="New sandbox" heading="New sandbox" hint="Pre-filled in the New sandbox sheet." class=${cardHit("defaults", "New sandbox", q)} data-setting="New sandbox">
-      ${cardHeading("defaults", "New sandbox", q)}
+    return html`<nsb-card role="region" aria-label="Launch agent" heading="Launch agent" hint="Pre-filled in the Launch agent sheet." class=${cardHit("defaults", "Launch agent", q)} data-setting="Launch agent">
+      ${cardHeading("defaults", "Launch agent", q)}
       ${findRow(
         "defaults",
         "Default agent",
@@ -209,7 +209,7 @@ export class NsbSettingsDefaults extends LitElement {
 
   render() {
     const notices = settingsNotices();
-    return html`<nsb-section heading="Sandboxes" sub="What New sandbox starts with. You can still change any of it per sandbox.">
+    return html`<nsb-section heading="Sandboxes" sub="What Launch agent starts with. You can still change any of it per sandbox.">
       ${notices.length > 0 ? html`<div class="warnbox" role="status">${notices.map((n) => html`<div>${n}</div>`)}</div>` : nothing}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderNew()} ${this.renderModels()} ${this.renderResources()}

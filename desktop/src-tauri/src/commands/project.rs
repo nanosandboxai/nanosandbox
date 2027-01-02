@@ -233,9 +233,8 @@ pub async fn project_gets(
 #[tauri::command]
 pub async fn project_give(app: AppHandle, project: String, picks: Picks) -> Result<(), ApiError> {
     blocking(move || {
-        let desktop = project_list::desktop_of(&ProjectStores::default_paths());
         let settings = app.state::<SettingsStore>();
-        crate::project_gets::give(&settings, &desktop, &project, &picks)
+        crate::project_gets::give(&settings, &project, &picks)
     })
     .await
 }

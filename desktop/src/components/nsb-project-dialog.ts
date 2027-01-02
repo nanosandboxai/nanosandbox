@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import type { AddOnGets } from "../ipc/bindings/AddOnGets";
+import type { PlaceKind } from "../ipc/bindings/PlaceKind";
 import type { AddOnField } from "../ipc/bindings/AddOnField";
 import type { AddOnOption } from "../ipc/bindings/AddOnOption";
 import type { AddOnValue } from "../ipc/bindings/AddOnValue";
@@ -22,7 +23,17 @@ import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
+import "./nsb-artifact-dialog";
+import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
 import "./nsb-gets";
+import "./nsb-mcp-dialog";
+import type { NsbMcpDialog } from "./nsb-mcp-dialog";
+import "./nsb-place-entry-dialog";
+import type { NsbPlaceEntryDialog } from "./nsb-place-entry-dialog";
+import "./nsb-skill-dialog";
+import type { NsbSkillDialog } from "./nsb-skill-dialog";
+import "./nsb-store-dialog";
+import type { NsbStoreDialog } from "./nsb-store-dialog";
 import "./nsb-give-access";
 import "./nsb-image-check";
 import "./nsb-source-list";
@@ -324,14 +335,63 @@ export class NsbProjectDialog extends LitElement {
     this.picks = Object.fromEntries(Object.entries(picks).filter(([id, on]) => was.get(id) !== on));
   }
 
+  /** The kinds that a new entry can be made of here. */
+  private get makes(): readonly PlaceKind[] {
+    return this.at === HERE ? ["skills", "mcp", "variables", "artifacts"] : (this.places.find((p) => p.id === this.at)?.library ?? []);
+  }
+
+  private onGets(done: GetsEvent): void {
+    if (done.do !== "new" && done.do !== "upload") return this.pick(done);
+    const find = <T extends HTMLElement>(tag: string) => this.renderRoot.querySelector<T>(tag)!;
+    const place = this.places.find((p) => p.id === this.at);
+    if (place) return find<NsbPlaceEntryDialog>("nsb-place-entry-dialog").openFor(place, done.kind, this.project?.away?.project ?? "");
+    if (done.kind === "skills") return find<NsbSkillDialog>("nsb-skill-dialog").openNew();
+    if (done.kind === "mcp") return find<NsbMcpDialog>("nsb-mcp-dialog").openNew();
+    if (done.kind === "variables") return find<NsbStoreDialog>("nsb-store-dialog").openAdd();
+    find<NsbArtifactDialog>("nsb-artifact-dialog").openUpload();
+  }
+
+  /** Something was made from here: it is in the list, and chosen where the project can have it. */
+  private async remade(): Promise<void> {
+    const had = new Set((this.gets ?? []).flatMap((g) => g.entries.map((e) => e.id)));
+    const turn = this.asked;
+    try {
+      const gets = this.at === HERE ? await projectGets(this.project?.id ?? null) : (await placeProjectForm(this.at, this.project?.away?.project ?? null)).gets;
+      if (turn !== this.asked) return;
+      this.gets = gets;
+      const fresh = gets.flatMap((g) => g.entries).filter((e) => !had.has(e.id) && !e.on && e.held === null);
+      this.picks = { ...this.picks, ...Object.fromEntries(fresh.map((e) => [e.id, true])) };
+    } catch (err) {
+      if (turn === this.asked) this.error = errorText(err);
+    }
+  }
+
+  /** The dialogs for a new entry. Their own changes don't leave them. */
+  private renderMakers() {
+    const stop = (e: Event) => e.stopPropagation();
+    const made = (e: Event) => {
+      stop(e);
+      void this.remade();
+    };
+    return html`<div @change=${stop} @input=${stop} @close=${stop}>
+      ${this.at !== HERE
+        ? html`<nsb-place-entry-dialog @nsb-place-saved=${made}></nsb-place-entry-dialog>`
+        : html`<nsb-skill-dialog @nsb-skill-saved=${made}></nsb-skill-dialog>
+            <nsb-mcp-dialog @nsb-mcp-saved=${made}></nsb-mcp-dialog>
+            <nsb-store-dialog both @nsb-store-saved=${made}></nsb-store-dialog>
+            <nsb-artifact-dialog @nsb-artifacts-saved=${made}></nsb-artifact-dialog>`}
+    </div>`;
+  }
+
   private renderGets() {
     // (An image of the user's own takes nothing of the library.)
     const own = this.at !== HERE && this.custom;
     if (own) return html`<p class="help on">With a custom image its sandboxes get no Git repositories, skills or other entries of ${this.places.find((p) => p.id === this.at)?.name}. What is chosen here stays for when you go back to an agent.</p>`;
     if (this.gets === null || this.gets.length === 0) return nothing;
     return html`<h5>What it gets</h5>
-      <p class="help on">Each new sandbox in this project gets it. You can change it for one when you launch it.</p>
-      <nsb-gets whose="this project" .groups=${groupsOf(this.getsNow)} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.pick(e.detail)} @close=${(e: Event) => e.stopPropagation()}></nsb-gets>`;
+      <p class="help on">A launch in this project offers these first. You choose there what the sandbox gets.</p>
+      <nsb-gets whose="this project" .groups=${groupsOf(this.getsNow, this.makes)} ?disabled=${this.busy} @nsb-gets=${(e: CustomEvent<GetsEvent>) => this.onGets(e.detail)} @close=${(e: Event) => e.stopPropagation()}></nsb-gets>
+      ${this.renderMakers()}`;
   }
 
   /** The folders of a project that moved: they stay here. */

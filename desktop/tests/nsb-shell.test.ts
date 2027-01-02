@@ -493,7 +493,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Search", "Overview", "Workspace", "Sandboxes", "Projects", "Skills", "MCP servers", "Secrets", "Environment", "Artifacts", "Images", "Volumes", "Account and settings", "Widen menu"]);
+    expect(items.map((b) => b.title)).toEqual(["Search", "Overview", "Workspace", "Sandboxes", "Projects", "Skills", "MCP servers", "Secrets", "Variables", "Artifacts", "Images", "Volumes", "Account and settings", "Widen menu"]);
     expect(items[2]?.className.trim()).toBe("on");
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
     expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
@@ -621,7 +621,7 @@ describe("nsb-shell", () => {
     expect(el.shadowRoot?.querySelector("nsb-secrets")).not.toBeNull();
     // Environment: its own page, also in the palette's Go to group.
     expect(goToViews().map((v) => v.key)).toContain("environment");
-    el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Environment"]')?.click();
+    el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Variables"]')?.click();
     await el.updateComplete;
     expect(el.view).toBe("environment");
     expect(el.shadowRoot?.querySelector("nsb-environment")).not.toBeNull();

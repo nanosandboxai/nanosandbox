@@ -80,7 +80,7 @@ impl AddOnTerminalOf {
             Self::Shell => vec!["shell"],
             Self::Session { id: None } => vec!["new"],
             Self::Session { id: Some(id) } if is_session(id) => vec!["session", id],
-            _ => return Err("This conversation can't be opened.".into()),
+            _ => return Err("This session can't be opened.".into()),
         })
     }
 }

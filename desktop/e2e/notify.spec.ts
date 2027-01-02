@@ -80,7 +80,7 @@ test("a_full_disk_says_so_plainly_and_opens_storage", async ({ page }) => {
 
 test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // A provider/model the stub fails with a full disk (a model passes the Model rule).
   await typeModel(sheet, "stub/full-disk");

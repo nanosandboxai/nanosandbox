@@ -57,7 +57,7 @@ for (const width of [1180, 560]) {
   test(`new_sandbox_sheet_is_aligned_at_${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1600 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+    await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
@@ -102,7 +102,7 @@ for (const width of [1180, 560]) {
     await page.setViewportSize({ width, height: 900 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-ws-drawer");
-    await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
+    await drawer.locator(".bar").getByRole("button", { name: /^Variables/ }).click();
     const picker = drawer.locator("nsb-entry-picker");
     await expect(picker.getByRole("button", { name: "New secret" })).toBeVisible();
     const b = await picker.evaluate((el) => {

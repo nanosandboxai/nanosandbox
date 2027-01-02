@@ -1048,7 +1048,7 @@ export class NsbWorkspace extends LitElement {
   private async panelConversation(d: PanelConversationDetail): Promise<void> {
     const pane = this.pane(d.paneId);
     if (!pane) {
-      notifyError("Could not open the conversation", { code: "NotFound", message: "Its pane isn't shown in the Workspace. Show the pane and try again." }, { source: "workspace" });
+      notifyError("Could not open the session", { code: "NotFound", message: "Its pane isn't shown in the Workspace. Show the pane and try again." }, { source: "workspace" });
       return;
     }
     await pane.switchConversation(d.sessionId);

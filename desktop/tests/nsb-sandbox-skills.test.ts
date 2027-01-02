@@ -168,7 +168,7 @@ describe("nsb-sandbox-skills", () => {
     const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.restart")!;
     expect(dialog.open).toBe(true);
     expect(dialog.getAttribute("heading")).toBe("Restart claude-a3f9c1 to load 2 skill changes?");
-    expect(light(dialog)).toContain("The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.");
+    expect(light(dialog)).toContain("The agent restarts and continues your last session. Text typed in the terminal and not sent is lost.");
     dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "restart" } }));
     await settle(el);
     expect(calls.find(([c]) => c === "sandbox_action")?.[1]).toEqual({ name: "claude-a3f9c1", action: "restart" });

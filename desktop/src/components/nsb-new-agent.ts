@@ -21,8 +21,9 @@ import "./nsb-image-check";
 import "./nsb-place-entry-dialog";
 import type { NsbPlaceEntryDialog, PlaceSavedDetail } from "./nsb-place-entry-dialog";
 import type { GetsEvent } from "../gets";
+import { onlyPicked, unticked } from "../launch-picks";
 import "./nsb-launch-library";
-import type { LibraryPicks, LibraryStore } from "./nsb-launch-library";
+import type { LibraryPicks, LibraryStore, NsbLaunchLibrary } from "./nsb-launch-library";
 import "./nsb-launch-volumes";
 import { type KeptIn, type VolumeChoice, extraProblems, homeChoice, homeChoices, homeOther, keptInHelp, volumeChoices } from "../launch-volumes";
 import type { ExtraVolume } from "../ipc/bindings/ExtraVolume";
@@ -285,10 +286,6 @@ export class NsbNewAgent extends LitElement {
   /** The agent that a project's image took the place of. */
   private agentBefore: string | null = null;
 
-  /** What it gets is what the project's last sandbox had. */
-  private asBefore = false;
-  /** A picker was ticked by hand (or prefilled): a project's saved setup no longer replaces it. */
-  private picksTouched = false;
   private setupSeq = 0;
 
   /** A size was picked in this sheet: an agent switch keeps it. */
@@ -421,10 +418,7 @@ export class NsbNewAgent extends LitElement {
       .picked=${{ skills, mcp, picks, artifacts }}
       .store=${this.envStore}
       ?disabled=${this.busy}
-      @nsb-library-pick=${(e: CustomEvent<Partial<LibraryPicks>>) => {
-        if (!("artifacts" in e.detail)) this.picksTouched = true;
-        this.set(e.detail);
-      }}
+      @nsb-library-pick=${(e: CustomEvent<Partial<LibraryPicks>>) => this.set(e.detail)}
       @nsb-library-stale=${this.onStale}
       @problem=${(e: CustomEvent<string>) => (this.artifactsProblem = e.detail)}
     ></nsb-launch-library>`;
@@ -505,7 +499,7 @@ export class NsbNewAgent extends LitElement {
       [this.kept.new_home ? "Name of the volume" : "Volume", this.homeError()],
       ["Extra volumes", this.check.errors.find((m) => m.field === "volumes")?.message ?? ""],
       ["Size", this.tooBig() ? TOO_BIG : ""],
-      ["Lands after", this.timeError()],
+      ["Ends after", this.timeError()],
       ["Only for this sandbox", rowsError(this.own)]
     ];
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
@@ -521,7 +515,7 @@ export class NsbNewAgent extends LitElement {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
     // These show under their own field.
     const core = this.check.errors.filter((m) => !["branch", "name", "home", "volumes"].includes(m.field)).map((m) => m.message);
-    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
+    return [missingKeysMessage(keys), missingSecretMessage(unticked(this.envRows), this.req.picks), this.artifactsProblem, ...core].filter((m) => m !== "");
   }
 
   /** What the footer says of `wrong` repositories ("" for none). */
@@ -664,7 +658,7 @@ export class NsbNewAgent extends LitElement {
       timer = setTimeout(() => resolve({ errors: [], notes: [] }), NsbNewAgent.checkTimeoutMs);
     });
     try {
-      const check = await Promise.race([agentCheck(this.req), late]);
+      const check = await Promise.race([agentCheck(this.only()), late]);
       clearTimeout(timer);
       if (seq === this.checkSeq) {
         this.checkedSeq = seq;
@@ -694,9 +688,7 @@ export class NsbNewAgent extends LitElement {
 
   /**
    * Start as the project's last sandbox did (`project_setup_get`): its folders or
-   * repositories until they are changed here, and its skills, MCP servers and Secrets &
-   * variables until one of them is ticked by hand; a project with none goes back to the
-   * store defaults.
+   * repositories until they are changed here. What it gets is chosen anew for each one.
    */
   private async loadSetup(): Promise<void> {
     const seq = ++this.setupSeq;
@@ -710,17 +702,6 @@ export class NsbNewAgent extends LitElement {
     if (seq !== this.setupSeq) return;
     // (Its last one here says nothing of a place.)
     if (setup?.sources && !this.choiceTouched && !this.project?.away) this.startAsBefore(setup.sources);
-    const i = this.initial;
-    if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
-    if (setup) {
-      const picks = this.envRows.length > 0 ? knownPicks(this.envRows, setup.picks) : setup.picks;
-      this.asBefore = true;
-      this.set({ skills: setup.skills, mcp: setup.mcp, picks });
-    } else if (this.asBefore) {
-      this.asBefore = false;
-      const none = { picked: [], excluded: [] };
-      this.set({ skills: none, mcp: none, picks: none });
-    }
   }
 
   private startAsBefore(last: Sources): void {
@@ -788,7 +769,7 @@ export class NsbNewAgent extends LitElement {
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
-  /** Lands after: one of the times, none, or an own one. */
+  /** Ends after: one of the times, none, or an own one. */
   private setLands(value: string): void {
     if (value === LANDS_OWN) {
       this.time ??= timeParts(this.req.timeout_secs ?? 3600);
@@ -1189,6 +1170,12 @@ export class NsbNewAgent extends LitElement {
     wrong[0]?.focus();
   }
 
+  /** The request with what is ticked, and every other default left out. */
+  private only(): NewAgentReq {
+    const { skills, mcp, picks } = this.req;
+    return { ...this.req, skills: onlyPicked(this.skills, skills), mcp: onlyPicked(this.mcpServers, mcp), picks: onlyPicked(this.envRows, picks) };
+  }
+
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
     if (this.awayOff !== null) return;
@@ -1201,7 +1188,9 @@ export class NsbNewAgent extends LitElement {
     this.error = null;
     try {
       if (!(await this.copyFirst())) return;
-      const req = this.req;
+      // (An image of the user's own gets nothing of the library.)
+      const library = this.renderRoot.querySelector<NsbLaunchLibrary>("nsb-launch-library");
+      const req = library ? { ...this.req, ...(await library.settled()) } : this.only();
       const paneId = await agentCreate(req, filled(this.own));
       // Never waits for a server's check: what is known now.
       this.tellWhatMcpNeeds(req);
@@ -1632,7 +1621,7 @@ export class NsbNewAgent extends LitElement {
   }
 
   /**
-   * Size (Small, Standard, Large) and Lands after. What a size has is in
+   * Size (Small, Standard, Large) and Ends after. What a size has is in
    * the docs, not here. A saved size with other numbers is kept, by its name in
    * the line under the choice, until one is picked.
    */
@@ -1651,8 +1640,8 @@ export class NsbNewAgent extends LitElement {
           <nsb-segmented pills id="size" label="Size" .options=${sizeOptions(hostLimits())} .value=${live(size)} @change=${(e: Event) => this.setSize(eventValue(e))}></nsb-segmented>
           ${this.tooBig() ? html`<p class="help size err" role="alert">${TOO_BIG}</p>` : html`<p class="help size">${sizeHelp(size)}</p>`}
           ${notes.map((n) => html`<p class="help note">${n}</p>`)}
-          ${this.lab("Lands after", "lands")}
-          <nsb-segmented pills id="lands" label="Lands after" .options=${landsOptions()} .value=${live(time ? LANDS_OWN : landsValue(this.req.timeout_secs))} @change=${(e: Event) => this.setLands(eventValue(e))}></nsb-segmented>
+          ${this.lab("Ends after", "lands")}
+          <nsb-segmented pills id="lands" label="Ends after" .options=${landsOptions()} .value=${live(time ? LANDS_OWN : landsValue(this.req.timeout_secs))} @change=${(e: Event) => this.setLands(eventValue(e))}></nsb-segmented>
           ${time ? html`<div class="time">${field("hours")}${field("minutes")}</div>${this.timeError() ? html`<p class="help err" role="alert">${this.timeError()}</p>` : nothing}` : nothing}
         </div>`
     );

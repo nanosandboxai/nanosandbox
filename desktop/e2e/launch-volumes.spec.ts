@@ -4,7 +4,7 @@ import { openScreen, refuses } from "./support/app";
 
 async function openSheet(page: Page) {
   await openScreen(page, "ws-grid");
-  await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+  await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("button", { name: "Launch", exact: true })).toBeEnabled();
   return sheet;
@@ -38,7 +38,7 @@ test("the_volume_of_the_kept_files_has_the_projects_name_or_the_typed_one", asyn
 test("the_files_can_be_kept_in_another_volume_than_the_projects", async ({ page }) => {
   await openScreen(page, "ws-grid");
   await page.evaluate(() => (window.__NSB_HOME__ = { by: null }));
-  await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+  await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const pick = async (volume: string) => {
     await sheet.getByRole("combobox", { name: "Volume", exact: true }).click();

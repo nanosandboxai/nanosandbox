@@ -921,7 +921,7 @@ fn a_retrys_pick_problem_says_to_create_again() {
     let gone = PickProblem::Gone("dddddddddddddddd".into());
     assert_eq!(
         gone.message(true),
-        "Secrets & variables: a secret or variable this sandbox picked no longer exists (id dddddddddddddddd) — close this pane and create the sandbox again from New sandbox"
+        "Secrets & variables: a secret or variable this sandbox picked no longer exists (id dddddddddddddddd) — close this pane and create the sandbox again from Launch agent"
     );
     let twice = PickProblem::Twice {
         first: "a".into(),
@@ -930,7 +930,7 @@ fn a_retrys_pick_problem_says_to_create_again() {
     };
     assert_eq!(
         twice.message(true),
-        "Secrets & variables: a and b both set V — close this pane and create the sandbox again from New sandbox"
+        "Secrets & variables: a and b both set V — close this pane and create the sandbox again from Launch agent"
     );
     assert_eq!(
         twice.message(false),

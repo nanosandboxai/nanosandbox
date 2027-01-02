@@ -85,7 +85,7 @@ test("the_launch_form_follows_the_project", async ({ page }) => {
   const menu = await app(page);
   const line = menu.locator(".pj").filter({ hasText: "Payments" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Payments" }).click();
+  await line.getByRole("button", { name: "Launch agent in Payments" }).click();
   const form = sheet(page);
   const labels = () => form.locator(".form > label").allTextContents();
   // The project comes first and says where it runs: a fact with its icon, no button.
@@ -299,7 +299,7 @@ test("a_place_that_is_out_of_reach_or_signed_out", async ({ page }) => {
   await show(page, view());
   const line = menu.locator(".pj").filter({ hasText: "Payments" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Payments" }).click();
+  await line.getByRole("button", { name: "Launch agent in Payments" }).click();
   await show(page, view({ projects_old: "Can't reach the lab" }));
   await expect(sheet(page).getByRole("alert")).toContainText("Can't reach the lab");
   await expect(sheet(page).getByRole("button", { name: "Launch", exact: true })).toBeDisabled();
@@ -318,7 +318,7 @@ test("a_new_sandbox_in_a_place_never_opens_under_another_project", async ({ page
   await menu.locator(".pj .project").filter({ hasText: "nanosandbox" }).click();
   await expect(heading).toContainText("nanosandbox");
   const launch = async (project: string) => {
-    await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox", exact: true }).click();
+    await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent", exact: true }).click();
     await pickProject(sheet(page), project);
     if (project === "") await sheet(page).getByRole("radio", { name: "Acme Lab" }).click();
     await sheet(page).getByRole("button", { name: "Launch", exact: true }).click();
@@ -394,7 +394,7 @@ test("a_custom_image_is_checked_and_confirmed_on_the_places_page", async ({ page
   // A launch in it starts with the image.
   const line = page.locator("nsb-rail .pj").filter({ hasText: "Tools" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Tools" }).click();
+  await line.getByRole("button", { name: "Launch agent in Tools" }).click();
   await expect(sheet(page).getByRole("radio", { name: /^Custom/ })).toBeChecked();
 });
 
@@ -425,7 +425,7 @@ test("a_project_of_this_computer_starts_from_its_image_and_takes_it_along", asyn
   await page.keyboard.press("Escape");
   const line = page.locator("nsb-rail .pj").filter({ hasText: "Web shop" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Web shop" }).click();
+  await line.getByRole("button", { name: "Launch agent in Web shop" }).click();
   const form = sheet(page);
   await expect(form.getByRole("radio", { name: /^Custom/ })).toBeChecked();
   await expect(form.getByRole("textbox", { name: "Image" })).toHaveValue("ghcr.io/acme/good:1");
@@ -448,7 +448,7 @@ test("a_project_of_this_computer_starts_from_its_image_and_takes_it_along", asyn
 const inPayments = async (page: Page) => {
   const line = page.locator("nsb-rail .pj").filter({ hasText: "Payments" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Payments" }).click();
+  await line.getByRole("button", { name: "Launch agent in Payments" }).click();
   return sheet(page);
 };
 const lastForm = (page: Page) => page.evaluate(() => window.__NSB_ADDON_FORMS__?.at(-1));

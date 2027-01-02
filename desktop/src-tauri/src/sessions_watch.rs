@@ -379,9 +379,7 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
             let mut watcher = match crate::files_watch::watcher(tx) {
                 Ok(w) => w,
                 Err(e) => {
-                    eprintln!(
-                        "nanosb-desktop: no live conversations (file watcher unavailable): {e}"
-                    );
+                    eprintln!("nanosb-desktop: no live sessions (file watcher unavailable): {e}");
                     return;
                 }
             };
@@ -401,7 +399,7 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
                 let event = match rx.recv_timeout(TICK) {
                     Ok(Ok(event)) => Some(event),
                     Ok(Err(e)) => {
-                        eprintln!("nanosb-desktop: conversation watcher: {e}");
+                        eprintln!("nanosb-desktop: session watcher: {e}");
                         None
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => None,

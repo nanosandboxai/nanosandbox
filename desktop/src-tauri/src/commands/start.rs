@@ -165,7 +165,7 @@ pub fn start_conversation(
     match session_id {
         Some(sid) if !crate::sessions::valid_session_id(&sid) => Err(ApiError::new(
             ApiErrorCode::NotFound,
-            "That conversation id is not valid.",
+            "That session id is not valid.",
         )),
         Some(sid) => Ok(Conversation::Resume(sid)),
         None if fresh => Ok(Conversation::Fresh),
@@ -181,7 +181,7 @@ pub fn check_chosen(pane: &crate::store::Pane, sid: &str) -> Result<(), ApiError
     if pane.mode != PaneMode::Interactive {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "A headless pane runs no agent terminal, so it has no conversation to open.",
+            "A headless pane runs no agent terminal, so it has no session to open.",
         ));
     }
     let dir = nanosb_client::sandbox_dir(&pane.sandbox);

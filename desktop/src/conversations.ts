@@ -35,9 +35,9 @@ export function sessionMeta(s: Pick<AgentSession, "updated_ms" | "messages">, no
 }
 
 /** The note under the sheet's heading. */
-export const SWITCH_NOTE = "Switching restarts the agent in this pane. Your current conversation stays saved.";
+export const SWITCH_NOTE = "Switching restarts the agent in this pane. Your current session stays saved.";
 /** What a stopped pane's sheet says instead: Resume starts the sandbox. */
-export const START_NOTE = "Resume starts the sandbox on that conversation.";
+export const START_NOTE = "Resume starts the sandbox on that session.";
 
 // ---- the sandbox panel's Sessions section (sketch 3f, 3k) ----------------
 
@@ -57,12 +57,12 @@ export function conversationChanged(paneId: number): void {
 }
 
 /** The empty and problem lines of the list (the sheet and the panel). */
-export const NO_SESSIONS = "No saved conversations yet.";
+export const NO_SESSIONS = "No saved sessions yet.";
 /** The row of an open conversation the agent has not saved yet (`SessionList.unsaved`): its title and its help line. */
-export const UNSAVED_TITLE = "New conversation";
+export const UNSAVED_TITLE = "New session";
 export const UNSAVED_HELP = "Saved after your first message";
-export const CANT_OPEN = "This agent can't open a saved conversation.";
-export const CANT_READ = "Couldn't read the conversations.";
+export const CANT_OPEN = "This agent can't open a saved session.";
+export const CANT_READ = "Couldn't read the sessions.";
 
 /** Attach's accessible name and tooltip: "Switch claude to Parser refactor". */
 export function switchLabel(pane: string, title: string): string {
@@ -76,12 +76,12 @@ export function deleteLabel(title: string): string {
 
 /** Attach's tooltip on the conversation the pane runs. */
 export function openInTip(pane: string): string {
-  return `This conversation is open in ${pane}`;
+  return `This session is open in ${pane}`;
 }
 
 /** Delete's tooltip on the conversation the running pane has open (it can't go). */
 export function cantDeleteOpenTip(pane: string): string {
-  return `Open in ${pane}: switch to another conversation to delete it`;
+  return `Open in ${pane}: switch to another session to delete it`;
 }
 
 /** Agents whose conversation has sub-agent transcripts and to-dos beside its file (Claude Code's store). */
@@ -93,16 +93,16 @@ const CLAUDE_STORE = ["claude", "oh-my-claude"];
  */
 export function deleteBody(title: string, agentName: string, agent = ""): string {
   const extras = CLAUDE_STORE.includes(agent) ? " Its sub-agent transcripts and to-dos are not removed." : "";
-  return `“${title}”. It is removed from ${agentName}'s saved conversations and can't be restored.${extras}`;
+  return `“${title}”. It is removed from ${agentName}'s saved sessions and can't be restored.${extras}`;
 }
 
 /** Delete's tooltip on a conversation the running agent wrote to since its session opened (`SessionList.in_use`). */
 export function inUseTip(agentName: string): string {
-  return `${agentName} is writing to this conversation`;
+  return `${agentName} is writing to this session`;
 }
 
 /** The delete confirm's title. */
-export const DELETE_TITLE = "Delete this conversation?";
+export const DELETE_TITLE = "Delete this session?";
 
 /** The newest `limit` of `sessions` (newest first already), or all of them. */
 export function shownSessions<T>(sessions: T[], all: boolean, limit = PANEL_SESSIONS): T[] {

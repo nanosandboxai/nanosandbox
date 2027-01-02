@@ -2350,25 +2350,14 @@ start in the TUI, the CLI or while the app was closed).
 
 #### Project setup
 
-A sandbox's own records (its skills, MCP servers and Secrets /
-Environment picks) stay through Kill (it only stops the sandbox) and go
-when it is removed; a new sandbox has none, so the **project** keeps a copy:
-`$NANOSB_HOME/desktop/project-setup.json` (0600, `project_setup.rs`,
-`{version: 1, projects: {<project path>: {sandbox, skills, mcp, picks,
-sources, saved_ms}}}`, ids only, at most 200 projects, the oldest saved dropped
-first; an unreadable file reads as empty). It is saved when a sandbox of
-the project is created (`commands/agents.rs` `created`), and one part at
-a time on every skills or MCP Apply (and the picks saved before a
-Recreate) and every Env sheet tick (`remember_setup`; the project is the
-pane's, else the sandbox's saved request). Kill never removes it. The New
-sandbox sheet reads it when a project is chosen (`project_setup_get`):
-the folders or repositories (`sources`; one that is gone from the project is
-left out) and the Skills, MCP servers and Secrets & variables pickers start ticked as
-the project's last sandbox had them, with the line "Skills, MCP servers,
-secrets and variables start as in your last sandbox in <project>." under
-Project; a project with none goes back to the store defaults. A picker
-ticked by hand, or a prefilled request (Retry, Recent), is never
-replaced.
+The folders or repositories that the last sandbox of a project worked with are kept in
+`$NANOSB_HOME/desktop/project-setup.json` (0600, `project_setup.rs`, `{version: 1, projects:
+{<project>: {sandbox, sources, saved_ms}}}`, at most 200 projects, the oldest saved dropped first;
+an unreadable file reads as empty). It is saved when a sandbox of the project is created
+(`commands/agents.rs` `created`), and Kill never removes it. The launch form starts with them when
+the project is chosen (`project_setup_get`; one that is gone from the project is left out), until
+something is changed by hand. Skills, MCP servers, secrets, variables and files are chosen anew for
+each sandbox: the form ticks none.
 
 #### Skills in the sandbox panel
 
@@ -3846,8 +3835,8 @@ computer, and has the dialogs to make, import and edit an entry. What is made fr
   for it: afterwards one notification names the servers that still need something.
 - *Upload* takes files only for this sandbox (*only here*). One that can't be put into a sandbox keeps Launch off until it is left out.
 - An agent that takes no skills or MCP servers says so in the box.
-- With a project, all of it starts as in the project's last sandbox (`project_setup_get`), until something is changed by hand.
-- The project's form has the same groups (`project_gets`, `project_give`; `project_gets.rs`): what is ticked there is given to the project, so each new sandbox of it starts with it, also when the last one went without. Each entry in `settings.json` names its projects (`projects`; `given` of a file). What all sandboxes get can't be left out there. Of the entries that set one variable a project has one. What is taken from a project also leaves the setup of its last sandbox, and a deleted project leaves every entry. Sandboxes that are there keep what they have.
+- Nothing is ticked before the person does so. What is given to the project comes first, then what is for all projects. A default that isn't ticked is sent as left out. The library is read again right before the launch: when something new would go along, the form shows it and doesn't launch (`launch-picks.ts`).
+- The project's form has the same groups (`project_gets`, `project_give`; `project_gets.rs`): what is ticked there is given to the project, so a launch in it offers that first. *New* and *Upload* are there too. Each entry in `settings.json` names its projects (`projects`; `given` of a file). What all sandboxes get can't be left out there. Of the entries that set one variable a project has one. A deleted project leaves every entry. Sandboxes that are there keep what they have.
 
 #### Only for this sandbox
 

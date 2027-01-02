@@ -179,7 +179,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 640 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-    await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
+    await drawer.locator(".bar").getByRole("button", { name: /^Variables/ }).click();
     // As sketch 1d: a pick saved (pending), the other OPENAI_API_KEY replaced.
     const picker = drawer.locator("nsb-entry-picker");
     await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
@@ -245,7 +245,7 @@ test.describe("parity", () => {
     ] as const)
       await drawer.locator(`${sel} nsb-disclosure`).getByRole("button", { name }).first().click();
     await sessions.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
-    await page.getByRole("alertdialog", { name: "Delete this conversation?" }).waitFor();
+    await page.getByRole("alertdialog", { name: "Delete this session?" }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/panel-sessions-app.png" });
   });
@@ -473,7 +473,7 @@ test.describe("parity", () => {
     const pane = page.locator('nsb-pane[aria-label^="claude"]').first();
     await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
     await pane.getByRole("button", { name: "More", exact: true }).click();
-    await pane.getByRole("menuitem", { name: "Conversations" }).click();
+    await pane.getByRole("menuitem", { name: "Sessions" }).click();
     await expect(pane.locator("nsb-conversations nsb-row")).toHaveCount(4);
     await page.waitForTimeout(400);
     await page.screenshot({ path: "design/parity/conversations-app.png" });
@@ -573,7 +573,7 @@ test.describe("parity", () => {
     await page.getByRole("alertdialog", { name: `Recreate ${name}?` }).waitFor();
     const recreate = view.locator("nsb-dialog.confirm");
     await expect(recreate).toContainText("refs/nanosb/a1b2c3d4 (commit 0123456789ab)");
-    await expect(recreate).toContainText("conversations and sign-ins stay");
+    await expect(recreate).toContainText("sessions and sign-ins stay");
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/recreate-own-disk-app.png" });
     await page.getByRole("button", { name: "Cancel" }).click();
@@ -612,7 +612,7 @@ test.describe("parity", () => {
   test("parity_new_res_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "first");
-    await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+    await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("radio", { name: /Goose/ }).click();
     await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Non-interactive" }).click();
@@ -633,7 +633,7 @@ test.describe("parity", () => {
   test("parity_new_volumes_and_custom_image_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 900 });
     await openScreen(page, "ws-grid");
-    await page.locator("nsb-ws-bar").getByRole("button", { name: "New sandbox" }).first().click();
+    await page.locator("nsb-ws-bar").getByRole("button", { name: "Launch agent" }).first().click();
     const sheet = page.getByRole("dialog", { name: "Launch an agent" });
     await sheet.getByRole("combobox", { name: "Extra volume" }).click();
     await sheet.getByRole("option", { name: "scratch", exact: true }).click();

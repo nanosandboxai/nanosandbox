@@ -474,7 +474,7 @@ export class NsbMcpDialog extends LitElement {
         >
       </nsb-row>
       ${this.renderArgs()}
-      <nsb-row label="Environment" help="Variables the server starts with; tick Secret for tokens">
+      <nsb-row label="Environment variables" help="The server starts with them; tick Secret for tokens">
         <nsb-button size="sm" class="add-row" label="Add variable" @click=${() => this.addRow()}
           ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add variable</nsb-button
         >

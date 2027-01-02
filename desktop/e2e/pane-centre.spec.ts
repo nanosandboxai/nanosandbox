@@ -49,7 +49,7 @@ async function textOffCentre(outer: Locator, el: Locator): Promise<number> {
 async function failedCreate(page: Page, width: number) {
   await page.setViewportSize({ width, height: 800 });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await typeModel(sheet, "stub/fail-once");
   await sheet.getByRole("button", { name: /Launch/ }).click();

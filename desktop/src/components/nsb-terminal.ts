@@ -602,7 +602,7 @@ export class NsbTerminal extends LitElement {
     const chosen = this.resumedById;
     const atStart = failed && !chosen && !this.typed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
     const agent = this.agentName || "The agent";
-    const title = `${agent} exited (code ${code ?? "?"}) while ${chosen ? "opening the chosen conversation" : "continuing the last conversation"}`;
+    const title = `${agent} exited (code ${code ?? "?"}) while ${chosen ? "opening the chosen session" : "continuing the last session"}`;
     this.resumed = false;
     this.resumedById = false;
     this.opened = false;
@@ -619,7 +619,7 @@ export class NsbTerminal extends LitElement {
       notify({
         tone: chosen ? "warning" : "info",
         title,
-        action: { label: "Start new conversation", run: () => void this.newConversation(null) },
+        action: { label: "Start new session", run: () => void this.newConversation(null) },
         source: "pane"
       });
   }
@@ -633,7 +633,7 @@ export class NsbTerminal extends LitElement {
     try {
       await paneNewConversation(this.paneId);
     } catch (err) {
-      notifyError("Could not start a new conversation", err, { source: "pane" });
+      notifyError("Could not start a new session", err, { source: "pane" });
       return;
     }
     if (fallback !== null) notify({ tone: "info", title: fallback, detail: "Started a new one.", source: "pane" });

@@ -51,8 +51,8 @@ export const KEEP_OPTIONS = [
 /** Agents whose conversations are never in a volume (`Conversations::Outside` in `sandbox::deploy::agent_files`). */
 export const LOSES_CONVERSATIONS: readonly string[] = ["opencode", "crush", "aider"];
 export function keepHelp(keep: boolean, agent: string): string {
-  if (keep && LOSES_CONVERSATIONS.includes(agent)) return "Tools stay in a volume, for the next sandbox. The conversations of this agent don't.";
-  return keep ? "Tools and conversations stay in a volume. The next sandbox can go on with them." : "It starts clean, and its tools and conversations are deleted with the sandbox.";
+  if (keep && LOSES_CONVERSATIONS.includes(agent)) return "Tools stay in a volume, for the next sandbox. The sessions of this agent don't.";
+  return keep ? "Tools and sessions stay in a volume. The next sandbox can go on with them." : "It starts clean, and its tools and sessions are deleted with the sandbox.";
 }
 
 /** The Model choices that are no model. */
@@ -64,7 +64,7 @@ export function modelOptions(models: readonly string[]): { value: string; label:
   return [{ value: AGENT_DEFAULT, label: "The agent's default" }, { value: OTHER_MODEL, label: "Another model" }, ...models.map((m) => ({ value: m, label: m }))];
 }
 
-/** The Lands after choices that are no time. */
+/** The Ends after choices that are no time. */
 export const LANDS_NEVER = "never";
 export const LANDS_OWN = "own";
 const LANDS: readonly { secs: number; label: string }[] = [
@@ -75,7 +75,7 @@ const LANDS: readonly { secs: number; label: string }[] = [
   { secs: 28_800, label: "8 h" }
 ];
 
-/** Lands after: no limit (only on this computer), the web app's times, and an own one. */
+/** Ends after: no limit (only on this computer), the web app's times, and an own one. */
 export function landsOptions(): { value: string; label: string }[] {
   return [{ value: LANDS_NEVER, label: "No limit" }, ...LANDS.map((t) => ({ value: String(t.secs), label: t.label })), { value: LANDS_OWN, label: "Own time" }];
 }

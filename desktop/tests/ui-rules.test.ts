@@ -32,7 +32,7 @@ describe("desktop UI rules", () => {
     const src = [
       "html`<nsb-button @click=${() => a()}>${barIcon(\"plus\")}Create & open terminal</nsb-button>`;",
       "html`<button title=${withHint(\"Hide\", shortcut(\"W\"))}>Hide</button>`;",
-      "html`<button>New sandbox ${shortcut(\"N\")}</button>`;",
+      "html`<button>Launch agent ${shortcut(\"N\")}</button>`;",
       "html`<nsb-button kbd=\"⌘S\">Save</nsb-button>`;",
       "html`<button><b>Name</b><span>Any text of a card with many words</span></button>`;",
       'const items = [{ value: "a", label: "Save to a folder" }, { value: "b", label: "Copy path", shortcut: "⌘C" }];'

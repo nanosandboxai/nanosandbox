@@ -64,7 +64,7 @@ pub const NOT_CREATED_IN_APP: &str =
 /// A change to a sandbox whose version 1 file still holds its own variables
 /// (`vars`) while the one-time move ([`crate::entry_migrate`]) has not run:
 /// writing the file would lose them.
-pub const NOT_MOVED_YET: &str = "Your variables haven't been moved to the new Secrets and Environment pages yet. Restart the app to move them.";
+pub const NOT_MOVED_YET: &str = "Your variables haven't been moved to the new Secrets and Variables pages yet. Restart the app to move them.";
 
 /// What the panel, the drawer and `/env` say for a sandbox the app did not
 /// create.

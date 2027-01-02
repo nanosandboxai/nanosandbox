@@ -49,7 +49,7 @@ test("apply_on_a_running_sandbox_asks_and_restart_now_restarts_it", async ({ pag
   await changes(page).getByRole("button", { name: "Apply" }).click();
   const dialog = page.getByRole("dialog", { name: "Restart claude-a3f9c1 to load 2 skill changes?" });
   await expect(dialog).toBeVisible();
-  await expect(restartDialog(page)).toContainText("The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.");
+  await expect(restartDialog(page)).toContainText("The agent restarts and continues your last session. Text typed in the terminal and not sent is lost.");
   const applies = await page.evaluate(() => window.__NSB_SKILL_APPLIES__ ?? []);
   expect(applies).toEqual([{ sandbox: "claude-a3f9c1", picks: { picked: ["0000000000000c03"], excluded: ["0000000000000c01"] } }]);
   await restartDialog(page).getByRole("button", { name: "Restart now" }).click();
@@ -136,19 +136,17 @@ test("the_sandboxes_drawer_has_a_skills_tab", async ({ page }) => {
 
 test("the_new_sandbox_sheet_sends_its_skill_picks", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const skills = getsBox(sheet, "Skills");
-  await expect(skills).toContainText("2 of 4");
-  await skills.getByRole("button", { name: "Leave out release-notes" }).click();
-  await expect(skills).toContainText("1 of 4");
+  await expect(skills).toContainText("0 of 4");
   await chooseGets(sheet, "Skills", "k8s-debug");
-  await expect(skills).toContainText("2 of 4");
+  await expect(skills).toContainText("1 of 4");
   await sheet.getByRole("button", { name: /Launch/ }).click();
   await expect(sheet).toBeHidden();
   const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
   expect(reqs).toHaveLength(1);
-  expect(reqs[0].skills).toEqual({ picked: ["0000000000000c04"], excluded: ["0000000000000c02"] });
+  expect(reqs[0].skills).toEqual({ picked: ["0000000000000c04"], excluded: expect.arrayContaining(["0000000000000c02"]) });
 });
 
 // §3a alignment: the shared bar's Discard and Apply share one height and

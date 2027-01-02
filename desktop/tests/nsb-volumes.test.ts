@@ -194,7 +194,7 @@ describe("nsb-volumes page states", () => {
   it("renders_the_table_with_icon_actions_and_the_count_after_a_read", async () => {
     const el = await mount();
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
-    expect(head).toEqual(["", "Name", "Kind", "Size / quota", "Mounted in", "Last saved", ""]);
+    expect(head).toEqual(["", "Name", "Kind", "Size / quota", "In use by", "Last saved", ""]);
     const kinds = [...(el.shadowRoot?.querySelectorAll("tbody td:nth-child(3)") ?? [])].map((t) => t.textContent);
     expect(kinds).toEqual(["On this device · disk image · ext4", "On this device · folder"]);
     expect(q(el, ".sub")?.textContent).toBe("2 volumes · 1.8 GB");

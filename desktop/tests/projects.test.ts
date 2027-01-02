@@ -207,7 +207,7 @@ describe("the menu", () => {
     button("New project").click();
     button("Projects").click();
     button("/code/p2").click();
-    root.querySelector<HTMLButtonElement>('button[aria-label="New sandbox in p2"]')!.click();
+    root.querySelector<HTMLButtonElement>('button[aria-label="Launch agent in p2"]')!.click();
     expect([add, page, open, create]).toEqual([[null], ["projects"], ["/code/p2"], [{ project: "/code/p2" }]]);
     expect(root.querySelectorAll(".sandbox")).toHaveLength(1);
     root.querySelector<HTMLButtonElement>('button[aria-label="Sandboxes of p1"]')!.click();

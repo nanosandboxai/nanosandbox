@@ -99,7 +99,7 @@ const WINDOW_COMMANDS = new Set(["close", "destroy", "minimize", "toggle_maximiz
 /** What a project can get; `given`: the ids that it gets beside what all get. */
 function getsOf(given: readonly string[]): AddOnGets[] {
   const e = (id: string, about: string | null, more: Partial<AddOnGetsEntry> = {}): AddOnGetsEntry => ({ id, name: id, about, secret: false, given: null, on: given.includes(id), slot: null, held: null, ...more });
-  const held = { on: true, held: "All sandboxes get it. Change that where it is listed in the library." };
+  const held = { on: false, held: "Offered in every project. Change that where it is listed in the library." };
   return [
     { kind: "skills", off: null, entries: [e("release-notes", "Writes release notes from commits", held), e("sql-conventions", "How we name tables and columns")] },
     { kind: "mcp", off: null, entries: [e("github", "Issues and pull requests"), e("sentry", "Errors of our apps")] },

@@ -1078,7 +1078,7 @@ impl Workspace {
             _ => Err(ApiError::new(
                 ApiErrorCode::Conflict,
                 format!(
-                    "{}'s request is no longer known (the app was restarted): create it again from New sandbox",
+                    "{}'s request is no longer known (the app was restarted): create it again from Launch agent",
                     p.sandbox
                 ),
             )),

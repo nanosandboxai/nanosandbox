@@ -69,7 +69,7 @@ export function deleteBody(kind: StoreKind, entries: readonly StoreEntry[], stor
 export function importTitle(picks: readonly EnvImportPick[]): string {
   const s = picks.filter((p) => p.kind === "secret").length;
   const e = picks.length - s;
-  const parts = [...(s > 0 ? [`${count(s, SECRET)} to Secrets`] : []), ...(e > 0 ? [`${count(e, VARIABLE)} to Environment`] : [])];
+  const parts = [...(s > 0 ? [`${count(s, SECRET)} to Secrets`] : []), ...(e > 0 ? [`${count(e, VARIABLE)} to Variables`] : [])];
   return `Imported ${parts.join(" and ")}`;
 }
 
@@ -373,7 +373,7 @@ export class NsbStorePage extends LitElement {
   render() {
     const read = this.loaded && this.error === null;
     const entries = this.entries();
-    const title = this.kind === "secret" ? "Secrets" : "Environment";
+    const title = this.kind === "secret" ? "Secrets" : "Variables";
     return html`
       <div class="pagehead">
         <h2>${title}</h2>

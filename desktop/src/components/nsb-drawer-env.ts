@@ -73,8 +73,8 @@ export class NsbDrawerEnv extends LitElement {
     const used = this.env?.entries.filter((r) => r.ticked) ?? [];
     return html`
       <div>
-        <h4>Environment</h4>
-        <div class="sub">What ${this.sandbox} uses from Secrets and Environment · secret values are never shown</div>
+        <h4>Secrets &amp; variables</h4>
+        <div class="sub">What ${this.sandbox} uses from Secrets and Variables · secret values are never shown</div>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.env && !this.env.managed ? html`<div class="empty" role="note">${NOT_CREATED_IN_APP}</div>` : nothing}

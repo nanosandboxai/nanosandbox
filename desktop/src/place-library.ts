@@ -31,7 +31,7 @@ const variable = { label: "Variable", of: (e: PlaceEntry) => e.variable ?? "", m
 export const PLACE_KINDS: Record<PlaceKind, KindText> = {
   skills: { title: "Skills", noun: ["skill", "skills"], columns: [about("Description")], empty: "A skill tells agents how to do a task." },
   mcp: { title: "MCP servers", noun: ["server", "servers"], columns: [about("Command or address", true)], empty: "A server gives agents tools, such as your issues or a database." },
-  variables: { title: "Environment", noun: ["variable", "variables"], columns: [variable, about("Value", true)], empty: "A variable is a plain value that sandboxes get." },
+  variables: { title: "Variables", noun: ["variable", "variables"], columns: [variable, about("Value", true)], empty: "A variable is a plain value that sandboxes get." },
   secrets: { title: "Secrets", noun: ["secret", "secrets"], columns: [variable], empty: "A secret is a key or a password that sandboxes get. Its value is never shown again." },
   artifacts: { title: "Artifacts", noun: ["artifact", "artifacts"], columns: [about("Size")], empty: "An artifact is a file that sandboxes start with." },
   registries: { title: "Registries", noun: ["registry", "registries"], columns: [about("User name")], empty: "Add one to use its private images there." }
@@ -44,8 +44,8 @@ export function libraryPlaces(places: readonly AddOnPlace[], kind: PlaceKind): A
 
 /** Who gets an entry, by the names of the place's projects. */
 export function givenText(e: PlaceEntry, place: AddOnPlace): string {
-  if (e.all) return "All sandboxes";
-  if (e.projects.length === 0) return "Chosen at launch";
+  if (e.all) return "All projects";
+  if (e.projects.length === 0) return "Only when picked";
   const names = e.projects.flatMap((id) => place.projects?.find((p) => p.id === id)?.name ?? []);
   const others = e.projects.length - names.length;
   return [...(names.length > 0 ? [shortList(names)] : []), ...(others > 0 ? [count(others, ["project", "projects"])] : [])].join(" and ");

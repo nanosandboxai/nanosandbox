@@ -232,7 +232,7 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
   await page.keyboard.press("Home");
   await expect(split).toHaveAttribute("aria-valuenow", "260");
   const bar = ws.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" });
-  for (const name of ["Diff", "Env"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+  for (const name of ["Diff", "Variables"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
   await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(2);
   // At 300 px the labels come back and the buttons still fit the bar.
   await ws.evaluate((el: HTMLElement & { drawerWidth: number }) => (el.drawerWidth = 300));
@@ -243,7 +243,7 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
     return (last?.x ?? 0) + (last?.width ?? 0) <= (box?.x ?? 0) + (box?.width ?? 0);
   };
   expect(await fits()).toBe(true);
-  for (const label of ["Diff", "Env"]) {
+  for (const label of ["Diff", "Variables"]) {
     const b = bar.getByRole("button", { name: label, exact: true });
     expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   }

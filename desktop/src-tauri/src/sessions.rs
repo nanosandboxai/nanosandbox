@@ -594,14 +594,14 @@ impl DeleteRefused {
     pub fn message(&self) -> String {
         match self {
             DeleteRefused::Unsupported => {
-                "This agent's saved conversations can't be deleted from the app.".into()
+                "This agent's saved sessions can't be deleted from the app.".into()
             }
-            DeleteRefused::NotListed => "That conversation is no longer saved.".into(),
-            DeleteRefused::Unreadable => "Couldn't read the agent's saved conversations.".into(),
+            DeleteRefused::NotListed => "That session is no longer saved.".into(),
+            DeleteRefused::Unreadable => "Couldn't read the agent's saved sessions.".into(),
             DeleteRefused::Outside => {
-                "That conversation's file is outside the sandbox: not deleted.".into()
+                "That session's file is outside the sandbox: not deleted.".into()
             }
-            DeleteRefused::Link => "That conversation's file is behind a link: not deleted.".into(),
+            DeleteRefused::Link => "That session's file is behind a link: not deleted.".into(),
             DeleteRefused::Failed(e) => format!("Couldn't delete the conversation: {e}"),
         }
     }

@@ -108,7 +108,7 @@ describe("nsb-conversations", () => {
     const chosen: ConversationChoice[] = [];
     el.addEventListener("nsb-conversation", (e) => chosen.push((e as CustomEvent<ConversationChoice>).detail));
     const button = el.shadowRoot?.querySelector<HTMLElement>('[slot="meta"] nsb-button');
-    expect(button?.textContent?.trim()).toBe("New conversation");
+    expect(button?.textContent?.trim()).toBe("New session");
     button?.click();
     expect(chosen).toEqual([{ sessionId: null }]);
   });
@@ -125,20 +125,20 @@ describe("nsb-conversations", () => {
   it("says_when_there_are_none_or_the_agent_cannot_resume_or_the_read_failed", async () => {
     stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: true, can_delete: true, in_use: [] }) });
     let el = await mount();
-    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet."));
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved sessions in this sandbox yet."));
     el.remove();
     clearIpc();
     stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: false, readable: true, can_delete: false, in_use: [] }) });
     el = await mount();
-    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("This agent can't open a saved conversation."));
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("This agent can't open a saved session."));
     el.remove();
     clearIpc();
     stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: false }) });
     el = await mount();
-    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved conversations. Try again."));
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved sessions. Try again."));
     el.remove();
     clearIpc();
-    const why = "The conversations are in the project's home volume. Start the sandbox to see them.";
+    const why = "The sessions are in the project's home volume. Start the sandbox to see them.";
     stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: false, why }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe(why));
@@ -162,7 +162,7 @@ describe("nsb-conversations", () => {
     expect(el.shadowRoot?.querySelector(".note")).toBeNull();
     el.loading = false;
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet.");
+    expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved sessions in this sandbox yet.");
   });
 
   it("shows_the_unsaved_conversation_and_follows_the_agent_while_open", async () => {
@@ -180,7 +180,7 @@ describe("nsb-conversations", () => {
     const el = await mount();
     await vi.waitFor(() => expect(rows(el).length).toBe(3));
     const first = rows(el)[0];
-    expect(first.querySelector(".title span")?.textContent).toBe("New conversation");
+    expect(first.querySelector(".title span")?.textContent).toBe("New session");
     expect(first.querySelector("nsb-chip")?.textContent).toBe("Current");
     expect(first.querySelector('[slot="help"]')?.textContent).toBe("Saved after your first message");
     expect(first.querySelector("nsb-button")).toBeNull();

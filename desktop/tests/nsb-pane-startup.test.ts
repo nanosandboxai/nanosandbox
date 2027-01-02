@@ -620,7 +620,7 @@ describe("a stopped sandbox", () => {
     ipc.sessionStarts = [];
     const el = await mount(stopped());
     const menu = () => el.shadowRoot?.querySelector("nsb-menu");
-    expect(menu()?.items.map((i) => ("label" in i ? i.label : ""))).toEqual(["Continue last conversation", "New conversation", "Choose conversation"]);
+    expect(menu()?.items.map((i) => ("label" in i ? i.label : ""))).toEqual(["Continue last session", "New session", "Choose session"]);
     expect(el.shadowRoot?.querySelector('nsb-button[slot="trigger"]')?.getAttribute("label")).toBe("More ways to start");
     button(el, "Start")?.click();
     await vi.waitFor(() => expect(ipc.starts).toEqual([7]));
@@ -697,16 +697,16 @@ describe("a stopped sandbox", () => {
     expect(say("Clones", "Kept")).toContain("loose files outside the repositories are not kept");
     for (const work of ["Folder", "None"]) expect(say(work, "Kept")).not.toMatch(/branch|\.env/);
     expect(say("None", "New")).toMatch(/packages and other files outside the project are lost/);
-    expect(say("Clone", "Replaced")).toMatch(/damaged disk is replaced.*are lost\. The agent's conversations and sign-ins stay/);
-    expect(say("Clone", "SetAside")).toMatch(/Its old one is kept in its folder.*only there\. The agent's conversations and sign-ins stay/);
+    expect(say("Clone", "Replaced")).toMatch(/damaged disk is replaced.*are lost\. The agent's sessions and sign-ins stay/);
+    expect(say("Clone", "SetAside")).toMatch(/Its old one is kept in its folder.*only there\. The agent's sessions and sign-ins stay/);
     expect(say("Clone", "SetAside")).not.toMatch(/damaged|lost/);
     // It works on its own disk: what the new one won't have, and a button that says so.
     const loses = { work: "Clone", disk: "Kept", headless: true, loses: "Its last save was X." } as RecreateKeeps;
-    expect(recreateBody(loses)).toMatch(/Its last save was X\. The new sandbox works in a clone.*conversations and sign-ins stay\. It runs its saved prompt again/);
+    expect(recreateBody(loses)).toMatch(/Its last save was X\. The new sandbox works in a clone.*sessions and sign-ins stay\. It runs its saved prompt again/);
     expect(recreateBody(loses)).not.toContain("committed to its branch first");
     expect(recreateBody(loses)).not.toContain("packages");
     // Its disk goes as well: said too.
-    expect(recreateBody({ ...loses, disk: "New" })).toMatch(/does not have this\. Installed packages.*are lost too\. The agent's conversations and sign-ins stay/);
+    expect(recreateBody({ ...loses, disk: "New" })).toMatch(/does not have this\. Installed packages.*are lost too\. The agent's sessions and sign-ins stay/);
     expect(recreateBody({ ...loses, disk: "Replaced" })).toMatch(/does not have this\. Its damaged disk is replaced: installed packages.*are lost too\./);
     expect(recreateBody({ ...loses, disk: "SetAside" })).toMatch(/does not have this\. It gets a new disk\. Its old one is kept/);
     expect([recreateLabel(loses), recreateLabel(loses, "Apply and recreate"), recreateLabel(null)]).toEqual(["Recreate anyway", "Apply and recreate anyway", "Recreate"]);
@@ -714,7 +714,7 @@ describe("a stopped sandbox", () => {
   });
 });
 
-describe("a new conversation", () => {
+describe("a new session", () => {
   const menuItems = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
 
   it("the_menu_reopens_a_running_agent_on_a_new_conversation", async () => {
@@ -724,9 +724,9 @@ describe("a new conversation", () => {
     const before = ipc.ptyOpens;
     el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
     await el.updateComplete;
-    expect(menuItems(el).map((b) => b.textContent?.trim())).toEqual(["Reconnect", "New conversation", "Conversations", "Copy output", "Kill"]);
+    expect(menuItems(el).map((b) => b.textContent?.trim())).toEqual(["Reconnect", "New session", "Sessions", "Copy output", "Kill"]);
     menuItems(el)
-      .find((b) => b.textContent?.trim() === "New conversation")
+      .find((b) => b.textContent?.trim() === "New session")
       ?.click();
     await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
     // Asked before the terminal reopens, so that open starts fresh.
@@ -743,7 +743,7 @@ describe("a new conversation", () => {
     el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
     await el.updateComplete;
     menuItems(el)
-      .find((b) => b.textContent?.trim() === "Conversations")
+      .find((b) => b.textContent?.trim() === "Sessions")
       ?.click();
     await el.updateComplete;
     const sheet = el.shadowRoot?.querySelector("nsb-conversations");
@@ -764,8 +764,8 @@ describe("a new conversation", () => {
       const el = await mount(pane({ status: { kind: "Connected" }, startup: null, ...over }));
       el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
       await el.updateComplete;
-      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("New conversation");
-      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("Conversations");
+      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("New session");
+      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("Sessions");
       // A stopped sandbox keeps the sheet for its Start menu's Choose conversation.
       if (over.resumable === false) expect(el.shadowRoot?.querySelector("nsb-conversations")).toBeNull();
       el.remove();

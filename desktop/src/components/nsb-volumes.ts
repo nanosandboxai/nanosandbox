@@ -643,7 +643,7 @@ export class NsbVolumes extends LitElement {
     const ids = shown.map((v) => v.name);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup class="pick">${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Kind</th><th>Size / quota</th><th>Mounted in</th><th>Last saved</th><th></th></tr></thead>
+      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Kind</th><th>Size / quota</th><th>In use by</th><th>Last saved</th><th></th></tr></thead>
       <tbody>${shown.map((v) => this.renderRow(v))}</tbody>
     </table>`;
   }

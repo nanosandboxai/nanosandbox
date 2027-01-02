@@ -576,7 +576,7 @@ impl PickProblem {
     /// (which keeps its request and has no picker), create it again.
     pub fn message(&self, retry: bool) -> String {
         let fix = if retry {
-            "close this pane and create the sandbox again from New sandbox"
+            "close this pane and create the sandbox again from Launch agent"
         } else {
             "open the picker and pick again"
         };

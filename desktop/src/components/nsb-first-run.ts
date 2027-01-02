@@ -148,7 +148,7 @@ export class NsbFirstRun extends LitElement {
           const away = projectAt(p.path)?.away?.name;
           const dir = away ?? splitPath(p.path)[1];
           const detail = [dir, p.detail].filter((v): v is string => !!v).join(" · ");
-          return html`<button class="it" title=${`New sandbox in ${away ? projectName(p.path) : p.path}`} @click=${() => this.newAgent(p.path)}>
+          return html`<button class="it" title=${`Launch agent in ${away ? projectName(p.path) : p.path}`} @click=${() => this.newAgent(p.path)}>
             <code>${projectName(p.path)}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
           </button>`;
         })}
@@ -161,7 +161,7 @@ export class NsbFirstRun extends LitElement {
       <h3>No sandbox running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}Launch agent</button>
         <button class="btn" @click=${() => this.browse()}>Browse sandboxes</button>
       </div>
       <div class="more">

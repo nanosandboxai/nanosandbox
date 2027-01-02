@@ -120,7 +120,7 @@ export class NsbSandboxSessions extends LitElement {
     },
     failed: (err) => {
       this.failed = true;
-      console.info(`nanosb: conversations of pane ${this.paneId} not read: ${errorText(err)}`);
+      console.info(`nanosb: sessions of pane ${this.paneId} not read: ${errorText(err)}`);
     }
   });
   /** The row button focused before this render. */
@@ -233,9 +233,9 @@ export class NsbSandboxSessions extends LitElement {
             this.failed = false;
             if (list.partial) void this.load();
           }
-          notify({ tone: "success", title: "Conversation deleted", detail: s.title, source: SOURCE });
+          notify({ tone: "success", title: "Session deleted", detail: s.title, source: SOURCE });
         } catch (err) {
-          notifyError("Could not delete the conversation", err, { source: SOURCE });
+          notifyError("Could not delete the session", err, { source: SOURCE });
           if (paneId === this.paneId) void this.load();
         }
       }
@@ -274,7 +274,7 @@ export class NsbSandboxSessions extends LitElement {
     // While the sandbox starts or the terminal attaches, nothing saved is no answer yet.
     const opening = this.status === "Loading" && list !== null && list.supported && list.sessions.length === 0 && !list.unsaved;
     if (list === null || opening)
-      return html`<div class="sk" aria-busy="true" aria-label="Loading conversations">
+      return html`<div class="sk" aria-busy="true" aria-label="Loading sessions">
         <nsb-skeleton style="width:60%"></nsb-skeleton><nsb-skeleton style="width:30%"></nsb-skeleton>
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
@@ -310,8 +310,8 @@ export class NsbSandboxSessions extends LitElement {
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
     return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
-        ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New conversation" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-        <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => this.refresh()}
+        ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
+        <nsb-icon-button class="refresh" slot="actions" label="Refresh sessions" @click=${() => this.refresh()}
           >${barIcon("refresh")}</nsb-icon-button
         >
         ${this.renderBody()}

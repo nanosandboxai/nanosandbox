@@ -199,7 +199,7 @@ export class NsbPlaceLibrary extends LitElement {
         <col style="width:10%" />
       </colgroup>
       <thead>
-        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}${signs ? html`<th>Sign-in</th>` : nothing}${given ? html`<th>Who gets it</th><th>Used by</th>` : nothing}<th></th></tr>
+        <tr><th>Name</th>${columns.map((c) => html`<th>${c.label}</th>`)}${signs ? html`<th>Sign-in</th>` : nothing}${given ? html`<th>Given to</th><th>Used by</th>` : nothing}<th></th></tr>
       </thead>
       <tbody>
         ${this.pages.rows(entries).map(

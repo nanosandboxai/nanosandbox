@@ -23,7 +23,7 @@ test("the_library_uploads_edits_and_deletes", async ({ page }) => {
   const view = page.locator("nsb-artifacts");
   await expect(view.getByRole("heading", { name: "Artifacts" })).toBeVisible();
   await expect(view.locator("tbody tr")).toHaveCount(3);
-  await expect(view.locator("tbody tr").first()).toContainText("All sandboxes");
+  await expect(view.locator("tbody tr").first()).toContainText("All projects");
 
   // A name the library has takes the old file's place; who gets it stays.
   await drop(page, "nsb-artifacts", ["/Users/me/docs/style-guide.md"]);
@@ -105,8 +105,8 @@ test("a_new_sandbox_takes_library_files_and_its_own", async ({ page }) => {
   await openScreen(page, "new");
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const box = getsBox(sheet, "Artifacts");
-  await expect(box.getByRole("listitem")).toHaveText([/style-guide.md/]);
-  await chooseGets(sheet, "Artifacts", "brand-logo.svg");
+  await expect(box).toContainText("0 of 3");
+  await chooseGets(sheet, "Artifacts", "style-guide.md", "brand-logo.svg");
   await expect(box).toContainText("2 of 3");
   // A file of this computer that only this sandbox gets.
   await box.getByRole("button", { name: "Upload files for this sandbox" }).click();

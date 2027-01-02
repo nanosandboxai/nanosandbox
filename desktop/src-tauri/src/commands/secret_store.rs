@@ -80,7 +80,7 @@ pub fn store_migration_notice(
     match result {
         // The message says what state the variables are in.
         Err(e) => Some(format!(
-            "Could not move your environment variables into Secrets and Environment: {e}"
+            "Could not move your environment variables into Secrets and Variables: {e}"
         )),
         Ok(r) => {
             let mut lines = Vec::new();

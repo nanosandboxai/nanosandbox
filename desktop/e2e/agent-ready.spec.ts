@@ -35,7 +35,7 @@ async function waitsForTheAgent(pane: Locator, label: string): Promise<void> {
 test("create_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => {
   await slowAgent(page);
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await sheet.getByRole("button", { name: /Launch/ }).click();
@@ -87,7 +87,7 @@ test("a_static_progress_banner_keeps_the_view_until_the_ui_is_up", async ({ page
     window.__NSB_STATIC_BANNER__ = true;
   });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await sheet.getByRole("button", { name: /Launch/ }).click();
@@ -108,7 +108,7 @@ test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ p
     window.__NSB_SLOW_OPEN_ANSWER__ = 800;
   });
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await page.evaluate(() => {
@@ -157,7 +157,7 @@ test("start_continues_the_last_conversation", async ({ page }) => {
   await pane.locator(".loading.centred").getByRole("button", { name: "Start", exact: true }).click();
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step).toContainText("Starting Codex", { timeout: 10_000 });
-  await expect(step.locator(".det")).toContainText("Continuing the last conversation");
+  await expect(step.locator(".det")).toContainText("Continuing the last session");
   await expect(step.locator(".det")).toContainText("Starting background server...");
   expect((await opens(page)).filter((o) => o.paneId === 2).map((o) => o.resumed)).toEqual([true]);
 });
@@ -168,11 +168,11 @@ test("start_new_conversation_opens_without_continuing", async ({ page }) => {
   await openScreen(page, "ws-grid");
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   await pane.locator(".loading.centred").getByRole("button", { name: "More ways to start" }).click();
-  await pane.getByRole("menuitem", { name: "New conversation" }).click();
+  await pane.getByRole("menuitem", { name: "New session" }).click();
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step).toContainText("Starting Codex", { timeout: 10_000 });
   await expect(step.locator(".det")).toContainText("Starting background server...");
-  await expect(step.locator(".det")).not.toContainText("Continuing the last conversation");
+  await expect(step.locator(".det")).not.toContainText("Continuing the last session");
   expect((await opens(page)).filter((o) => o.paneId === 2).map((o) => o.resumed)).toEqual([false]);
 });
 
@@ -182,16 +182,16 @@ test("new_conversation_reopens_the_agent_fresh_once", async ({ page }) => {
   const pane = page.locator("nsb-workspace").locator('nsb-pane[aria-label^="claude"]');
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   // The restored pane continues its conversation.
-  await expect(step.locator(".det")).toContainText("Continuing the last conversation", { timeout: 10_000 });
+  await expect(step.locator(".det")).toContainText("Continuing the last session", { timeout: 10_000 });
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
   await pane.getByRole("button", { name: "More", exact: true }).click();
-  await pane.getByRole("menuitem", { name: "New conversation" }).click();
+  await pane.getByRole("menuitem", { name: "New session" }).click();
   await expect(step).toContainText("Starting Claude Code", { timeout: 10_000 });
-  await expect(step.locator(".det")).not.toContainText("Continuing the last conversation");
+  await expect(step.locator(".det")).not.toContainText("Continuing the last session");
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
   // Once: the next open (Reconnect) continues again.
   await pane.getByRole("button", { name: "More", exact: true }).click();
   await pane.getByRole("menuitem", { name: "Reconnect" }).click();
-  await expect(step.locator(".det")).toContainText("Continuing the last conversation", { timeout: 10_000 });
+  await expect(step.locator(".det")).toContainText("Continuing the last session", { timeout: 10_000 });
   expect((await opens(page)).filter((o) => o.paneId === 1).map((o) => o.resumed)).toEqual([true, false, true]);
 });

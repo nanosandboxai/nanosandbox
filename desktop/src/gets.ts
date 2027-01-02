@@ -15,7 +15,7 @@ export interface GetsEntry {
   about?: string;
   /** Its value is secret. */
   secret?: boolean;
-  /** Who gets it anyway, such as "given to all sandboxes". */
+  /** Who gets it anyway, such as "given to all projects". */
   given?: string;
   /** Why it can't be changed here. */
   held?: string;

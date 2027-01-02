@@ -41,8 +41,8 @@ test("project_menu_keyboard_and_split_menu_import", async ({ page }) => {
   await expect(bar.locator(".proj")).toBeFocused();
 
   await bar.getByRole("button", { name: "More ways to create a sandbox" }).click();
-  const split = bar.getByRole("menu", { name: "New sandbox" });
-  await expect(split.getByRole("menuitem")).toHaveText(["New sandbox", "Import sandbox.yml"]);
+  const split = bar.getByRole("menu", { name: "Launch agent" });
+  await expect(split.getByRole("menuitem")).toHaveText(["Launch agent", "Import sandbox.yml"]);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "Import sandbox.yml" })).toBeVisible();

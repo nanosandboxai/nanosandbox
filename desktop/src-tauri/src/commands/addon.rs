@@ -139,7 +139,7 @@ pub async fn addon_forget(
     super::sandboxes::blocking(move || {
         if !is_session(&session) {
             return Err(told(Fault::Refused(
-                "This conversation can't be deleted.".into(),
+                "This session can't be deleted.".into(),
             )));
         }
         let runner = app.state::<Runner>();

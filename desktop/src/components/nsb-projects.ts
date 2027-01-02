@@ -236,7 +236,7 @@ export class NsbProjects extends LitElement {
       <td title=${names.join(", ")}>${names.length}</td>
       <td class="muted">—</td>
       <td>
-        <span class="rowact"><nsb-icon-button label="New sandbox without a project" tip="Launch agent" @click=${() => this.fire("nsb-new-agent", { project: null })}>${barIcon("plus")}</nsb-icon-button></span>
+        <span class="rowact"><nsb-icon-button label="Launch agent without a project" tip="Launch agent" @click=${() => this.fire("nsb-new-agent", { project: null })}>${barIcon("plus")}</nsb-icon-button></span>
       </td>
     </tr>`;
   }

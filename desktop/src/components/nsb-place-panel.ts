@@ -308,9 +308,9 @@ export class NsbPlacePanel extends LitElement {
       run: async () => {
         try {
           await addonForget(place.id, box.id, s.id);
-          notify({ tone: "success", title: "Conversation deleted", detail: s.title, source: SOURCE });
+          notify({ tone: "success", title: "Session deleted", detail: s.title, source: SOURCE });
         } catch (err) {
-          notifyError("Could not delete the conversation", err, { source: SOURCE });
+          notifyError("Could not delete the session", err, { source: SOURCE });
         }
         void this.read("sessions");
       }
@@ -409,8 +409,8 @@ export class NsbPlacePanel extends LitElement {
         ${list.length > PANEL_SESSIONS ? html`<nsb-button size="sm" variant="text" @click=${() => (this.allSessions = !this.allSessions)}>${this.allSessions ? "Show fewer" : "Show all"}</nsb-button>` : nothing}`;
     };
     return html`<nsb-disclosure class="sessions" quiet heading="Sessions" .count=${seen?.supported ? list.length : ""} persist="panel.sessions">${kitIcon("chat", "icon")}
-      ${seen?.supported && live ? html`<nsb-icon-button class="new" slot="actions" label="New conversation" tip="New" @click=${() => this.converse(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-      ${this.refresh("sessions", "conversations")} ${body()}
+      ${seen?.supported && live ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.converse(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
+      ${this.refresh("sessions", "sessions")} ${body()}
     </nsb-disclosure>`;
   }
 
@@ -522,7 +522,7 @@ export class NsbPlacePanel extends LitElement {
 
   private renderEnv({ box }: PlaceRow) {
     const entries = this.seen("gets")?.entries.filter((e) => e.kind === "variable") ?? [];
-    return html`<nsb-sheet class="env" heading="Environment" sub="${box.name} · its variables are changed on its page" .open=${this.env} @close=${(e: Event) => e.target === e.currentTarget && (this.env = false)}>
+    return html`<nsb-sheet class="env" heading="Variables" sub="${box.name} · its variables are changed on its page" .open=${this.env} @close=${(e: Event) => e.target === e.currentTarget && (this.env = false)}>
       ${entries.length > 0 ? html`<div class="rows">${entries.map((e) => this.renderEntry(e))}</div>` : (this.missing("gets") ?? html`<p class="note">No variables were given to this sandbox.</p>`)}
       ${this.can("page") ? html`<nsb-button size="sm" @click=${() => this.act("page")}>Open web page</nsb-button>` : nothing}
     </nsb-sheet>`;
@@ -540,7 +540,7 @@ export class NsbPlacePanel extends LitElement {
       </div>
       <div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
         ${panelBarButton(this.width, { icon: "diff", label: "Diff", title: "Show the diff of this sandbox's work", run: () => this.openChanges(null), off: !this.can("changes") })}
-        ${panelBarButton(this.width, { icon: "lock", label: "Env", title: `Environment variables of ${box.name}`, run: () => (this.env = true) })}
+        ${panelBarButton(this.width, { icon: "lock", label: "Variables", title: `Variables of ${box.name}`, run: () => (this.env = true) })}
       </div>
       ${this.renderEnv(row)}
       <nsb-place-pr-dialog .row=${row} .repository=${this.pr ?? ""} .open=${this.pr !== null} @nsb-pr-closed=${() => (this.pr = null)} @nsb-pr-created=${() => void this.read("changes")}></nsb-place-pr-dialog>

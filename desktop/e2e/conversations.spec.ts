@@ -24,12 +24,12 @@ async function runningPane(page: Page): Promise<Locator> {
 }
 
 /** The open sheet's dialog. Its content is slotted into the kit host, not inside the dialog: find it from {@link content}. */
-const dialog = (pane: Locator) => pane.getByRole("dialog", { name: "Conversations" });
+const dialog = (pane: Locator) => pane.getByRole("dialog", { name: "Sessions" });
 const content = (pane: Locator) => pane.locator("nsb-conversations nsb-sheet");
 
 async function openSheet(pane: Locator): Promise<Locator> {
   await pane.getByRole("button", { name: "More", exact: true }).click();
-  await pane.getByRole("menuitem", { name: "Conversations" }).click();
+  await pane.getByRole("menuitem", { name: "Sessions" }).click();
   await expect(dialog(pane)).toBeVisible();
   return content(pane);
 }
@@ -38,7 +38,7 @@ test("conversations_lists_and_resumes_one_in_a_running_pane", async ({ page }) =
   await page.setViewportSize({ width: 1280, height: 800 });
   const pane = await runningPane(page);
   const sheet = await openSheet(pane);
-  await expect(sheet.getByText("Switching restarts the agent in this pane. Your current conversation stays saved.")).toBeVisible();
+  await expect(sheet.getByText("Switching restarts the agent in this pane. Your current session stays saved.")).toBeVisible();
   const rows = pane.locator("nsb-conversations nsb-row");
   await expect(rows).toHaveCount(4);
   await expect(rows.locator(".title > span")).toHaveText(["Parser refactor and tests", "Fix the flaky upload test", "Add a dark theme toggle", "Untitled"]);
@@ -55,13 +55,13 @@ test("conversations_lists_and_resumes_one_in_a_running_pane", async ({ page }) =
   const again = await openSheet(pane);
   await expect(pane.locator("nsb-conversations nsb-row").nth(1).locator("nsb-chip")).toHaveText("Current");
   // New conversation (top right) reopens fresh.
-  await again.getByRole("button", { name: "New conversation" }).click();
+  await again.getByRole("button", { name: "New session" }).click();
   await expect(dialog(pane)).toBeHidden();
   await expect.poll(async () => (await opens(page)).filter((o) => o.paneId === 1).at(-1)).toEqual({ paneId: 1, resumed: false });
   // The open conversation is the unsaved one; the sheet follows it to the saved one.
   await openSheet(pane);
   await expect(rows).toHaveCount(5);
-  await expect(rows.nth(0)).toContainText("New conversation");
+  await expect(rows.nth(0)).toContainText("New session");
   await expect(rows.nth(0).locator("nsb-chip")).toHaveText("Current");
   await expect(rows.nth(0).locator('[slot="help"]')).toHaveText("Saved after your first message");
   await expect(rows.nth(0).getByRole("button")).toHaveCount(0);
@@ -83,7 +83,7 @@ test("a_chosen_conversation_shows_opening_it", async ({ page }) => {
   const sheet = await openSheet(pane);
   await sheet.getByRole("button", { name: "Resume Add a dark theme toggle" }).click();
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
-  await expect(step.locator(".det")).toContainText("Opening the chosen conversation", { timeout: 10_000 });
+  await expect(step.locator(".det")).toContainText("Opening the chosen session", { timeout: 10_000 });
 });
 
 test("a_stopped_pane_starts_on_a_chosen_conversation", async ({ page }) => {
@@ -95,11 +95,11 @@ test("a_stopped_pane_starts_on_a_chosen_conversation", async ({ page }) => {
   const pane = page.locator('nsb-pane[aria-label^="codex"]');
   const view = pane.locator(".loading.centred");
   await view.getByRole("button", { name: "More ways to start" }).click();
-  await expect(pane.getByRole("menuitem")).toHaveText(["Continue last conversation", "New conversation", "Choose conversation"]);
-  await pane.getByRole("menuitem", { name: "Choose conversation" }).click();
+  await expect(pane.getByRole("menuitem")).toHaveText(["Continue last session", "New session", "Choose session"]);
+  await pane.getByRole("menuitem", { name: "Choose session" }).click();
   const sheet = content(pane);
   await expect(dialog(pane)).toBeVisible();
-  await expect(sheet.getByText("Resume starts the sandbox on that conversation.")).toBeVisible();
+  await expect(sheet.getByText("Resume starts the sandbox on that session.")).toBeVisible();
   // Not running: nothing is current.
   await expect(pane.locator("nsb-conversations nsb-chip")).toHaveCount(0);
   await sheet.getByRole("button", { name: "Resume Add a dark theme toggle" }).click();
@@ -130,8 +130,8 @@ for (const width of [1400, 820]) {
     const pane = await runningPane(page);
     const sheet = await openSheet(pane);
     await expect(pane.locator("nsb-conversations nsb-row")).toHaveCount(4);
-    const heading = await box(dialog(pane).getByRole("heading", { name: "Conversations" }));
-    const fresh = await box(sheet.getByRole("button", { name: "New conversation" }));
+    const heading = await box(dialog(pane).getByRole("heading", { name: "Sessions" }));
+    const fresh = await box(sheet.getByRole("button", { name: "New session" }));
     const close = await box(dialog(pane).getByRole("button", { name: "Close" }));
     expect(fresh.x).toBeGreaterThan(heading.x + heading.width);
     expect(close.x).toBeGreaterThanOrEqual(fresh.x + fresh.width);

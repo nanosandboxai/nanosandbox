@@ -20,7 +20,7 @@ export const DRAWER_TABS: readonly TabDef[] = [
   { key: "files", label: "Files", cap: "fs" },
   { key: "snapshots", label: "Snapshots", cap: "snapshots" },
   // The app's own list (the stores and the sandbox's picks): no runtime capability.
-  { key: "env", label: "Env", cap: null },
+  { key: "env", label: "Vars", cap: null },
   // The app's Skills store and the sandbox's picks (nsb-sandbox-skills): no runtime capability.
   { key: "skills", label: "Skills", cap: null },
   // The app's MCP store and the sandbox's picks (nsb-sandbox-mcp): no runtime capability.

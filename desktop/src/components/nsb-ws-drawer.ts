@@ -581,7 +581,7 @@ export class NsbWsDrawer extends LitElement {
       case "restart":
         this.confirm = restartConfirm(name, this.row, () => this.restartFor(name)) ?? {
           title: `Restart ${name}?`,
-          body: "The sandbox stops and starts again. What the agent is doing now ends; its files and conversations stay.",
+          body: "The sandbox stops and starts again. What the agent is doing now ends; its files and sessions stay.",
           label: "Restart",
           run: () => this.restartFor(name)
         };
@@ -1079,7 +1079,7 @@ export class NsbWsDrawer extends LitElement {
       ${pane.folder
         ? this.renderAction("diff", "Diff", "Works directly in the folder: no clone to diff", () => undefined, true)
         : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
-      ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
+      ${this.renderAction("lock", "Variables", `Secrets and variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
     </div>`;
   }
 
@@ -1088,7 +1088,7 @@ export class NsbWsDrawer extends LitElement {
     const acting = this.acting();
     return html`<nsb-sheet
         class="env"
-        heading="Environment"
+        heading="Secrets & variables"
         sub="${pane.sandbox} · saved changes apply when the sandbox is recreated"
         .open=${s === "env"}
         @close=${() => this.closeSheet()}

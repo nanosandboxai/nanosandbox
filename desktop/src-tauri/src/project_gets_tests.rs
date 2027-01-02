@@ -43,14 +43,15 @@ fn ids(ends: &[&str]) -> Vec<String> {
 fn a_project_gets_entries_of_every_kind_and_loses_them_again() {
     let dir = tempfile::tempdir().unwrap();
     let settings = store(dir.path());
-    let give = |all: &[(&str, bool)]| give(&settings, dir.path(), SHOP, &picks(all));
-    assert_eq!(on(&settings, None), ids(&["a", "c"]));
+    let give = |all: &[(&str, bool)]| give(&settings, SHOP, &picks(all));
+    // (What all projects have is offered, and not chosen.)
+    assert_eq!(on(&settings, None), ids(&[]));
     let all = [("b", true), ("d", true), ("f", true), ("10", true)];
     give(&all).unwrap();
     give(&all).unwrap();
-    let its = ids(&["a", "b", "f", "c", "d", "10"]);
+    let its = ids(&["b", "f", "d", "10"]);
     assert_eq!(on(&settings, Some(SHOP)), its);
-    assert_eq!(on(&settings, Some("p-other")), ids(&["a", "c"]));
+    assert_eq!(on(&settings, Some("p-other")), ids(&[]));
     // It is there after a restart too.
     let again = SettingsStore::open(dir.path().join("settings.json"));
     assert_eq!(on(&again, Some(SHOP)), its);
@@ -66,47 +67,6 @@ fn a_project_gets_entries_of_every_kind_and_loses_them_again() {
     give(&[("99", false)]).unwrap();
 
     forget(&settings, SHOP).unwrap();
-    assert_eq!(on(&settings, Some(SHOP)), ids(&["a", "c"]));
+    assert_eq!(on(&settings, Some(SHOP)), ids(&[]));
     assert_eq!(settings.get().artifacts.entries[0].given, Given::Picked);
-}
-
-#[test]
-fn a_launch_starts_with_what_is_given_to_the_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings = store(dir.path());
-    let last = || project_setup::get(dir.path(), Path::new(SHOP));
-    let begin = || start(&settings.get(), SHOP, last());
-    assert_eq!(begin(), None);
-    let give = |all: &[(&str, bool)]| give(&settings, dir.path(), SHOP, &picks(all)).unwrap();
-    give(&[("b", true), ("d", true)]);
-    let first = begin().unwrap();
-    assert_eq!(first.skills.picked, ids(&["b"]));
-    // The variable of the project stands before the one for all.
-    assert_eq!(first.picks.picked, ids(&["d"]));
-    assert_eq!(first.picks.excluded, ids(&["c"]));
-
-    // The last sandbox went without the skill, and with another variable.
-    let own = EntryPicks {
-        picked: ids(&["e"]),
-        excluded: Vec::new(),
-    };
-    let part = project_setup::Part::Picks;
-    project_setup::update(dir.path(), Path::new(SHOP), "s", part, &own, 1).unwrap();
-    let next = begin().unwrap();
-    assert_eq!(
-        (next.skills.picked, next.picks.picked),
-        (ids(&["b"]), ids(&["d"]))
-    );
-
-    // What is taken away doesn't come back with what the last sandbox had.
-    let part = project_setup::Part::Skills;
-    let had = EntryPicks {
-        picked: ids(&["b"]),
-        excluded: Vec::new(),
-    };
-    project_setup::update(dir.path(), Path::new(SHOP), "s", part, &had, 2).unwrap();
-    give(&[("b", false), ("d", false)]);
-    let after = begin().unwrap();
-    assert_eq!(after.skills.picked, ids(&[]));
-    assert_eq!(after.picks.picked, ids(&["e"]));
 }

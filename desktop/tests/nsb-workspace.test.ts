@@ -576,7 +576,7 @@ describe("nsb-workspace", () => {
     const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
     expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
       ["Diff", false],
-      ["Env", false]
+      ["Variables", false]
     ]);
     el.remove();
   });
@@ -711,7 +711,7 @@ describe("nsb-workspace", () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     const root = bar.shadowRoot;
-    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Workspace Show hidden (1) Tabs Grid All projects New sandbox");
+    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Workspace Show hidden (1) Tabs Grid All projects Launch agent");
     const tabs = [...(root?.querySelectorAll<HTMLButtonElement>(".seg .tab") ?? [])];
     expect(tabs.map((b) => [b.textContent?.trim(), b.getAttribute("aria-pressed")])).toEqual([
       ["Tabs", "false"],
@@ -766,7 +766,7 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector(".mark")).toBeNull();
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      ["New sandbox", false],
+      ["Launch agent", false],
       ["Browse sandboxes", false]
     ]);
     // New sandbox (and a recent project, below) open the sheet via the shell.

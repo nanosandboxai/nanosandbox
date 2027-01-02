@@ -42,7 +42,7 @@ test("a_page_has_a_switch_only_where_the_place_has_such_entries", async ({ page 
   await expect(page.getByRole("table", { name: "Skills" })).toBeVisible();
   await goThere(page);
   await expect(table(page).locator("tbody tr")).toHaveCount(2);
-  await expect(table(page)).toContainText("All sandboxes");
+  await expect(table(page)).toContainText("All projects");
   await expect(table(page)).toContainText("Payments and 1 project");
   await capture(page, "place-library-skills");
   // The choice stays from one kind to the next, and one without it is this computer's.

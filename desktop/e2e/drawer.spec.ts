@@ -22,7 +22,7 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
   await expect(drawer).toContainText("a3f9c1-20261…");
 
   // Env: what the sandbox uses (the `/env` list), a secret masked, read-only.
-  await drawer.getByRole("tab", { name: "Env" }).click();
+  await drawer.getByRole("tab", { name: "Vars" }).click();
   const env = drawer.locator("nsb-drawer-env");
   await expect(env.locator("tbody tr")).toHaveCount(3);
   await expect(env.locator("tbody tr").first()).toContainText(/GITHUB_TOKEN\s*GITHUB_TOKEN\s*••••••••/);
@@ -171,15 +171,15 @@ test("panel_env_opens_from_the_actions_bar_with_the_keyboard", async ({ page }) 
   const drawer = page.locator("nsb-ws-drawer");
   await expect(drawer.locator(".counts")).toHaveCount(0);
   await expect(drawer.locator(".bar").getByRole("button", { name: "Shell" })).toHaveCount(0);
-  const env = drawer.locator(".bar").getByRole("button", { name: /^Env/ });
+  const env = drawer.locator(".bar").getByRole("button", { name: /^Variables/ });
   await env.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "Environment" })).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeHidden();
   await env.focus();
   await page.keyboard.press("Space");
-  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
 });
 
 // A helper with volumes but from before shared ones: the others still work, and

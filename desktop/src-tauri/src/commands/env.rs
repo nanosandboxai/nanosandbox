@@ -353,9 +353,7 @@ pub async fn sandbox_picks_set(
     picks: EntryPicks,
 ) -> Result<SandboxEnv, ApiError> {
     blocking(move || {
-        app.state::<SandboxEnvStore>()
-            .set_picks(&name, picks.clone())?;
-        super::agents::remember_setup(&app, &name, crate::project_setup::Part::Picks, &picks);
+        app.state::<SandboxEnvStore>().set_picks(&name, picks)?;
         sandbox_env(&app, &name)
     })
     .await

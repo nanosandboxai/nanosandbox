@@ -49,7 +49,7 @@ type PlaceIcon = "lock" | "play" | "stop" | "x" | "term" | "pause" | "plus" | "l
 export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: PlaceIcon }> = {
   start: { label: "Start", doing: "Starting", icon: "play" },
   stop: { label: "Stop", doing: "Stopping", icon: "stop" },
-  remove: { label: "Remove", doing: "Removing", icon: "x" },
+  remove: { label: "Delete", doing: "Deleting", icon: "x" },
   pause: { label: "Pause", doing: "Pausing", icon: "pause" },
   resume: { label: "Resume", doing: "Resuming", icon: "play" },
   restart: { label: "Restart", doing: "Restarting", icon: "reset" },
@@ -60,7 +60,7 @@ export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: P
   logs: { label: "Show logs of", doing: "Opening the logs of", icon: "lines" },
   files: { label: "Show files of", doing: "Opening the files of", icon: "folder" },
   changes: { label: "Show changes of", doing: "Opening the changes of", icon: "diff" },
-  sessions: { label: "Show conversations of", doing: "Reading the conversations of", icon: "chat" },
+  sessions: { label: "Show sessions of", doing: "Reading the sessions of", icon: "chat" },
   outputs: { label: "Show outputs of", doing: "Reading the outputs of", icon: "file" },
   artifacts: { label: "Show artifacts of", doing: "Reading the artifacts of", icon: "file" },
   gets: { label: "Show what is given to", doing: "Reading what is given to", icon: "file" },
@@ -73,6 +73,7 @@ export const PLACE_ACT: Record<AddOnAct, { label: string; doing: string; icon: P
 /** The title of the message when `act` with `name` failed. */
 export function actFailed(act: AddOnAct, name: string): string {
   if (act === "extend") return `Could not add time to ${name}`;
+  if (act === "remove") return `Could not delete ${name}`;
   return act === "page" || act === "allow" ? `Could not open the page of ${name}` : `Could not ${act} ${name}`;
 }
 
@@ -125,17 +126,17 @@ export function restartQuestion({ box }: PlaceRow): { title: string; body: strin
 
 export function removeQuestion({ place, box }: PlaceRow): { title: string; body: string; label: string } {
   return {
-    title: `Remove ${box.name} from ${place.name}?`,
-    body: `${box.state === "stopped" || box.state === "error" ? "" : "It has not stopped: what runs in it is ended. "}It is removed with its state. This cannot be undone.`,
-    label: "Remove"
+    title: `Delete ${box.name} from ${place.name}?`,
+    body: `${box.state === "stopped" || box.state === "error" ? "" : "It has not stopped: what runs in it is ended. "}It is deleted with its state. This cannot be undone.`,
+    label: "Delete"
   };
 }
 
 /** There is one agent in a sandbox: it starts again for another conversation. */
 export function conversationQuestion({ box }: PlaceRow, session: AgentSession | null): { title: string; body: string; label: string } {
   return {
-    title: session ? `Continue “${session.title}”?` : "Start a new conversation?",
-    body: `The agent in ${box.name} starts again with it. What it does now is stopped; its current conversation stays saved.`,
+    title: session ? `Continue “${session.title}”?` : "Start a new session?",
+    body: `The agent in ${box.name} starts again with it. What it does now is stopped; its current session stays saved.`,
     label: session ? "Continue" : "Start"
   };
 }

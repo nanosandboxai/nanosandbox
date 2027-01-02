@@ -308,7 +308,7 @@ export class NsbOverview extends LitElement {
       <div class="pagehead">
         <h2>Overview</h2>
         <span class="sub" role="status">${needsLine(need.length)}</span>
-        <div class="r"><nsb-button variant="filled" @click=${() => this.fire("nsb-new-agent", {})}>${barIcon("plus")}New sandbox</nsb-button></div>
+        <div class="r"><nsb-button variant="filled" @click=${() => this.fire("nsb-new-agent", {})}>${barIcon("plus")}Launch agent</nsb-button></div>
       </div>
       <section class="totals" aria-label="Totals">
         ${this.tile("Sandboxes up", up.length, `of ${this.sandboxes.length}`, statesLine(up), "sandboxes")}

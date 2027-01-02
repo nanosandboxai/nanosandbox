@@ -1,9 +1,9 @@
-//! What each new sandbox of a project on this computer gets: skills, MCP servers, secrets,
-//! variables and files that are given to the project, beside those that all sandboxes get.
+//! What a project on this computer offers its new sandboxes first: skills, MCP servers, secrets,
+//! variables and files that are given to the project, beside those of all projects.
 //!
 //! Each entry says itself for which projects it is (`projects`, or [`Given`] of a file). A launch
-//! form starts with them ticked ([`start`]), and the sandbox keeps what was ticked then: a change
-//! here is for new sandboxes only.
+//! form ticks none of them, and the sandbox keeps what was ticked then: a change here is for new
+//! sandboxes only.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,13 +12,13 @@ use serde_json::json;
 
 use crate::addon_form::{AddOnGets, AddOnGetsEntry, AddOnGetsKind, Picks};
 use crate::artifact_store::{starts_with, Given};
-use crate::entry_store::{self, Entry, EntryPicks};
+use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::project_setup::{self, ProjectSetup};
+use crate::project_setup;
 use crate::settings_store::{Settings, SettingsStore};
 
 /// Why an entry can't be taken from one project.
-const FOR_ALL: &str = "All sandboxes get it. Change that where it is listed in the library.";
+const FOR_ALL: &str = "Offered in every project. Change that where it is listed in the library.";
 
 fn key(project: &str) -> String {
     project_setup::key(Path::new(project))
@@ -39,7 +39,7 @@ pub fn sheet(s: &Settings, project: Option<&str>) -> Vec<AddOnGets> {
             about: (!about.is_empty()).then(|| about.into()),
             secret: false,
             given: None,
-            on: default || mine,
+            on: mine && !default,
             slot: None,
             held: default.then(|| FOR_ALL.into()),
         }
@@ -62,7 +62,7 @@ pub fn sheet(s: &Settings, project: Option<&str>) -> Vec<AddOnGets> {
     let files = s.artifacts.entries.iter().map(|e| {
         let all = e.given == Given::All;
         AddOnGetsEntry {
-            on: starts_with(&e.given, project.as_deref()),
+            on: !all && starts_with(&e.given, project.as_deref()),
             ..line(&e.id, &e.name, "", all, &[])
         }
     });
@@ -106,12 +106,7 @@ impl Target<'_> {
 
 /// Give (`true`) entries to `project` or take them away, all of `picks` or none. One that was
 /// deleted meanwhile can be taken away, not given.
-pub fn give(
-    settings: &SettingsStore,
-    desktop: &Path,
-    project: &str,
-    picks: &Picks,
-) -> Result<(), ApiError> {
+pub fn give(settings: &SettingsStore, project: &str, picks: &Picks) -> Result<(), ApiError> {
     let project = key(project);
     settings.update_with(|cur| {
         let mut next = cur.clone();
@@ -122,9 +117,7 @@ pub fn give(
         }
         Ok(patch(&next))
     })?;
-    // Its last sandbox had them, and a launch starts as that one did.
-    let taken = |id: &String| picks.get(id) == Some(&false);
-    project_setup::drop_picks(desktop, Path::new(&project), &taken)
+    Ok(())
 }
 
 fn set(s: &mut Settings, project: &str, id: &str, on: bool) -> Result<(), ApiError> {
@@ -213,37 +206,6 @@ pub fn forget(settings: &SettingsStore, project: &str) -> Result<(), ApiError> {
         Ok(patch(&next))
     })?;
     Ok(())
-}
-
-/// What a launch in `project` starts with: as its last sandbox did (`last`), and with what is
-/// given to the project. (A create gives the files itself.)
-pub fn start(s: &Settings, project: &str, last: Option<ProjectSetup>) -> Option<ProjectSetup> {
-    let project = key(project);
-    let mine = |default: bool, projects: &[String]| !default && projects.contains(&project);
-    let mut next = last.clone().unwrap_or_default();
-    let pick = |picks: &mut EntryPicks, id: &String| {
-        if !picks.picked.contains(id) {
-            picks.picked.push(id.clone());
-        }
-    };
-    let skills = s.skills.entries.iter();
-    for e in skills.filter(|e| mine(e.default, &e.projects)) {
-        pick(&mut next.skills, &e.id);
-    }
-    for e in s
-        .mcp
-        .entries
-        .iter()
-        .filter(|e| mine(e.default, &e.projects))
-    {
-        pick(&mut next.mcp, &e.id);
-    }
-    let (env, secrets) = (&s.env.entries, &s.secrets.entries);
-    let given = env.iter().chain(secrets);
-    for e in given.filter(|e| mine(e.default, &e.projects)) {
-        entry_store::tick(env, secrets, &mut next.picks, &e.id, true);
-    }
-    (last.is_some() || next != ProjectSetup::default()).then_some(next)
 }
 
 #[cfg(test)]

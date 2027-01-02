@@ -44,7 +44,7 @@ export const RAIL_ITEMS: readonly RailItem[] = [
   { key: "skills", title: "Skills", icon: ICONS.book },
   { key: "mcp", title: "MCP servers", icon: ICONS.plug },
   { key: "secrets", title: "Secrets", icon: ICONS.key },
-  { key: "environment", title: "Environment", icon: ICONS.lines },
+  { key: "environment", title: "Variables", icon: ICONS.lines },
   { key: "artifacts", title: "Artifacts", icon: ICONS.file },
   { key: "images", title: "Images", icon: ICONS.layers },
   { key: "volumes", title: "Volumes", icon: ICONS.disk }
@@ -512,7 +512,7 @@ export class NsbRail extends LitElement {
     return html`<div class="line pj${named && p.path === this.project && this.active === "workspace" ? " shown" : ""}">
         <button class="act" title=${open ? "Fold" : "Unfold"} aria-label="Sandboxes of ${p.name}" aria-expanded=${open} @click=${() => this.fold(p.path)}>${this.icon(ICONS.down, "tw")}</button>
         <button class="project${p.off ? " off" : ""}" title=${p.off ?? (named && p.icon !== "cloud" ? p.path : p.name)} @click=${() => (named ? this.fire("nsb-open-project", p.path) : this.fold(""))}>${p.icon ? whereIcon(p.icon, this.where(p.icon, p.path)) : nothing}<span>${p.name}</span></button>
-        <button class="act add" title="New sandbox" aria-label="New sandbox in ${p.name}" ?disabled=${p.off !== null} @click=${() => this.fire("nsb-new-agent", { project: named ? p.path : null })}>${this.icon(ICONS.plus)}</button>
+        <button class="act add" title="Launch agent" aria-label="Launch agent in ${p.name}" ?disabled=${p.off !== null} @click=${() => this.fire("nsb-new-agent", { project: named ? p.path : null })}>${this.icon(ICONS.plus)}</button>
         <span class="count">${p.sandboxes.length}</span>
       </div>
       ${!open

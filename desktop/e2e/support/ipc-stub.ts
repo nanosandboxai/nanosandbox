@@ -1205,13 +1205,13 @@ class StubBackend {
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
     if (!canContinue(p) || !canDeleteSessions(p.agent))
-      throw { code: "Unsupported", message: "This agent's saved conversations can't be deleted from the app." } satisfies ApiError;
+      throw { code: "Unsupported", message: "This agent's saved sessions can't be deleted from the app." } satisfies ApiError;
     const before = await this.sessions(id);
-    if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved." } satisfies ApiError;
+    if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That session is no longer saved." } satisfies ApiError;
     if (p.status.kind === "Connected" && before.current === sid)
-      throw { code: "Conflict", message: "That conversation is open in this pane. Switch to another one first." } satisfies ApiError;
+      throw { code: "Conflict", message: "That session is open in this pane. Switch to another one first." } satisfies ApiError;
     if (before.in_use.includes(sid))
-      throw { code: "Conflict", message: "The agent in this pane is writing to that conversation. Stop the pane or switch it first." } satisfies ApiError;
+      throw { code: "Conflict", message: "The agent in this pane is writing to that session. Stop the pane or switch it first." } satisfies ApiError;
     (window.__NSB_SESSION_DELETES__ ??= []).push({ paneId: id, sessionId: sid });
     const gone = this.deleted.get(id) ?? new Set<string>();
     gone.add(sid);
@@ -1222,7 +1222,7 @@ class StubBackend {
   /** `pane_resume_session` (and `pane_start` `sessionId`): the id must be one the stub lists. */
   private chooseSession(id: number, sessionId: unknown): void {
     const sid = String(sessionId);
-    if (!stubSessions(0).some((s) => s.id === sid) || this.deleted.get(id)?.has(sid)) throw { code: "NotFound", message: "That conversation is no longer saved in this sandbox." } satisfies ApiError;
+    if (!stubSessions(0).some((s) => s.id === sid) || this.deleted.get(id)?.has(sid)) throw { code: "NotFound", message: "That session is no longer saved in this sandbox." } satisfies ApiError;
     this.fresh.delete(id);
     this.chosen.set(id, sid);
   }
@@ -1758,9 +1758,9 @@ class StubBackend {
       case "project_status":
         return projectStatus(String(args.project));
       case "project_setup_get":
-        // Web shop's last sandbox worked in one of its folders, used sql-conventions and left out the default release-notes.
+        // Web shop's last sandbox worked in one of its folders.
         return args.project === "web-shop"
-          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
+          ? { sandbox: "claude-77c2e0", sources: { project: "web-shop", folders: ["~/devdone-labs/webshop-api"], repositories: [] }, saved_ms: 0 }
           : null;
       case "agent_check":
         return this.check(args.req as NewAgentReq);

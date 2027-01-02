@@ -64,7 +64,7 @@ function times({ values }: AddOnWanted): AddOnForm["fields"] {
   const [hours, minutes] = [String(values.hours ?? "1"), String(values.minutes ?? "0")];
   const own = Number(hours) * 60 + Number(minutes);
   return [
-    { ...text, id: "time", label: "Lands after", kind: "choice", choices: [{ value: "3600", label: "1 h" }, { value: "own", label: "Own time" }], value: time },
+    { ...text, id: "time", label: "Ends after", kind: "choice", choices: [{ value: "3600", label: "1 h" }, { value: "own", label: "Own time" }], value: time },
     ...(time === "own" ? [{ ...text, id: "hours", label: "Hours", value: hours }, { ...text, id: "minutes", label: "Minutes", value: minutes, problem: own >= 5 && own <= 120 ? null : "Type 5 minutes to 2 h." }] : [])
   ];
 }

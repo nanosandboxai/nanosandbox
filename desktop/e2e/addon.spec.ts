@@ -148,14 +148,14 @@ test("a_places_sandboxes_are_in_the_same_list", async ({ page }) => {
 
   // So is a remove, and a refusal stays in the dialog.
   await page.evaluate(() => (window.__NSB_ADDON_REFUSES__ = "Not now."));
-  await two.getByRole("button", { name: "Remove lab-two" }).click();
+  await two.getByRole("button", { name: "Delete lab-two" }).click();
   const confirm = list.locator("nsb-dialog.confirm");
-  await expect(page.getByRole("alertdialog", { name: "Remove lab-two from Acme Lab?" })).toBeVisible();
+  await expect(page.getByRole("alertdialog", { name: "Delete lab-two from Acme Lab?" })).toBeVisible();
   expect(await acts()).toHaveLength(1);
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(confirm).toContainText("Not now.");
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(page.getByRole("alertdialog", { name: "Remove lab-two from Acme Lab?" })).toBeHidden();
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("alertdialog", { name: "Delete lab-two from Acme Lab?" })).toBeHidden();
   expect(await acts()).toEqual(["lab/a1 stop", "lab/a2 remove", "lab/a2 remove"]);
 
   // A place that takes no new ones: what runs there can still be stopped.
@@ -167,7 +167,7 @@ test("a_places_sandboxes_are_in_the_same_list", async ({ page }) => {
 test("a_new_sandbox_can_run_in_a_place", async ({ page }) => {
   await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null));
   await openScreen(page, "sb");
-  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   const forms = () => page.evaluate(() => window.__NSB_ADDON_FORMS__ ?? []);
   await expect(sheet.locator(".grp.run")).toBeVisible();
@@ -232,7 +232,7 @@ test("a_new_sandbox_can_run_in_a_place", async ({ page }) => {
 test("a_place_says_which_repositories_it_can_read", async ({ page }) => {
   await page.addInitScript((v) => ((window.__NSB_ADDON__ = v), (window.__NSB_ADDON_MOST__ = 2)), withPlace(null));
   await openScreen(page, "sb");
-  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: "Acme Lab" }).click();
   await pickProject(sheet, "web-shop");
@@ -293,7 +293,7 @@ test("a_place_says_which_repositories_it_can_read", async ({ page }) => {
 test("a_place_that_is_off_says_why", async ({ page }) => {
   await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace("Sign in first."));
   await openScreen(page, "sb");
-  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("radio", { name: "Acme Lab" })).toBeDisabled();
   await expect(sheet).toContainText("Acme Lab: Sign in first.");
@@ -509,7 +509,7 @@ test("a_places_panel_is_the_one_of_this_computers_sandboxes", async ({ page }) =
   const pane = page.locator("nsb-place-pane");
   await panel.getByRole("button", { name: "report.md" }).click();
   await expect(pane.locator("pre:visible")).toHaveText("# Shop");
-  await panel.getByRole("button", { name: "Env" }).click();
+  await panel.getByRole("button", { name: "Variables" }).click();
   await expect(panel.locator("nsb-sheet.env")).toContainText("API_KEY");
   await page.keyboard.press("Escape");
 
@@ -620,7 +620,7 @@ test("a_new_sandbox_in_a_place_gets_volumes_and_opens", async ({ page }) => {
     window.__NSB_ADDON_MADE__ = "a9";
   }, withPlace(null));
   await openScreen(page, "sb");
-  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: "Acme Lab" }).click();
   const launch = sheet.getByRole("button", { name: "Launch", exact: true });
@@ -778,7 +778,7 @@ test("a_time_of_ones_own_in_a_place", async ({ page }) => {
   await page.addInitScript((v) => (window.__NSB_ADDON__ = v), withPlace(null));
   await page.addInitScript(() => (window.__NSB_ADDON_TIMES__ = true));
   await openScreen(page, "sb");
-  await page.locator("nsb-sandboxes").getByRole("button", { name: "New sandbox", exact: true }).click();
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Launch agent", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await sheet.getByRole("radio", { name: "Acme Lab" }).click();
   await sheet.getByRole("radio", { name: "Own time" }).click();

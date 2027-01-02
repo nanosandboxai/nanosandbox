@@ -284,7 +284,7 @@ async function showTab(el: Awaited<ReturnType<typeof mountDrawer>>, label: strin
   if (!tab) throw new Error(`no tab ${label}`);
   tab.click();
   await el.updateComplete;
-  const tag = { Logs: "nsb-drawer-logs", Files: "nsb-drawer-files", Snapshots: "nsb-drawer-snapshots", Env: "nsb-drawer-env" }[label];
+  const tag = { Logs: "nsb-drawer-logs", Files: "nsb-drawer-files", Snapshots: "nsb-drawer-snapshots", Vars: "nsb-drawer-env" }[label];
   if (!tag) return el;
   const child = sub<Lit>(el, tag);
   await settle(child);
@@ -296,7 +296,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     // No start time: `started` is locale-formatted and would make the snapshot machine-dependent.
     const el = await mountDrawer(ALL, { started_at_ms: null });
     await settle(el);
-    expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Env", "Skills", "MCP"]);
+    expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Vars", "Skills", "MCP"]);
     const overview = sub<Lit>(el, "nsb-sandbox-overview");
     await settle(overview);
     expect(text(el)).toMatchSnapshot("header");
@@ -315,7 +315,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     const snaps = await showTab(el, "Snapshots");
     expect(text(snaps)).toMatchSnapshot("snapshots");
 
-    const env = await showTab(el, "Env");
+    const env = await showTab(el, "Vars");
     expect(text(env)).toMatchSnapshot("env");
     el.remove();
   });
@@ -323,7 +323,7 @@ describe("nsb-sandbox-drawer tabs", () => {
   it("hides_tabs_and_buttons_the_runtime_cannot_serve", async () => {
     const el = await mountDrawer(["lifecycle", "fs"]);
     // Env is the app's own list: it needs no runtime capability.
-    expect(tabLabels(el)).toEqual(["Overview", "Files", "Env", "Skills", "MCP"]);
+    expect(tabLabels(el)).toEqual(["Overview", "Files", "Vars", "Skills", "MCP"]);
     // Restart needs its capability: shown disabled with the reason.
     const restart = header(el).icons.find((b) => b.label.startsWith("Restart"));
     expect(restart?.disabled).toBe(true);
@@ -415,7 +415,7 @@ describe("nsb-sandbox-drawer tabs", () => {
   it("env_lists_what_the_sandbox_uses_with_secrets_masked", async () => {
     ipc.calls = [];
     const el = await mountDrawer();
-    const env = await showTab(el, "Env");
+    const env = await showTab(el, "Vars");
     expect(ipc.calls).toContainEqual(["sandboxEnvGet", "claude-a"]);
     const rows = [...(env.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent?.trim()));
     expect(rows).toEqual([
@@ -434,7 +434,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     ipc.env = { ...SANDBOX_ENV, managed: false, entries: [], env_file: null, pending: false };
     try {
       const el = await mountDrawer();
-      const env = await showTab(el, "Env");
+      const env = await showTab(el, "Vars");
       expect(text(env)).toContain("This sandbox wasn't created in the app. Its variables come from where it was started.");
       expect(env.shadowRoot?.querySelector("table")).toBeNull();
       expect(text(env)).not.toContain("uses no secrets or variables");
@@ -953,7 +953,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       window.dispatchEvent(new CustomEvent("nsb-sandbox-mcp-changed", { detail: { sandbox: "claude-a", origin: null } }));
       window.dispatchEvent(new CustomEvent("nsb-sandbox-skills-changed", { detail: { sandbox: "claude-a", origin: null } }));
       await settle(el);
-      expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Env"]);
+      expect(tabLabels(el)).toEqual(["Overview", "Logs", "Files", "Snapshots", "Vars"]);
       el.remove();
     } finally {
       ipc.skills = null;

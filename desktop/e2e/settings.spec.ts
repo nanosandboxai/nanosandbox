@@ -32,7 +32,7 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   await expect(sections).toHaveCount(1);
   await find.fill("shortcut");
   await expect(view.getByRole("button", { name: "Keyboard shortcuts" })).toHaveAttribute("aria-current", "page");
-  await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
+  await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("Launch agent");
   await find.press("Escape");
   await expect(sections).toHaveCount(6);
   await view.getByRole("button", { name: "Terminal & appearance" }).click();
@@ -55,7 +55,7 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
 
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // "Ask": the title bar's project is still used when one is selected.
   await expect(sheet.locator("nsb-select#project")).toContainText("nanosandbox");
@@ -71,7 +71,7 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   await starts();
 });
 
@@ -99,10 +99,10 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(form).toBeHidden();
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the encrypted secret store");
   await expect(view).not.toContainText("sk-typed-value");
-  // The login-shell import is the last card; there is no Environment section (its own page).
+  // The login-shell import is the last card; there is no Variables section (its own page).
   await expect(view.getByRole("region", { name: "From your login shell" })).toContainText("Imported at launch: OPENROUTER_API_KEY");
   await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
-  await expect(view.getByRole("button", { name: "Environment" })).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "Variables" })).toHaveCount(0);
 
   // Remove asks first, in the kit's danger dialog.
   await view.getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }).click();
@@ -201,14 +201,14 @@ test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   const mac = await appIsMac(page);
   const def = mac ? { press: "Meta+n", text: "⌘N" } : { press: "Control+Shift+N", text: "Ctrl+Shift+N" };
   const next = mac ? { press: "Meta+Shift+N", text: "⇧⌘N" } : { press: "Control+Alt+N", text: "Ctrl+Alt+N" };
-  const field = view.getByRole("button", { name: /^New sandbox, / });
-  await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
+  const field = view.getByRole("button", { name: /^Launch agent, / });
+  await expect(field).toHaveAccessibleName(`Launch agent, ${def.text}`);
   await field.click();
-  await expect(field).toHaveAccessibleName("New sandbox, Press keys");
+  await expect(field).toHaveAccessibleName("Launch agent, Press keys");
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   // The recorder takes the combination: the app does not act on it.
   await page.keyboard.press(next.press);
-  await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
+  await expect(field).toHaveAccessibleName(`Launch agent, ${next.text}`);
   await expect(sheet).toBeHidden();
   await page.keyboard.press(next.press);
   await expect(sheet).toBeVisible();
@@ -220,11 +220,11 @@ test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
   // A refused combination says why and recording goes on.
   await field.click();
   await page.keyboard.press("Control+c");
-  await expect(field).toHaveAccessibleName("New sandbox, The terminal needs that key");
+  await expect(field).toHaveAccessibleName("Launch agent, The terminal needs that key");
   await page.keyboard.press("Escape");
-  await expect(field).toHaveAccessibleName(`New sandbox, ${next.text}`);
-  await view.getByRole("button", { name: "Reset New sandbox" }).click();
-  await expect(field).toHaveAccessibleName(`New sandbox, ${def.text}`);
+  await expect(field).toHaveAccessibleName(`Launch agent, ${next.text}`);
+  await view.getByRole("button", { name: "Reset Launch agent" }).click();
+  await expect(field).toHaveAccessibleName(`Launch agent, ${def.text}`);
   await page.keyboard.press(def.press);
   await expect(sheet).toBeVisible();
 });
@@ -346,7 +346,7 @@ test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   // The size is saved, the timeout was not: New sandbox starts from both.
   await view.getByRole("radio", { name: "Large", exact: true }).click();
   await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
-  await page.getByRole("button", { name: "New sandbox", exact: true }).first().click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).first().click();
   const sheet = page.getByRole("dialog", { name: "Launch an agent" });
   await expect(sheet.getByRole("radio", { name: "Large", exact: true })).toBeChecked();
   await expect(sheet.getByRole("radio", { name: "No limit" })).toBeChecked();

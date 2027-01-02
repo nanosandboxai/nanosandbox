@@ -758,7 +758,7 @@ export class NsbPane extends LitElement {
     try {
       await paneNewConversation(pane.id);
     } catch (err) {
-      notifyError("Could not start a new conversation", err, { source: "pane" });
+      notifyError("Could not start a new session", err, { source: "pane" });
       return;
     }
     this.view = "agent";
@@ -809,7 +809,7 @@ export class NsbPane extends LitElement {
       this.view = "agent";
       await this.reconnect({ fresh: true, agent: true });
     } catch (err) {
-      notifyError("Could not open the conversation", err, { source: "pane" });
+      notifyError("Could not open the session", err, { source: "pane" });
     } finally {
       conversationChanged(pane.id);
     }
@@ -818,9 +818,9 @@ export class NsbPane extends LitElement {
   /** The stopped pane's Start menu: what Start does, a new conversation, or one to choose. */
   private startItems(): MenuItem[] {
     return [
-      { value: "continue", label: "Continue last conversation", icon: kitIcon("play") },
-      { value: "new", label: "New conversation", icon: kitIcon("plus") },
-      { value: "choose", label: "Choose conversation", icon: kitIcon("chat") }
+      { value: "continue", label: "Continue last session", icon: kitIcon("play") },
+      { value: "new", label: "New session", icon: kitIcon("plus") },
+      { value: "choose", label: "Choose session", icon: kitIcon("chat") }
     ];
   }
 
@@ -981,8 +981,8 @@ export class NsbPane extends LitElement {
                 void this.reconnect();
               }}>${barIcon("refresh")}Reconnect</button>
               ${pane !== null && continuesConversation(pane)
-                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New conversation</button>
-                    <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Conversations</button>`
+                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New session</button>
+                    <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Sessions</button>`
                 : nothing}`}
       ${this.view === "files" ? nothing : html`<button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>`}
       <button role="menuitem" class="danger" ?disabled=${noKill !== null} title=${noKill ?? nothing} @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>

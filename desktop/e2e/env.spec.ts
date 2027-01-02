@@ -1,12 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 
-/** Open the Environment page from the rail. */
+/** Open the Variables page from the rail. */
 async function openEnv(page: Page): Promise<Locator> {
   await openScreen(page, "sb");
-  await page.locator("nsb-rail").getByRole("button", { name: "Environment" }).click();
+  await page.locator("nsb-rail").getByRole("button", { name: "Variables" }).click();
   const view = page.locator("nsb-environment");
-  await expect(view.getByRole("heading", { name: "Environment" })).toBeVisible();
+  await expect(view.getByRole("heading", { name: "Variables" })).toBeVisible();
   return view;
 }
 
@@ -79,13 +79,13 @@ test("import_routes_secret_names_to_secrets", async ({ page }) => {
   // OPENAI_API_KEY looks secret: offered for Secrets, its value never shown.
   await expect(preview.getByRole("checkbox", { name: "Add OPENAI_API_KEY to Secrets" })).toBeChecked();
   await expect(lines.filter({ hasText: "OPENAI_API_KEY" })).toContainText("••••••••");
-  // NODE_ENV exists in Environment: kept unless Replace is chosen.
+  // NODE_ENV exists in Variables: kept unless Replace is chosen.
   await expect(preview.getByRole("checkbox", { name: "Add NODE_ENV to Secrets" })).not.toBeChecked();
   await expect(preview.getByRole("radio", { name: "Keep" })).toBeChecked();
   await preview.getByRole("radio", { name: "Replace" }).click();
   await preview.locator("nsb-button", { hasText: "Save 3 variables" }).click();
   await expect(preview).toHaveJSProperty("open", false);
-  await expect(page.locator("nsb-app-toaster")).toContainText("Imported 1 secret to Secrets and 2 variables to Environment");
+  await expect(page.locator("nsb-app-toaster")).toContainText("Imported 1 secret to Secrets and 2 variables to Variables");
   await expect(rows(view)).toHaveCount(4);
   await expect(row(view, "NODE_ENV")).toContainText("production");
   await expect(row(view, "OPENAI_API_KEY")).toHaveCount(0);
@@ -112,7 +112,7 @@ test("environment_page_bulk_deletes_after_one_confirm", async ({ page }) => {
   await expect(bar).toHaveCount(0);
 });
 
-// Parity captures of the Environment page (NSB_PARITY=1; sketch 5e).
+// Parity captures of the Variables page (NSB_PARITY=1; sketch 5e).
 test("parity_env_app", async ({ page }) => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
   await openScreen(page, "env");
@@ -127,8 +127,8 @@ test("parity_env_app", async ({ page }) => {
 test("panel_env_sheet_picks_an_entry_and_applies_on_recreate", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
-  await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
-  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  await drawer.locator(".bar").getByRole("button", { name: /^Variables/ }).click();
+  await expect(page.getByRole("dialog", { name: "Secrets & variables" })).toBeVisible();
   const env = drawer.locator("nsb-panel-env");
   const picker = env.locator("nsb-entry-picker");
   await expect(picker.getByRole("checkbox", { name: /^Use GITHUB_TOKEN / })).toBeChecked();

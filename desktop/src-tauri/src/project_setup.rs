@@ -1,16 +1,9 @@
-//! A project's saved setup: the skills, MCP servers and Secrets /
-//! Environment entries its last sandbox used.
+//! The folders or the repositories that the last sandbox of a project worked with.
 //!
-//! A sandbox's own records (`sandbox-skills/`, `sandbox-mcp/`,
-//! `sandbox-env/`) go when it is killed or removed, so a new sandbox for
-//! the same project would start again from the store defaults. The setup is
-//! kept per project instead, in `$NANOSB_HOME/desktop/project-setup.json`
-//! (`{version, projects: {<project path>: ProjectSetup}}`, 0600): saved when
-//! a sandbox of the project is created ([`save_request`]) and each time its
-//! skills, MCP servers or entries are applied or set ([`update`]); never
-//! removed by Kill. The New sandbox sheet reads it ([`get`]) to start its
-//! pickers ticked the same way. Ids only, never a value. At most
-//! [`MAX_PROJECTS`] projects are kept (the oldest saved go first).
+//! They are kept in `$NANOSB_HOME/desktop/project-setup.json` (`{version, projects: {<project>:
+//! ProjectSetup}}`, 0600), saved when a sandbox of the project is created ([`save_request`]), and
+//! the launch form starts with them ([`get`]). What a sandbox gets from the library is chosen anew
+//! for each one. At most [`MAX_PROJECTS`] projects are kept (the oldest saved go first).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +11,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::entry_store::EntryPicks;
 use crate::error::ApiError;
 use crate::new_agent::NewAgentReq;
 use crate::sources::Sources;
@@ -30,19 +22,12 @@ pub const VERSION: u32 = 1;
 /// The most projects kept.
 pub const MAX_PROJECTS: usize = 200;
 
-/// What a project's last sandbox used.
+/// What a project's last sandbox worked with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProjectSetup {
     /// The sandbox it was last saved from.
     pub sandbox: String,
-    #[serde(default)]
-    pub skills: EntryPicks,
-    #[serde(default)]
-    pub mcp: EntryPicks,
-    /// Secrets and Environment entries.
-    #[serde(default)]
-    pub picks: EntryPicks,
     /// The folders or the repositories it started with.
     #[serde(default)]
     pub sources: Option<Sources>,
@@ -55,14 +40,6 @@ struct SetupFile {
     version: u32,
     #[serde(default)]
     projects: BTreeMap<String, ProjectSetup>,
-}
-
-/// Which part of a setup changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Part {
-    Skills,
-    Mcp,
-    Picks,
 }
 
 /// The key of `project`: its full path, without a trailing `/`.
@@ -116,7 +93,7 @@ pub fn get(desktop: &Path, project: &Path) -> Option<ProjectSetup> {
     load(desktop).projects.remove(&key(project))
 }
 
-/// Save everything a create request picked as `project`'s setup.
+/// Save what a create request works with as `project`'s setup.
 pub fn save_request(
     desktop: &Path,
     project: &Path,
@@ -129,9 +106,6 @@ pub fn save_request(
         key(project),
         ProjectSetup {
             sandbox: sandbox.to_string(),
-            skills: req.skills.clone(),
-            mcp: req.mcp.clone(),
-            picks: req.picks.clone(),
             sources: req.sources.clone(),
             saved_ms: now_ms,
         },
@@ -139,112 +113,47 @@ pub fn save_request(
     store(desktop, f)
 }
 
-/// Replace one part of `project`'s setup (the rest stays as saved; a project
-/// with no setup yet gets one with only that part).
-pub fn update(
-    desktop: &Path,
-    project: &Path,
-    sandbox: &str,
-    part: Part,
-    picks: &EntryPicks,
-    now_ms: u64,
-) -> Result<(), ApiError> {
-    let mut f = load(desktop);
-    let entry = f.projects.entry(key(project)).or_default();
-    entry.sandbox = sandbox.to_string();
-    entry.saved_ms = now_ms;
-    match part {
-        Part::Skills => entry.skills = picks.clone(),
-        Part::Mcp => entry.mcp = picks.clone(),
-        Part::Picks => entry.picks = picks.clone(),
-    }
-    store(desktop, f)
-}
-
-/// A launch in `project` no longer starts with the entries that `gone` says yes to.
-pub fn drop_picks(
-    desktop: &Path,
-    project: &Path,
-    gone: &dyn Fn(&String) -> bool,
-) -> Result<(), ApiError> {
-    let mut f = load(desktop);
-    let Some(entry) = f.projects.get_mut(&key(project)) else {
-        return Ok(());
-    };
-    let before = entry.clone();
-    for picks in [&mut entry.skills, &mut entry.mcp, &mut entry.picks] {
-        picks.picked.retain(|id| !gone(id));
-    }
-    if *entry == before {
-        return Ok(());
-    }
-    store(desktop, f)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn picks(p: &[&str], x: &[&str]) -> EntryPicks {
-        EntryPicks {
-            picked: p.iter().map(|s| s.to_string()).collect(),
-            excluded: x.iter().map(|s| s.to_string()).collect(),
-        }
-    }
-
-    fn req(skills: EntryPicks, mcp: EntryPicks, picks: EntryPicks) -> NewAgentReq {
-        NewAgentReq {
-            skills,
-            mcp,
-            picks,
+    fn save(dir: &Path, project: &str, folder: &str, now_ms: u64) {
+        let sources = Sources {
+            project: Some(project.into()),
+            folders: vec![folder.into()],
+            ..Sources::default()
+        };
+        let req = NewAgentReq {
+            sources: Some(sources),
             ..NewAgentReq::default()
-        }
+        };
+        save_request(dir, Path::new(project), "claude-1", &req, now_ms).unwrap();
     }
 
     #[test]
-    fn a_create_saves_the_projects_setup_and_a_later_apply_replaces_one_part() {
+    fn a_create_saves_what_the_projects_sandbox_works_with() {
         let dir = tempfile::tempdir().unwrap();
-        let project = Path::new("/work/app/");
-        assert_eq!(get(dir.path(), project), None);
-        save_request(
-            dir.path(),
-            project,
-            "claude-1",
-            &req(
-                picks(&["s1"], &[]),
-                picks(&["m1"], &["m0"]),
-                picks(&["e1"], &[]),
-            ),
-            10,
-        )
-        .unwrap();
-        let got = get(dir.path(), Path::new("/work/app")).unwrap();
-        assert_eq!(got.skills, picks(&["s1"], &[]));
-        assert_eq!(got.mcp, picks(&["m1"], &["m0"]));
-        update(
-            dir.path(),
-            project,
-            "claude-2",
-            Part::Skills,
-            &picks(&["s2"], &[]),
-            20,
-        )
-        .unwrap();
-        let got = get(dir.path(), project).unwrap();
-        assert_eq!(got.sandbox, "claude-2");
-        assert_eq!(got.skills, picks(&["s2"], &[]));
-        assert_eq!(got.mcp, picks(&["m1"], &["m0"]), "the other parts stay");
-        assert_eq!(got.picks, picks(&["e1"], &[]));
+        let saved = |project: &str| get(dir.path(), Path::new(project));
+        assert_eq!(saved("/work/app"), None);
+        save(dir.path(), "/work/app/", "/work/app", 10);
+        save(dir.path(), "/work/app", "/work/api", 20);
+        let got = saved("/work/app/").unwrap();
+        assert_eq!(got.sources.unwrap().folders, ["/work/api"]);
         assert_eq!(got.saved_ms, 20);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(FILE))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
+            let file = std::fs::metadata(dir.path().join(FILE)).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn a_file_of_an_older_app_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"version":1,"projects":{"/a":{"sandbox":"s","skills":{"picked":["x"],"excluded":[]},"saved_ms":5}}}"#;
+        std::fs::write(dir.path().join(FILE), old).unwrap();
+        assert_eq!(get(dir.path(), Path::new("/a")).unwrap().saved_ms, 5);
     }
 
     #[test]
@@ -253,16 +162,7 @@ mod tests {
         std::fs::write(dir.path().join(FILE), b"{not json").unwrap();
         assert_eq!(get(dir.path(), Path::new("/a")), None);
         for i in 0..=MAX_PROJECTS {
-            let p = PathBuf::from(format!("/p{i}"));
-            update(
-                dir.path(),
-                &p,
-                "s",
-                Part::Mcp,
-                &picks(&["m"], &[]),
-                i as u64 + 1,
-            )
-            .unwrap();
+            save(dir.path(), &format!("/p{i}"), "/f", i as u64 + 1);
         }
         assert_eq!(get(dir.path(), Path::new("/p0")), None, "the oldest went");
         assert!(get(dir.path(), Path::new("/p1")).is_some());

@@ -104,13 +104,13 @@ describe("nsb-sandbox-sessions", () => {
     // The Current row: Attach and Delete off, a tooltip says why.
     expect(button(first, "attach")?.disabled).toBe(true);
     expect(button(first, "delete")?.disabled).toBe(true);
-    expect(button(first, "delete")?.parentElement?.getAttribute("title")).toBe("Open in claude: switch to another conversation to delete it");
+    expect(button(first, "delete")?.parentElement?.getAttribute("title")).toBe("Open in claude: switch to another session to delete it");
     expect(button(second, "attach")?.label).toBe("Switch claude to Fix the flaky upload test");
     expect(button(second, "delete")?.label).toBe("Delete Fix the flaky upload test");
     expect(button(second, "attach")?.disabled).toBe(false);
   });
 
-  it("a stopped pane has no current conversation", async () => {
+  it("a stopped pane has no current session", async () => {
     stub({ list: list() });
     const el = await mount({ stopped: true, status: "Stopped" });
     expect(rows(el)[0].querySelector("nsb-chip")).toBeNull();
@@ -126,7 +126,7 @@ describe("nsb-sandbox-sessions", () => {
     expect(seen).toEqual([{ paneId: 7, sessionId: "s-mid" }]);
   });
 
-  it("reads the list again when the pane's conversation changes or on Refresh", async () => {
+  it("reads the list again when the pane's session changes or on Refresh", async () => {
     const state = { list: list() };
     const calls = stub(state);
     const el = await mount();
@@ -136,7 +136,7 @@ describe("nsb-sandbox-sessions", () => {
     await vi.waitFor(() => expect(el.list?.current).toBe("s-mid"));
     // Another pane's change is not ours.
     window.dispatchEvent(new CustomEvent(CONVERSATION_CHANGED_EVENT, { detail: { paneId: 8 } }));
-    q(el, 'nsb-icon-button[label="Refresh conversations"]')!.click();
+    q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
     await vi.waitFor(() => expect(calls.filter((c) => c[0] === "pane_sessions")).toHaveLength(3));
   });
 
@@ -146,9 +146,9 @@ describe("nsb-sandbox-sessions", () => {
     button(rows(el)[1], "delete")!.click();
     await el.updateComplete;
     const dialog = q(el, "nsb-dialog.confirm")!;
-    expect(dialog.getAttribute("heading")).toBe("Delete this conversation?");
+    expect(dialog.getAttribute("heading")).toBe("Delete this session?");
     expect(dialog.textContent).toContain(
-      "“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored. Its sub-agent transcripts and to-dos are not removed."
+      "“Fix the flaky upload test”. It is removed from Claude's saved sessions and can't be restored. Its sub-agent transcripts and to-dos are not removed."
     );
     // Cancel deletes nothing.
     dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
@@ -159,16 +159,16 @@ describe("nsb-sandbox-sessions", () => {
     q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
     await vi.waitFor(() => expect(titles(el)).toEqual(["Parser refactor", "Untitled"]));
     expect(calls.find((c) => c[0] === "pane_session_delete")?.[1]).toEqual({ id: 7, sessionId: "s-mid" });
-    expect(noticeStore.items.map((n) => [n.tone, n.title, n.detail])).toEqual([["success", "Conversation deleted", "Fix the flaky upload test"]]);
+    expect(noticeStore.items.map((n) => [n.tone, n.title, n.detail])).toEqual([["success", "Session deleted", "Fix the flaky upload test"]]);
   });
 
   it("a refused delete notifies the error", async () => {
-    stub({ list: list(), deleteError: { code: "Conflict", message: "That conversation is open in this pane. Switch to another one first." } });
+    stub({ list: list(), deleteError: { code: "Conflict", message: "That session is open in this pane. Switch to another one first." } });
     const el = await mount({ stopped: true });
     button(rows(el)[0], "delete")!.click();
     await el.updateComplete;
     q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
-    await vi.waitFor(() => expect(noticeStore.items.map((n) => n.title)).toEqual(["Could not delete the conversation"]));
+    await vi.waitFor(() => expect(noticeStore.items.map((n) => n.title)).toEqual(["Could not delete the session"]));
     expect(titles(el)).toHaveLength(3);
   });
 
@@ -180,7 +180,7 @@ describe("nsb-sandbox-sessions", () => {
     expect(cur.querySelector("nsb-chip")?.textContent).toBe("Current");
     expect(mid.querySelector("nsb-chip")?.textContent).toBe("In use");
     expect(button(mid, "delete")?.disabled).toBe(true);
-    expect(button(mid, "delete")?.parentElement?.getAttribute("title")).toBe("Claude is writing to this conversation");
+    expect(button(mid, "delete")?.parentElement?.getAttribute("title")).toBe("Claude is writing to this session");
     // Attach stays on an In use row (only the Current one is off).
     expect(button(mid, "attach")?.disabled).toBe(false);
     expect(button(old, "delete")?.disabled).toBe(false);
@@ -232,21 +232,21 @@ describe("nsb-sandbox-sessions", () => {
   it("says when there is nothing, when the agent can't, and when the read failed", async () => {
     stub({ list: list({ sessions: [], current: null }) });
     let el = await mount();
-    expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
+    expect(q(el, ".note")?.textContent).toBe("No saved sessions yet.");
     el.remove();
     stub({ list: list({ sessions: [], current: null, supported: false, can_delete: false, in_use: [] }) });
     el = await mount({ agent: "aider" });
-    expect(q(el, ".note")?.textContent).toBe("This agent can't open a saved conversation.");
+    expect(q(el, ".note")?.textContent).toBe("This agent can't open a saved session.");
     el.remove();
     const state = { list: list({ sessions: [], current: null, readable: false }) };
     stub(state);
     el = await mount();
-    expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the conversations.");
+    expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the sessions.");
     state.list = list();
     q(el, ".problem nsb-button")!.click();
     await vi.waitFor(() => expect(rows(el)).toHaveLength(3));
     el.remove();
-    const why = "The conversations are in the project's home volume. Start the sandbox to see them.";
+    const why = "The sessions are in the project's home volume. Start the sandbox to see them.";
     stub({ list: list({ sessions: [], current: null, readable: false, why }) });
     el = await mount();
     expect(q(el, ".problem .note")?.textContent).toBe(why);
@@ -256,7 +256,7 @@ describe("nsb-sandbox-sessions", () => {
     const state = { list: list({ sessions: [], current: null, unsaved: true }) };
     stub(state);
     const el = await mount();
-    expect(titles(el)).toEqual(["New conversation"]);
+    expect(titles(el)).toEqual(["New session"]);
     const row = rows(el)[0];
     expect(row.querySelector("nsb-chip")?.textContent).toBe("Current");
     expect(row.querySelector(".m")?.textContent).toBe("Saved after your first message");
@@ -267,7 +267,7 @@ describe("nsb-sandbox-sessions", () => {
     state.list = list({ current: null, unsaved: true });
     await el.load();
     await settle(el);
-    expect(titles(el)).toEqual(["New conversation", "Parser refactor", "Fix the flaky upload test", "Untitled"]);
+    expect(titles(el)).toEqual(["New session", "Parser refactor", "Fix the flaky upload test", "Untitled"]);
     expect(qa(el, "nsb-chip")).toHaveLength(1);
     expect((q(el, "nsb-disclosure") as unknown as { count: number }).count).toBe(3);
     // Saved: the real row takes its place.
@@ -281,7 +281,7 @@ describe("nsb-sandbox-sessions", () => {
     el.stopped = true;
     await settle(el);
     expect(rows(el)).toHaveLength(0);
-    expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
+    expect(q(el, ".note")?.textContent).toBe("No saved sessions yet.");
   });
 
   it("reads_again_when_the_app_says_this_pane_changed", async () => {
@@ -300,7 +300,7 @@ describe("nsb-sandbox-sessions", () => {
     expect(g.reads).toEqual([7, 7]);
     // No skeleton while it reads: the rows stay.
     expect(q(el, "nsb-skeleton")).toBeNull();
-    expect(titles(el)).toEqual(["New conversation"]);
+    expect(titles(el)).toEqual(["New session"]);
     g.answers[1](list());
     await settle(el);
     expect(titles(el)[0]).toBe("Parser refactor");
@@ -318,7 +318,7 @@ describe("nsb-sandbox-sessions", () => {
     document.body.append(el);
     await settle(el);
     for (let i = 0; i < 5; i++) await emit("app://pane-sessions", 7);
-    q(el, 'nsb-icon-button[label="Refresh conversations"]')!.click();
+    q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
     await settle(el);
     expect(g.reads).toHaveLength(1);
     g.answers[0](list({ sessions: [], current: null }));
@@ -373,14 +373,14 @@ describe("nsb-sandbox-sessions", () => {
       await vi.advanceTimersByTimeAsync(1000);
       await flush();
       expect(reads).toBe(4);
-      expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the conversations.");
+      expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the sessions.");
       // A good one puts the list back; then a Refresh that fails says so at once.
       answer = () => good;
       await emit("app://pane-sessions", 7);
       await flush();
       expect(titles(el)).toHaveLength(3);
       answer = () => list({ sessions: [], current: null, readable: false });
-      q(el, 'nsb-icon-button[label="Refresh conversations"]')!.click();
+      q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
       await flush();
       expect(q(el, ".problem")).not.toBeNull();
     } finally {
@@ -418,7 +418,7 @@ describe("nsb-sandbox-sessions", () => {
     el.status = "Stopped";
     el.stopped = true;
     await settle(el);
-    expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
+    expect(q(el, ".note")?.textContent).toBe("No saved sessions yet.");
     // Saved ones show while it loads.
     el.remove();
     stub({ list: list({ current: null }) });
@@ -482,6 +482,6 @@ describe("nsb-sandbox-sessions", () => {
     await settle(el);
     g.answers[3](list({ sessions: many, current: "s-5" }));
     await settle(el);
-    expect(el.shadowRoot!.activeElement?.getAttribute("label")).toBe("Refresh conversations");
+    expect(el.shadowRoot!.activeElement?.getAttribute("label")).toBe("Refresh sessions");
   });
 });

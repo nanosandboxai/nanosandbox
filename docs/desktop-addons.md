@@ -181,7 +181,8 @@ also has `name`, `revision`, `repositories`, and `agent`, which is `custom` with
 `image` of the person's own. The value `""` leaves a choice open for each launch; an
 `agent` that comes back as `custom` leaves the image as it is.
 
-Its `gets` is what each new sandbox of the project gets, in the groups of a launch. An
+Its `gets` is what a launch in the project offers first, in the groups of a launch. For the kinds
+in the place's `library` the form has New there too. An
 entry with `held` can't be changed here, and the text says why. What the person ticks or
 unticks goes back as `picks` (`true` or `false` by id), only where it changed. When the
 project was saved but not all of what it gets, the `error` says so, and the app may send
@@ -359,7 +360,8 @@ sandbox. They can be secrets: only `create` has them, as `"variables": { "NAME":
 write them down or repeat them in a message. `gets` is what the sandbox gets, in the kinds `skills`,
 `mcp`, `variables` and `artifacts`: `{ "kind", "off", "entries": [{ "id", "name", "about", "secret", "given", "on",
 "slot" }] }`, at most 500 of a kind and never a value. With `off` nothing of the kind can be chosen there, and it
-says why. `given` says who gets the entry anyway, and of the entries with the same `slot` only one can be `on`. What
+says why. `given` says for whom the entry is; a launch has nothing `on` before the person ticks it, and
+it gets only what is. And of the entries with the same `slot` only one can be `on`. What
 the person ticks or unticks comes back as `"picks": { "id": true }`; the place answers with the new `on`. For the
 kinds in the place's `library` the form has New (Upload for files) as well: that is a `library_save` like any other,
 with the person's yes on the place's page, and then the entry's id is among the `picks`. A new secret is always given

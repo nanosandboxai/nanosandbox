@@ -132,56 +132,14 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-/// The project of `sandbox`: its pane's, else its saved request's. One from before is of
-/// the project of its folder.
-fn project_of(app: &AppHandle, sandbox: &str) -> Option<PathBuf> {
-    let (id, folder) = match app.state::<Workspace>().pane_of(sandbox) {
-        Some(p) if p.project_id.is_some() || p.project.is_some() => {
-            (p.project_id, p.project.map(PathBuf::from))
-        }
-        _ => {
-            let saved = app.state::<env_vars::SandboxEnvStore>().load(sandbox);
-            let req = saved.ok()?.request?;
-            (req.project_id(), req.project)
-        }
-    };
-    match id {
-        Some(id) => (!id.is_empty()).then(|| PathBuf::from(id)),
-        None => folder,
-    }
-}
-
-/// Keep `picks` as one part of the setup of `sandbox`'s project
-/// ([`crate::project_setup::update`]): the next sandbox of the project
-/// starts with them. A failure is only logged (the sandbox has them).
-pub(crate) fn remember_setup(
-    app: &AppHandle,
-    sandbox: &str,
-    part: crate::project_setup::Part,
-    picks: &crate::entry_store::EntryPicks,
-) {
-    let Some(project) = project_of(app, sandbox) else {
-        return;
-    };
-    let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
-    if let Err(e) = crate::project_setup::update(&desktop, &project, sandbox, part, picks, now_ms())
-    {
-        eprintln!("nanosb-desktop: warning: {}", e.message);
-    }
-}
-
-/// What a launch in `project` starts with, if anything is known: what its last sandbox used, and
-/// what is given to the project. The New sandbox sheet starts its pickers with it.
+/// The folders or repositories that the last sandbox of `project` worked with, if it is known.
 #[tauri::command]
 pub async fn project_setup_get(
-    app: AppHandle,
     project: String,
 ) -> Result<Option<crate::project_setup::ProjectSetup>, ApiError> {
     blocking(move || {
         let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
-        let last = crate::project_setup::get(&desktop, Path::new(&project));
-        let settings = app.state::<SettingsStore>().get();
-        Ok(crate::project_gets::start(&settings, &project, last))
+        Ok(crate::project_setup::get(&desktop, Path::new(&project)))
     })
     .await
 }
@@ -1064,7 +1022,7 @@ mod tests {
         ws.forget_request(id);
         let err = ws.retry_request(id).unwrap_err();
         assert!(
-            err.message.contains("create it again from New sandbox"),
+            err.message.contains("create it again from Launch agent"),
             "{}",
             err.message
         );

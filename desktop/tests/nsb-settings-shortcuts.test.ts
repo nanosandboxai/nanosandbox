@@ -81,7 +81,7 @@ describe("keyboard shortcuts section", () => {
       "Hide the focused pane",
       "Kill the focused pane's sandbox",
       "Command palette",
-      "New sandbox",
+      "Launch agent",
       "Open a project folder",
       "Quit",
       "Minimise the window",
@@ -106,7 +106,7 @@ describe("keyboard shortcuts section", () => {
       "Meta+Period"
     ]);
     expect(field(el, "Select tab 1–9")?.digits).toBe(true);
-    expect(field(el, "New sandbox")?.mac).toBe(true);
+    expect(field(el, "Launch agent")?.mac).toBe(true);
     expect(row(el, "Next tab")?.help).toBe("Also ⌃Tab");
     // Locked: a disabled field and a lock that says why.
     const minimise = row(el, "Minimise the window");
@@ -152,19 +152,19 @@ describe("keyboard shortcuts section", () => {
     const b = backend();
     const el = await mount();
     const n = { metaKey: true, ctrlKey: false, altKey: false, key: "n", code: "KeyN" };
-    change(field(el, "New sandbox"), "Meta+Shift+KeyN");
+    change(field(el, "Launch agent"), "Meta+Shift+KeyN");
     await settle(el);
     expect(b.patches).toEqual([{ shortcuts: { "new-sandbox": "Meta+Shift+KeyN" } }]);
     // The shell reads the effective map from settings(): at once, no restart.
     expect(appKey({ ...n, shiftKey: true }, true, settings().shortcuts)).toEqual({ kind: "newAgent" });
     expect(appKey({ ...n, shiftKey: false }, true, settings().shortcuts)).toBeNull();
-    const reset = row(el, "New sandbox")?.querySelector<HTMLButtonElement>("button.ib");
-    expect(reset?.getAttribute("aria-label")).toBe("Reset New sandbox");
+    const reset = row(el, "Launch agent")?.querySelector<HTMLButtonElement>("button.ib");
+    expect(reset?.getAttribute("aria-label")).toBe("Reset Launch agent");
     expect(reset?.title).toBe("Reset to ⌘N");
     reset?.click();
     await settle(el);
     expect(b.patches[1]).toEqual({ shortcuts: {} });
-    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyN");
+    expect(field(el, "Launch agent")?.value).toBe("Meta+KeyN");
     // Backspace in the field: unbound (null), not reset.
     change(field(el, "Hide the focused pane"), "");
     await settle(el);
@@ -176,21 +176,21 @@ describe("keyboard shortcuts section", () => {
     setPlatform("mac");
     const b = backend();
     const el = await mount();
-    change(field(el, "New sandbox"), "Meta+KeyK");
+    change(field(el, "Launch agent"), "Meta+KeyK");
     await settle(el);
     expect(b.patches).toEqual([]);
-    expect(text(row(el, "New sandbox")?.querySelector('[role="alert"]'))).toBe("Already used by Command palette.");
-    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyK");
+    expect(text(row(el, "Launch agent")?.querySelector('[role="alert"]'))).toBe("Already used by Command palette.");
+    expect(field(el, "Launch agent")?.value).toBe("Meta+KeyK");
     // Cancel: nothing changes.
-    const buttons = () => [...(row(el, "New sandbox")?.querySelectorAll<HTMLElement>("nsb-button") ?? [])];
+    const buttons = () => [...(row(el, "Launch agent")?.querySelectorAll<HTMLElement>("nsb-button") ?? [])];
     buttons()
       .find((x) => text(x) === "Cancel")
       ?.click();
     await settle(el);
-    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyN");
-    expect(row(el, "New sandbox")?.querySelector('[role="alert"]')).toBeNull();
+    expect(field(el, "Launch agent")?.value).toBe("Meta+KeyN");
+    expect(row(el, "Launch agent")?.querySelector('[role="alert"]')).toBeNull();
     // Use here: the palette loses ⌘K (never two actions on one combo).
-    change(field(el, "New sandbox"), "Meta+KeyK");
+    change(field(el, "Launch agent"), "Meta+KeyK");
     await settle(el);
     buttons()
       .find((x) => text(x) === "Use here")
@@ -219,21 +219,21 @@ describe("keyboard shortcuts section", () => {
     await settle(el);
     expect(b.patches).toEqual([{ shortcuts: { palette: "Meta+KeyN", "new-sandbox": null } }]);
     // Reset New sandbox: ⌘N is the palette's now, so it asks first.
-    row(el, "New sandbox")?.querySelector<HTMLButtonElement>("button.ib")?.click();
+    row(el, "Launch agent")?.querySelector<HTMLButtonElement>("button.ib")?.click();
     await settle(el);
     expect(b.patches).toHaveLength(1);
-    expect(text(row(el, "New sandbox")?.querySelector('[role="alert"]'))).toBe("Already used by Command palette.");
-    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyN");
-    buttons("New sandbox").find((x) => text(x) === "Cancel")?.click();
+    expect(text(row(el, "Launch agent")?.querySelector('[role="alert"]'))).toBe("Already used by Command palette.");
+    expect(field(el, "Launch agent")?.value).toBe("Meta+KeyN");
+    buttons("Launch agent").find((x) => text(x) === "Cancel")?.click();
     await settle(el);
-    expect(field(el, "New sandbox")?.value).toBe("");
+    expect(field(el, "Launch agent")?.value).toBe("");
     // Use here: New sandbox gets ⌘N back, the palette loses it.
-    row(el, "New sandbox")?.querySelector<HTMLButtonElement>("button.ib")?.click();
+    row(el, "Launch agent")?.querySelector<HTMLButtonElement>("button.ib")?.click();
     await settle(el);
-    buttons("New sandbox").find((x) => text(x) === "Use here")?.click();
+    buttons("Launch agent").find((x) => text(x) === "Use here")?.click();
     await settle(el);
     expect(b.patches[1]).toEqual({ shortcuts: { palette: null } });
-    expect([field(el, "New sandbox")?.value, field(el, "Command palette")?.value]).toEqual(["Meta+KeyN", ""]);
+    expect([field(el, "Launch agent")?.value, field(el, "Command palette")?.value]).toEqual(["Meta+KeyN", ""]);
     // Reset all can never collide: the defaults are distinct.
     expect(new Set(ACTIONS.flatMap((a) => bindings(a.id, true))).size).toBe(ACTIONS.flatMap((a) => bindings(a.id, true)).length);
   });
@@ -253,7 +253,7 @@ describe("keyboard shortcuts section", () => {
       }
     });
     const el = await mount();
-    change(field(el, "New sandbox"), "Meta+Shift+KeyN");
+    change(field(el, "Launch agent"), "Meta+Shift+KeyN");
     await settle(el);
     expect(el.saving).toBe(true);
     expect(field(el, "Hide the focused pane")?.disabled).toBe(true);
@@ -286,7 +286,7 @@ describe("keyboard shortcuts section", () => {
     setPlatform("mac");
     backend();
     const el = await mount();
-    const check = field(el, "New sandbox")?.check;
+    const check = field(el, "Launch agent")?.check;
     expect(check?.("Ctrl+KeyC")).toBe("The terminal needs that key");
     expect(check?.("Meta+KeyQ")).toBe("Quits the app on every platform");
     expect(check?.("Meta+KeyM")).toBe("Owned by the macOS menu (Window → Minimize)");
@@ -333,7 +333,7 @@ describe("keyboard shortcuts section", () => {
     dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
     await vi.waitFor(() => expect(b.patches).toEqual([{ shortcuts: { teleport: "Meta+KeyT" } }]));
     await settle(el);
-    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyN");
+    expect(field(el, "Launch agent")?.value).toBe("Meta+KeyN");
   });
 
   it("hints_follow_the_users_binding", async () => {
@@ -352,14 +352,14 @@ describe("keyboard shortcuts section", () => {
     document.body.append(btn);
     await btn.updateComplete;
     const title = () => btn.shadowRoot?.querySelector("button.main")?.getAttribute("title");
-    expect(title()).toBe("New sandbox (⌘N)");
+    expect(title()).toBe("Launch agent (⌘N)");
     await patchSettings({ shortcuts: { "new-sandbox": "Meta+Shift+KeyJ" } });
     await btn.updateComplete;
-    expect(title()).toBe("New sandbox (⇧⌘J)");
+    expect(title()).toBe("Launch agent (⇧⌘J)");
     // Unbound: the hint goes.
     await patchSettings({ shortcuts: { "new-sandbox": null } });
     await btn.updateComplete;
-    expect(title()).toBe("New sandbox");
+    expect(title()).toBe("Launch agent");
     // Disconnected: it stops listening.
     btn.remove();
     const update = vi.spyOn(btn, "requestUpdate");

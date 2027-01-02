@@ -14,8 +14,8 @@ describe("the library of a place", () => {
   });
 
   it("says who gets an entry, and counts projects it does not know", () => {
-    expect(givenText(entry(), place)).toBe("Chosen at launch");
-    expect(givenText(entry({ all: true }), place)).toBe("All sandboxes");
+    expect(givenText(entry(), place)).toBe("Only when picked");
+    expect(givenText(entry({ all: true }), place)).toBe("All projects");
     expect(givenText(entry({ projects: ["p", "x", "y"] }), place)).toBe("Payments and 2 projects");
     expect(givenText(entry({ projects: ["x"] }), place)).toBe("1 project");
   });

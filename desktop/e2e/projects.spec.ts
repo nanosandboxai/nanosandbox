@@ -49,7 +49,7 @@ test("the_menu_and_the_drawer_launch_in_a_project_and_open_it", async ({ page })
   const menu = await wideMenu(page);
   const line = menu.locator(".pj").filter({ hasText: "Web shop" });
   await line.hover();
-  await line.getByRole("button", { name: "New sandbox in Web shop" }).click();
+  await line.getByRole("button", { name: "Launch agent in Web shop" }).click();
   const project = page.getByRole("dialog", { name: "Launch an agent" }).locator("nsb-select#project");
   await expect(project).toContainText("Web shop");
   await page.keyboard.press("Escape");
@@ -57,7 +57,7 @@ test("the_menu_and_the_drawer_launch_in_a_project_and_open_it", async ({ page })
   await expect(page.locator("nsb-ws-bar .proj")).toContainText("Web shop");
   await menu.getByRole("button", { name: "Projects", exact: true }).click();
   await row(page, "docs-site").click();
-  await page.getByRole("button", { name: "Launch agent" }).click();
+  await page.getByRole("button", { name: "Launch agent", exact: true }).click();
   await expect(project).toContainText("docs-site");
 });
 
@@ -136,9 +136,15 @@ test("a_project_says_what_its_new_sandboxes_get", async ({ page }) => {
   const form = page.locator("nsb-project-dialog").first();
   await form.getByRole("textbox", { name: "Name" }).fill("Site");
   const skills = form.getByRole("region", { name: "Skills" });
-  // What all sandboxes get can't be left out here.
-  await expect(skills.getByRole("listitem")).toHaveText(["release-notes"]);
-  await expect(skills.getByRole("button", { name: "Leave out release-notes" })).toHaveCount(0);
+  // Nothing is chosen for a new project, and a new entry can be made of each kind.
+  await expect(form.locator("nsb-gets").getByRole("listitem")).toHaveCount(0);
+  for (const name of ["New skill for Skills", "New server for MCP servers", "New entry for Secrets & variables", "Upload to library"]) await expect(form.getByRole("button", { name, exact: true })).toBeVisible();
+  await skills.getByRole("button", { name: "New skill for Skills" }).click();
+  await expect(page.getByRole("dialog", { name: "New skill" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "New skill" })).toHaveCount(0);
+  await expect(form.getByRole("textbox", { name: "Name" }).first()).toHaveValue("Site");
+  // What all projects have is offered anyway.
   await skills.getByRole("button", { name: "Choose Skills" }).click();
   const choose = form.locator("nsb-sheet");
   await expect(page.getByRole("dialog", { name: "Skills for this project" })).toBeVisible();

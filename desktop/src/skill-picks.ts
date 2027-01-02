@@ -12,7 +12,7 @@ import type { SkillEntry } from "./ipc/bindings/SkillEntry";
 export const NO_SKILL_PICKS: EntryPicks = { picked: [], excluded: [] };
 
 /** The restart dialog's body (Apply on a running sandbox). */
-export const RESTART_BODY = "The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.";
+export const RESTART_BODY = "The agent restarts and continues your last session. Text typed in the terminal and not sent is lost.";
 
 /** Apply on a stopped sandbox: the notification. */
 export const SAVED_FOR_NEXT_START = "Skills saved — loads on next start";

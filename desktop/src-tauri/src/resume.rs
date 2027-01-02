@@ -420,10 +420,10 @@ impl Refusal {
     }
 }
 
-pub const INVALID_ID: &str = "That conversation id is not valid.";
-pub const CANT_RESUME: &str = "This pane can't open a saved conversation.";
-pub const NOT_SAVED: &str = "That conversation is no longer saved in this sandbox.";
-pub const UNREADABLE: &str = "Couldn't read the agent's saved conversations. Try again.";
+pub const INVALID_ID: &str = "That session id is not valid.";
+pub const CANT_RESUME: &str = "This pane can't open a saved session.";
+pub const NOT_SAVED: &str = "That session is no longer saved in this sandbox.";
+pub const UNREADABLE: &str = "Couldn't read the agent's saved sessions. Try again.";
 
 /// Whether a pane of `agent` running `cmd` can continue a conversation at
 /// all (the agent has a continue flag and `cmd` is its own pane command;

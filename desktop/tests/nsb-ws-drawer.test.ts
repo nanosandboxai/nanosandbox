@@ -281,9 +281,9 @@ describe("nsb-ws-drawer", () => {
     expect(open()).toEqual([]);
     // The MCP servers sheet is gone: MCP servers is the panel's own section.
     expect(r.querySelector("nsb-sheet.mcp-sheet")).toBeNull();
-    [...r.querySelectorAll<HTMLElement>(".bar nsb-button")].find((b) => text(b) === "Env")?.click();
+    [...r.querySelectorAll<HTMLElement>(".bar nsb-button")].find((b) => text(b) === "Variables")?.click();
     await el.updateComplete;
-    expect(open()).toEqual(["Environment"]);
+    expect(open()).toEqual(["Secrets & variables"]);
     const env = r.querySelector<NsbPanelEnv>("nsb-panel-env");
     expect([env?.sandbox, env?.env?.entries.length, env?.store]).toEqual(["claude-3cf31efa", 5, "encrypted secret store"]);
     el.sheet = null;
@@ -402,19 +402,19 @@ describe("nsb-ws-drawer", () => {
     // No Shell: the terminal is beside the panel.
     expect(labels()).toEqual([
       ["Diff", "", false],
-      ["Env", "", false]
+      ["Variables", "", false]
     ]);
     expect(r.querySelectorAll(".bar nsb-tooltip")).toHaveLength(0);
     el.width = NARROW_PANEL - 1;
     await el.updateComplete;
     expect(labels()).toEqual([
       ["", "Diff", true],
-      ["", "Env", true]
+      ["", "Variables", true]
     ]);
     const tips = [...r.querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].map((t) => t.text);
     expect(tips).toEqual([
       "Show the diff of this sandbox's work",
-      "Environment variables of claude-3cf31efa"
+      "Secrets and variables of claude-3cf31efa"
     ]);
     // Every bar button carries an SVG icon.
     expect([...r.querySelectorAll(".bar nsb-button")].every((b) => b.querySelector('svg[slot="icon"]') !== null)).toBe(true);

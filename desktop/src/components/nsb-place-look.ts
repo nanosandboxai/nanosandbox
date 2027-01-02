@@ -255,7 +255,7 @@ export class NsbPlaceLook extends LitElement {
         ? html`<nav class="crumbs" aria-label="Path">
             ${crumbs(this.path).map(([label, to], i) => html`<button @click=${() => this.go(to.slice(1))}>${i === 0 ? "Home" : `/ ${label}`}</button>`)}
           </nav>`
-        : html`<span>The last lines of its main program</span>`;
+        : nothing;
     return html`<div class="bar">
       ${where}
       <span class="r">

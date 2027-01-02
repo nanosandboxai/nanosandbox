@@ -457,7 +457,7 @@ describe("nsb-sandboxes", () => {
     expect(drawer?.usage.map((u) => u.cpu)).toEqual([12.4]);
     // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs are
     // hidden (each needs its capability); Env, Skills and MCP stay.
-    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview", "Env", "Skills", "MCP"]);
+    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview", "Vars", "Skills", "MCP"]);
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
     drawer?.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();
