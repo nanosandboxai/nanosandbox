@@ -1,5 +1,4 @@
 use super::*;
-use crate::extra_volumes::ExtraVolume;
 
 #[test]
 fn texts_are_cleaned_and_cut() {
@@ -62,6 +61,7 @@ mod running {
     use crate::addon_terminal::{
         AddOnTerminalEvent, AddOnTerminalOf, AddOnTerminalSize, Terminals,
     };
+    use crate::extra_volumes::ExtraVolume;
 
     #[derive(Default)]
     struct Seen(Mutex<Vec<String>>);

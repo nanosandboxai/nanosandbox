@@ -43,7 +43,9 @@ fn manifest(release: u64, program: &[u8]) -> serde_json::Value {
     })
 }
 
-/// A signed add-on whose program is `program`.
+/// A signed add-on whose program is `program`. Only the tests that run one use
+/// it, and those need a shell.
+#[cfg(unix)]
 pub(crate) fn put_program(dir: &Path, program: &[u8]) {
     put(dir, &manifest(14, program).to_string(), 0);
     std::fs::write(dir.join("bin/acme-lab"), program).unwrap();
