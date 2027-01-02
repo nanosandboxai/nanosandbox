@@ -66,7 +66,7 @@ import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
-import { PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, shelf, type ViewKey } from "./nsb-rail";
+import { LIBRARY_ITEMS, PROJECTS_ITEM, RAIL_ITEMS, SETTINGS_ITEM, TOP, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-titlebar";
@@ -103,8 +103,8 @@ const NO_PLACES: AddOnPlace[] = [];
  * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
  * Workspace's tabs (Settings → Keyboard shortcuts), they do not switch views.
  */
-export function goToViews(places?: readonly AddOnPlace[]): GoToView[] {
-  return [...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...shelf(places), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }));
+export function goToViews(): GoToView[] {
+  return [...RAIL_ITEMS.slice(0, TOP), PROJECTS_ITEM, ...LIBRARY_ITEMS, SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }));
 }
 
 /** How many recent projects the empty Workspace lists (sketch screen 6). */
@@ -125,8 +125,8 @@ export function recentList(entries: readonly RecentProjectEntry[], now: number, 
   });
 }
 
-function isView(key: string, places: readonly AddOnPlace[]): key is ViewKey {
-  return goToViews(places).some((v) => v.key === key);
+function isView(key: string): key is ViewKey {
+  return goToViews().some((v) => v.key === key);
 }
 
 /** App window: the 34 px strip (own window controls), and under it the floating menu beside the view. */
@@ -737,7 +737,7 @@ export class NsbShell extends LitElement {
         await this.workspace()?.run(a.line);
         return;
       case "view":
-        if (isView(a.view, this.places)) this.view = a.view;
+        if (isView(a.view)) this.view = a.view;
         return;
       case "app":
         if (a.action === "newSandbox") {
@@ -845,7 +845,7 @@ export class NsbShell extends LitElement {
         <nsb-palette
           .query=${this.palette}
           .sandboxes=${this.sandboxes}
-          .views=${goToViews(this.places)}
+          .views=${goToViews()}
           .actions=${appActions(isMac())}
           @nsb-close=${() => (this.palette = null)}
           @nsb-palette-action=${(e: CustomEvent<PaletteAction>) => void this.onPaletteAction(e.detail)}

@@ -40,8 +40,8 @@ export function repositoryTotals(r: AddOnRepository): { add: string | null; del:
  * as `nsb-branch-changes` is for this computer's: each repository with its
  * branch and its changed files. The panel (`nsb-place-panel`) reads them. A
  * click on a file asks for its diff beside the panel, a second one closes it
- * (`nsb-change`, PlaceChange or null). Fires `nsb-refresh` and `nsb-back`
- * (also Esc, once no diff is open).
+ * (`nsb-change`, PlaceChange or null). Fires `nsb-back` (also Esc,
+ * once no diff is open).
  */
 export class NsbPlaceChanges extends LitElement {
   static properties = {
@@ -161,7 +161,6 @@ export class NsbPlaceChanges extends LitElement {
     return html`<div class="head">
         <nsb-icon-button label="Back to the sandbox panel" tip="Back" @click=${() => this.fire("nsb-back")}>${barIcon("back")}</nsb-icon-button>
         <h3>Changes</h3>
-        <nsb-icon-button label="Refresh changes" tip="Refresh" ?disabled=${!this.can} @click=${() => this.fire("nsb-refresh")}>${barIcon("refresh")}</nsb-icon-button>
       </div>
       <div class="body">
         ${this.note ?? nothing}

@@ -1731,8 +1731,6 @@ class StubBackend {
         // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
         // its stop's steps (with Saving project work for a clone), then goes away.
         return this.killPane(id, args.keepClone === true);
-      case "sandboxes_prune_stopped":
-        return { removed: [], failed: [] };
       case "command_run": {
         // `/add --name <a pane's sandbox>`: refused as the core refuses it.
         const taken = /^\/add\b.*\s--name\s+(\S+)/.exec(String(args.input))?.[1];

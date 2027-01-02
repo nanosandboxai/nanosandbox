@@ -103,7 +103,7 @@ next launch. What it writes to its error output is not kept.
       "menu": [{ "item": "sign-out", "label": "Sign out of Acme Lab", "icon": "plug" }, { "heading": "Signed in on two computers" }],
       "box": { "label": "Hours left", "value": "12", "short": "12", "tone": "info", "note": null, "item": null },
       "dialog": { "title": "Finish in your browser", "text": "…", "buttons": [{ "item": "again", "label": "Open the page again" }], "close": "cancel" },
-      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null, "library": ["skills", "mcp"], "identities": true, "images": true }]
+      "places": [{ "id": "lab", "name": "Acme Lab", "icon": "plug", "off": null, "library": ["skills", "mcp"], "images": true }]
     }
 
 Every part can be `null` or missing. Texts are shown as plain text, without
@@ -262,9 +262,6 @@ to add there.
 | `library_delete` | `place`, `kind`, `entry`, `revision` | `{}`, also when it is already gone |
 | `library_sign_in` | `place`, `kind`, `entry` | `{}`, after an `open` with the page |
 | `library_sign_out` | `place`, `kind`, `entry` | `{}`, also when it is already signed out |
-| `identities` | `place` | `identities`: `id`, `name`, `about` (what it can do there), `on`, `used_ms` |
-| `identity_off` | `place`, `identity` | `{}`: its access has ended |
-| `identity_page` | `place` | `{}`, after an `open` with the page where they are made and changed |
 | `form` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `again` | `fields`, `notes`, `problem`, `repositories`, `most`, `cost`, `copies`, `variables`, `gets`, `volumes`, `extras_problem`, `links` |
 | `create` | `place`, `project`, `agent`, `repositories`, `home_volume`, `values`, `picks`, `extras`, `variables`, `request` | `{ "id" }` of the new sandbox, which the app then opens; without it the app shows the list |
 | `start`, `stop`, `remove`, `pause`, `resume`, `restart`, `retry`, `extend` | `place`, `sandbox` | `{}` |
@@ -294,9 +291,6 @@ home, which is `.`:
 
 `more` says that there is more than was sent. The app shows all of it as plain
 text, at most 5000 entries or files.
-
-`identities` in a place's part of the `view` says that programs can sign in there with identities, and that the
-app may list them. The app shows a page for them only then. It turns one off after a question.
 
 ### In the Workspace
 

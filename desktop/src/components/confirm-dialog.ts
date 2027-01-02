@@ -9,6 +9,8 @@ import { endsNote } from "./nsb-ends-note";
 export interface Confirm {
   title: string;
   body: string;
+  /** What becomes of each kind of thing, where they lose different things. Drawn before `body`, one paragraph each. */
+  parts?: readonly { title: string; text: string }[];
   /** The files that end with the runs this ends, and how to copy them first (`endsWith` in `sandboxes.ts`). */
   ends?: readonly string[];
   /** The confirm button's label (e.g. "Kill"). */
@@ -108,7 +110,7 @@ export function renderConfirmDialog(
     @closed=${(e: Event) => e.target === e.currentTarget && left()}
     @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm", e.detail.value)}
   >
-    ${last?.body ?? ""} ${endsNote(last?.ends)}
+    ${last?.parts?.map((p) => html`<p class="part" style="margin: 0 0 10px"><b>${p.title}</b><br />${p.text}</p>`) ?? nothing}${last?.body ?? ""} ${endsNote(last?.ends)}
     ${busy || run.error
       ? html`<div slot="body">
           ${busy ? html`<div class="confirm-status" role="status">${run.busy}</div>` : nothing}

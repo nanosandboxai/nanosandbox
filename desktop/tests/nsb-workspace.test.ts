@@ -571,8 +571,7 @@ describe("nsb-workspace", () => {
     expect(drawer.width).toBe(340);
     expect(drawer.metrics).toMatchObject({ name: "sb-1", cpu_pct: 38 });
     expect(drawer.shadowRoot?.querySelector(".summary .name")?.textContent).toBe("claude");
-    const refresh = drawer.shadowRoot?.querySelector<HTMLElement & { label: string }>('section.files nsb-icon-button[slot="actions"]');
-    expect([refresh?.label, refresh?.querySelector("svg.i") !== null]).toEqual(["Refresh changes", true]);
+    expect(drawer.shadowRoot?.querySelector('section.files nsb-icon-button[slot="actions"]')).toBeNull();
     const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
     expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
       ["Diff", false],

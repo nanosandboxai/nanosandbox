@@ -54,7 +54,7 @@ import type { NsbArtifactDialog } from "./nsb-artifact-dialog";
 import "./nsb-sandbox-artifacts";
 import "./nsb-sandbox-skills";
 import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
-import "./nsb-branch-changes";
+import { FILES_EVERY_MS } from "./nsb-branch-changes";
 import "./nsb-pr-dialog";
 import { onSaveProgress, paneSaveCancel, paneSavedReveal, paneSaveFiles, panePushBranch, paneRepos } from "../ipc/branch";
 import type { SaveProgress } from "../ipc/bindings/SaveProgress";
@@ -68,7 +68,7 @@ import { changesBar, changesRestartTitle, savedTitle, type Applied, type Section
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { shareControl } from "./share-control";
-import { NARROW_PANEL, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, type PanelAction } from "./panel-parts";
+import { NARROW_PANEL, failedNote, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, type PanelAction } from "./panel-parts";
 
 export { NARROW_PANEL } from "./panel-parts";
 
@@ -276,8 +276,9 @@ export class NsbWsDrawer extends LitElement {
   /** The user's home folder, to write paths with `~`. */
   private home: string | null = null;
   private unlistenSave: UnlistenFn | null = null;
-  /** A sandbox with no project is asked again every 5 s while shown. */
-  private guestTimer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  /** How often the files are read again now. */
+  private every: number | null = null;
 
   private loadedFor: number | null = null;
   /** The status of the pane when its env was last read (a change reads it again). */
@@ -306,12 +307,13 @@ export class NsbWsDrawer extends LitElement {
 
   protected updated(): void {
     // The files of a sandbox with no project come from the running guest: asked again while shown.
-    const guest = this.active && this.screen === "panel" && (this.groups ?? []).some((g) => g.kind === "Guest") && this.row?.state === "running";
-    if (guest && !this.guestTimer) this.guestTimer = setInterval(() => void this.follow(), GUEST_EVERY_MS);
-    if (!guest && this.guestTimer) {
-      clearInterval(this.guestTimer);
-      this.guestTimer = null;
-    }
+    // Of a clone the app reports each change, so a look now and then is only for a host that reports none.
+    const shown = this.active && this.screen === "panel" && this.row?.state === "running";
+    const every = !shown ? null : (this.groups ?? []).some((g) => g.kind === "Guest") ? GUEST_EVERY_MS : FILES_EVERY_MS;
+    if (every === this.every) return;
+    this.every = every;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = every === null ? null : setInterval(() => document.visibilityState !== "hidden" && void this.follow(), every);
   }
 
   disconnectedCallback(): void {
@@ -320,8 +322,8 @@ export class NsbWsDrawer extends LitElement {
     this.unlistenFiles = null;
     this.unlistenSave?.();
     this.unlistenSave = null;
-    if (this.guestTimer) clearInterval(this.guestTimer);
-    this.guestTimer = null;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = this.every = null;
   }
 
   /** Live Changed files: the app reports a changed clone (`files_watch.rs`). */
@@ -1022,8 +1024,7 @@ export class NsbWsDrawer extends LitElement {
     if (this.filesError) {
       return html`<section class="files chgs" aria-label="Changes">
         <nsb-disclosure quiet heading="Changes" .count=${0} persist="panel.changes">${kitIcon("pr", "icon")}
-          <nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>
-          <p class="note">${this.filesError}</p>
+          ${failedNote(this.filesError, () => void this.loadFiles(true))}
         </nsb-disclosure>
       </section>`;
     }
@@ -1032,14 +1033,13 @@ export class NsbWsDrawer extends LitElement {
       const { outputs, changes } = panelSections(groups);
       const guests = groups.filter((g) => g.kind === "Guest");
       const lone = groups.length === 1 && groups[0].kind === "Files" ? groups[0] : null;
-      const refresh = (what: string) => html`<nsb-icon-button slot="actions" label="Refresh ${what}" tip="Refresh" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>`;
       const none = outputs.length === 0 && changes.length === 0;
       const cut = outputsNote(groups, outputs.length);
       return html`
         ${outputs.length > 0 || guests.length > 0 || lone
           ? html`<section class="files outs" aria-label="Outputs">
               <nsb-disclosure quiet heading="Outputs" .count=${outputs.length} persist="panel.outputs">${kitIcon("file", "icon")}
-                ${refresh("outputs")} ${guests.map((g) => this.renderGuest(g))}
+                ${guests.map((g) => this.renderGuest(g))}
                 ${outputs.length > 0 ? this.renderOutputs(outputs) : lone ? html`<p class="note">${FOLDER_NO_CHANGES}</p>` : nothing}
                 ${cut ? html`<p class="note why">${cut}</p>` : nothing}
                 ${lone?.pr_off ? html`<p class="note">${lone.pr_off}</p>` : nothing}
@@ -1049,7 +1049,7 @@ export class NsbWsDrawer extends LitElement {
         ${changes.length > 0
           ? html`<section class="files chgs" aria-label="Changes">
               <nsb-disclosure quiet heading="Changes" .count=${changes.length} persist="panel.changes">${kitIcon("pr", "icon")}
-                ${refresh("changes")} ${changes.map((g) => this.renderChange(g))}
+                ${changes.map((g) => this.renderChange(g))}
               </nsb-disclosure>
             </section>`
           : nothing}
@@ -1058,7 +1058,7 @@ export class NsbWsDrawer extends LitElement {
     }
     if (this.files.length === 0) return html`<section class="files"><p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p></section>`;
     // Before the start of a clone is known: the files, not shown one by one yet.
-    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure quiet heading="Changes" .count=${this.files.length} persist="panel.changes">${kitIcon("pr", "icon")}<nsb-icon-button slot="actions" label="Refresh changes" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button><div class="list">
+    return html`<section class="files chgs" aria-label="Changes"><nsb-disclosure quiet heading="Changes" .count=${this.files.length} persist="panel.changes">${kitIcon("pr", "icon")}<div class="list">
       ${this.files.map((f) => {
         const { add, del } = counts(f);
         return html`<div class="file plain">
@@ -1166,6 +1166,7 @@ export class NsbWsDrawer extends LitElement {
             .paneId=${pane.id}
             .repo=${this.screen.repo}
             .openFile=${this.openFile}
+            .active=${this.active}
             @nsb-back=${() => (this.screen = "panel")}
             @nsb-create-pr=${() => this.screen !== "panel" && (this.prFor = { repo: this.screen.repo, draft: false })}
           ></nsb-branch-changes>`

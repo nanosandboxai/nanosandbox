@@ -6,6 +6,7 @@ import type { AddOnPlace } from "./ipc/bindings/AddOnPlace";
 import type { AddOnSandbox } from "./ipc/bindings/AddOnSandbox";
 import type { AgentSession } from "./ipc/bindings/AgentSession";
 import type { BarIconName } from "./components/icons";
+import { shortList } from "./bulk";
 import { duration } from "./format";
 import type { SandboxFilter } from "./sandboxes";
 
@@ -105,6 +106,25 @@ export function placeState({ box }: PlaceRow): { text: string; dot: "" | "w" | "
   if (box.paused) return { text: "paused", dot: "w" };
   const dot = { starting: "w", running: "", stopping: "w", stopped: "i", error: "e" } as const;
   return { text: box.state, dot: dot[box.state] };
+}
+
+/** Whether it can be deleted now, by what the add-on says. */
+export const placeDeletable = ({ box }: PlaceRow): boolean => box.can.includes("remove");
+
+/** It has stopped or failed, and can be deleted. */
+export const placeEnded = (row: PlaceRow): boolean => down(row) && placeDeletable(row);
+
+/** Its name where others of the same name may stand beside it. */
+export const placeLabel = ({ place, box }: PlaceRow): string => `${box.name} in ${place.name}`;
+
+/** What becomes of `rows` when they are deleted, one part for each place. */
+export function placeLosses(rows: readonly PlaceRow[]): { title: string; text: string }[] {
+  return [...new Set(rows.map((r) => r.place))].map((place) => {
+    const here = rows.filter((r) => r.place === place);
+    const up = here.filter((r) => !down(r)).map((r) => r.box.name);
+    const ends = up.length === 0 ? "" : ` ${shortList(up)} ${up.length === 1 ? "has not stopped: what runs in it is" : "have not stopped: what runs in them is"} ended, and files that are only in ${up.length === 1 ? "it" : "them"} can be lost. Push the work you want to keep first.`;
+    return { title: `In ${place.name}`, text: `${shortList(here.map((r) => r.box.name))} ${here.length === 1 ? "is removed with its" : "are removed with their"} state.${ends}` };
+  });
 }
 
 /** The question before a stop: a place keeps the sandbox, but not always the files in it. */

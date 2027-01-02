@@ -704,12 +704,12 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
     );
 }
 
-// Prune stopped: each candidate goes through the safe remove (no stop for a
+// Delete several: each one goes through the safe remove (no stop for a
 // stopped one), its config-named clone is saved under its `nanosb.branch`
 // label (never a `-moved-` ref the next launch would make), and a failed
 // save keeps that sandbox and goes on with the next.
 #[test]
-fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
+fn each_stopped_sandbox_is_saved_under_its_label_and_a_failed_one_stays() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");
     std::fs::create_dir(&src).unwrap();
@@ -761,7 +761,7 @@ fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
         sessions: &sessions,
     };
     let calls = RefCell::new(Vec::new());
-    let report = crate::commands::sandboxes::prune_with(vec!["busy".into(), "hand".into()], |n| {
+    let remove = |n: &str| {
         let ops = FakeOps::new(SandboxRowState::Stopped);
         let r = stop_and_remove(&ops, n, STOP_WAIT, &mut || {
             save_config_clones(&scan, n, &mut Vec::new())
@@ -769,11 +769,10 @@ fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
         calls
             .borrow_mut()
             .push((n.to_string(), ops.calls.borrow().clone()));
-        r.map(|_| ())
-    });
-    assert_eq!(report.removed, vec!["hand"]);
-    assert_eq!(report.failed.len(), 1);
-    assert_eq!(report.failed[0].name, "busy");
+        r
+    };
+    assert!(remove("busy").is_err());
+    assert!(remove("hand").is_ok());
     assert_eq!(
         *calls.borrow(),
         vec![

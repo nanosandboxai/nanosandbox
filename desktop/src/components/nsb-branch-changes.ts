@@ -15,6 +15,7 @@ import { changesStyles } from "./changes.styles";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { counts, statusName } from "../changed-files";
 import { shortPath } from "../path-parts";
+import { failedNote } from "./panel-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -35,6 +36,9 @@ export function countsLine(s: BranchSummary): string {
   return parts.join(" · ");
 }
 
+/** How often the files are read again while they show, next to what the app reports. */
+export const FILES_EVERY_MS = 30_000;
+
 /** "just now", "5 min ago", "3 hours ago", "2 days ago", "last week", "4 weeks ago". */
 export function ago(ms: number, now: number): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -53,18 +57,20 @@ export function ago(ms: number, now: number): string {
  * The sandbox panel's Changes screen (sketch 3i): everything on a Git repo
  * pane's branch against the commit it started from (`pane_branch_changes`:
  * commits and uncommitted work together, new files counted). Head: back
- * (`nsb-back`, also Esc), Changes, Refresh, Create PR (`nsb-create-pr`).
+ * (`nsb-back`, also Esc), Changes, Create PR (`nsb-create-pr`).
  * Files: a click opens the file in the editor drawer beside the panel (`nsb-open-file`, sketch
  * 3s / 3t), a second closes it; Open in editor and More (Copy path, Show in
  * Finder). `repo`: which repository of the project. Earlier work: the project's branches kept from killed sandboxes
  * (`refs/nanosb/*`); a click lists that branch's files the same way
- * (read-only), with a way back. Follows the clone live (`app://pane-files`).
+ * (read-only), with a way back. Follows the clone live (`app://pane-files`),
+ * and looks again now and then while `active`, for a host that reports no changes.
  */
 export class NsbBranchChanges extends LitElement {
   static properties = {
     paneId: { type: Number },
     repo: {},
     openFile: { attribute: false },
+    active: { type: Boolean },
     data: { state: true },
     error: { state: true },
     viewing: { state: true },
@@ -75,12 +81,15 @@ export class NsbBranchChanges extends LitElement {
   repo = "";
   /** The file the editor drawer shows: its row is marked. */
   openFile: FileTarget | null = null;
+  /** It is on screen. */
+  active = true;
   data: BranchChanges | null = null;
   error: string | null = null;
   /** The earlier branch whose files show, or null for the pane's own. */
   viewing: EarlierWork | null = null;
   earlierFiles: ChangedFile[] | null = null;
   private gen = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
   private unlisten: UnlistenFn | null = null;
   private readonly onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("nsb-dialog[open], nsb-sheet[open]")) this.back();
@@ -97,6 +106,9 @@ export class NsbBranchChanges extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey);
+    this.timer = setInterval(() => {
+      if (this.active && this.viewing === null && document.visibilityState !== "hidden") void this.follow();
+    }, FILES_EVERY_MS);
     void onPaneFiles((id) => {
       if (id === this.paneId && this.viewing === null) void this.follow();
     })
@@ -110,6 +122,8 @@ export class NsbBranchChanges extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey);
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
     this.unlisten?.();
     this.unlisten = null;
   }
@@ -272,7 +286,6 @@ export class NsbBranchChanges extends LitElement {
           >${barIcon("back")}</nsb-icon-button
         >
         <h3>${v ? v.name : "Changes"}</h3>
-        <nsb-icon-button label="Refresh changes" title="Refresh changes" @click=${() => void (v ? this.openEarlier(v) : this.load(false))}>${barIcon("refresh")}</nsb-icon-button>
         ${v
           ? nothing
           : html`<nsb-button size="sm" variant="filled" ?disabled=${!d} @click=${() => this.dispatchEvent(new CustomEvent("nsb-create-pr", { bubbles: true, composed: true }))}
@@ -280,7 +293,7 @@ export class NsbBranchChanges extends LitElement {
             >`}
       </div>
       ${this.error
-        ? html`<div class="body"><p class="note" role="alert">${this.error}</p></div>`
+        ? html`<div class="body">${failedNote(this.error, () => void this.load(false))}</div>`
         : !d
           ? html`<div class="body"><p class="note" role="status">Reading the branch…</p></div>`
           : v

@@ -124,7 +124,7 @@ test("a_places_sandboxes_are_in_the_same_list", async ({ page }) => {
   // Its whole name is shown beside the place.
   expect(await one.locator("b").evaluate((b) => b.scrollWidth <= b.clientWidth)).toBe(true);
   await expect(two).toContainText("Uses another key");
-  await expect(one.getByRole("checkbox")).toHaveCount(0);
+  await expect(one.getByRole("checkbox", { name: "Select claude-1a2b3c4d in Acme Lab" })).toBeEnabled();
   // A click opens no details: those are this computer's.
   await one.click();
   await expect(list.locator("nsb-sandbox-drawer")).toHaveCount(0);
@@ -157,6 +157,23 @@ test("a_places_sandboxes_are_in_the_same_list", async ({ page }) => {
   await confirm.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByRole("alertdialog", { name: "Delete lab-two from Acme Lab?" })).toBeHidden();
   expect(await acts()).toEqual(["lab/a1 stop", "lab/a2 remove", "lab/a2 remove"]);
+
+  // They are selected and deleted together with this computer's.
+  await list.getByRole("searchbox").fill("");
+  await list.getByRole("checkbox", { name: "Select opencode-91aa4e" }).click();
+  await two.getByRole("checkbox").click();
+  await one.focus();
+  await page.keyboard.press("Space");
+  const bar = list.getByRole("group", { name: "Selection" });
+  await expect(bar).toContainText("3 selected");
+  await bar.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Delete 3 sandboxes?" })).toBeVisible();
+  await expect(confirm).toContainText("On this computer");
+  await expect(confirm).toContainText("In Acme Lab");
+  await expect(confirm).toContainText("files that are only in it can be lost");
+  await confirm.getByRole("button", { name: "Stop and delete" }).click();
+  await expect(page.locator("nsb-app-toaster, nsb-toaster").first()).toContainText("3 sandboxes removed");
+  expect((await acts()).slice(3)).toEqual(["lab/a1 remove", "lab/a2 remove"]);
 
   // A place that takes no new ones: what runs there can still be stopped.
   await show(page, withPlace("No new ones today.", box({})));
@@ -429,6 +446,8 @@ test("a_places_sandbox_is_a_pane_of_the_workspace", async ({ page }) => {
   await pane.getByRole("button", { name: "Back" }).click();
   await pane.getByRole("button", { name: "Home" }).click();
   await expect(pane.getByRole("button", { name: "a.log" })).toBeVisible();
+  // Nothing in the pane or the panel is there to refresh it.
+  await expect(page.getByRole("button", { name: /^Refresh/ })).toHaveCount(0);
 
   // Icons only, and what changed is in the panel.
   const views = pane.getByRole("group", { name: "Views" }).getByRole("button");

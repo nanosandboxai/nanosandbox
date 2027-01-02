@@ -13,7 +13,6 @@ import type { AddOnTerminalOf } from "../../src/ipc/bindings/AddOnTerminalOf";
 import type { AddOnView } from "../../src/ipc/bindings/AddOnView";
 import type { AddOnForm } from "../../src/ipc/bindings/AddOnForm";
 import type { AddOnWanted } from "../../src/ipc/bindings/AddOnWanted";
-import type { PlaceIdentity } from "../../src/ipc/bindings/PlaceIdentity";
 import { ADDON_EVENT, ADDON_NOTICE_EVENT, ADDON_PROGRESS_EVENT } from "../../src/ipc/client";
 
 declare global {
@@ -52,8 +51,6 @@ declare global {
     __NSB_ADDON_SAYS__?: (event: AddOnTerminalEvent) => void;
     /** The add-on's refusal of the next one. */
     __NSB_ADDON_REFUSES__?: string | null;
-    /** The identities of the places. */
-    __NSB_IDENTITIES__?: PlaceIdentity[];
   }
 }
 
@@ -135,18 +132,6 @@ export class AddOnStub {
         const message = window.__NSB_ADDON_REFUSES__;
         window.__NSB_ADDON_REFUSES__ = null;
         if (message) throw { code: "Internal", message };
-        return null;
-      }
-      case "place_identities":
-        return window.__NSB_IDENTITIES__ ?? [];
-      case "place_identity_page":
-        (window.__NSB_ADDON_ACTS__ ??= []).push(`${String(args.place)} identities`);
-        return null;
-      case "place_identity_off": {
-        const message = window.__NSB_ADDON_REFUSES__;
-        window.__NSB_ADDON_REFUSES__ = null;
-        if (message) throw { code: "Conflict", message };
-        window.__NSB_IDENTITIES__ = window.__NSB_IDENTITIES__?.map((i) => (i.id === args.id ? { ...i, on: false } : i));
         return null;
       }
       case "addon_forget":

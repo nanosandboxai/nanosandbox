@@ -237,3 +237,7 @@ export const factLine = (name: string, value: unknown) => (value ? html`<dt>${na
 /** The last line of Details. */
 export const idLine = (id: string, copy: () => void) =>
   html`<dt>ID</dt><dd class="id"><span class="mono">${id}</span><nsb-icon-button size="sm" label="Copy ID" @click=${copy}>${barIcon("copy")}</nsb-icon-button></dd>`;
+
+/** Why something could not be read, and the way to read it again at once. */
+export const failedNote = (why: string, again: () => void) =>
+  html`<p class="note" role="alert">${why} <nsb-button size="sm" variant="text" @click=${again}>Try again</nsb-button></p>`;

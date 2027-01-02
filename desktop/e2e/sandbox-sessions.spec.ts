@@ -165,7 +165,7 @@ test("the_section_folds_and_stays_folded", async ({ page }) => {
   await head.click();
   await expect(head).toHaveAttribute("aria-expanded", "false");
   await expect(section.locator(".it").first()).toBeHidden();
-  await expect(section.getByRole("button", { name: "Refresh sessions" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "New session" })).toBeVisible();
   await page.reload();
   await expect(page.locator("nsb-workspace nsb-ws-drawer nsb-sandbox-sessions nsb-disclosure").getByRole("button", { name: /^Sessions/ })).toHaveAttribute("aria-expanded", "false");
 });

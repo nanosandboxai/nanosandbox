@@ -32,7 +32,6 @@ import type { RuntimeStatus } from "./bindings/RuntimeStatus";
 import type { LaunchChecks } from "./bindings/LaunchChecks";
 import type { UpdateInfo } from "./bindings/UpdateInfo";
 import type { MetricsEvent } from "./bindings/MetricsEvent";
-import type { PruneReport } from "./bindings/PruneReport";
 import type { SandboxAction } from "./bindings/SandboxAction";
 import type { LastRun } from "./bindings/LastRun";
 import type { SandboxDetails } from "./bindings/SandboxDetails";
@@ -307,10 +306,6 @@ export function sandboxesDrawerWidthGet(): Promise<number> {
 /** Save the Sandboxes drawer's width (clamped to 420–720 by the core). Resolves to the width kept. */
 export function sandboxesDrawerWidthSet(width: number): Promise<number> {
   return call<number>("sandboxes_drawer_width_set", { width: Math.round(width) });
-}
-
-export function sandboxesPruneStopped(): Promise<PruneReport> {
-  return call<PruneReport>("sandboxes_prune_stopped");
 }
 
 /** Replace the set of sandboxes whose live metrics are wanted. */

@@ -74,7 +74,7 @@ export interface PanelConversationDetail {
  * row). Nothing saved while the pane loads: the skeleton. The
  * list follows the agent ({@link SessionsReader}: `app://pane-sessions`,
  * read only while `active`, the rows, Show all, an open confirm and the
- * focus kept); it is also read again on Refresh, on
+ * focus kept); it is also read again on
  * `CONVERSATION_CHANGED_EVENT`, when `status` changes and when the view
  * shows again. Titles are user text: shown, never logged.
  */
@@ -190,7 +190,7 @@ export class NsbSandboxSessions extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    restoreRowFocus(this.shadowRoot, this.focusBefore, "nsb-icon-button.refresh");
+    restoreRowFocus(this.shadowRoot, this.focusBefore, "nsb-icon-button.new");
     this.focusBefore = null;
     const shownAgain = changed.has("active") && this.active && changed.get("active") === false;
     if (changed.has("paneId") || (changed.has("status") && changed.get("status") !== undefined) || shownAgain) void this.load();
@@ -311,9 +311,6 @@ export class NsbSandboxSessions extends LitElement {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
     return html`<nsb-disclosure quiet heading="Sessions" .count=${count} persist="panel.sessions">${kitIcon("chat", "icon")}
         ${this.list?.supported ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.attach(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-        <nsb-icon-button class="refresh" slot="actions" label="Refresh sessions" @click=${() => this.refresh()}
-          >${barIcon("refresh")}</nsb-icon-button
-        >
         ${this.renderBody()}
       </nsb-disclosure>
       ${renderConfirmDialog(this, this.confirm, (ok) => this.confirmClosed(ok))}`;

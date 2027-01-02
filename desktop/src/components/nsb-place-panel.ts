@@ -21,7 +21,7 @@ import { placeState, type PlaceActDetail, type PlaceChange, type PlaceConversati
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, kitIcon, whereIconStyles, whereMark, type BarIconName } from "./icons";
 import { filesCount, prButtons, repositoryTotals } from "./nsb-place-changes";
-import { NARROW_PANEL, factLine, factStyles, idLine, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, rowStyles, sessionRow, type PanelAction } from "./panel-parts";
+import { NARROW_PANEL, factLine, factStyles, failedNote, idLine, outputRow, panelBarButton, panelHead, panelMeters, repositoryRow, rowStyles, sessionRow, type PanelAction } from "./panel-parts";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import "./nsb-place-changes";
 import "./nsb-place-pr-dialog";
@@ -36,11 +36,13 @@ import "@nanosandbox/ui/skeleton";
 const TICK_MS = 15_000;
 /** How often a section is read again. Each read runs a program in the sandbox. */
 const READ_MS = 60_000;
-const USAGE_MS = 30_000;
+/** The same for what the agent changes as it works. */
+const LIVE_MS = 30_000;
 const SOURCE = "workspace-drawer";
 const WHILE_IT_RUNS = "Shown while the sandbox runs.";
 
 /** What the panel reads. */
+const LIVE: readonly string[] = ["sessions", "outputs", "changes", "usage"];
 const PARTS = ["sessions", "outputs", "artifacts", "gets", "changes", "usage"] as const;
 type Part = (typeof PARTS)[number];
 type Seen<K extends Part> = Extract<AddOnSeen, { is: K }>;
@@ -215,7 +217,7 @@ export class NsbPlacePanel extends LitElement {
     if (!this.active || !this.isConnected || document.visibilityState === "hidden") return;
     for (const part of PARTS) {
       const last = this.reads[part];
-      if (this.can(part) && (!last || Date.now() - last.at >= (part === "usage" ? USAGE_MS : READ_MS))) void this.read(part);
+      if (this.can(part) && (!last || Date.now() - last.at >= (LIVE.includes(part) ? LIVE_MS : READ_MS))) void this.read(part);
     }
   }
 
@@ -368,16 +370,14 @@ export class NsbPlacePanel extends LitElement {
   /** What stands in a section instead of its rows: why there are none, or that they are being read. */
   private missing(part: Part) {
     const read = this.reads[part];
-    if (read?.error) return html`<p class="note" role="alert">${read.error}</p>`;
+    if (read?.error) return this.failed(part, read.error);
     if (read?.seen) return null;
     if (!this.can(part)) return html`<p class="note">${WHILE_IT_RUNS}</p>`;
     return html`<div aria-busy="true" aria-label="Reading"><nsb-skeleton style="width:60%"></nsb-skeleton></div>`;
   }
 
-  private refresh(part: Part, what: string) {
-    return this.can(part)
-      ? html`<nsb-icon-button class="refresh" slot="actions" label="Refresh ${what}" tip="Refresh" @click=${() => void this.read(part)}>${barIcon("refresh")}</nsb-icon-button>`
-      : nothing;
+  private failed(part: Part, error: string) {
+    return failedNote(error, () => void this.read(part));
   }
 
   private renderSessions(row: PlaceRow) {
@@ -410,7 +410,7 @@ export class NsbPlacePanel extends LitElement {
     };
     return html`<nsb-disclosure class="sessions" quiet heading="Sessions" .count=${seen?.supported ? list.length : ""} persist="panel.sessions">${kitIcon("chat", "icon")}
       ${seen?.supported && live ? html`<nsb-icon-button class="new" slot="actions" label="New session" tip="New" @click=${() => this.converse(null)}>${barIcon("plus")}</nsb-icon-button>` : nothing}
-      ${this.refresh("sessions", "sessions")} ${body()}
+      ${body()}
     </nsb-disclosure>`;
   }
 
@@ -458,7 +458,7 @@ export class NsbPlacePanel extends LitElement {
     const more = all.length - shown.length;
     return html`<section class="files outs" aria-label="Outputs">
       <nsb-disclosure quiet heading="Outputs" .count=${all.length} persist="panel.outputs">${kitIcon("file", "icon")}
-        ${this.refresh("outputs", "outputs")} ${error ? html`<p class="note" role="alert">${error}</p>` : nothing}
+        ${error ? this.failed("outputs", error) : nothing}
         <div class="list">${shown.map((o) => outputRow({ ...o, ...outputName(o.path, all), on: false, open: () => this.can("files") && this.openFile(o.path) }, nothing))}</div>
         ${more > 0 ? html`<button class="more" @click=${() => (this.allOutputs = true)}>Show more (${more})</button>` : nothing}
       </nsb-disclosure>
@@ -479,7 +479,7 @@ export class NsbPlacePanel extends LitElement {
     }
     return html`<section class="files chgs" aria-label="Changes">
       <nsb-disclosure quiet heading="Changes" .count=${changed.length} persist="panel.changes">${kitIcon("pr", "icon")}
-        ${this.refresh("changes", "changes")} ${error ? html`<p class="note" role="alert">${error}</p>` : nothing} ${changed.map((r) => this.renderRepository(r))}
+        ${error ? this.failed("changes", error) : nothing} ${changed.map((r) => this.renderRepository(r))}
       </nsb-disclosure>
     </section>`;
   }
@@ -496,7 +496,6 @@ export class NsbPlacePanel extends LitElement {
       .canPr=${this.can("pull_request")}
       .active=${this.active && !this.env && this.confirm === null && this.pr === null}
       @nsb-back=${() => (this.screen = null)}
-      @nsb-refresh=${() => void this.read("changes")}
       @nsb-create-pr=${(e: CustomEvent<string>) => (this.pr = e.detail)}
       @nsb-change=${(e: CustomEvent<PlaceChange | null>) => this.showDiff(e.detail)}
     ></nsb-place-changes>`;

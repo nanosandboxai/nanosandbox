@@ -450,19 +450,15 @@ esac; done"#,
     }
 
     #[test]
-    fn identities_are_listed_and_a_launch_opens_one_page() {
-        use crate::addon_identities as its;
+    fn a_launch_opens_one_page() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = cfg(
             tmp.path(),
             r#"echo '{"is":"ready","format":1}'
-echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","identities":true},{"id":"old","name":"Old"}],"box":{"label":"ready"}}'
+echo '{"is":"view","places":[{"id":"lab","name":"Acme Lab","library":[]}],"box":{"label":"ready"}}'
 echo '{"is":"sandboxes","place":"lab","list":[{"id":"a1","name":"one","state":"running","can":["allow"]}]}'
 while read -r line; do id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 case "$line" in
-*'"identities"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"identities\":[{\"id\":\"i1\",\"name\":\"c\\u202ei\",\"about\":\"read\",\"on\":true,\"used_ms\":-1},{\"id\":\"../x\",\"name\":\"Odd\",\"on\":true}]}}";;
-*'"identity_off"'*) echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
-*'"identity_page"'*) echo '{"is":"open","page":"https://example.test/identities"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
 *'"allow"'*) echo '{"is":"open","page":"https://example.test/allow"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
 *'"form"'*) echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{}}";;
 *'"create"'*) echo '{"is":"open","page":"https://example.test/yes"}'; echo '{"is":"open","page":"https://example.test/unasked"}'; echo "{\"is\":\"answer\",\"id\":$id,\"ok\":{\"id\":\"a2\"}}";;
@@ -473,14 +469,6 @@ esac; done"#,
             s.spawn(|| runner.run_once(&cfg, &addon_of(&cfg), &seen));
             seen.wait("show ready");
             runner.focus(true);
-            assert!(its::list(&runner, "old").is_err());
-            let all = its::list(&runner, "lab").unwrap();
-            assert_eq!((all.len(), all[0].name.as_str()), (1, "ci"));
-            assert_eq!(all[0].used_ms, None);
-            its::turn_off(&runner, "lab", "i1").unwrap();
-            assert_eq!(seen.count("open"), 0, "only what the person asked for");
-            its::open_page(&runner, "lab").unwrap();
-            seen.wait("open https://example.test/identities");
             runner.act("lab", "a1", AddOnAct::Allow).unwrap();
             seen.wait("open https://example.test/allow");
 
@@ -499,7 +487,7 @@ esac; done"#,
             let made = wanted.create(&runner, "r-1", &Default::default(), &|_| {});
             assert_eq!(made, Ok(Some("a2".into())));
             seen.wait("open https://example.test/yes");
-            assert_eq!(seen.count("open"), 3, "a launch opens one, a form none");
+            assert_eq!(seen.count("open"), 2, "a launch opens one, a form none");
             runner.lock().to = None;
         });
     }

@@ -24,10 +24,6 @@ projects_old?: string,
  */
 library?: Array<PlaceKind>, 
 /**
- * Its identities can be seen here.
- */
-identities?: boolean, 
-/**
  * It says whether it can use an image, and takes one for a project.
  */
 images?: boolean, };

@@ -139,10 +139,6 @@ pub struct AddOnPlace {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<PlaceKind>>", optional)]
     pub library: Vec<PlaceKind>,
-    /// Its identities can be seen here.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub identities: bool,
     /// It says whether it can use an image, and takes one for a project.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
@@ -399,7 +395,6 @@ struct RawPlace {
     icon: Option<String>,
     off: Option<String>,
     library: Option<Vec<serde_json::Value>>,
-    identities: Option<bool>,
     images: Option<bool>,
 }
 
@@ -507,7 +502,6 @@ fn view(name: &str, raw: RawView) -> AddOnView {
                     .iter()
                     .filter_map(|kind| PlaceKind::deserialize(kind).ok())
                     .collect(),
-                identities: p.identities.unwrap_or_default(),
                 images: p.images.unwrap_or_default(),
                 id: p.id,
             })
@@ -605,11 +599,6 @@ impl AddOnView {
     pub fn has_library(&self, place: &str, kind: PlaceKind) -> bool {
         let mut places = self.places.iter();
         places.any(|p| p.id == place && p.off.is_none() && p.library.contains(&kind))
-    }
-
-    pub fn has_identities(&self, place: &str) -> bool {
-        let mut places = self.places.iter();
-        places.any(|p| p.id == place && p.off.is_none() && p.identities)
     }
 
     pub fn takes_images(&self, place: &str) -> bool {

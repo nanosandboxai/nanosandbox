@@ -7,7 +7,6 @@ pub mod acting;
 pub mod activity;
 pub mod addon;
 pub mod addon_form;
-pub mod addon_identities;
 pub mod addon_images;
 pub mod addon_library;
 pub mod addon_look;
@@ -251,7 +250,6 @@ pub fn run() {
             commands::sandboxes::sandbox_stop_and_remove,
             commands::sandboxes::sandbox_save_work,
             commands::sandboxes::sandboxes_project_work,
-            commands::sandboxes::sandboxes_prune_stopped,
             commands::sandboxes::metrics_subscribe,
             commands::sandboxes::view_visibility,
             commands::pty::pty_open,
@@ -448,9 +446,6 @@ pub fn run() {
             commands::addon::place_library_sign_in,
             commands::addon::place_library_sign_out,
             commands::addon::place_image_check,
-            commands::addon::place_identities,
-            commands::addon::place_identity_off,
-            commands::addon::place_identity_page,
             commands::project::project_add,
             commands::project::project_save,
             commands::project::project_gets,

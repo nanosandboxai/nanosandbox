@@ -19,8 +19,6 @@ export const ICONS = {
   plug: svg`<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>`,
   lines: svg`<path d="M5 6h14M5 10.500h9M5 15h14M5 19.500h6"/>`,
   sliders: svg`<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>`,
-  /** Identities: a badge with a person. */
-  badge: svg`<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M9.500 3h5v4h-5z"/><circle cx="12" cy="12" r="2"/><path d="M8.500 18a3.500 3.500 0 0 1 7 0"/>`,
   file: svg`<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>`,
   folder: svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`,
   down: svg`<path d="m5 9 7 7 7-7"/>`,

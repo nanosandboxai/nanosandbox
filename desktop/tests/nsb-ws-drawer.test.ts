@@ -201,10 +201,10 @@ describe("nsb-ws-drawer", () => {
     expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
     const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
     expect([mcp.sandbox, mcp.variant, mcp.sharedBar]).toEqual([PANE.sandbox, "panel", true]);
-    // Changes folds (remembered as panel.changes); its Refresh stays on the header line.
+    // Changes folds (remembered as panel.changes); nothing else is on the header line.
     const files = filesSection(el);
     expect([files.heading, files.count, files.persist, files.open]).toEqual(["Changes", 1, "panel.changes", true]);
-    expect(files.querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changes");
+    expect(files.querySelector('nsb-icon-button[slot="actions"]')).toBeNull();
     // Its sandbox.yml server, read-only, under the panel's MCP servers cap.
     await vi.waitFor(() => expect(text(mcp.shadowRoot?.querySelector("nsb-mcp-picker")?.shadowRoot?.querySelector(".it.yml"))).toContain("github"));
   });
@@ -249,7 +249,7 @@ describe("nsb-ws-drawer", () => {
     expect(root(el).querySelector("section.files.chgs")).toBeNull();
     expect(filesSection(el, "outputs").heading).toBe("Outputs");
     expect(filesSection(el, "outputs").count).toBe(2);
-    expect(filesSection(el, "outputs").querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh outputs");
+    expect(filesSection(el, "outputs").querySelector('nsb-icon-button[slot="actions"]')).toBeNull();
     expect(text(r.querySelector(".where"))).toBe("examples ·folder opus-4");
     // Diff (the whole clone diff) stays off: there is no clone.
     const diff = [...r.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")].find((b) => b.textContent?.includes("Diff"));
@@ -391,7 +391,7 @@ describe("nsb-ws-drawer", () => {
     // A pane with no project clone keeps the list's empty state.
     stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "NotFound", message: "no project clone for this pane" }) }));
     el.pane = { ...PANE, id: 2, project: null, branch: null };
-    await vi.waitFor(() => expect(text(r.querySelector(".body .note"))).toBe("No project clone for this pane."));
+    await vi.waitFor(() => expect(text(r.querySelector(".body .note"))).toBe("No project clone for this pane. Try again"));
     expect(text(r.querySelector(".where"))).toBe("claude-3cf31efa opus-4");
   });
 
@@ -630,9 +630,9 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     expect(text(r.querySelector(".files .note"))).toContain("looked at again in 5 min");
     expect(r.querySelectorAll(".brow")).toHaveLength(0);
-    // Refresh asks at once, the app's own reads don't.
+    // Try again asks at once, the app's own reads don't.
     refuse = false;
-    r.querySelector<HTMLElement>('nsb-icon-button[label="Refresh changes"]')?.click();
+    r.querySelector<HTMLElement>(".files .note nsb-button")?.click();
     await vi.waitFor(() => expect(r.querySelectorAll(".brow").length).toBeGreaterThan(0));
     expect(asked).toEqual([false, false, true]);
   });

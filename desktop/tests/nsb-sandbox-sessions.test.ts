@@ -126,7 +126,7 @@ describe("nsb-sandbox-sessions", () => {
     expect(seen).toEqual([{ paneId: 7, sessionId: "s-mid" }]);
   });
 
-  it("reads the list again when the pane's session changes or on Refresh", async () => {
+  it("reads the list again when the pane's session changes, and has no button for it", async () => {
     const state = { list: list() };
     const calls = stub(state);
     const el = await mount();
@@ -136,8 +136,9 @@ describe("nsb-sandbox-sessions", () => {
     await vi.waitFor(() => expect(el.list?.current).toBe("s-mid"));
     // Another pane's change is not ours.
     window.dispatchEvent(new CustomEvent(CONVERSATION_CHANGED_EVENT, { detail: { paneId: 8 } }));
-    q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
-    await vi.waitFor(() => expect(calls.filter((c) => c[0] === "pane_sessions")).toHaveLength(3));
+    await settle(el);
+    expect(calls.filter((c) => c[0] === "pane_sessions")).toHaveLength(2);
+    expect(q(el, 'nsb-icon-button[label^="Refresh"]')).toBeNull();
   });
 
   it("delete_asks_then_removes_and_notifies", async () => {
@@ -318,7 +319,6 @@ describe("nsb-sandbox-sessions", () => {
     document.body.append(el);
     await settle(el);
     for (let i = 0; i < 5; i++) await emit("app://pane-sessions", 7);
-    q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
     await settle(el);
     expect(g.reads).toHaveLength(1);
     g.answers[0](list({ sessions: [], current: null }));
@@ -374,15 +374,14 @@ describe("nsb-sandbox-sessions", () => {
       await flush();
       expect(reads).toBe(4);
       expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the sessions.");
-      // A good one puts the list back; then a Refresh that fails says so at once.
+      // Try again that fails says so at once; a good one puts the list back.
+      q(el, ".problem nsb-button")!.click();
+      await flush();
+      expect([reads, q(el, ".problem") !== null]).toEqual([5, true]);
       answer = () => good;
       await emit("app://pane-sessions", 7);
       await flush();
       expect(titles(el)).toHaveLength(3);
-      answer = () => list({ sessions: [], current: null, readable: false });
-      q(el, 'nsb-icon-button[label="Refresh sessions"]')!.click();
-      await flush();
-      expect(q(el, ".problem")).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -477,11 +476,11 @@ describe("nsb-sandbox-sessions", () => {
     g.answers[2](list({ sessions: [many[5], ...many.filter((_, i) => i !== 5)], current: "s-0" }));
     await settle(el);
     expect(el.shadowRoot!.activeElement?.closest(".it")?.getAttribute("data-session")).toBe("s-5");
-    // It becomes Current (Attach off): the focus goes to Refresh, not out of the panel.
+    // It becomes Current (Attach off): the focus goes to New, not out of the panel.
     await emit("app://pane-sessions", 7);
     await settle(el);
     g.answers[3](list({ sessions: many, current: "s-5" }));
     await settle(el);
-    expect(el.shadowRoot!.activeElement?.getAttribute("label")).toBe("Refresh sessions");
+    expect(el.shadowRoot!.activeElement?.getAttribute("label")).toBe("New session");
   });
 });

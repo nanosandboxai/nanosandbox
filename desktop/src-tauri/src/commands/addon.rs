@@ -12,7 +12,6 @@ use ts_rs::TS;
 
 use crate::addon::{self, Trust};
 use crate::addon_form::{AddOnForm, AddOnRepositoryFacts, Picks, Values, Variables, Wanted};
-use crate::addon_identities::{self, PlaceIdentity};
 use crate::addon_images::{self, PlaceImage};
 use crate::addon_library::{
     Here, PlaceAnswer, PlaceAsked, PlaceChange, PlaceEntry, PlaceEntrySheet, PlaceLibrary,
@@ -637,33 +636,6 @@ pub async fn place_image_check(
 ) -> Result<PlaceImage, ApiError> {
     super::sandboxes::blocking(move || {
         addon_images::check(&app.state::<Runner>(), &place, &image).map_err(told)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn place_identities(
-    app: AppHandle,
-    place: String,
-) -> Result<Vec<PlaceIdentity>, ApiError> {
-    super::sandboxes::blocking(move || {
-        addon_identities::list(&app.state::<Runner>(), &place).map_err(told)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn place_identity_off(app: AppHandle, place: String, id: String) -> Result<(), ApiError> {
-    super::sandboxes::blocking(move || {
-        addon_identities::turn_off(&app.state::<Runner>(), &place, &id).map_err(told)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn place_identity_page(app: AppHandle, place: String) -> Result<(), ApiError> {
-    super::sandboxes::blocking(move || {
-        addon_identities::open_page(&app.state::<Runner>(), &place).map_err(told)
     })
     .await
 }

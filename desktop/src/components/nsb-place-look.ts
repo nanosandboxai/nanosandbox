@@ -9,10 +9,11 @@ import type { AddOnSeen } from "../ipc/bindings/AddOnSeen";
 import { addonLook } from "../ipc/client";
 import { barIcon } from "./icons";
 import { drawerStyles } from "./drawer.styles";
-import "@nanosandbox/ui/progress";
 
 /** How often the logs are read again while they are shown. */
 export const LOGS_MS = 10_000;
+/** The same for a folder, a file and a diff. */
+export const FILES_MS = 15_000;
 /** Lines of a diff that are drawn. */
 const MAX_LINES = 5000;
 
@@ -37,7 +38,7 @@ export function lineClass(line: string): "" | "add" | "del" | "at" {
 /**
  * The files or logs of a sandbox in one of the add-on's places, or the diff of
  * its `change` (docs/desktop-addons.md), read when they are shown and never
- * written. The logs are read again while they are shown. Back from the diff
+ * written. What is shown is read again while it is on screen, without a sign of it. Back from the diff
  * asks for its end (`nsb-place-diff`).
  */
 export class NsbPlaceLook extends LitElement {
@@ -50,7 +51,6 @@ export class NsbPlaceLook extends LitElement {
     main: { state: true },
     file: { state: true },
     one: { state: true },
-    busy: { state: true },
     error: { state: true }
   };
 
@@ -66,9 +66,10 @@ export class NsbPlaceLook extends LitElement {
   /** The file opened from the list, and what it asks for. */
   file: { title: string; look: AddOnLook } | null = null;
   one: AddOnSeen | null = null;
-  busy = false;
   error: string | null = null;
 
+  /** A read is under way. */
+  private busy = false;
   /** Counts reads: what an earlier one still says is dropped. */
   private turn = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -170,14 +171,14 @@ export class NsbPlaceLook extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("active")) this.follow(this.active);
     if (this.view === "diff") {
       if (this.active && this.change && (changed.has("active") || changed.has("change"))) void this.read();
       return;
     }
     if (changed.has("active")) {
-      this.follow(this.active && this.view === "logs");
       // Shown again: what is there may be old.
-      if (this.active && this.file === null) void this.read();
+      if (this.active) void this.read();
     }
     if (this.view === "logs" && this.stick) {
       const box = this.renderRoot.querySelector<HTMLElement>(".scroll");
@@ -190,7 +191,7 @@ export class NsbPlaceLook extends LitElement {
     this.timer = on
       ? setInterval(() => {
           if (!this.busy && document.visibilityState !== "hidden") void this.read();
-        }, LOGS_MS)
+        }, this.view === "logs" ? LOGS_MS : FILES_MS)
       : null;
   }
 
@@ -245,7 +246,8 @@ export class NsbPlaceLook extends LitElement {
     this.file = null;
     this.one = null;
     this.error = null;
-    if (!this.main) void this.read();
+    // The list may have changed meanwhile.
+    void this.read();
   }
 
   private renderHead() {
@@ -255,13 +257,9 @@ export class NsbPlaceLook extends LitElement {
         ? html`<nav class="crumbs" aria-label="Path">
             ${crumbs(this.path).map(([label, to], i) => html`<button @click=${() => this.go(to.slice(1))}>${i === 0 ? "Home" : `/ ${label}`}</button>`)}
           </nav>`
-        : nothing;
-    return html`<div class="bar">
+        : null;
+    return where === null ? nothing : html`<div class="bar">
       ${where}
-      <span class="r">
-        ${this.busy ? html`<nsb-progress circular plain size="14" aria-label="Reading"></nsb-progress>` : nothing}
-        <button class="ib" aria-label="Refresh" title="Refresh" @click=${() => void this.read()}>${barIcon("refresh")}</button>
-      </span>
     </div>`;
   }
 
@@ -316,8 +314,8 @@ export class NsbPlaceLook extends LitElement {
   render() {
     const seen = this.file ? this.one : this.main;
     return html`${this.renderHead()}
-      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      <div class="scroll" tabindex="0" @scroll=${(e: Event) => this.onScroll(e)}>${seen ? this.renderSeen(seen) : nothing}</div>`;
+      ${this.error ? html`<div class="notice" role="alert">${this.error} <button class="btn ghost" @click=${() => void this.read()}>Try again</button></div>` : nothing}
+      <div class="scroll" tabindex="0" @scroll=${(e: Event) => this.onScroll(e)}>${seen ? this.renderSeen(seen) : this.error ? nothing : html`<div class="empty" role="status">Reading…</div>`}</div>`;
   }
 }
 

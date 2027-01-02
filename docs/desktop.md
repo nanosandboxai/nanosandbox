@@ -802,7 +802,7 @@ it runs." (`ApiError::from_sandbox`) — and a runtime restart does not
 reopen it.
 
 **A sandbox that stopped answering.** Stop, Kill (`/kill`, `/destroy`),
-Delete (the row's, bulk delete, Prune stopped) and Recreate (the pane's and
+Delete (the row's, bulk delete, Delete stopped) and Recreate (the pane's and
 the sandbox panel's Apply and recreate) go through the helper, which
 forwards them to the sandbox's own control socket. A supervisor from this
 version answers there while the sandbox starts too. When the socket refuses
@@ -1355,8 +1355,8 @@ for the controls):
 - A sandbox is never removed while its VM may still run: the runtime's
   `stop` only asks for a shutdown and its `remove` deletes the sandbox
   folder (socket, state) at once. `sandbox_stop_and_remove` (and the row's
-  Remove, `sandbox_action remove`, and **Prune stopped**,
-  `sandboxes_prune_stopped`, which take the same path, so a pruned
+  Remove, `sandbox_action remove`, and **Delete stopped**,
+  which take the same path, so a deleted
   sandbox's clones are saved under its `nanosb.branch` label before its
   config goes;
   `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
@@ -3547,14 +3547,14 @@ splitter's 260–560 px:
   burst) as `app://pane-files` with the pane id; the panel then reads the
   list again in place (`refreshFiles`; a failed read keeps the list), and
   an open editor drawer reads its file again (see Editor drawer). The watched clones follow the workspace's panes every 3 s.
-  Refresh stays for a host without a file watcher. One read of a clone runs
+  While the panel shows a running sandbox the list is also read every 30 s, for a host without a file watcher. One read of a clone runs
   at a time, and one more after it if something changed meanwhile
   (`looks.rs`). A read that hits a limit (10 s and 300,000 names and refs for
   the clone's `.git`, 60 s and 2 GB for each git command) is followed by none
   for a minute, and after the next one by none for 5 minutes
   (`sandbox::looks`, shared with the TUI's sidebar and the commit poller): the
   list says why, and is read again by itself when that is over, or at once
-  with Refresh.
+  with *Try again*.
 - **A sandbox with no project** (sketches 3l / 3m; `guest_files.rs`,
   `save_out.rs`) — its files are only on the sandbox's own disk, so the
   panel asks the running guest, as the workload user, what is new or
@@ -3567,7 +3567,7 @@ splitter's 260–560 px:
   empty part is left out. At most 5,000 files, about 20,000 names walked
   (2 MB of names) and 10 s; past that the group says the list is partial.
   Files up to 1 MiB get their line count (all added). It is asked when the
-  panel shows it, on Refresh, and every 5 s while the panel shows a running
+  panel shows it and every 5 s while the panel shows a running
   sandbox; a stopped or paused one says "Start the sandbox to see its
   files.", one with nothing yet "No files yet. What the agent creates here
   stays only in this sandbox." A click on a file opens it in the editor drawer
@@ -4255,7 +4255,7 @@ Titles are your own text: the app shows them and never logs them.
 
 The sandbox panel's second section, **Sessions** (`nsb-sandbox-sessions.ts`,
 sketch 3f, 3h, 3k), lists the same conversations as the sheet
-(`pane_sessions`), newest first, with **Refresh** on its header line: each
+(`pane_sessions`), newest first: each
 row's title (one line, the full title as its tooltip), a *Current* chip on
 the one the pane's agent has open (none for a stopped pane), the time and
 message count, and two icon buttons at the row's right end:
@@ -4380,9 +4380,9 @@ once. The panel and an open sheet (`sessions-reader.ts`) then read
 `pane_sessions`: one read at a time, one more when an event came meanwhile,
 none while the view is hidden (it catches up when it shows). A read nobody
 asked for that fails keeps the last good list and is tried again after 1 s;
-the error shows at the third in a row, or at once on Refresh. The rows, Show
+the error shows at the third in a row, or at once on *Try again*. The rows, Show
 all, an open Delete dialog and the focused button stay. The list is also
-read on **Refresh**, when the pane starts or stops, and when the pane
+read when the pane starts or stops, and when the pane
 switches conversation (the window event `nsb-pane-conversation-changed`).
 
 No write to a home volume reaches the host. A second thread asks each running sandbox that has its conversations there every
@@ -4816,7 +4816,7 @@ on a paused sandbox: the runtime resumes it to stop it.
 
 **Counts and lists.** "N running" (page head, menu) counts
 running and pausing ones. The Running filter keeps every sandbox whose VM is
-up, so one being killed does not vanish from it. Prune stopped and bulk
+up, so one being killed does not vanish from it. Delete stopped and bulk
 delete leave out a sandbox that is being stopped, restarted or removed (its
 checkbox is off).
 
